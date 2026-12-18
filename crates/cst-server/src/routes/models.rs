@@ -1,10 +1,9 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use http::{HeaderMap, Method, Response, StatusCode};
 use pi_ai::{Model, ModelThinkingLevel, is_thinking_level_supported};
 use pi_runtime::{
-    ModelRuntime, SettingsManager, SettingsScope, parse_model_thinking_level_cli,
-    resolve_model_scope_from_models,
+    SettingsManager, SettingsScope, parse_model_thinking_level_cli, resolve_model_scope_from_models,
 };
 use serde_json::{Value, json};
 
@@ -51,14 +50,14 @@ pub fn home_thinking_level(model: &Model, settings: &SettingsManager) -> ModelTh
 
 fn describe_model(
     model: &Model,
-    runtime: &ModelRuntime,
+    provider_names: &HashMap<String, String>,
+    catalog_keys: &HashSet<(&str, &str)>,
     ready_providers: &HashSet<String>,
 ) -> Value {
-    let provider_name = runtime
-        .models()
-        .get_provider(&model.provider)
-        .map(|p| p.name().to_owned())
-        .unwrap_or_else(|| model.provider.clone());
+    let provider_name = provider_names
+        .get(&model.provider)
+        .map(String::as_str)
+        .unwrap_or(model.provider.as_str());
     let levels: Vec<&'static str> = get_supported_thinking_levels(Some(model))
         .into_iter()
         .map(|lvl| lvl.as_str())
@@ -69,7 +68,7 @@ fn describe_model(
         "name": model.name,
         "providerName": provider_name,
         "credentialReady": ready_providers.contains(&model.provider),
-        "catalogPresent": runtime.get_model(&model.provider, &model.id).is_some(),
+        "catalogPresent": catalog_keys.contains(&(model.provider.as_str(), model.id.as_str())),
         "input": model.input,
         "reasoning": model.reasoning,
         "thinkingLevels": levels,
@@ -224,7 +223,23 @@ pub async fn handle_models_route(
             .map(|s| s.session().thinking_level())
             .unwrap_or_else(|| home_thinking_level(&selected_model, &settings));
 
-        let mut selected_desc = describe_model(&selected_model, runtime, &ready_providers);
+        let provider_names: HashMap<String, String> = runtime
+            .models()
+            .get_providers()
+            .into_iter()
+            .map(|p| (p.id().to_owned(), p.name().to_owned()))
+            .collect();
+        let catalog_keys: HashSet<(&str, &str)> = catalog
+            .iter()
+            .map(|m| (m.provider.as_str(), m.id.as_str()))
+            .collect();
+
+        let mut selected_desc = describe_model(
+            &selected_model,
+            &provider_names,
+            &catalog_keys,
+            &ready_providers,
+        );
         if let Some(obj) = selected_desc.as_object_mut() {
             obj.insert(
                 "thinkingLevel".to_owned(),
@@ -234,14 +249,19 @@ pub async fn handle_models_route(
 
         let models_json: Vec<Value> = available
             .iter()
-            .map(|m| describe_model(m, runtime, &ready_providers))
+            .map(|m| describe_model(m, &provider_names, &catalog_keys, &ready_providers))
             .collect();
         let catalog_json: Vec<Value> = catalog
             .iter()
-            .map(|m| describe_model(m, runtime, &ready_providers))
+            .map(|m| describe_model(m, &provider_names, &catalog_keys, &ready_providers))
             .collect();
 
-        let mut default_desc = describe_model(&default_model, runtime, &ready_providers);
+        let mut default_desc = describe_model(
+            &default_model,
+            &provider_names,
+            &catalog_keys,
+            &ready_providers,
+        );
         let default_thinking = home_thinking_level(&default_model, &settings);
         if let Some(obj) = default_desc.as_object_mut() {
             obj.insert("thinkingLevel".to_owned(), json!(default_thinking.as_str()));

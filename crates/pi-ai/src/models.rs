@@ -325,6 +325,38 @@ impl Provider {
             .collect()
     }
 
+    pub fn get_model(&self, id: &str) -> Option<Model> {
+        if let Some(model) = self
+            .inner
+            .chat_model_overlay
+            .iter()
+            .rev()
+            .find(|model| model.id == id)
+        {
+            return Some(model.clone());
+        }
+        {
+            let dyn_models = self
+                .inner
+                .dynamic_models
+                .read()
+                .expect("dynamic models lock poisoned");
+            if let Some(model) = dyn_models.iter().rev().find_map(|entry| match entry {
+                AnyModel::Chat(chat) if chat.id == id => Some(chat),
+                _ => None,
+            }) {
+                return Some(model.clone());
+            }
+        }
+        self.inner
+            .baseline_models
+            .iter()
+            .find_map(|entry| match entry {
+                AnyModel::Chat(chat) if chat.id == id => Some(chat.clone()),
+                _ => None,
+            })
+    }
+
     pub fn get_classifiers(&self) -> Vec<ClassifierModel> {
         self.get_all_models()
             .into_iter()
@@ -694,9 +726,7 @@ impl Models {
     }
 
     pub fn get_model(&self, provider: &str, id: &str) -> Option<Model> {
-        self.get_models(Some(provider))
-            .into_iter()
-            .find(|m| m.id == id)
+        self.get_provider(provider)?.get_model(id)
     }
 
     pub fn get_classifier_model(&self, provider: &str, id: &str) -> Option<ClassifierModel> {
@@ -1436,4 +1466,60 @@ pub fn default_classifier_map() -> BTreeMap<String, ProviderClassifier> {
         known_classifier_api::TYPESAFE_SYSTEM_ONE.to_owned(),
         typesafe_system_one_classifier(),
     )])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_chat_model(id: &str, name: &str) -> Model {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "name": name,
+            "api": known_api::OPENAI_COMPLETIONS,
+            "provider": "test-prov",
+            "baseUrl": "https://example.invalid/v1",
+            "reasoning": false,
+            "input": ["text"],
+            "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+            "contextWindow": 128000,
+            "maxTokens": 8192
+        }))
+        .expect("construct test model")
+    }
+
+    #[test]
+    fn provider_get_model_matches_overlay_dynamic_baseline_precedence() {
+        let base = create_provider(CreateProviderOptions {
+            id: "test-prov".to_owned(),
+            name: Some("Test".to_owned()),
+            base_url: None,
+            headers: None,
+            auth: ProviderAuth::default(),
+            models: vec![
+                AnyModel::Chat(test_chat_model("m1", "base-1")),
+                AnyModel::Chat(test_chat_model("m2", "base-2")),
+            ],
+            fetch_models: None,
+            filter_models: None,
+            api: Some(ProviderApiConfig::Single(openai_completions_api())),
+            classifiers: None,
+        })
+        .expect("create provider");
+
+        base.set_dynamic_models(vec![
+            AnyModel::Chat(test_chat_model("m2", "dyn-2")),
+            AnyModel::Chat(test_chat_model("m3", "dyn-3")),
+        ]);
+
+        let overlaid = base.with_chat_model_overlay(
+            vec![test_chat_model("m2", "overlay-2")],
+            ProviderApiConfig::Single(openai_completions_api()),
+        );
+
+        assert_eq!(overlaid.get_model("m1").unwrap().name, "base-1");
+        assert_eq!(overlaid.get_model("m2").unwrap().name, "overlay-2");
+        assert_eq!(overlaid.get_model("m3").unwrap().name, "dyn-3");
+        assert!(overlaid.get_model("missing").is_none());
+    }
 }
