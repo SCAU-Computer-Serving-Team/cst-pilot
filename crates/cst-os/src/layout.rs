@@ -194,6 +194,14 @@ impl KitLayout {
         self.data_dir.join("logs")
     }
 
+    pub fn voice_dir(&self) -> PathBuf {
+        self.data_dir.join("voice")
+    }
+
+    pub fn voice_current_dir(&self) -> PathBuf {
+        self.voice_dir().join("current")
+    }
+
     pub fn daily_logs_dir(&self, local_date: &str) -> PathBuf {
         self.logs_dir().join(local_date)
     }
@@ -257,6 +265,10 @@ impl KitLayout {
 
     pub fn update_dir(&self) -> PathBuf {
         self.state_dir().join("update")
+    }
+
+    pub fn voice_staging_dir(&self) -> PathBuf {
+        self.state_dir().join("voice")
     }
 
     pub fn tmp_dir(&self) -> PathBuf {

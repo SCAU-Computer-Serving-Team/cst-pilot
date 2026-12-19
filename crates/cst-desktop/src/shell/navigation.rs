@@ -94,8 +94,10 @@ impl AppShell {
 
     pub(super) fn clear_workspace_secrets(&mut self, cx: &mut Context<Self>) {
         self.tui_view.update(cx, |tv, cx| tv.on_leave_view(cx));
-        self.workbench
-            .update(cx, WorkbenchView::zeroize_secret_inputs);
+        self.workbench.update(cx, |wb, cx| {
+            let _ = wb.cancel_voice_recording_all(cx);
+            wb.zeroize_secret_inputs(cx);
+        });
     }
 
     pub fn set_route(&mut self, route: ShellRoute, cx: &mut Context<Self>) {
@@ -277,6 +279,7 @@ impl AppShell {
             || self.snapshot.channel_mode == ChannelModeDto::WebActive
             || self.update_dialog.open
             || self.missing_key_modal.is_some()
+            || self.missing_voice_pack_modal.is_some()
         {
             self.restore_surface_focus(None, window, cx);
             return;
@@ -312,6 +315,7 @@ impl AppShell {
                     && this.snapshot.channel_mode != ChannelModeDto::WebActive
                     && !this.update_dialog.open
                     && this.missing_key_modal.is_none()
+                    && this.missing_voice_pack_modal.is_none()
                     && window.focused(cx).as_ref() == Some(&verify_target)
                     && !this.root_focus.contains(&verify_target, window)
                 {

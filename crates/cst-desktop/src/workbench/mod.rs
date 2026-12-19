@@ -49,6 +49,7 @@ pub enum WorkbenchEvent {
         from_keyboard: bool,
     },
     OpenAccountPage,
+    VoicePackNotInstalled,
     LightboxChanged,
     WorkspaceError(String),
     TopNotice(String),
@@ -165,6 +166,45 @@ impl WorkbenchView {
         &self.session_composer
     }
 
+    pub fn active_composer(&self) -> &Entity<ComposerView> {
+        if self.active_session_id.is_some() {
+            &self.session_composer
+        } else {
+            &self.home_composer
+        }
+    }
+
+    pub fn sync_voice_settings(
+        &mut self,
+        settings: cst_client::VoiceSettingsDto,
+        cx: &mut Context<Self>,
+    ) {
+        self.home_composer
+            .update(cx, |c, cx| c.sync_voice_settings(settings.clone(), cx));
+        self.session_composer
+            .update(cx, |c, cx| c.sync_voice_settings(settings, cx));
+    }
+
+    pub fn cancel_voice_recording_all(&mut self, cx: &mut Context<Self>) -> bool {
+        let a = self
+            .home_composer
+            .update(cx, |c, cx| c.cancel_voice_all(cx));
+        let b = self
+            .session_composer
+            .update(cx, |c, cx| c.cancel_voice_all(cx));
+        a || b
+    }
+
+    pub fn has_active_popover_or_edit(&self, cx: &gpui::App) -> bool {
+        self.header_menu_open
+            || self.has_modal()
+            || self.message_list.read(cx).inline_edit_textarea().is_some()
+            || self
+                .active_composer()
+                .read(cx)
+                .has_open_popover_or_completion()
+    }
+
     pub fn zeroize_secret_inputs(&mut self, cx: &mut Context<Self>) {
         self.message_list
             .update(cx, MessageListView::zeroize_secret_inputs);
@@ -239,6 +279,7 @@ impl WorkbenchView {
             self.header_menu_open = false;
             self.header_menu_prior_focus = None;
             self.pending_edit_confirm = None;
+            let _ = self.cancel_voice_recording_all(cx);
             self.message_list
                 .update(cx, |ml, cx| ml.set_session_id(session_id.clone(), cx));
             if let Some(sid) = session_id {
@@ -574,6 +615,9 @@ impl WorkbenchView {
             }
             ComposerHostEvent::OpenAccountPage => {
                 cx.emit(WorkbenchEvent::OpenAccountPage);
+            }
+            ComposerHostEvent::VoicePackNotInstalled => {
+                cx.emit(WorkbenchEvent::VoicePackNotInstalled);
             }
             ComposerHostEvent::OpenLightbox(target) => {
                 self.open_lightbox(target.clone(), window, cx);

@@ -187,6 +187,120 @@ impl AppShell {
         }
     }
 
+    pub(super) fn refresh_voice_settings_async(&mut self, cx: &mut Context<Self>) {
+        let rev = self.snapshot.voice_settings_revision;
+        self.observed_voice_settings_rev = Some(rev);
+        self.voice_settings_req_seq = self.voice_settings_req_seq.wrapping_add(1);
+        let req_seq = self.voice_settings_req_seq;
+        let client = self.client.clone();
+        self.voice_settings_refresh_task = Some(cx.spawn(async move |weak, cx| {
+            if let Ok(val) = client.get_voice_settings().await
+                && let Some(raw) = val.get("settings")
+                && let Ok(parsed) =
+                    serde_json::from_value::<cst_client::VoiceSettingsDto>(raw.clone())
+            {
+                let _ = weak.update(cx, |this, cx| {
+                    // Drop stale response if a newer refresh was issued in the meantime.
+                    if this.voice_settings_req_seq != req_seq {
+                        return;
+                    }
+                    this.voice_settings_refresh_task = None;
+                    this.voice_settings = parsed.clone();
+                    this.workbench
+                        .update(cx, |wb, cx| wb.sync_voice_settings(parsed, cx));
+                    cx.notify();
+                });
+            }
+        }));
+    }
+
+    fn can_trigger_focused_voice_hotkey(&self, window: &mut Window, cx: &mut App) -> bool {
+        if !window.is_window_active()
+            || !self.voice_settings.enabled
+            || self.shows_tui()
+            || !self.is_on_composer_route()
+            || self.blocks_workspace_shortcuts(cx)
+            || self.workbench.read(cx).has_active_popover_or_edit(cx)
+            || self.floating_lightbox_index.is_some()
+        {
+            return false;
+        }
+        let composer = self.workbench.read(cx).active_composer().clone();
+        !composer.update(cx, |c, cx| c.is_ime_composing(window, cx))
+    }
+
+    pub(super) fn handle_modifiers_changed(
+        &mut self,
+        ev: &gpui::ModifiersChangedEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.route == ShellRoute::Settings && self.settings_view.read(cx).is_recording_hotkey(cx)
+        {
+            let _ = self
+                .settings_view
+                .update(cx, |sv, cx| sv.handle_modifiers_changed(ev, cx));
+            return;
+        }
+        if !crate::voice::hotkey::is_standalone_modifier_hotkey(&self.voice_settings.hotkey) {
+            return;
+        }
+        let is_down =
+            crate::voice::hotkey::is_standalone_modifier_down(&self.voice_settings.hotkey);
+        if is_down && !self.voice_hotkey_pressed {
+            self.voice_hotkey_pressed = true;
+            if self.can_trigger_focused_voice_hotkey(window, cx) {
+                let composer = self.workbench.read(cx).active_composer().clone();
+                composer.update(cx, |c, cx| c.handle_voice_hotkey_down(window, cx));
+            }
+        } else if !is_down && self.voice_hotkey_pressed {
+            self.voice_hotkey_pressed = false;
+            self.handle_voice_hotkey_release(window, cx);
+        }
+    }
+
+    pub(super) fn handle_key_up(
+        &mut self,
+        ev: &gpui::KeyUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.voice_hotkey_pressed
+            || crate::voice::hotkey::is_standalone_modifier_hotkey(&self.voice_settings.hotkey)
+        {
+            return;
+        }
+        let main_key = self
+            .voice_settings
+            .hotkey
+            .rsplit('+')
+            .next()
+            .unwrap_or("")
+            .trim();
+        let released = ev.keystroke.key.as_str();
+        if released.eq_ignore_ascii_case(main_key)
+            || matches!(
+                released.to_ascii_lowercase().as_str(),
+                "control" | "alt" | "shift"
+            )
+        {
+            self.voice_hotkey_pressed = false;
+            self.handle_voice_hotkey_release(window, cx);
+        }
+    }
+
+    pub(super) fn handle_voice_hotkey_release(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let wb = self.workbench.read(cx);
+        let home = wb.home_composer().clone();
+        let sess = wb.session_composer().clone();
+        home.update(cx, |c, cx| c.handle_voice_hotkey_up(window, cx));
+        sess.update(cx, |c, cx| c.handle_voice_hotkey_up(window, cx));
+    }
+
     pub(super) fn handle_global_keystroke(
         &mut self,
         keystroke: &gpui::Keystroke,
@@ -196,6 +310,20 @@ impl AppShell {
         if self.route == ShellRoute::Settings && self.settings_view.read(cx).is_recording_hotkey(cx)
         {
             return false;
+        }
+        if !crate::voice::hotkey::is_standalone_modifier_hotkey(&self.voice_settings.hotkey)
+            && crate::voice::hotkey::matches_non_modifier_hotkey(
+                &self.voice_settings.hotkey,
+                keystroke,
+            )
+            && self.can_trigger_focused_voice_hotkey(window, cx)
+        {
+            if !self.voice_hotkey_pressed {
+                self.voice_hotkey_pressed = true;
+                let composer = self.workbench.read(cx).active_composer().clone();
+                composer.update(cx, |c, cx| c.handle_voice_hotkey_down(window, cx));
+            }
+            return true;
         }
         let mods = keystroke.modifiers;
         let ctrl_only =
@@ -360,6 +488,7 @@ impl AppShell {
             || self.exit_dialog.is_some()
             || self.update_dialog.open
             || self.missing_key_modal.is_some()
+            || self.missing_voice_pack_modal.is_some()
             || self.web_switch_confirm.is_some()
             || self.floating_lightbox_index.is_some()
         {
@@ -468,6 +597,11 @@ impl AppShell {
         }
         if let Some(mk) = self.missing_key_modal.take() {
             self.restore_surface_focus(mk.prior_focus, window, cx);
+            cx.notify();
+            return true;
+        }
+        if let Some(mv) = self.missing_voice_pack_modal.take() {
+            self.restore_surface_focus(mv.prior_focus, window, cx);
             cx.notify();
             return true;
         }

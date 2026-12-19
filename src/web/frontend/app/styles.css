@@ -217,12 +217,29 @@ a:focus-visible, button:focus-visible, summary:focus-visible, .markdown-table:fo
 .composer-chip .chip-remove:hover { background: var(--bg-hover); color: var(--text-primary); }
 .composer-chip .chip-remove:focus-visible { box-shadow: var(--focus-shadow); outline: none; }
 .composer .composer-input::placeholder { color: var(--text-secondary); opacity: 1; padding-top: 0; }
-/* 输入框操作栏 QG05v：高 28px，左附件 + 右上下文/模型/发送 */
+/* 输入框操作栏 QG05v：高 28px，左紧凑三钮（24×24，gap 2px）+ 语音状态胶囊 + 右上下文/模型/发送 */
 .composer-actions { display: flex; align-items: center; gap: var(--space-inline); height: var(--h-compact); min-height: var(--h-compact); }
+.composer-left-tools { display: inline-flex; align-items: center; gap: var(--space-micro); flex: none; }
 .composer-spacer { flex: 1; }
 .composer-actions > * { display: inline-flex; align-items: center; justify-content: center; }
 .composer-actions .composer-icon { color: var(--text-secondary); opacity: 1; }
-.composer-actions .composer-icon > svg { width: 16px; height: 16px; margin: 0; }
+.composer-actions .composer-icon.xs-24 { width: var(--h-inline); height: var(--h-inline); min-width: var(--h-inline); min-height: var(--h-inline); padding: 0; }
+.composer-actions .composer-icon > svg { width: 14px; height: 14px; margin: 0; }
+.composer-actions .composer-voice-btn.is-recording { background: var(--accent-tint); color: var(--status-danger); }
+.composer-voice-pill { display: inline-flex; align-items: center; gap: var(--space-detail); height: var(--h-inline); padding: 0 var(--space-tight) 0 var(--space-inline); border: 1px solid var(--border-subtle); border-radius: var(--radius-full); background: var(--bg-surface); font-size: var(--font-caption); line-height: var(--line-caption); color: var(--text-secondary); white-space: nowrap; max-width: 300px; }
+.composer-voice-pill.is-error { border-color: var(--status-warning); }
+.composer-voice-dot { width: 6px; height: 6px; border-radius: var(--radius-full); flex: none; }
+.composer-voice-dot.is-recording { background: var(--status-danger); }
+.composer-voice-dot.is-transcribing { background: var(--accent-solid); }
+.composer-voice-wave { display: inline-flex; align-items: center; gap: 2px; height: 14px; }
+.composer-voice-bar { width: 2px; border-radius: var(--radius-full); background: var(--accent-solid); transition: height 60ms var(--ease-out); }
+.composer-voice-time { color: var(--text-primary); font-weight: 500; font-variant-numeric: tabular-nums; }
+.composer-voice-hint { color: var(--text-muted); }
+.composer-voice-err { color: var(--status-danger); overflow: hidden; text-overflow: ellipsis; }
+.composer-voice-retry { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border: 0; border-radius: var(--radius-control); background: var(--accent-tint); color: var(--accent-ink); font-size: var(--font-caption); font-weight: 500; cursor: default; }
+.composer-voice-retry:hover { background: var(--bg-hover); }
+.composer-voice-pill-close { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: var(--radius-full); background: transparent; color: var(--text-muted); cursor: default; }
+.composer-voice-pill-close:hover { background: var(--bg-hover); color: var(--text-primary); }
 .context-meter-wrap { position: relative; display: inline-flex; align-items: center; min-inline-size: 0; margin: 0; padding: 0; border: 0; }
 .context-meter { padding: 0; }
 .btn-icon.sm-28.context-meter > .context-ring { display: block; width: 14px; height: 14px; flex-shrink: 0; margin: 0; }

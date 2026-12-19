@@ -1,4 +1,5 @@
 mod release;
+mod voice_pack;
 
 use std::collections::BTreeMap;
 use std::env;
@@ -78,7 +79,7 @@ fn run() -> Result<(), String> {
     let Some(cmd) = args.next() else {
         print_usage();
         return Err(
-            "缺少子命令（支持 dist / pack-dist / verify-tree / keygen / sign-release / publish-release / release）。"
+            "缺少子命令（支持 dist / pack-dist / verify-tree / keygen / sign-release / publish-release / release / build-voice-pack）。"
                 .into(),
         );
     };
@@ -90,6 +91,7 @@ fn run() -> Result<(), String> {
         "sign-release" => release::run_sign_release(args),
         "publish-release" => release::run_publish_release(args),
         "release" => release::run_release(args),
+        "build-voice-pack" => voice_pack::run_build_voice_pack(args),
         "-h" | "--help" | "help" => {
             print_usage();
             Ok(())
@@ -157,7 +159,7 @@ fn run_verify_tree(raw_args: impl Iterator<Item = String>) -> Result<(), String>
 
 fn print_usage() {
     eprintln!(
-        "Usage (pre-compile xtask in a keyless shell first via `cargo build --release -p xtask --locked`):\n  xtask dist --out <dir> [--version <vX.Y.Z>] [--profile release|dist] [--channel stable|beta|disabled] [--require-update-config] [--strict-keyless-env] [--stage-only] [--skip-web-build] [--skip-cargo-build] [--skip-smoke] [--no-zip]\n  xtask pack-dist --out <dir> [--version <vX.Y.Z>] [--strict-keyless-env] [--require-authenticode] [--skip-smoke]\n  xtask verify-tree [--strict-keyless-env] <dir> [version]\n  xtask keygen --out <key-file>\n  xtask sign-release [--dist-dir <dir>] --zip <path> --attestation <path> --expected-attestation-sha256 <64-hex> --expected-commit <40-hex> --min-upgradable <vX.Y.Z> --out <manifest.signed.json> [--version <vX.Y.Z>] [--base-url <url>] [--notes-file <md> | --notes <text>] [--private-key-file <path>]\n  xtask publish-release --manifest <path> --zip <path> --admin-url <url> [--channel stable|beta] [--no-activate] [--public-base-url <url>] [--public-manifest-url <url>] [--public-archive-url <url>] [--public-key <base64>]\n  xtask release --package <zip-or-dir> --min-upgradable <vX.Y.Z> [--channel stable|beta] [--attestation <path> --expected-attestation-sha256 <64-hex> --expected-commit <40-hex> | --expected-archive-sha256 <64-hex>] [--version <vX.Y.Z>] [--notes-file <md> | --notes <text>] [--private-key-file <path>] [--out-manifest <path>] [--ssh-host <alias> [--ssh-remote-port <port>] | --admin-url <url>] [--public-base-url <url>] [--no-activate] [--dry-run]"
+        "Usage (pre-compile xtask in a keyless shell first via `cargo build --release -p xtask --locked`):\n  xtask dist --out <dir> [--version <vX.Y.Z>] [--profile release|dist] [--channel stable|beta|disabled] [--require-update-config] [--strict-keyless-env] [--stage-only] [--skip-web-build] [--skip-cargo-build] [--skip-smoke] [--no-zip]\n  xtask pack-dist --out <dir> [--version <vX.Y.Z>] [--strict-keyless-env] [--require-authenticode] [--skip-smoke]\n  xtask verify-tree [--strict-keyless-env] <dir> [version]\n  xtask keygen --out <key-file>\n  xtask sign-release [--dist-dir <dir>] --zip <path> --attestation <path> --expected-attestation-sha256 <64-hex> --expected-commit <40-hex> --min-upgradable <vX.Y.Z> --out <manifest.signed.json> [--version <vX.Y.Z>] [--base-url <url>] [--notes-file <md> | --notes <text>] [--private-key-file <path>]\n  xtask publish-release --manifest <path> --zip <path> --admin-url <url> [--channel stable|beta] [--no-activate] [--public-base-url <url>] [--public-manifest-url <url>] [--public-archive-url <url>] [--public-key <base64>]\n  xtask release --package <zip-or-dir> --min-upgradable <vX.Y.Z> [--channel stable|beta] [--attestation <path> --expected-attestation-sha256 <64-hex> --expected-commit <40-hex> | --expected-archive-sha256 <64-hex>] [--version <vX.Y.Z>] [--notes-file <md> | --notes <text>] [--private-key-file <path>] [--out-manifest <path>] [--ssh-host <alias> [--ssh-remote-port <port>] | --admin-url <url>] [--public-base-url <url>] [--no-activate] [--dry-run]\n  xtask build-voice-pack --worker <cst-stt.exe> --model-dir <dir> --vad <silero_vad.onnx> --out-dir <dir> [--version <X.Y.Z>] [--model-id <id>] [--model-name <name>] [--notes <text>] [--archive-url <https-url>] [--private-key-file <path>]"
     );
 }
 

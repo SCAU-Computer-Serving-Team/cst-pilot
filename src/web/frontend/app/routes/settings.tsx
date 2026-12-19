@@ -25,6 +25,7 @@ const tabs = [
 	{ to: "/settings/models", label: "模型偏好" },
 	{ to: "/settings/tools", label: "工具配置" },
 	{ to: "/settings/capture", label: "截图设置" },
+	{ to: "/settings/voice", label: "语音输入" },
 	{ to: "/settings/shortcuts", label: "快捷键" },
 ];
 const ROW_SIBLING_CONTAINER_SELECTOR =
@@ -442,6 +443,7 @@ export default function Settings() {
 			try {
 				const type = JSON.parse(raw?.data ?? "null")?.type;
 				if (type === "models_changed") paths = ["/api/models", "/api/settings/web-search"];
+				else if (type === "voice_changed") paths = ["/api/settings/voice"];
 				else if (type !== "auth_changed" && type !== "settings_changed") return;
 			} catch {
 				return;

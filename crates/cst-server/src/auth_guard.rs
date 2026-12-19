@@ -220,13 +220,17 @@ pub async fn authenticate_api_request(
         return Err(AuthGuardError::from(ModeRejection::WebModeInactive));
     }
 
-    // Both event transports carry global capture notifications.
+    // Both event transports carry global capture/voice notifications; voice mutations/transcribe
+    // execute local binaries or cloud models and therefore require a valid Web session cookie.
     let requires_strict_web_cookie = pathname == "/api/logs/web"
         || pathname == "/api/settings/capture"
+        || pathname == "/api/settings/voice"
         || pathname == "/api/events"
         || pathname.starts_with("/api/events/")
         || pathname == "/api/capture"
-        || pathname.starts_with("/api/capture/");
+        || pathname.starts_with("/api/capture/")
+        || pathname == "/api/voice"
+        || pathname.starts_with("/api/voice/");
     let cookie_epoch = if mode_controller.is_standalone_web() && !requires_strict_web_cookie {
         match extract_cookie(headers, WEB_SESSION_COOKIE_NAME)
             .and_then(|raw| mode_controller.verify_cookie(&raw))
@@ -260,6 +264,8 @@ fn is_app_readonly_allowed_in_web_mode(pathname: &str, headers: &HeaderMap) -> b
             | "/api/auth"
             | "/api/settings"
             | "/api/settings/capture"
+            | "/api/settings/voice"
+            | "/api/voice/status"
             | "/api/ui-hints"
             | "/api/account"
             | "/api/quota"

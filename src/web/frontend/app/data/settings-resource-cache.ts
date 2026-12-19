@@ -6,6 +6,7 @@ export const settingsPaths = [
 	"/api/models",
 	"/api/settings/web-search",
 	"/api/settings/capture",
+	"/api/settings/voice",
 ] as const;
 
 type Listener = (value: unknown | undefined, error?: Error) => void;

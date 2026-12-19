@@ -17,6 +17,7 @@ import { hasOpenDismissiblePanel, usePanelDismiss } from "../shell/panel-dismiss
 import { useSmoothWheel } from "../shell/smooth-wheel";
 import { usePresenceExit } from "../shell/use-presence-exit";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
+import { useVoiceInput } from "../voice/use-voice-input";
 import { ComposerActions } from "./composer-actions";
 import { useComposerDraftEditing, useComposerDraftImages } from "./composer-draft";
 import {
@@ -678,6 +679,38 @@ export function Composer({
 		return () => window.removeEventListener("pointerdown", onPointerDown, true);
 	}, [suggestionsOpen]);
 	const nothingToSend = !text.trim() && !images.length && chipCount === 0;
+	function insertTranscribedText(spoken: string) {
+		const root = editorRef.current;
+		if (!root) return;
+		const selection = window.getSelection();
+		if (selection && selection.rangeCount > 0 && root.contains(selection.anchorNode)) {
+			const range = selection.getRangeAt(0).cloneRange();
+			// Never overwrite an active non-collapsed user selection made while waiting for transcription;
+			// collapse to the end of the selection so spoken text inserts cleanly without data loss.
+			if (!range.collapsed) {
+				range.collapse(false);
+			}
+			const node = document.createTextNode(spoken);
+			range.insertNode(node);
+			range.setStartAfter(node);
+			range.collapse(true);
+			selection.removeAllRanges();
+			selection.addRange(range);
+		} else {
+			root.focus();
+			const node = document.createTextNode(spoken);
+			root.appendChild(node);
+			caretToEnd();
+		}
+		syncFromEditor();
+	}
+	const voice = useVoiceInput({
+		disabled: busy || sending,
+		draftKey,
+		onInsertText: insertTranscribedText,
+		onNotice: (message) => showCaptureNotice(message, "success"),
+		onError: (message) => setError(message),
+	});
 	const slashPresence = usePresenceExit(suggestions.length > 0 ? suggestions : null);
 	const filePresence = usePresenceExit(fileSuggestions.length > 0 ? fileSuggestions : null);
 	const renderedSlashSuggestions = slashPresence.value ?? [];
@@ -696,6 +729,18 @@ export function Composer({
 		<div className={`composer-shell ${home ? "composer-shell--home" : "composer-shell--chat"}`}>
 			{missingKey && (
 				<ModelKeyDialog model={missingKey.model} reason={missingKey.reason} onClose={() => setMissingKey(null)} />
+			)}
+			{voice.missingPackOpen && (
+				<ConfirmDialog
+					title="未安装语音输入包"
+					description="离线语音识别需要先下载语音输入包（约 140 MB），下载并安全校验通过后即可本地使用。当前输入框内的草稿内容已保留。"
+					confirmLabel="前往设置"
+					onCancel={() => voice.setMissingPackOpen(false)}
+					onConfirm={() => {
+						voice.setMissingPackOpen(false);
+						void navigate("/settings/voice", { viewTransition: true });
+					}}
+				/>
 			)}
 			{pendingEditId && (
 				<ConfirmDialog
@@ -980,12 +1025,27 @@ export function Composer({
 					captureDisabled={captureBusy}
 					onAttach={(files) => void attach(files)}
 					onCapture={() => void triggerRegionCapture()}
+					voice={{
+						phase: voice.phase,
+						bars: voice.bars,
+						elapsedSecs: voice.elapsedSecs,
+						startedByHold: voice.startedByHold,
+						failedMessage: voice.failedMessage,
+						hotkeyLabel: voice.hotkeyLabel,
+						disabled: busy || sending,
+						onToggle: voice.toggleButton,
+						onCancel: () => void voice.cancelRecording(),
+						onRetry: voice.retryTranscribe,
+						onDismissRetry: voice.dismissRetry,
+					}}
 					stopping={running && nothingToSend}
 					submitDisabled={
 						busy ||
 						sending ||
 						attaching ||
 						imagesLoading ||
+						voice.phase === "starting" ||
+						voice.phase === "recording" ||
 						(summaryTag ? !text.trim() : (nothingToSend && !running) || (!onSend && !onStop && !onCommand))
 					}
 					submitLabel={summaryTag ? "开始分支总结" : running && nothingToSend ? "停止生成" : "发送消息"}

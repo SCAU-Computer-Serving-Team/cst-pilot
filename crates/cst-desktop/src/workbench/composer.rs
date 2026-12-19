@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use cst_client::{
     ClientError, ClientHandle, ComposerDraft, DraftKey, InlineToken as DraftToken,
-    KeyboardFocusStyleDto,
+    KeyboardFocusStyleDto, VoicePackageStateDto, VoiceSettingsDto, VoiceTriggerModeDto,
 };
 use gpui::{
     ClipboardEntry, ClipboardItem, EntityInputHandler, ExternalPaths, ImageSource, KeyDownEvent,
@@ -44,6 +44,10 @@ use crate::theme::{
     DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, motion, radius,
     scale, space,
 };
+use crate::voice::audio::{CaptureEndReason, CapturedAudio, VoiceCaptureHandle};
+use crate::voice::hotkey::{
+    format_voice_hotkey_label, is_standalone_modifier_down, is_standalone_modifier_hotkey,
+};
 use crate::workbench::image_viewer::{
     LightboxImageTarget, gpui_image_from_handle, render_env_corner_badge,
 };
@@ -73,6 +77,7 @@ pub enum ComposerHostEvent {
     NavigateSlashRoute(SlashNavigationTarget),
     OpenAccountPage,
     OpenLightbox(LightboxImageTarget),
+    VoicePackNotInstalled,
     ErrorMessage(String),
     TopNotice(String),
 }
@@ -265,6 +270,33 @@ struct QueueContainerMotionCache {
     last_non_empty: Option<ParsedQueueSnapshot>,
 }
 
+enum VoiceInputState {
+    Idle,
+    Starting {
+        op_id: u64,
+        draft_key: DraftKey,
+        started_by_hotkey_hold: bool,
+    },
+    Recording {
+        op_id: u64,
+        draft_key: DraftKey,
+        handle: VoiceCaptureHandle,
+        bars: [f32; 5],
+        elapsed_secs: u64,
+        started_by_hotkey_hold: bool,
+    },
+    Transcribing {
+        op_id: u64,
+        draft_key: DraftKey,
+    },
+    FailedRetry {
+        op_id: u64,
+        draft_key: DraftKey,
+        audio: CapturedAudio,
+        message: String,
+    },
+}
+
 pub struct ComposerView {
     client: ClientHandle,
     draft_key: DraftKey,
@@ -320,12 +352,20 @@ pub struct ComposerView {
     queue_action: Option<QueueRowAction>,
     attach_btn_focus: FocusHandle,
     capture_btn_focus: FocusHandle,
+    voice_btn_focus: FocusHandle,
     model_btn_focus: FocusHandle,
     context_btn_focus: FocusHandle,
     send_btn_focus: FocusHandle,
     footer_kbd_active: bool,
     footer_last_pointer: Option<Point<Pixels>>,
     footer_tracker: KbdDynamicBoundsTracker,
+    voice_settings: VoiceSettingsDto,
+    voice_state: VoiceInputState,
+    voice_op_seq: u64,
+    voice_start_task: Option<Task<()>>,
+    voice_poll_task: Option<Task<()>>,
+    voice_stop_task: Option<Task<()>>,
+    voice_transcribe_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -382,6 +422,7 @@ impl ComposerView {
 
         let attach_btn_focus = cx.focus_handle().tab_stop(true);
         let capture_btn_focus = cx.focus_handle().tab_stop(true);
+        let voice_btn_focus = cx.focus_handle().tab_stop(true);
         let model_btn_focus = cx.focus_handle().tab_stop(true);
         let context_btn_focus = cx.focus_handle().tab_stop(true);
         let send_btn_focus = cx.focus_handle().tab_stop(true);
@@ -466,12 +507,20 @@ impl ComposerView {
             queue_action: None,
             attach_btn_focus,
             capture_btn_focus,
+            voice_btn_focus,
             model_btn_focus,
             context_btn_focus,
             send_btn_focus,
             footer_kbd_active: false,
             footer_last_pointer: None,
             footer_tracker: KbdDynamicBoundsTracker::new(),
+            voice_settings: VoiceSettingsDto::default(),
+            voice_state: VoiceInputState::Idle,
+            voice_op_seq: 0,
+            voice_start_task: None,
+            voice_poll_task: None,
+            voice_stop_task: None,
+            voice_transcribe_task: None,
             _subscriptions: vec![sub, obs],
         };
         view.pull_from_workspace(window, cx);
@@ -514,6 +563,7 @@ impl ComposerView {
             return;
         }
         // Change events already persist committed text; never save IME preedit on switch.
+        self.cancel_voice_all_inner();
         self.draft_key = next_key.clone();
         self.last_synced_edit_rev = 0;
         self.clear_completion();
@@ -620,7 +670,12 @@ impl ComposerView {
         true
     }
 
-    /// Closes the single topmost open composer popover (`completion` / `picker` / `context`) and restores focus.
+    pub fn has_open_popover_or_completion(&self) -> bool {
+        self.completion.is_some() || self.picker_open || self.context_popover_open
+    }
+
+    /// Closes the single topmost open composer popover (`completion` / `picker` / `context`) and
+    /// restores focus; only cancels active voice recording if no overlay/popover sits above it.
     pub fn dismiss_topmost_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.clear_completion() {
             cx.notify();
@@ -650,6 +705,9 @@ impl ComposerView {
                 self.context_btn_focus.focus(window, cx);
             }
             cx.notify();
+            return true;
+        }
+        if self.cancel_voice_recording(cx) {
             return true;
         }
         false
@@ -2047,6 +2105,532 @@ impl ComposerView {
         }
     }
 
+    pub fn sync_voice_settings(&mut self, settings: VoiceSettingsDto, cx: &mut Context<Self>) {
+        let was_enabled = self.voice_settings.enabled;
+        if self.voice_settings != settings {
+            self.voice_settings = settings;
+            if was_enabled && !self.voice_settings.enabled {
+                self.cancel_voice_all_inner();
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn is_voice_recording(&self) -> bool {
+        matches!(
+            self.voice_state,
+            VoiceInputState::Starting { .. } | VoiceInputState::Recording { .. }
+        )
+    }
+
+    /// Cancels all in-flight voice work (starting probe, active WASAPI recording, background stop,
+    /// transcription HTTP request, and failed retry buffer) and bumps `voice_op_seq` so late
+    /// callbacks from a previous draft or cancelled attempt can never open the mic or mutate text.
+    fn cancel_voice_all_inner(&mut self) -> bool {
+        self.voice_op_seq = self.voice_op_seq.wrapping_add(1);
+        self.voice_start_task = None;
+        self.voice_poll_task = None;
+        self.voice_stop_task = None;
+        self.voice_transcribe_task = None;
+        let old = std::mem::replace(&mut self.voice_state, VoiceInputState::Idle);
+        match old {
+            VoiceInputState::Idle => false,
+            VoiceInputState::Recording { handle, .. } => {
+                handle.cancel();
+                true
+            }
+            VoiceInputState::Starting { .. }
+            | VoiceInputState::Transcribing { .. }
+            | VoiceInputState::FailedRetry { .. } => true,
+        }
+    }
+
+    fn cancel_voice_recording_inner(&mut self) -> bool {
+        if matches!(
+            self.voice_state,
+            VoiceInputState::Starting { .. } | VoiceInputState::Recording { .. }
+        ) {
+            self.cancel_voice_all_inner()
+        } else {
+            false
+        }
+    }
+
+    pub fn cancel_voice_recording(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.cancel_voice_recording_inner() {
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn cancel_voice_all(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.cancel_voice_all_inner() {
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Invoked by focused window hotkey press (`RAlt` or custom hotkey).
+    pub fn handle_voice_hotkey_down(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_ime_composing(window, cx) || !self.voice_settings.enabled {
+            return;
+        }
+        match self.voice_settings.trigger_mode {
+            VoiceTriggerModeDto::Hold => {
+                if matches!(
+                    self.voice_state,
+                    VoiceInputState::Starting { .. } | VoiceInputState::Recording { .. }
+                ) {
+                    return;
+                }
+                self.start_voice_or_prompt_missing(true, window, cx);
+            }
+            VoiceTriggerModeDto::Toggle => {
+                if matches!(self.voice_state, VoiceInputState::Recording { .. }) {
+                    self.stop_voice_and_transcribe(window, cx);
+                } else if matches!(self.voice_state, VoiceInputState::Starting { .. }) {
+                    let _ = self.cancel_voice_recording(cx);
+                } else {
+                    self.start_voice_or_prompt_missing(false, window, cx);
+                }
+            }
+        }
+    }
+
+    /// Invoked by focused window hotkey release (stops recording or aborts pending `Starting`
+    /// probe/open when initiated in hold mode).
+    pub fn handle_voice_hotkey_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.voice_state {
+            VoiceInputState::Starting {
+                started_by_hotkey_hold: true,
+                ..
+            } => {
+                let _ = self.cancel_voice_recording(cx);
+            }
+            VoiceInputState::Recording {
+                started_by_hotkey_hold: true,
+                ..
+            } => {
+                self.stop_voice_and_transcribe(window, cx);
+            }
+            _ => {}
+        }
+    }
+
+    fn trigger_voice_button(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.voice_state {
+            VoiceInputState::Recording { .. } => {
+                self.stop_voice_and_transcribe(window, cx);
+            }
+            VoiceInputState::Starting { .. } => {
+                let _ = self.cancel_voice_recording(cx);
+            }
+            VoiceInputState::Transcribing { .. } => {}
+            VoiceInputState::Idle | VoiceInputState::FailedRetry { .. } => {
+                if !self.voice_settings.enabled {
+                    cx.emit(ComposerHostEvent::TopNotice(
+                        "语音输入已在设置中关闭，可在「设置 · 语音输入」开启。".into(),
+                    ));
+                    return;
+                }
+                self.start_voice_or_prompt_missing(false, window, cx);
+            }
+        }
+    }
+
+    fn start_voice_or_prompt_missing(
+        &mut self,
+        started_by_hotkey_hold: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(
+            self.voice_state,
+            VoiceInputState::Starting { .. } | VoiceInputState::Transcribing { .. }
+        ) {
+            return;
+        }
+        let pkg_opt = self.client.snapshot().voice_package_status.clone();
+        if let Some(pkg) = pkg_opt {
+            if !pkg.installed {
+                if matches!(
+                    pkg.state,
+                    VoicePackageStateDto::Checking
+                        | VoicePackageStateDto::Downloading
+                        | VoicePackageStateDto::Verifying
+                ) {
+                    cx.emit(ComposerHostEvent::TopNotice(
+                        "语音输入包正在准备中，请等待安装完成后使用。".into(),
+                    ));
+                } else {
+                    cx.emit(ComposerHostEvent::VoicePackNotInstalled);
+                }
+                return;
+            }
+            self.begin_voice_capture_async(started_by_hotkey_hold, window, cx);
+            return;
+        }
+
+        // Fallback probe with cancellable `Starting` state and operation generation guard.
+        self.voice_op_seq = self.voice_op_seq.wrapping_add(1);
+        let op_id = self.voice_op_seq;
+        let origin_draft = self.draft_key.clone();
+        self.voice_state = VoiceInputState::Starting {
+            op_id,
+            draft_key: origin_draft.clone(),
+            started_by_hotkey_hold,
+        };
+        let client = self.client.clone();
+        self.voice_start_task = Some(cx.spawn_in(window, async move |weak, cx| {
+            let res = client.get_voice_settings().await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.voice_start_task = None;
+                let still_valid = matches!(
+                    &this.voice_state,
+                    VoiceInputState::Starting { op_id: cur_id, draft_key, .. }
+                        if *cur_id == op_id && *draft_key == origin_draft
+                ) && this.voice_op_seq == op_id
+                    && this.draft_key == origin_draft
+                    && this.voice_settings.enabled
+                    && this.client.snapshot().channel_mode != cst_client::ChannelModeDto::WebActive
+                    && window.is_window_active();
+                if !still_valid {
+                    return;
+                }
+                if started_by_hotkey_hold
+                    && is_standalone_modifier_hotkey(&this.voice_settings.hotkey)
+                    && !is_standalone_modifier_down(&this.voice_settings.hotkey)
+                {
+                    this.voice_state = VoiceInputState::Idle;
+                    cx.notify();
+                    return;
+                }
+                match res {
+                    Ok(val) => {
+                        let installed = val
+                            .get("package")
+                            .and_then(|p| p.get("installed"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        if !installed {
+                            this.voice_state = VoiceInputState::Idle;
+                            cx.emit(ComposerHostEvent::VoicePackNotInstalled);
+                        } else {
+                            this.spawn_wasapi_open(
+                                op_id,
+                                origin_draft,
+                                started_by_hotkey_hold,
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        this.voice_state = VoiceInputState::Idle;
+                        cx.emit(ComposerHostEvent::ErrorMessage(err.to_string()));
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn begin_voice_capture_async(
+        &mut self,
+        started_by_hotkey_hold: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_voice_all_inner();
+        self.voice_op_seq = self.voice_op_seq.wrapping_add(1);
+        let op_id = self.voice_op_seq;
+        let origin_draft = self.draft_key.clone();
+        self.voice_state = VoiceInputState::Starting {
+            op_id,
+            draft_key: origin_draft.clone(),
+            started_by_hotkey_hold,
+        };
+        self.spawn_wasapi_open(op_id, origin_draft, started_by_hotkey_hold, window, cx);
+        cx.notify();
+    }
+
+    fn spawn_wasapi_open(
+        &mut self,
+        op_id: u64,
+        origin_draft: DraftKey,
+        started_by_hotkey_hold: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dev_id = self
+            .voice_settings
+            .effective_desktop_microphone_id()
+            .to_owned();
+        let dev_opt = (!dev_id.is_empty()).then_some(dev_id);
+        self.voice_start_task = Some(cx.spawn_in(window, async move |weak, cx| {
+            let open_res = cx
+                .background_executor()
+                .spawn(async move { crate::voice::audio::start_capture(dev_opt.as_deref(), true) })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.voice_start_task = None;
+                let still_valid = matches!(
+                    &this.voice_state,
+                    VoiceInputState::Starting { op_id: cur_id, draft_key, .. }
+                        if *cur_id == op_id && *draft_key == origin_draft
+                ) && this.voice_op_seq == op_id
+                    && this.draft_key == origin_draft
+                    && this.voice_settings.enabled
+                    && this.client.snapshot().channel_mode != cst_client::ChannelModeDto::WebActive
+                    && window.is_window_active();
+
+                let hold_released = started_by_hotkey_hold
+                    && is_standalone_modifier_hotkey(&this.voice_settings.hotkey)
+                    && !is_standalone_modifier_down(&this.voice_settings.hotkey);
+
+                match open_res {
+                    Ok(handle) => {
+                        if !still_valid || hold_released {
+                            handle.cancel();
+                            if matches!(&this.voice_state, VoiceInputState::Starting { op_id: id, .. } if *id == op_id) {
+                                this.voice_state = VoiceInputState::Idle;
+                            }
+                            cx.notify();
+                            return;
+                        }
+                        let meter = handle.meter();
+                        this.voice_state = VoiceInputState::Recording {
+                            op_id,
+                            draft_key: origin_draft.clone(),
+                            handle,
+                            bars: [0.18; 5],
+                            elapsed_secs: 0,
+                            started_by_hotkey_hold,
+                        };
+                        this.voice_poll_task = Some(cx.spawn_in(window, async move |weak, cx| {
+                            loop {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(64))
+                                    .await;
+                                let bars = meter.waveform_bars();
+                                let keep_going = weak.update_in(cx, |this, window, cx| {
+                                    let term = if let VoiceInputState::Recording {
+                                        op_id: cur_id,
+                                        ref handle,
+                                        bars: ref mut cur_bars,
+                                        elapsed_secs: ref mut secs,
+                                        ..
+                                    } = this.voice_state
+                                    {
+                                        if cur_id != op_id {
+                                            return false;
+                                        }
+                                        *cur_bars = bars;
+                                        *secs = handle.elapsed().as_secs();
+                                        handle.terminal_reason()
+                                    } else {
+                                        return false;
+                                    };
+                                    if let Some(reason) = term {
+                                        match reason {
+                                            CaptureEndReason::MaxDurationReached => {
+                                                cx.emit(ComposerHostEvent::TopNotice(
+                                                    "已达到单次 3 分钟录音上限，正在自动转写。".into(),
+                                                ));
+                                                this.stop_voice_and_transcribe(window, cx);
+                                            }
+                                            CaptureEndReason::DeviceError(msg) => {
+                                                this.cancel_voice_all_inner();
+                                                cx.emit(ComposerHostEvent::ErrorMessage(msg));
+                                                cx.notify();
+                                            }
+                                        }
+                                        return false;
+                                    }
+                                    cx.notify();
+                                    true
+                                });
+                                if !matches!(keep_going, Ok(true)) {
+                                    break;
+                                }
+                            }
+                        }));
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        if still_valid {
+                            this.voice_state = VoiceInputState::Idle;
+                            cx.emit(ComposerHostEvent::ErrorMessage(err));
+                            cx.notify();
+                        }
+                    }
+                }
+            });
+        }));
+    }
+
+    fn stop_voice_and_transcribe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.voice_poll_task = None;
+        let old = std::mem::replace(&mut self.voice_state, VoiceInputState::Idle);
+        let VoiceInputState::Recording {
+            op_id,
+            draft_key,
+            handle,
+            ..
+        } = old
+        else {
+            return;
+        };
+        let join = handle.signal_stop_and_take_join();
+        self.voice_state = VoiceInputState::Transcribing {
+            op_id,
+            draft_key: draft_key.clone(),
+        };
+        self.voice_stop_task = Some(cx.spawn_in(window, async move |weak, cx| {
+            let stop_res = cx
+                .background_executor()
+                .spawn(async move {
+                    match join {
+                        Some(j) => j.join().map_err(|_| "录音线程异常中断。".to_owned())?,
+                        None => Err("录音已结束。".to_owned()),
+                    }
+                })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.voice_stop_task = None;
+                if this.voice_op_seq != op_id
+                    || this.draft_key != draft_key
+                    || !matches!(
+                        &this.voice_state,
+                        VoiceInputState::Transcribing {
+                            op_id: cur_id,
+                            draft_key: cur_draft,
+                        } if *cur_id == op_id && *cur_draft == draft_key
+                    )
+                {
+                    return;
+                }
+                match stop_res {
+                    Ok(audio) => {
+                        if audio.pcm16_le.is_empty() || audio.duration_ms < 250 {
+                            this.voice_state = VoiceInputState::Idle;
+                            cx.emit(ComposerHostEvent::TopNotice(
+                                "录音时间过短，已忽略。".into(),
+                            ));
+                            cx.notify();
+                            return;
+                        }
+                        this.submit_captured_audio(op_id, draft_key, audio, window, cx);
+                    }
+                    Err(err) => {
+                        this.voice_state = VoiceInputState::Idle;
+                        cx.emit(ComposerHostEvent::ErrorMessage(err));
+                        cx.notify();
+                    }
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    fn retry_failed_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let old = std::mem::replace(&mut self.voice_state, VoiceInputState::Idle);
+        if let VoiceInputState::FailedRetry {
+            op_id,
+            draft_key,
+            audio,
+            ..
+        } = old
+        {
+            if op_id != self.voice_op_seq || draft_key != self.draft_key {
+                cx.notify();
+                return;
+            }
+            self.voice_op_seq = self.voice_op_seq.wrapping_add(1);
+            let op_id = self.voice_op_seq;
+            self.submit_captured_audio(op_id, draft_key, audio, window, cx);
+        }
+    }
+
+    fn dismiss_failed_voice(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.voice_state, VoiceInputState::FailedRetry { .. }) {
+            self.voice_state = VoiceInputState::Idle;
+            cx.notify();
+        }
+    }
+
+    fn submit_captured_audio(
+        &mut self,
+        op_id: u64,
+        origin_draft: DraftKey,
+        audio: CapturedAudio,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.voice_state = VoiceInputState::Transcribing {
+            op_id,
+            draft_key: origin_draft.clone(),
+        };
+        let client = self.client.clone();
+        let pcm = audio.pcm16_le.clone();
+        let rate = audio.sample_rate;
+        self.voice_transcribe_task = Some(cx.spawn_in(window, async move |weak, cx| {
+            let res = client.transcribe_voice_pcm16(pcm, rate).await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.voice_transcribe_task = None;
+                // Strictly verify ownership: if user switched sessions/drafts or cancelled, discard.
+                if this.voice_op_seq != op_id
+                    || this.draft_key != origin_draft
+                    || !matches!(
+                        &this.voice_state,
+                        VoiceInputState::Transcribing {
+                            op_id: cur_id,
+                            draft_key: cur_draft,
+                        } if *cur_id == op_id && *cur_draft == origin_draft
+                    )
+                {
+                    return;
+                }
+                match res {
+                    Ok(out) => {
+                        this.voice_state = VoiceInputState::Idle;
+                        let text = out.text.trim();
+                        if !out.speech_detected || text.is_empty() {
+                            cx.emit(ComposerHostEvent::TopNotice("未检测到有效语音。".into()));
+                        } else {
+                            this.insert_transcribed_text(text, window, cx);
+                        }
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        this.voice_state = VoiceInputState::FailedRetry {
+                            op_id,
+                            draft_key: origin_draft,
+                            audio,
+                            message: msg,
+                        };
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn insert_transcribed_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.textarea.update(cx, |st, cx| {
+            st.insert(text, window, cx);
+            st.focus(window, cx);
+        });
+        self.push_to_workspace(cx);
+        cx.notify();
+    }
+
     fn trigger_region_capture(&mut self, cx: &mut Context<Self>) {
         let dark_mode = crate::theme::DesktopThemeGlobal::current(cx)
             .palette
@@ -2075,12 +2659,14 @@ impl ComposerView {
             Some(0)
         } else if self.capture_btn_focus.is_focused(window) {
             Some(1)
-        } else if self.context_btn_focus.is_focused(window) {
+        } else if self.voice_btn_focus.is_focused(window) {
             Some(2)
-        } else if self.model_btn_focus.is_focused(window) {
+        } else if self.context_btn_focus.is_focused(window) {
             Some(3)
-        } else if self.send_btn_focus.is_focused(window) {
+        } else if self.model_btn_focus.is_focused(window) {
             Some(4)
+        } else if self.send_btn_focus.is_focused(window) {
+            Some(5)
         } else {
             None
         }
@@ -2103,6 +2689,7 @@ impl ComposerView {
         let focuses = [
             &self.attach_btn_focus,
             &self.capture_btn_focus,
+            &self.voice_btn_focus,
             &self.context_btn_focus,
             &self.model_btn_focus,
             &self.send_btn_focus,
@@ -2128,9 +2715,10 @@ impl ComposerView {
                 match slot {
                     0 => self.open_attach_dialog(cx),
                     1 => self.trigger_region_capture(cx),
-                    2 => self.toggle_context_popover(provider, window, cx),
-                    3 => self.toggle_model_picker(true, window, cx),
-                    4 => {
+                    2 => self.trigger_voice_button(window, cx),
+                    3 => self.toggle_context_popover(provider, window, cx),
+                    4 => self.toggle_model_picker(true, window, cx),
+                    5 => {
                         if let Some(sid_abort) = abort_session_id {
                             let c = self.client.clone();
                             cx.spawn(async move |weak, cx| {
@@ -3302,10 +3890,11 @@ impl Render for ComposerView {
                 consumed
             });
 
-        // 4. Bottom `28px` action bar (`QG05v`)
+        // 4. Bottom `28px` action bar (`QG05v`), with compact `24×24` + `2px` gap left buttons
         self.footer_tracker.clear();
         let tr_attach = self.footer_tracker.clone();
         let tr_capture = self.footer_tracker.clone();
+        let tr_voice = self.footer_tracker.clone();
         let tr_ctx = self.footer_tracker.clone();
         let tr_model = self.footer_tracker.clone();
         let tr_send = self.footer_tracker.clone();
@@ -3319,8 +3908,8 @@ impl Render for ComposerView {
             .desktop_tooltip("composer-attach-btn", "添加图片附件")
             .track_focus(&self.attach_btn_focus)
             .tab_index(0)
-            .w(height::COMPACT)
-            .h(height::COMPACT)
+            .w(height::INLINE)
+            .h(height::INLINE)
             .rounded(radius::CONTROL)
             .flex()
             .items_center()
@@ -3335,7 +3924,7 @@ impl Render for ComposerView {
                 "composer-attach-btn",
                 attach_pressed,
                 Icon::new(IconName::Plus)
-                    .size(px(16.0))
+                    .size(px(15.0))
                     .text_color(palette.text_secondary),
                 window,
                 cx,
@@ -3348,7 +3937,7 @@ impl Render for ComposerView {
         let ent_ctx_btn = entity.clone();
         let prov_for_ctx = cur_provider.clone();
         let context_ring = div()
-            .on_prepaint(move |bounds, _, _| tr_ctx.set("footer-2", bounds))
+            .on_prepaint(move |bounds, _, _| tr_ctx.set("footer-3", bounds))
             .child(render_context_ring_button(
                 session_scope,
                 percent_opt,
@@ -3395,7 +3984,7 @@ impl Render for ComposerView {
                     this.toggle_model_picker(false, w, cx);
                 });
             })
-            .on_prepaint(move |bounds, _, _| tr_model.set("footer-3", bounds))
+            .on_prepaint(move |bounds, _, _| tr_model.set("footer-4", bounds))
             .child(
                 div()
                     .max_w(px(148.0))
@@ -3491,7 +4080,7 @@ impl Render for ComposerView {
                     ent_send.update(cx, |this, cx| this.trigger_submit_from_button(w, cx));
                 }
             })
-            .on_prepaint(move |bounds, _, _| tr_send.set("footer-4", bounds))
+            .on_prepaint(move |bounds, _, _| tr_send.set("footer-5", bounds))
             .child(motion::animated_icon_swap(
                 "composer-send-mode",
                 is_abort_mode,
@@ -3681,7 +4270,7 @@ impl Render for ComposerView {
                 .then(|| self.footer_focused_slot(window))
                 .flatten();
         let footer_spec = footer_slot.map(|slot| {
-            let tone = if slot == 4 {
+            let tone = if slot == 5 {
                 KbdTone::Accent
             } else {
                 KbdTone::Neutral
@@ -3698,8 +4287,8 @@ impl Render for ComposerView {
             .desktop_tooltip("composer-capture-btn", "框选截图")
             .track_focus(&self.capture_btn_focus)
             .tab_index(0)
-            .w(height::COMPACT)
-            .h(height::COMPACT)
+            .w(height::INLINE)
+            .h(height::INLINE)
             .rounded(radius::CONTROL)
             .flex()
             .items_center()
@@ -3716,17 +4305,296 @@ impl Render for ComposerView {
             .on_prepaint(move |bounds, _, _| tr_capture.set("footer-1", bounds))
             .child(
                 Icon::new(IconName::Scissors)
-                    .size(px(15.0))
+                    .size(px(14.0))
                     .text_color(palette.text_secondary)
                     .rotate(gpui::percentage(0.75)),
             );
 
+        let is_voice_recording = matches!(
+            self.voice_state,
+            VoiceInputState::Starting { .. } | VoiceInputState::Recording { .. }
+        );
+        let is_voice_transcribing =
+            matches!(self.voice_state, VoiceInputState::Transcribing { .. });
+        let voice_hotkey_label = format_voice_hotkey_label(&self.voice_settings.hotkey);
+        let voice_tooltip = if is_voice_recording {
+            "停止录音（Esc 取消）".to_owned()
+        } else if is_voice_transcribing {
+            "正在转写语音…".to_owned()
+        } else {
+            format!("语音输入（{voice_hotkey_label}）")
+        };
+        let ent_voice = entity.clone();
+        let voice_btn = div()
+            .id("composer-voice-btn")
+            .test_support()
+            .a11y_toggle_button(
+                "composer-voice-btn",
+                voice_tooltip.clone(),
+                is_voice_recording,
+            )
+            .desktop_tooltip("composer-voice-btn", voice_tooltip)
+            .track_focus(&self.voice_btn_focus)
+            .tab_index(0)
+            .w(height::INLINE)
+            .h(height::INLINE)
+            .rounded(radius::CONTROL)
+            .bg(if is_voice_recording {
+                palette.accent_subtle
+            } else {
+                gpui::transparent_black()
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(is_voice_transcribing, |el| el.opacity(0.5))
+            .when(!self.footer_kbd_active && !is_voice_transcribing, |el| {
+                el.hover(|s| {
+                    s.bg(if is_voice_recording {
+                        palette.accent_subtle
+                    } else {
+                        palette.bg_item_hover
+                    })
+                })
+            })
+            .on_click(move |_, w, cx| {
+                ent_voice.update(cx, |this, cx| {
+                    this.footer_kbd_active = false;
+                    this.trigger_voice_button(w, cx);
+                });
+            })
+            .on_prepaint(move |bounds, _, _| tr_voice.set("footer-2", bounds))
+            .child(
+                Icon::new(IconName::Mic)
+                    .size(px(14.0))
+                    .text_color(if is_voice_recording {
+                        palette.status_danger
+                    } else {
+                        palette.text_secondary
+                    }),
+            );
+
+        let voice_pill: Option<gpui::AnyElement> = match &self.voice_state {
+            VoiceInputState::Idle => None,
+            VoiceInputState::Starting { .. } => Some(
+                div()
+                    .id("composer-voice-starting-pill")
+                    .h(height::INLINE)
+                    .px(space::SM)
+                    .rounded(radius::FULL)
+                    .border_1()
+                    .border_color(palette.border_subtle)
+                    .bg(palette.bg_surface)
+                    .flex()
+                    .items_center()
+                    .gap(space::TIGHT)
+                    .child(
+                        div()
+                            .w(px(6.0))
+                            .h(px(6.0))
+                            .rounded(radius::FULL)
+                            .bg(palette.accent_solid),
+                    )
+                    .child(
+                        apply_scale(div(), scale::CAPTION)
+                            .text_color(palette.text_secondary)
+                            .child(cjk_inline_label("正在打开麦克风…")),
+                    )
+                    .into_any_element(),
+            ),
+            VoiceInputState::Recording {
+                bars,
+                elapsed_secs,
+                started_by_hotkey_hold,
+                ..
+            } => {
+                let mins = elapsed_secs / 60;
+                let secs = elapsed_secs % 60;
+                let time_str = format!("{mins:02}:{secs:02}");
+                let hint = if *started_by_hotkey_hold {
+                    "松开识别 · Esc 取消"
+                } else {
+                    "再次点击结束 · Esc 取消"
+                };
+                let ent_cancel = entity.clone();
+                let mut wave = div().flex().items_center().gap(px(2.0)).h(px(14.0));
+                for &b in bars {
+                    let h = (3.0 + b.clamp(0.0, 1.0) * 10.0).round();
+                    wave = wave.child(
+                        div()
+                            .w(px(2.0))
+                            .h(px(h))
+                            .rounded(radius::FULL)
+                            .bg(palette.accent_solid),
+                    );
+                }
+                Some(
+                    div()
+                        .id("composer-voice-recording-pill")
+                        .h(height::INLINE)
+                        .pl(space::SM)
+                        .pr(space::XS)
+                        .rounded(radius::FULL)
+                        .border_1()
+                        .border_color(palette.border_subtle)
+                        .bg(palette.bg_surface)
+                        .flex()
+                        .items_center()
+                        .gap(space::TIGHT)
+                        .child(
+                            div()
+                                .w(px(6.0))
+                                .h(px(6.0))
+                                .rounded(radius::FULL)
+                                .bg(palette.status_danger),
+                        )
+                        .child(wave)
+                        .child(
+                            apply_scale(div(), scale::CAPTION_MEDIUM)
+                                .text_color(palette.text_primary)
+                                .child(SharedString::from(time_str)),
+                        )
+                        .child(
+                            apply_scale(div(), scale::CAPTION)
+                                .text_color(palette.text_muted)
+                                .child(cjk_inline_label(hint)),
+                        )
+                        .child(
+                            div()
+                                .id("composer-voice-cancel-btn")
+                                .test_support()
+                                .a11y_button("composer-voice-cancel-btn", "取消录音")
+                                .w(px(18.0))
+                                .h(px(18.0))
+                                .rounded(radius::FULL)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .hover(|s| s.bg(palette.bg_item_hover))
+                                .on_click(move |_, _, cx| {
+                                    ent_cancel.update(cx, |this, cx| {
+                                        let _ = this.cancel_voice_recording(cx);
+                                    });
+                                })
+                                .child(
+                                    Icon::new(IconName::X)
+                                        .size(px(11.0))
+                                        .text_color(palette.text_muted),
+                                ),
+                        )
+                        .into_any_element(),
+                )
+            }
+            VoiceInputState::Transcribing { .. } => Some(
+                div()
+                    .id("composer-voice-transcribing-pill")
+                    .h(height::INLINE)
+                    .px(space::SM)
+                    .rounded(radius::FULL)
+                    .border_1()
+                    .border_color(palette.border_subtle)
+                    .bg(palette.bg_surface)
+                    .flex()
+                    .items_center()
+                    .gap(space::TIGHT)
+                    .child(
+                        div()
+                            .w(px(6.0))
+                            .h(px(6.0))
+                            .rounded(radius::FULL)
+                            .bg(palette.accent_solid),
+                    )
+                    .child(
+                        apply_scale(div(), scale::CAPTION)
+                            .text_color(palette.text_secondary)
+                            .child(cjk_inline_label("正在识别…")),
+                    )
+                    .into_any_element(),
+            ),
+            VoiceInputState::FailedRetry { message, .. } => {
+                let ent_retry = entity.clone();
+                let ent_dismiss = entity.clone();
+                let short_msg: String = message.chars().take(18).collect();
+                Some(
+                    div()
+                        .id("composer-voice-retry-pill")
+                        .h(height::INLINE)
+                        .pl(space::SM)
+                        .pr(space::XS)
+                        .rounded(radius::FULL)
+                        .border_1()
+                        .border_color(palette.status_warning)
+                        .bg(palette.bg_surface)
+                        .flex()
+                        .items_center()
+                        .gap(space::TIGHT)
+                        .child(
+                            apply_scale(div(), scale::CAPTION)
+                                .text_color(palette.status_danger)
+                                .child(SharedString::from(short_msg)),
+                        )
+                        .child(
+                            apply_scale(div(), scale::CAPTION_MEDIUM)
+                                .id("composer-voice-retry-btn")
+                                .test_support()
+                                .a11y_button("composer-voice-retry-btn", "重试语音识别")
+                                .px(space::TIGHT)
+                                .h(px(18.0))
+                                .rounded(radius::CONTROL)
+                                .bg(palette.accent_subtle)
+                                .text_color(palette.accent_ink)
+                                .flex()
+                                .items_center()
+                                .hover(|s| s.bg(palette.bg_item_hover))
+                                .on_click(move |_, w, cx| {
+                                    ent_retry.update(cx, |this, cx| {
+                                        this.retry_failed_voice(w, cx);
+                                    });
+                                })
+                                .child(cjk_inline_label("重试")),
+                        )
+                        .child(
+                            div()
+                                .id("composer-voice-retry-dismiss-btn")
+                                .test_support()
+                                .a11y_button("composer-voice-retry-dismiss-btn", "关闭重试提示")
+                                .w(px(18.0))
+                                .h(px(18.0))
+                                .rounded(radius::FULL)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .hover(|s| s.bg(palette.bg_item_hover))
+                                .on_click(move |_, _, cx| {
+                                    ent_dismiss.update(cx, |this, cx| {
+                                        this.dismiss_failed_voice(cx);
+                                    });
+                                })
+                                .child(
+                                    Icon::new(IconName::X)
+                                        .size(px(11.0))
+                                        .text_color(palette.text_muted),
+                                ),
+                        )
+                        .into_any_element(),
+                )
+            }
+        };
+
+        let left_buttons = div()
+            .flex()
+            .items_center()
+            .gap(space::MICRO)
+            .child(attach_btn)
+            .child(capture_btn)
+            .child(voice_btn);
+
         let left_cluster = div()
             .flex()
             .items_center()
-            .gap(space::XS)
-            .child(attach_btn)
-            .child(capture_btn);
+            .gap(space::SM)
+            .child(left_buttons)
+            .children(voice_pill);
 
         let action_bar = div()
             .relative()

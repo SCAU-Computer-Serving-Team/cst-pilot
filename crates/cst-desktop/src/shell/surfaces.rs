@@ -71,6 +71,7 @@ impl AppShell {
             || self.exit_dialog.is_some()
             || self.update_dialog.open
             || self.missing_key_modal.is_some()
+            || self.missing_voice_pack_modal.is_some()
             || self.web_switch_confirm.is_some()
             || self.command_palette.is_some()
             || self.rename_modal.is_some()
@@ -113,6 +114,11 @@ impl AppShell {
             }
         } else if self.missing_key_modal.is_some() {
             keep(&self.missing_key_trap_focus, &self.missing_key_cancel_focus)
+        } else if self.missing_voice_pack_modal.is_some() {
+            keep(
+                &self.missing_voice_pack_trap_focus,
+                &self.missing_voice_pack_cancel_focus,
+            )
         } else if let Some(ref rm) = self.rename_modal {
             keep(&self.rename_trap_focus, &rm.input.read(cx).focus_handle(cx))
         } else if let Some(ref cp) = self.command_palette {
@@ -132,6 +138,17 @@ impl AppShell {
             && self.web_switch_confirm.is_none()
         {
             self.missing_key_cancel_focus.focus(window, cx);
+        }
+    }
+
+    pub(super) fn focus_missing_voice_pack(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.exit_dialog.is_none()
+            && !self.update_dialog.open
+            && self.snapshot.channel_mode != ChannelModeDto::WebActive
+            && self.web_switch_confirm.is_none()
+            && self.missing_key_modal.is_none()
+        {
+            self.missing_voice_pack_cancel_focus.focus(window, cx);
         }
     }
     pub(super) fn dismiss_sidebar_menu(

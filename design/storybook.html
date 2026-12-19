@@ -6478,6 +6478,8 @@ const LUCIDE_PATHS = {
   "braces": '<path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1"/><path d="M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1"/>',
   "check": '<path d="M20 6 9 17l-5-5"/>',
   "plus": '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  "scissors": '<circle cx="6" cy="6" r="3"/><path d="M8.12 8.12 12 12"/><path d="M20 4 8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8 20 20"/>',
+  "mic": '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/>',
   "minus": '<path d="M5 12h14"/>',
   "square": '<rect width="16" height="16" x="4" y="4" rx="1.5"/>',
   "trash-2": '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>',
@@ -8118,7 +8120,7 @@ const STORIES = [
       </div>
     `,
     mount(stageEl, controlsEl) {
-      const tabs = ["常规", "提供商", "模型偏好", "工具配置", "截图设置", "快捷键"];
+      const tabs = ["常规", "提供商", "模型偏好", "工具配置", "截图设置", "语音输入", "快捷键"];
       let activeIdx = 1;
       let dirty = false;
 
@@ -8231,6 +8233,30 @@ const STORIES = [
           <div class="settings-hairline-row" style="min-height:52px;padding-block:0;">
             <span style="font-size:15px;color:var(--text-primary);">最大边长</span>
             <span style="font-size:13px;color:var(--text-secondary);">2K (2560) / 1920 px / 1280 px（无损时自动隐藏）</span>
+          </div>
+        </div>`,
+        `<div class="settings-hairline-list">
+          <div class="settings-hairline-row" style="min-height:52px;padding-block:0;">
+            <span style="display:flex;flex-direction:column;gap:2px;">
+              <span style="font-size:15px;color:var(--text-primary);">离线语音输入包</span>
+              <span style="font-size:12px;color:var(--text-secondary);">已安装 v1.0.0 · 167 MB · 本地离线转写</span>
+            </span>
+            <span style="font-size:13px;color:var(--accent-ink);">检查更新</span>
+          </div>
+          <div class="settings-hairline-row" style="min-height:52px;padding-block:0;">
+            <span style="font-size:15px;color:var(--text-primary);">触发快捷键</span>
+            <span class="kbd-master">右 Alt</span>
+          </div>
+          <div class="settings-hairline-row" style="min-height:52px;padding-block:0;">
+            <span style="font-size:15px;color:var(--text-primary);">触发方式</span>
+            <span style="display:inline-flex;align-items:center;height:32px;padding:0 3px;gap:2px;border-radius:6px;background:var(--bg-track-recess);">
+              <span style="display:inline-flex;align-items:center;height:26px;padding:0 10px;border-radius:4px;background:var(--bg-elevated);font-size:12px;font-weight:500;color:var(--text-primary);box-shadow:0 1px 3px var(--shadow-thumb);">按住说话</span>
+              <span style="display:inline-flex;align-items:center;height:26px;padding:0 10px;border-radius:4px;font-size:12px;color:var(--text-secondary);">点击切换</span>
+            </span>
+          </div>
+          <div class="settings-hairline-row" style="min-height:52px;padding-block:0;">
+            <span style="font-size:15px;color:var(--text-primary);">智能整理口语</span>
+            <span style="font-size:13px;color:var(--accent-ink);">已开启</span>
           </div>
         </div>`,
         `<div class="settings-hairline-list">
@@ -8410,6 +8436,7 @@ const STORIES = [
     penIds: ["ZWAs1"],
     meta: [
       ["母版尺寸", "600 × 88px · 圆角 8px · 内边距 12px"],
+      ["左下控件组", "附件 / 框选截图 / 语音输入 三钮 24×24px · gap 2px"],
       ["右下控件组", "14px 容量进度环 + 模型/思考强度 (12px) + 28px 发送钮"]
     ],
     thumb: `
@@ -8485,9 +8512,13 @@ const STORIES = [
               <div class="um-probe-host" aria-hidden="true"><div class="um-probe um-probe--wrap" id="cmp-wrap-probe"></div></div>
             </div>
 
-            <!-- QG05v 输入框操作栏 · 28px -->
+            <!-- QG05v 输入框操作栏 · 28px（左三钮 24×24px + 2px 间距） -->
             <div style="height:28px;display:flex;align-items:center;justify-content:space-between;position:relative;">
-              <span class="sb-tip-wrap"><button type="button" class="btn-icon sm-28" id="cmp-attach-btn" aria-label="添加图片附件">${icon("plus", 16)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">添加图片附件</span></span>
+              <div style="display:inline-flex;align-items:center;gap:2px;">
+                <span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" id="cmp-attach-btn" aria-label="添加图片附件">${icon("plus", 15)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">添加图片附件</span></span>
+                <span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" id="cmp-capture-btn" aria-label="框选截图">${icon("scissors", 14)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">框选截图</span></span>
+                <span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" id="cmp-voice-btn" aria-label="语音输入（右 Alt）">${icon("mic", 14)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">语音输入（右 Alt）</span></span>
+              </div>
 
               <!-- Cl0vI 右侧控件组 · gap 8px -->
               <div style="display:flex;align-items:center;gap:8px;position:relative;">

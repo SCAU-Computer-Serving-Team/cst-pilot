@@ -945,7 +945,7 @@ pub fn ensure_no_reparse_ancestors(path: &Path, label: &str) -> Result<(), Strin
     verify_ancestor_chain_unchanged(&chain, label)
 }
 
-fn open_regular_file_pinned(
+pub(crate) fn open_regular_file_pinned(
     path: &Path,
     label: &str,
 ) -> Result<(fs::File, cst_os::FileIdentity, u64), String> {
@@ -1500,7 +1500,7 @@ pub fn generate_keypair_file(out_path: &Path) -> Result<(String, String), String
     Ok((pub_b64, fp))
 }
 
-type LoadedSigningKey = (
+pub(crate) type LoadedSigningKey = (
     SigningKey,
     ReleaseKey,
     String,
@@ -1508,7 +1508,7 @@ type LoadedSigningKey = (
     cst_os::FileIdentity,
 );
 
-fn load_signing_key(path: &Path) -> Result<LoadedSigningKey, String> {
+pub(crate) fn load_signing_key(path: &Path) -> Result<LoadedSigningKey, String> {
     let (mut file, key_id, len) = open_regular_file_pinned(path, "签名私钥文件")?;
     if len == 0 || len > 4096 {
         return Err("签名私钥文件体积无效或超过 4096 字节上限。".into());
@@ -1549,7 +1549,7 @@ fn load_signing_key(path: &Path) -> Result<LoadedSigningKey, String> {
 /// Rejects any release archive or release notes that accidentally contain the active Ed25519
 /// signing secret in raw bytes, standard/URL-safe Base64 (with or without padding), or hex.
 /// Never echoes any matched bytes.
-fn verify_no_signing_key_leak(
+pub(crate) fn verify_no_signing_key_leak(
     seed: &[u8; 32],
     zip_bytes: &[u8],
     release_notes: &str,

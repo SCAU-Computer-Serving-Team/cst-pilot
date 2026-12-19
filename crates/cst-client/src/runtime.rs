@@ -1851,6 +1851,72 @@ impl ClientHandle {
             .await
     }
 
+    pub fn update_voice_package_snapshot(&self, pkg: crate::state::VoicePackageStatusDto) {
+        let mut guard = self.core.snapshot.lock().expect("snapshot lock");
+        let mut next = (**guard).clone();
+        next.voice_package_status = Some(Arc::new(pkg));
+        next.voice_package_revision = next.voice_package_revision.wrapping_add(1);
+        next.revision = next.revision.wrapping_add(1);
+        let r = next.revision;
+        *guard = Arc::new(next);
+        drop(guard);
+        let _ = self.core.revision_tx.send(r);
+    }
+
+    pub async fn get_voice_settings(&self) -> Result<Value, ClientError> {
+        let http = self.core.http.clone();
+        let res = self
+            .spawn_tokio(async move { http.get_voice_settings().await })
+            .await?;
+        if let Some(pkg_val) = res.get("package")
+            && let Ok(pkg_dto) =
+                serde_json::from_value::<crate::state::VoicePackageStatusDto>(pkg_val.clone())
+        {
+            self.update_voice_package_snapshot(pkg_dto);
+        }
+        Ok(res)
+    }
+
+    pub async fn patch_voice_settings(&self, patch: Value) -> Result<Value, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move { http.patch_voice_settings(&patch).await })
+            .await
+    }
+
+    pub async fn check_voice_package(&self) -> Result<Value, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move { http.check_voice_package().await })
+            .await
+    }
+
+    pub async fn install_voice_package(&self) -> Result<Value, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move { http.install_voice_package().await })
+            .await
+    }
+
+    pub async fn cancel_voice_package(&self) -> Result<Value, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move { http.cancel_voice_package().await })
+            .await
+    }
+
+    pub async fn remove_voice_package(&self) -> Result<Value, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move { http.remove_voice_package().await })
+            .await
+    }
+
+    pub async fn transcribe_voice_pcm16(
+        &self,
+        pcm16_le: Vec<u8>,
+        sample_rate: u32,
+    ) -> Result<crate::state::VoiceTranscribeResultDto, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move { http.transcribe_voice_pcm16(&pcm16_le, sample_rate).await })
+            .await
+    }
+
     pub async fn trigger_capture(
         &self,
         mode: impl Into<String>,
@@ -4041,6 +4107,16 @@ fn handle_global_state_payload(
                 drop(guard);
                 notify_revision(revision_tx, r);
             }
+            Some("voice") => {
+                let mut guard = core.snapshot.lock().expect("snapshot lock");
+                let mut next = (**guard).clone();
+                next.voice_settings_revision = next.voice_settings_revision.wrapping_add(1);
+                next.revision = next.revision.wrapping_add(1);
+                let r = next.revision;
+                *guard = Arc::new(next);
+                drop(guard);
+                notify_revision(revision_tx, r);
+            }
             Some("web") => {}
             _ => {
                 dirty.desktop_settings = true;
@@ -4073,6 +4149,22 @@ fn handle_global_state_payload(
                 apply_sse_update_status(core, revision_tx, status_dto);
             } else {
                 dirty.update_status = true;
+            }
+        }
+        "voice_changed" => {
+            if let Some(pkg_val) = payload.get("package")
+                && let Ok(pkg_dto) =
+                    serde_json::from_value::<crate::state::VoicePackageStatusDto>(pkg_val.clone())
+            {
+                let mut guard = core.snapshot.lock().expect("snapshot lock");
+                let mut next = (**guard).clone();
+                next.voice_package_status = Some(Arc::new(pkg_dto));
+                next.voice_package_revision = next.voice_package_revision.wrapping_add(1);
+                next.revision = next.revision.wrapping_add(1);
+                let r = next.revision;
+                *guard = Arc::new(next);
+                drop(guard);
+                notify_revision(revision_tx, r);
             }
         }
         "capture_overlay_cancel" => {

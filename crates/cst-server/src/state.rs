@@ -30,6 +30,7 @@ use crate::session::{DEFAULT_MAX_IDLE_SESSIONS, SessionPool};
 use crate::settings::{
     DesktopSettingsStore, TuiSettingsStore, UiHintsStore, WebSearchSettingsStore, WebSettingsStore,
 };
+use crate::voice::VoiceService;
 
 pub const DEFAULT_SERVER_PORT: u16 = 52831;
 
@@ -98,6 +99,7 @@ pub struct ServerState {
     pub tui_settings: TuiSettingsStore,
     pub ui_hints: UiHintsStore,
     pub capture: CaptureService,
+    pub voice: Arc<VoiceService>,
     pub oauth_flows: OAuthFlowManager,
     pub file_cache: ProjectFileCache,
     pub exports: SessionExportStore,
@@ -151,6 +153,9 @@ impl ServerState {
         let tui_settings = TuiSettingsStore::new(&config_dir);
         let ui_hints = UiHintsStore::new(&kit_root);
         let data_dir = strip_windows_verbatim_prefix(host.kit().data_dir());
+        let voice_dir = strip_windows_verbatim_prefix(&host.kit().layout().voice_dir());
+        let voice_staging_dir =
+            strip_windows_verbatim_prefix(&host.kit().layout().voice_staging_dir());
         let capture = CaptureService::new(
             kit_root.clone(),
             data_dir,
@@ -160,6 +165,13 @@ impl ServerState {
             pool.global_events.clone(),
         )
         .with_collection_hub(host.collection_hub().clone());
+        let voice = Arc::new(VoiceService::new(
+            host.clone(),
+            config_dir.clone(),
+            voice_dir,
+            voice_staging_dir,
+            pool.global_events.clone(),
+        ));
 
         let global_for_updates = pool.global_events.clone();
         host.updates().subscribe_status(Arc::new(move |status| {
@@ -275,6 +287,7 @@ impl ServerState {
             tui_settings,
             ui_hints,
             capture,
+            voice,
             oauth_flows,
             file_cache: ProjectFileCache::new(),
             exports,
@@ -493,6 +506,7 @@ impl ServerState {
             ));
         }
         self.capture.shutdown().await;
+        self.voice.shutdown().await;
         self.oauth_flows.close_all().await;
         self.exports.close().await;
         let _ = tokio::time::timeout(Duration::from_secs(3), self.host.updates().shutdown()).await;

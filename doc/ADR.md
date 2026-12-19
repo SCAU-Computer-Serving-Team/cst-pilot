@@ -213,3 +213,10 @@
 - **结论**：`pi-agent` 通过 `SteeringPreemptSignal` 在 LLM 流式阶段即时取消子令牌，清理未闭合思考与工具调用，以 `stopReason: "stop"` 加 `steered: true` 落盘并立即切入新指令；工具在途时不强杀已启动工具，三端队列置顶展示 `delivering` 转向项（`打断中` 流光与 `14px` 加载环）。
 - **依据**：消除流式期间插话无响应感，同时保护本机在途工具副作用完整收敛。
 - **放弃**：强杀在途工具进程；仅依赖特定厂商 Responses WebSocket 协议。
+
+## ADR-059：离线语音输入采用持久数据区可选签名包与独立 `cst-stt` 进程
+
+- **日期 / 状态**：`2026-12-19` · 生效
+- **结论**：语音包托管于 CSTOA 双签清单并落盘 `data/voice/`，由 `cst-server` 验签拉起 `cst-stt`（`sherpa-onnx` + `X-ASR-zh-en` + Silero VAD）且空闲回收；聚焦右 Alt 触发，联网可选复用 CSTOA 整理文本。
+- **依据**：主包零增重，升级保留语音包，空闲释放约 480 MB 内存。
+- **放弃**：内置 `cst-server`；云端 2c2g 节点常驻推理。

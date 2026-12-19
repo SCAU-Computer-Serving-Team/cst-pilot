@@ -659,12 +659,136 @@ impl Default for WebSearchSettingsDto {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VoiceTriggerModeDto {
+    #[default]
+    Hold,
+    Toggle,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceSettingsDto {
+    #[serde(default = "default_voice_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub microphone_id: String,
+    #[serde(default)]
+    pub desktop_microphone_id: String,
+    #[serde(default)]
+    pub web_microphone_id: String,
+    #[serde(default = "default_voice_hotkey")]
+    pub hotkey: String,
+    #[serde(default)]
+    pub trigger_mode: VoiceTriggerModeDto,
+    #[serde(default)]
+    pub smart_polish: bool,
+}
+
+impl VoiceSettingsDto {
+    pub fn effective_desktop_microphone_id(&self) -> &str {
+        if !self.desktop_microphone_id.trim().is_empty() {
+            self.desktop_microphone_id.trim()
+        } else {
+            self.microphone_id.trim()
+        }
+    }
+}
+
+fn default_voice_true() -> bool {
+    true
+}
+
+fn default_voice_hotkey() -> String {
+    "RAlt".to_owned()
+}
+
+impl Default for VoiceSettingsDto {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            microphone_id: String::new(),
+            desktop_microphone_id: String::new(),
+            web_microphone_id: String::new(),
+            hotkey: "RAlt".to_owned(),
+            trigger_mode: VoiceTriggerModeDto::Hold,
+            smart_polish: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum VoicePackageStateDto {
+    #[default]
+    Uninstalled,
+    Checking,
+    Downloading,
+    Verifying,
+    Ready,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoicePackageStatusDto {
+    #[serde(default)]
+    pub state: VoicePackageStateDto,
+    #[serde(default)]
+    pub installed: bool,
+    #[serde(default)]
+    pub installed_version: Option<String>,
+    #[serde(default)]
+    pub available_version: Option<String>,
+    #[serde(default)]
+    pub update_available: bool,
+    #[serde(default)]
+    pub model_name: Option<String>,
+    #[serde(default)]
+    pub installed_bytes: Option<u64>,
+    #[serde(default)]
+    pub archive_bytes: Option<u64>,
+    #[serde(default)]
+    pub downloaded_bytes: Option<u64>,
+    #[serde(default)]
+    pub operation_id: Option<String>,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub error_kind: Option<String>,
+    #[serde(default)]
+    pub worker_running: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceTranscribeResultDto {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub raw_text: String,
+    #[serde(default)]
+    pub polished: bool,
+    #[serde(default)]
+    pub speech_detected: bool,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub decode_ms: u64,
+    #[serde(default)]
+    pub polish_ms: u64,
+}
+
 /// Immutable, `Arc`-shared client state snapshot published by the background Tokio reducer.
 #[derive(Debug, Clone)]
 pub struct ClientSnapshot {
     pub revision: u64,
     pub web_search_revision: u64,
     pub capture_settings_revision: u64,
+    pub voice_settings_revision: u64,
+    pub voice_package_revision: u64,
+    pub voice_package_status: Option<Arc<VoicePackageStatusDto>>,
     pub capture_revision: u64,
     pub connected: bool,
     pub reconnecting: bool,
@@ -695,6 +819,9 @@ impl Default for ClientSnapshot {
             revision: 0,
             web_search_revision: 0,
             capture_settings_revision: 0,
+            voice_settings_revision: 0,
+            voice_package_revision: 0,
+            voice_package_status: None,
             capture_revision: 0,
             connected: false,
             reconnecting: false,

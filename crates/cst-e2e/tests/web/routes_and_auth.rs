@@ -39,6 +39,12 @@ async fn web_route_registry_renders_every_route() {
             ("/sessions", "", "[aria-label='会话列表']", "全部会话"),
             ("/settings", "", "a[href='/settings/add']", "已配置"),
             ("/settings/add", "", "h2", "可添加的提供商"),
+            (
+                "/settings/capture",
+                "",
+                "[aria-label='截图与热键']",
+                "截图与热键",
+            ),
             ("/settings/custom", "", "h2", "服务连接"),
             ("/settings/general", "", "[aria-label='常规设置']", "常规"),
             (
@@ -60,6 +66,7 @@ async fn web_route_registry_renders_every_route() {
                 "[aria-label='截图与热键']",
                 "截图与热键",
             ),
+            ("/settings/voice", "", ".settings-voice", "离线语音输入包"),
         ] {
             browser.step(format!("render {template}"));
             let path = template.replace(":sessionId", &session);

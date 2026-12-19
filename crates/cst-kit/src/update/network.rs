@@ -241,7 +241,7 @@ pub fn parse_retry_after_seconds(raw: Option<&str>) -> Option<u64> {
     Some(parsed.clamp(1, MAX_RETRY_AFTER_SECS))
 }
 
-pub(crate) fn looks_like_html_body(bytes: &[u8]) -> bool {
+pub fn looks_like_html_body(bytes: &[u8]) -> bool {
     let trimmed = bytes
         .iter()
         .position(|b| !b.is_ascii_whitespace())

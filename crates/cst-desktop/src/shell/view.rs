@@ -47,6 +47,7 @@ impl Render for AppShell {
         let modal_occluding_sky = self.exit_dialog.is_some()
             || self.web_switch_confirm.is_some()
             || self.missing_key_modal.is_some()
+            || self.missing_voice_pack_modal.is_some()
             || self.rename_modal.is_some()
             || self.update_dialog.open
             || self.update_dialog.handoff_locked
@@ -255,6 +256,8 @@ impl Render for AppShell {
             .on_action(cx.listener(|this, _: &RequestAppExit, window, cx| {
                 this.request_close_flow(window, cx);
             }))
+            .on_modifiers_changed(cx.listener(Self::handle_modifiers_changed))
+            .capture_key_up(cx.listener(Self::handle_key_up))
             .when(self.floating_dock_drag.is_pointer_active(), |el| {
                 el.on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| {
                     this.handle_floating_dock_mouse_move(ev, window, cx);
@@ -314,6 +317,7 @@ impl Render for AppShell {
             && (self.exit_dialog.is_some()
                 || self.update_dialog.open
                 || self.missing_key_modal.is_some()
+                || self.missing_voice_pack_modal.is_some()
                 || self.web_switch_confirm.is_some()
                 || self.command_palette.is_some()
                 || self.account_menu_open

@@ -99,7 +99,7 @@ jobs:
         run: |
           pkgs=(
             -p cst-capture -p cst-client -p cst-collect -p cst-image -p cst-kit
-            -p cst-log -p cst-os -p cst-search -p cst-server -p cst-tui
+            -p cst-log -p cst-os -p cst-search -p cst-server -p cst-stt -p cst-tui
             -p cst-updater -p xtask
           )
           if [[ "${{ steps.pi.outputs.run }}" == "true" ]]; then
@@ -111,7 +111,7 @@ jobs:
         run: |
           cargo nextest run --profile ci \
             -p cst-capture -p cst-client -p cst-collect -p cst-image -p cst-kit \
-            -p cst-log -p cst-os -p cst-search -p cst-server -p cst-tui \
+            -p cst-log -p cst-os -p cst-search -p cst-server -p cst-stt -p cst-tui \
             -p cst-updater -p xtask \
             --locked
           cargo nextest run --profile ci -p cst-e2e --lib --locked

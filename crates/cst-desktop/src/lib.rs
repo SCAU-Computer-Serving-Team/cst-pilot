@@ -12,6 +12,7 @@ pub mod tools;
 pub mod tui;
 #[cfg(feature = "test-support")]
 mod ux_probe;
+pub mod voice;
 pub mod workbench;
 
 pub mod shaders {
@@ -264,6 +265,7 @@ pub fn run_desktop_health_check(
             "desktop.json",
             "web.json",
             "tui.json",
+            "voice.json",
         ] {
             if let Some(bytes) = data_storage.read_limited(
                 &data_storage.root.join(&cfg_rel).join(name),

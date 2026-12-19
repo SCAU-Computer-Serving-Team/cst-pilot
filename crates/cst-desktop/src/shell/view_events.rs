@@ -56,6 +56,15 @@ impl AppShell {
                 self.set_route(ShellRoute::Account, cx);
                 cx.notify();
             }
+            WorkbenchEvent::VoicePackNotInstalled => {
+                if self.missing_voice_pack_modal.is_none() {
+                    self.missing_voice_pack_modal = Some(MissingVoicePackModalState {
+                        prior_focus: window.focused(cx),
+                    });
+                    self.focus_missing_voice_pack(window, cx);
+                    cx.notify();
+                }
+            }
             WorkbenchEvent::LightboxChanged => {
                 cx.notify();
             }

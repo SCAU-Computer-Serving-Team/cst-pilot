@@ -1,0 +1,23 @@
+[package]
+name = "cst-stt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "cst-stt"
+path = "src/main.rs"
+
+[features]
+default = []
+sherpa = ["dep:sherpa-onnx"]
+
+[dependencies]
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sherpa-onnx = { version = "2.0.4", optional = true }

@@ -103,6 +103,9 @@ impl AppShell {
                     crate::background::refresh_remote_desktop_session();
                     apply_desktop_theme(this.theme_preference, Some(window), None, cx);
                     cx.notify();
+                } else if this.voice_hotkey_pressed {
+                    this.voice_hotkey_pressed = false;
+                    this.handle_voice_hotkey_release(window, cx);
                 }
             }));
         }
@@ -195,6 +198,7 @@ impl AppShell {
             recent_exports_cache: Vec::new(),
             recent_exports_task: None,
             missing_key_modal: None,
+            missing_voice_pack_modal: None,
             pending_return_session_id: None,
             startup_missing_key_checked: false,
             update_dialog: UpdateDialogState::default(),
@@ -246,6 +250,13 @@ impl AppShell {
             web_lock_prior_focus: None,
             missing_key_trap_focus: cx.focus_handle(),
             missing_key_cancel_focus: cx.focus_handle().tab_stop(true),
+            missing_voice_pack_trap_focus: cx.focus_handle(),
+            missing_voice_pack_cancel_focus: cx.focus_handle().tab_stop(true),
+            voice_settings: cst_client::VoiceSettingsDto::default(),
+            observed_voice_settings_rev: None,
+            voice_settings_req_seq: 0,
+            voice_settings_refresh_task: None,
+            voice_hotkey_pressed: false,
             update_trap_focus: cx.focus_handle(),
             update_dismiss_focus: cx.focus_handle().tab_stop(true),
             workspace_error: None,
@@ -308,6 +319,7 @@ impl AppShell {
             last_topbar_session_more_id: None,
             last_rename_title: None,
             last_missing_key: None,
+            last_missing_voice_pack: None,
             last_update_dialog: None,
             last_exit_dialog: None,
             banner_presence: TransitionState::default(),
@@ -342,6 +354,7 @@ impl AppShell {
             shell.show_top_notice(notice_msg, cx);
         }
         shell.maybe_check_startup_missing_key_and_updates(window, cx);
+        shell.refresh_voice_settings_async(cx);
         shell.spawn_client_revision_listener(window, cx);
         shell.spawn_wakeup_listener(window, cx);
         if let Some(hub) = shell.client.collection_hub() {
@@ -566,6 +579,11 @@ impl AppShell {
                         || prev_snap.desktop_settings != latest_snap.desktop_settings
                         || prev_snap.desktop_settings_corrupt
                             != latest_snap.desktop_settings_corrupt
+                        || prev_snap.voice_settings_revision != latest_snap.voice_settings_revision
+                        || !opt_arc_ptr_eq(
+                            &prev_snap.voice_package_status,
+                            &latest_snap.voice_package_status,
+                        )
                         || !std::sync::Arc::ptr_eq(&prev_snap.commands, &latest_snap.commands)
                         || !std::sync::Arc::ptr_eq(&prev_snap.sessions, &latest_snap.sessions)
                         || !opt_arc_ptr_eq(&prev_snap.models, &latest_snap.models)
@@ -614,6 +632,11 @@ impl AppShell {
                         this.settings_view.update(cx, |sv, cx| {
                             sv.sync_from_snapshot(cx);
                         });
+                        if this.observed_voice_settings_rev
+                            != Some(this.snapshot.voice_settings_revision)
+                        {
+                            this.refresh_voice_settings_async(cx);
+                        }
                     }
 
                     // Fast path for live session streaming: when only `loaded_sessions` updated
@@ -694,6 +717,9 @@ impl AppShell {
                             this.client
                                 .with_workspace_mut(|ws| ws.invalidate_activation_intent());
                             this.clear_workspace_secrets(cx);
+                            this.settings_view.update(cx, |sv, cx| {
+                                sv.voice_tab().update(cx, |vt, cx| vt.stop_mic_monitor(cx));
+                            });
                             this.set_banner_hovered(
                                 true,
                                 this.error_banner_timer.generation(),
@@ -711,6 +737,9 @@ impl AppShell {
                                 this.web_lock_switch_focus.focus(window, cx);
                             }
                         } else if prev_mode == ChannelModeDto::WebActive {
+                            this.refresh_voice_settings_async(cx);
+                            this.settings_view
+                                .update(cx, |sv, cx| sv.sync_from_snapshot(cx));
                             if this.shows_tui() {
                                 this.tui_view
                                     .update(cx, |tv, cx| tv.set_surface_visible(true, cx));
