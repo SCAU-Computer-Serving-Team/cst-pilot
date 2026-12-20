@@ -1,5 +1,17 @@
 use super::*;
 
+// Focus restoration and Escape give credentials priority; keep the other dialog pending.
+fn voice_prompt_visible(has_voice_prompt: bool, has_key_prompt: bool) -> bool {
+    has_voice_prompt && !has_key_prompt
+}
+
+#[test]
+fn credentials_defer_voice_prompt_until_dismissal() {
+    assert!(!voice_prompt_visible(true, true));
+    assert!(voice_prompt_visible(true, false));
+    assert!(!voice_prompt_visible(false, false));
+}
+
 impl AppShell {
     pub(super) fn render_modal_stack(
         &mut self,
@@ -83,24 +95,28 @@ impl AppShell {
         }
 
         // `440px` Missing Voice Pack Guidance Dialog (`bmY2O`)
+        let show_voice_pack = voice_prompt_visible(
+            self.missing_voice_pack_modal.is_some(),
+            self.missing_key_modal.is_some(),
+        );
         if let Some(ref mv_state) = self.missing_voice_pack_modal {
             self.last_missing_voice_pack = Some(mv_state.clone());
         }
         let missing_voice_p = motion::surface_presence(
             "missing-voice-pack-scrim-p",
-            self.missing_voice_pack_modal.is_some(),
+            show_voice_pack,
             motion::MODAL_OPEN,
             window,
             cx,
         );
         let missing_voice_nav = crate::theme::kbd_focus::use_dialog_action_nav(
             "missing-voice-pack",
-            self.missing_voice_pack_modal.is_some(),
+            show_voice_pack,
             1,
             window,
             cx,
         );
-        if self.missing_voice_pack_modal.is_some() {
+        if show_voice_pack {
             let ent_cancel = entity.clone();
             let ent_go = entity.clone();
             root = root.child(render_missing_voice_pack_dialog(
@@ -126,7 +142,7 @@ impl AppShell {
                 window,
                 cx,
             ));
-        } else if missing_voice_p > 0.001 {
+        } else if missing_voice_p > 0.001 && self.missing_key_modal.is_none() {
             if self.last_missing_voice_pack.is_some() {
                 root = root.child(render_missing_voice_pack_dialog_inert(
                     missing_voice_p,

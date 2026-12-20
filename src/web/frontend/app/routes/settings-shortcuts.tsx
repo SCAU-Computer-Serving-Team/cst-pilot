@@ -1,12 +1,11 @@
 import { TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiJson } from "../data/api";
+import { patchSetting } from "../data/settings-resource-cache";
 import {
 	formatCaptureHotkeyLabel as formatHotkeyLabel,
 	keyEventToCaptureHotkeySpec as keyEventToHotkeySpec,
 } from "../settings/capture-hotkey";
 import { focusSettingsStop, SettingsSection, useSettingsFeedback } from "../settings/settings-frame";
-import { cacheSetting } from "../settings/settings-resource-cache";
 import { useSettingsResource } from "../settings/use-settings-resource";
 import type { VoiceSettingsPayload } from "../voice/voice-audio";
 import { formatVoiceHotkeyLabel } from "../voice/voice-hotkey";
@@ -74,12 +73,7 @@ export default function ShortcutSettings() {
 		async (patch: Record<string, unknown>, message: string) => {
 			setBusy(true);
 			try {
-				const updated = await apiJson<CaptureShortcutsPayload>("/api/settings/capture", {
-					method: "PATCH",
-					idempotencyKey: crypto.randomUUID(),
-					body: patch,
-				});
-				cacheSetting("/api/settings/capture", updated);
+				await patchSetting<CaptureShortcutsPayload>("/api/settings/capture", patch);
 				feedback(message);
 			} catch (cause) {
 				feedback(cause instanceof Error ? cause.message : "快捷键保存失败", "warning");

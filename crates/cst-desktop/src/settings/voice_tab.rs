@@ -53,7 +53,6 @@ enum VoiceTarget {
     HotkeyRecord,
     HotkeyReset,
     TriggerMode,
-    SmartPolish,
 }
 
 #[derive(Default)]
@@ -103,6 +102,8 @@ pub struct VoiceTabView {
     requests: VoiceSettingsRequests,
     package_action_busy: bool,
     remove_confirm_armed: bool,
+    removing_package: bool,
+    devices_req_seq: u64,
     devices: Vec<AudioInputDevice>,
     devices_loaded: bool,
     mic_dropdown_open: bool,
@@ -193,6 +194,8 @@ impl VoiceTabView {
             requests: VoiceSettingsRequests::default(),
             package_action_busy: false,
             remove_confirm_armed: false,
+            removing_package: false,
+            devices_req_seq: 0,
             devices: Vec::new(),
             devices_loaded: false,
             mic_dropdown_open: false,
@@ -264,20 +267,41 @@ impl VoiceTabView {
 
     pub fn sync_from_snapshot(&mut self, cx: &mut Context<Self>) {
         let snap = self.client.snapshot();
+        self.sync_package(cx);
+        if self.requests.last_load_revision != Some(snap.voice_settings_revision) {
+            self.load_settings(false, cx);
+        }
+    }
+
+    fn sync_package(&mut self, cx: &mut Context<Self>) {
+        let snap = self.client.snapshot();
         if let Some(pkg) = snap.voice_package_status.as_deref()
             && self.package_status != *pkg
         {
             self.package_status = pkg.clone();
-            if self.package_status.state != VoicePackageStateDto::Ready {
+            if pkg.state != VoicePackageStateDto::Ready {
                 self.remove_confirm_armed = false;
             }
-            self.reconcile_mic_monitor(cx);
+            if !pkg.installed {
+                self.mic_dropdown_open = false;
+                self.mic_menu_kbd_active = false;
+                self.mic_menu_idx = 0;
+                self.recording_hotkey = false;
+                self.pending_recorded_modifier = None;
+            }
+            self.ensure_valid_target();
             cx.notify();
-        } else {
-            self.reconcile_mic_monitor(cx);
         }
-        if self.requests.last_load_revision != Some(snap.voice_settings_revision) {
-            self.load_settings(false, cx);
+        self.reconcile_mic_monitor(cx);
+    }
+
+    fn ensure_valid_target(&mut self) {
+        if !self
+            .build_stops()
+            .iter()
+            .any(|(_, target)| *target == self.selected_target)
+        {
+            self.selected_target = VoiceTarget::PackagePrimary;
         }
     }
 
@@ -346,18 +370,43 @@ impl VoiceTabView {
     }
 
     fn refresh_devices_async(&mut self, cx: &mut Context<Self>) {
+        self.devices_req_seq = self.devices_req_seq.wrapping_add(1);
+        let seq = self.devices_req_seq;
         cx.spawn(async move |weak, cx| {
             let devices = cx
                 .background_executor()
                 .spawn(async { crate::voice::audio::list_input_devices() })
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                this.devices = devices;
-                this.devices_loaded = true;
+                if seq != this.devices_req_seq {
+                    return;
+                }
+                this.set_devices(devices);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn set_devices(&mut self, devices: Vec<AudioInputDevice>) {
+        if self.mic_dropdown_open {
+            if self.mic_menu_idx == self.devices.len() + 1 {
+                self.mic_menu_idx = devices.len() + 1;
+            } else if self.mic_menu_idx != 0 {
+                let selected = self.devices.get(self.mic_menu_idx - 1);
+                if let Some(i) =
+                    selected.and_then(|d| devices.iter().position(|new| new.id == d.id))
+                {
+                    self.mic_menu_idx = i + 1;
+                } else {
+                    self.mic_dropdown_open = false;
+                    self.mic_menu_kbd_active = false;
+                    self.mic_menu_idx = 0;
+                }
+            }
+        }
+        self.devices = devices;
+        self.devices_loaded = true;
     }
 
     fn stop_mic_monitor_inner(&mut self) {
@@ -374,6 +423,7 @@ impl VoiceTabView {
     fn should_run_mic_monitor(&self) -> bool {
         self.active_on_screen
             && self.package_status.installed
+            && !self.removing_package
             && self.settings.enabled
             && self.config_error.is_none()
             && self.load_error.is_none()
@@ -472,9 +522,13 @@ impl VoiceTabView {
                 this.requests.finish();
                 match result {
                     Ok(value) => this.apply_settings_response(&value, cx),
-                    Err(err) => this.load_error = Some(err.to_string().into()),
+                    Err(err) => {
+                        this.load_error = Some(err.to_string().into());
+                        this.stop_mic_monitor_inner();
+                    }
                 }
                 this.start_next_patch(cx);
+                this.load_settings(false, cx);
                 cx.notify();
             });
         })
@@ -488,17 +542,14 @@ impl VoiceTabView {
         {
             self.settings = parsed;
         }
-        if let Some(pkg) = value.get("package")
-            && let Ok(parsed) = serde_json::from_value::<VoicePackageStatusDto>(pkg.clone())
-        {
-            self.package_status = parsed;
-        }
+
         self.config_error = value
             .get("configError")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
-        self.reconcile_mic_monitor(cx);
+        self.ensure_valid_target();
+        self.sync_package(cx);
     }
 
     fn patch_settings(&mut self, patch: Value, notice: Option<String>, cx: &mut Context<Self>) {
@@ -525,6 +576,7 @@ impl VoiceTabView {
                     Err(err) => cx.emit(VoiceTabEvent::ErrorMessage(err.to_string())),
                 }
                 this.start_next_patch(cx);
+                this.load_settings(false, cx);
                 cx.notify();
             });
         })
@@ -543,28 +595,23 @@ impl VoiceTabView {
             let _ = weak.update(cx, |this, cx| {
                 this.package_action_busy = false;
                 match res {
-                    Ok(val) => {
-                        if let Some(pkg) = val.get("package")
-                            && let Ok(parsed) =
-                                serde_json::from_value::<VoicePackageStatusDto>(pkg.clone())
+                    Ok(_) => {
+                        this.sync_package(cx);
+                        if this.package_status.state == VoicePackageStateDto::Error
+                            || this.package_status.error_kind.is_some()
                         {
-                            this.package_status = parsed;
-                            if this.package_status.state == VoicePackageStateDto::Error
-                                || this.package_status.error_kind.is_some()
-                            {
-                                let msg = if this.package_status.message.is_empty() {
-                                    "检查语音包更新失败。".to_owned()
-                                } else {
-                                    this.package_status.message.clone()
-                                };
-                                cx.emit(VoiceTabEvent::ErrorMessage(msg));
-                            } else if this.package_status.update_available {
-                                cx.emit(VoiceTabEvent::Notice("发现新版语音输入包。".to_owned()));
-                            } else if this.package_status.installed {
-                                cx.emit(VoiceTabEvent::Notice(
-                                    "当前语音输入包已是最新版本。".to_owned(),
-                                ));
-                            }
+                            let msg = if this.package_status.message.is_empty() {
+                                "检查语音包更新失败。".to_owned()
+                            } else {
+                                this.package_status.message.clone()
+                            };
+                            cx.emit(VoiceTabEvent::ErrorMessage(msg));
+                        } else if this.package_status.update_available {
+                            cx.emit(VoiceTabEvent::Notice("发现新版语音输入包。".to_owned()));
+                        } else if this.package_status.installed {
+                            cx.emit(VoiceTabEvent::Notice(
+                                "当前语音输入包已是最新版本。".to_owned(),
+                            ));
                         }
                     }
                     Err(err) => cx.emit(VoiceTabEvent::ErrorMessage(err.to_string())),
@@ -588,15 +635,7 @@ impl VoiceTabView {
             let _ = weak.update(cx, |this, cx| {
                 this.package_action_busy = false;
                 match res {
-                    Ok(val) => {
-                        if let Some(pkg) = val.get("package")
-                            && let Ok(parsed) =
-                                serde_json::from_value::<VoicePackageStatusDto>(pkg.clone())
-                        {
-                            this.package_status = parsed;
-                            this.reconcile_mic_monitor(cx);
-                        }
-                    }
+                    Ok(_) => this.sync_package(cx),
                     Err(err) => cx.emit(VoiceTabEvent::ErrorMessage(err.to_string())),
                 }
                 cx.notify();
@@ -612,14 +651,11 @@ impl VoiceTabView {
             let res = client.cancel_voice_package().await;
             let _ = weak.update(cx, |this, cx| {
                 match res {
-                    Ok(val) => {
-                        if let Some(pkg) = val.get("package")
-                            && let Ok(parsed) =
-                                serde_json::from_value::<VoicePackageStatusDto>(pkg.clone())
-                        {
-                            this.package_status = parsed;
+                    Ok(_) => {
+                        this.sync_package(cx);
+                        if this.package_status.state == VoicePackageStateDto::Downloading {
+                            cx.emit(VoiceTabEvent::Notice("正在取消语音包下载…".to_owned()));
                         }
-                        cx.emit(VoiceTabEvent::Notice("正在取消语音包下载…".to_owned()));
                     }
                     Err(err) => cx.emit(VoiceTabEvent::ErrorMessage(err.to_string())),
                 }
@@ -640,21 +676,17 @@ impl VoiceTabView {
         }
         self.remove_confirm_armed = false;
         self.package_action_busy = true;
+        self.removing_package = true;
         self.stop_mic_monitor_inner();
         let client = self.client.clone();
         cx.spawn(async move |weak, cx| {
             let res = client.remove_voice_package().await;
             let _ = weak.update(cx, |this, cx| {
                 this.package_action_busy = false;
+                this.removing_package = false;
+                this.sync_package(cx);
                 match res {
-                    Ok(val) => {
-                        if let Some(pkg) = val.get("package")
-                            && let Ok(parsed) =
-                                serde_json::from_value::<VoicePackageStatusDto>(pkg.clone())
-                        {
-                            this.package_status = parsed;
-                            this.reconcile_mic_monitor(cx);
-                        }
+                    Ok(_) => {
                         cx.emit(VoiceTabEvent::Notice("已移除离线语音输入包。".to_owned()));
                     }
                     Err(err) => cx.emit(VoiceTabEvent::ErrorMessage(err.to_string())),
@@ -763,8 +795,6 @@ impl VoiceTabView {
             }
             group += 1;
             stops.push((group, VoiceTarget::TriggerMode));
-            group += 1;
-            stops.push((group, VoiceTarget::SmartPolish));
         }
         stops
     }
@@ -783,7 +813,6 @@ impl VoiceTabView {
                 VoiceTriggerModeDto::Hold => "voice-trigger-mode-hold".into(),
                 VoiceTriggerModeDto::Toggle => "voice-trigger-mode-toggle".into(),
             },
-            VoiceTarget::SmartPolish => "voice-smart-polish".into(),
         }
     }
 
@@ -822,7 +851,7 @@ impl VoiceTabView {
                     cx.notify();
                 }
                 KbdMenuStep::Activate(idx) => {
-                    self.activate_mic_menu_index(idx, cx);
+                    self.activate_mic_menu_item(self.mic_menu_id(idx).as_deref(), cx);
                     cx.stop_propagation();
                 }
                 KbdMenuStep::BackLeft => {
@@ -930,11 +959,23 @@ impl VoiceTabView {
         }
     }
 
-    fn activate_mic_menu_index(&mut self, idx: usize, cx: &mut Context<Self>) {
+    // None denotes refresh, the empty ID denotes the system default.
+    fn mic_menu_id(&self, idx: usize) -> Option<String> {
+        if idx == 0 {
+            Some(String::new())
+        } else {
+            self.devices.get(idx - 1).map(|d| d.id.clone())
+        }
+    }
+
+    fn activate_mic_menu_item(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
+        if !self.mic_dropdown_open || !self.package_status.installed {
+            return;
+        }
         self.mic_dropdown_open = false;
         self.mic_menu_kbd_active = false;
         let current_mic = self.settings.effective_desktop_microphone_id().to_owned();
-        if idx == 0 {
+        if id == Some("") {
             if !current_mic.is_empty() {
                 self.patch_settings(
                     json!({ "desktopMicrophoneId": "", "microphoneId": "" }),
@@ -942,8 +983,10 @@ impl VoiceTabView {
                     cx,
                 );
             }
-        } else if let Some(dev) = self.devices.get(idx - 1).cloned() {
-            if current_mic != dev.id {
+        } else if let Some(id) = id {
+            if let Some(dev) = self.devices.iter().find(|dev| dev.id == id)
+                && current_mic != dev.id
+            {
                 self.patch_settings(
                     json!({ "desktopMicrophoneId": dev.id }),
                     Some(format!("已切换麦克风：{}", dev.name)),
@@ -1017,14 +1060,6 @@ impl VoiceTabView {
                 };
                 self.patch_settings(
                     json!({ "triggerMode": next }),
-                    Some("已自动保存".to_owned()),
-                    cx,
-                );
-            }
-            VoiceTarget::SmartPolish => {
-                let next = !self.settings.smart_polish;
-                self.patch_settings(
-                    json!({ "smartPolish": next }),
                     Some("已自动保存".to_owned()),
                     cx,
                 );
@@ -1232,29 +1267,6 @@ impl Render for VoiceTabView {
             cx,
         );
 
-        // Row 5: 智能整理口语
-        let e_polish = entity.clone();
-        let polish_ctrl = render_switch(
-            "voice-smart-polish",
-            "智能整理口语",
-            self.settings.smart_polish,
-            installed,
-            self.tracker.clone(),
-            &palette,
-            move |next, _, cx| {
-                e_polish.update(cx, |this, cx| {
-                    this.kbd_active = false;
-                    this.patch_settings(
-                        json!({ "smartPolish": next }),
-                        Some("已自动保存".to_owned()),
-                        cx,
-                    );
-                });
-            },
-            window,
-            cx,
-        );
-
         let rows_wrap = div()
             .w_full()
             .flex()
@@ -1290,16 +1302,6 @@ impl Render for VoiceTabView {
                 )),
                 &palette,
                 mode_ctrl,
-            ))
-            .child(render_setting_row(
-                "voice-row-smart-polish",
-                "智能整理口语",
-                Some((
-                    "转写完成后自动整理标点与口语停顿，网络异常时保留原文",
-                    false,
-                )),
-                &palette,
-                polish_ctrl,
             ));
 
         g2 = g2.child(rows_wrap);
@@ -1921,6 +1923,7 @@ impl VoiceTabView {
         palette: &DesktopPalette,
         entity: &gpui::Entity<Self>,
     ) -> impl IntoElement {
+        let device_id = self.mic_menu_id(idx);
         let item_id = SharedString::from(format!("voice-mic-opt-{idx}"));
         let tr = self.mic_menu_tracker.clone();
         let key = item_id.clone();
@@ -1945,7 +1948,9 @@ impl VoiceTabView {
             .on_prepaint(move |bounds, _, _| tr.set(key.clone(), bounds))
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                e.update(cx, |this, cx| this.activate_mic_menu_index(idx, cx));
+                e.update(cx, |this, cx| {
+                    this.activate_mic_menu_item(device_id.as_deref(), cx)
+                });
             })
             .child(
                 div()
@@ -2349,4 +2354,64 @@ fn render_segmented_control(
         track = track.child(btn);
     }
     track.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loading_new_revision_waits_for_the_current_request() {
+        let mut requests = VoiceSettingsRequests::default();
+        assert!(requests.start_load(1, false));
+        assert!(!requests.start_load(2, false));
+        requests.finish();
+        assert!(requests.start_load(2, false));
+        requests.finish();
+        assert!(!requests.start_load(2, false));
+    }
+
+    #[gpui::test]
+    fn device_refresh_and_package_loss_keep_input_targets_valid(cx: &mut gpui::TestAppContext) {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let client = ClientHandle::for_snapshot_test(rt.handle(), Default::default());
+        cx.update(gpui_kit::init);
+        let win = cx.open_window(gpui::size(px(900.0), px(720.0)), move |window, cx| {
+            VoiceTabView::new(client, ScrollHandle::new(), window, cx)
+        });
+        win.update(cx, |tab, _, cx| {
+            let dev = |id: &str| AudioInputDevice {
+                id: id.into(),
+                name: id.into(),
+                is_default: false,
+            };
+            tab.package_status.installed = true;
+            tab.set_devices(vec![dev("a"), dev("b")]);
+            tab.mic_dropdown_open = true;
+            tab.mic_menu_kbd_active = true;
+            tab.mic_menu_idx = 1;
+            tab.set_devices(vec![dev("b"), dev("a")]);
+            assert_eq!(tab.mic_menu_idx, 2);
+            tab.set_devices(vec![dev("b")]);
+            assert!(!tab.has_dropdown());
+            tab.mic_dropdown_open = true;
+            tab.selected_target = VoiceTarget::Enabled;
+            tab.recording_hotkey = true;
+            tab.active_on_screen = true;
+            tab.removing_package = true;
+            assert!(!tab.should_run_mic_monitor());
+            tab.removing_package = false;
+            assert!(tab.should_run_mic_monitor());
+            tab.monitor_level = 0.75;
+            tab.client.update_voice_package_snapshot(Default::default());
+            tab.sync_package(cx);
+            assert_eq!(tab.monitor_level, 0.0);
+            assert!(!tab.has_dropdown() && !tab.recording_hotkey);
+            assert_eq!(tab.selected_target, VoiceTarget::PackagePrimary);
+        })
+        .unwrap();
+    }
 }

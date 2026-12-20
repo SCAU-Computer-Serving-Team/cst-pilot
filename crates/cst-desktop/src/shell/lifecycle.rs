@@ -360,7 +360,27 @@ impl AppShell {
 }
 
 fn is_trusted_browser_url(url: &str) -> bool {
-    url.starts_with("http://127.0.0.1:") || url.starts_with("https://")
+    if url
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+    {
+        return false;
+    }
+    let authority = |rest: &str| {
+        rest.split(['/', '?', '#'])
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    if let Some(rest) = url.strip_prefix("http://127.0.0.1:") {
+        let port = authority(rest);
+        return port.bytes().all(|b| b.is_ascii_digit())
+            && port.parse::<u16>().is_ok_and(|p| p != 0);
+    }
+    url.strip_prefix("https://").is_some_and(|rest| {
+        let host = authority(rest);
+        !host.is_empty() && !host.contains('@')
+    })
 }
 
 pub fn open_url_in_trusted_browser(url: &str) {
@@ -546,6 +566,10 @@ mod pen_dev_handoff_tests {
         assert!(is_trusted_browser_url("http://127.0.0.1:52831/?ticket=abc"));
         assert!(is_trusted_browser_url("https://example.com/docs"));
         assert!(!is_trusted_browser_url("http://example.com/insecure"));
+        assert!(!is_trusted_browser_url("http://127.0.0.1:123@example.com/"));
+        assert!(!is_trusted_browser_url("http://127.0.0.1:65536/"));
+        assert!(!is_trusted_browser_url("https://example.com/\0hidden"));
+        assert!(!is_trusted_browser_url("https:///"));
         assert!(!is_trusted_browser_url(
             "file:///C:/Windows/System32/cmd.exe"
         ));

@@ -71,6 +71,7 @@ enum PendingDraftOverwriteAction {
 #[derive(Debug, Clone)]
 struct PendingEditDraftConfirm {
     action: PendingDraftOverwriteAction,
+    revision: u64,
     prior_focus: Option<FocusHandle>,
 }
 
@@ -492,6 +493,7 @@ impl WorkbenchView {
     fn execute_overwrite_action(
         &mut self,
         action: PendingDraftOverwriteAction,
+        revision: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -508,12 +510,14 @@ impl WorkbenchView {
             PendingDraftOverwriteAction::OutboxItem {
                 session_id,
                 client_message_id,
-            } => match self
-                .client
-                .edit_outbox_item(Some(&session_id), &client_message_id, true)
-            {
+            } => match self.client.edit_outbox_item_at_revision(
+                Some(&session_id),
+                &client_message_id,
+                revision,
+            ) {
                 Ok(_) => {
                     self.session_composer.update(cx, |comp, cx| {
+                        comp.cancel_voice_all(cx);
                         comp.reconcile_external_draft_changes(window, cx);
                         comp.focus_handle(cx).focus(window, cx);
                         cx.notify();
@@ -531,18 +535,26 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let key = self.session_composer.read(cx).draft_key();
+        let revision = self.client.with_workspace(|ws| ws.draft_edit_revision(key));
         let has_draft = self.session_composer.read(cx).has_unsent_draft_content(cx);
         if has_draft {
             self.header_menu_open = false;
             self.pending_edit_confirm = Some(PendingEditDraftConfirm {
                 action,
+                revision,
                 prior_focus: window.focused(cx),
             });
             self.edit_confirm_keep_focus.focus(window, cx);
             cx.notify();
         } else {
-            self.execute_overwrite_action(action, window, cx);
+            self.execute_overwrite_action(action, revision, window, cx);
         }
+    }
+
+    fn submission_is_current(&self, sid: &str) -> bool {
+        self.client
+            .with_workspace(|ws| ws.active_session_id() == Some(sid))
     }
 
     fn on_composer_event(
@@ -554,6 +566,9 @@ impl WorkbenchView {
     ) {
         match event {
             ComposerHostEvent::SubmittedToSession { session_id } => {
+                if !self.submission_is_current(session_id) {
+                    return;
+                }
                 if self.active_session_id.as_deref() != Some(session_id.as_str()) {
                     self.sync_route_and_sky(Some(session_id.clone()), self.sky_time, window, cx);
                     cx.emit(WorkbenchEvent::ActivatedSession(session_id.clone()));
@@ -1279,6 +1294,7 @@ impl Render for WorkbenchView {
                                                                                 Ok(outcome) => {
                                                                                     let sid = outcome.session_id;
                                                                                     let _ = weak.update_in(cx, |this, window, cx| {
+                                                                                        if !this.submission_is_current(&sid) { return; }
                                                                                         this.sync_route_and_sky(Some(sid.clone()), this.sky_time, window, cx);
                                                                                         cx.emit(WorkbenchEvent::ActivatedSession(sid));
                                                                                         cx.notify();
@@ -1316,9 +1332,11 @@ impl Render for WorkbenchView {
                                                                     .items_center()
                                                                     .hover(|s| s.bg(palette.bg_item_hover))
                                                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                                                        match this.client.edit_outbox_item(None, &mid_edit, true) {
+                                                                        if this.home_composer.update(cx, |comp, cx| comp.is_ime_composing(window, cx)) { return; }
+                                                                        match this.client.edit_outbox_item(None, &mid_edit, false) {
                                                                             Ok(_) => {
                                                                                 this.home_composer.update(cx, |comp, cx| {
+                                                                                    comp.cancel_voice_all(cx);
                                                                                     comp.reconcile_external_draft_changes(window, cx);
                                                                                     comp.focus_handle(cx).focus(window, cx);
                                                                                     cx.notify();
@@ -1407,7 +1425,19 @@ impl Render for WorkbenchView {
                 Rc::new(move |w, cx| {
                     ent_overwrite.update(cx, |this, cx| {
                         if let Some(pending) = this.pending_edit_confirm.take() {
-                            this.execute_overwrite_action(pending.action, w, cx);
+                            let key = this.session_composer.read(cx).draft_key();
+                            if this.client.with_workspace(|ws| ws.draft_edit_revision(key))
+                                != pending.revision
+                            {
+                                this.request_draft_overwrite_or_run(pending.action, w, cx);
+                            } else {
+                                this.execute_overwrite_action(
+                                    pending.action,
+                                    pending.revision,
+                                    w,
+                                    cx,
+                                );
+                            }
                         }
                     });
                 });
@@ -2041,4 +2071,66 @@ pub(crate) fn render_home_brand_arcs() -> impl IntoElement {
             .w(px(280.0))
             .h(px(280.0)),
         )
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn stale_submission_does_not_activate_or_retarget_another_draft(cx: &mut gpui::TestAppContext) {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let client = ClientHandle::for_snapshot_test(rt.handle(), Default::default());
+    cx.update(gpui_kit::init);
+    let win = cx.open_window(gpui::size(px(900.0), px(720.0)), move |window, cx| {
+        WorkbenchView::new(client, window, cx)
+    });
+    win.update(cx, |view, window, cx| {
+        assert!(!view.submission_is_current("late"));
+        view.client
+            .with_workspace_mut(|ws| ws.set_active_session(Some("new".into())));
+        assert!(view.submission_is_current("new"));
+        let composer = view.home_composer.clone();
+        view.on_composer_event(
+            &composer,
+            &ComposerHostEvent::SubmittedToSession {
+                session_id: "late".into(),
+            },
+            window,
+            cx,
+        );
+        assert!(view.active_session_id.is_none());
+        let key = DraftKey::Session("new".into());
+        view.client
+            .retain_recovered_payload(
+                "new",
+                &cst_client::ComposerDraft {
+                    text: "recovered".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let client_message_id = view
+            .client
+            .with_outbox(|ob| ob.session_items("new")[0].client_message_id.clone());
+        let confirmed = view
+            .client
+            .with_workspace(|ws| ws.draft_edit_revision(&key));
+        view.client
+            .with_workspace_mut(|ws| ws.draft_mut(key.clone()).text = "later".into());
+        view.execute_overwrite_action(
+            PendingDraftOverwriteAction::OutboxItem {
+                session_id: "new".into(),
+                client_message_id,
+            },
+            confirmed,
+            window,
+            cx,
+        );
+        view.client
+            .with_workspace(|ws| assert_eq!(ws.draft(&key).unwrap().text, "later"));
+        view.client
+            .with_outbox(|ob| assert_eq!(ob.session_items("new").len(), 1));
+    })
+    .unwrap();
 }

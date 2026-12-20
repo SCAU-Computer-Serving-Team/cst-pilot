@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use futures_util::{FutureExt, future::Shared};
 use pi_agent::BoxFuture;
 use pi_ai::JsonValue;
 use rquickjs::context::EvalOptions;
@@ -976,7 +977,7 @@ type DeliverFn = Arc<dyn Fn(u64, f64, u64, CodemodeOutcome) -> Result<(), String
 type PendingRunMap = Arc<Mutex<BTreeMap<u64, (Option<usize>, Instant)>>>;
 
 pub struct CodemodeRun {
-    result_rx: Mutex<Option<oneshot::Receiver<CodemodeResult>>>,
+    result_rx: Shared<oneshot::Receiver<CodemodeResult>>,
     deliver_fn: DeliverFn,
     finished: Arc<AtomicBool>,
     cancel: CancellationToken,
@@ -1004,26 +1005,24 @@ impl CodemodeRun {
     }
 
     pub async fn wait(&self) -> CodemodeResult {
-        let rx = self
-            .result_rx
-            .lock()
-            .expect("result_rx lock")
-            .take()
-            .expect("CodemodeRun::wait called more than once");
-        rx.await.unwrap_or_else(|_| CodemodeResult {
-            ok: false,
-            value: None,
-            error: Some(CodemodeError {
-                kind: CodemodeErrorKind::Sandbox,
-                name: None,
-                message: "Sandbox execution channel closed".to_owned(),
-                stack: None,
-            }),
-            output: Vec::new(),
-            calls: Vec::new(),
-            store_writes: None,
-            during: None,
-        })
+        // Dropping a waiter (e.g. a timeout) must not discard the run's result.
+        self.result_rx
+            .clone()
+            .await
+            .unwrap_or_else(|_| CodemodeResult {
+                ok: false,
+                value: None,
+                error: Some(CodemodeError {
+                    kind: CodemodeErrorKind::Sandbox,
+                    name: None,
+                    message: "Sandbox execution channel closed".to_owned(),
+                    stack: None,
+                }),
+                output: Vec::new(),
+                calls: Vec::new(),
+                store_writes: None,
+                during: None,
+            })
     }
 }
 
@@ -1244,7 +1243,7 @@ impl CodemodeSandbox {
             config,
             stop_flag.clone(),
             host_rx,
-            worker_tx.clone(),
+            worker_tx,
             reservation,
             run_cancel.clone(),
         );
@@ -1363,7 +1362,12 @@ impl CodemodeSandbox {
                                         };
                                         match parsed_args {
                                             Err(e) => Err(e),
-                                            Ok(val) => (tool.execute)(val, call_cancel).await,
+                                            Ok(val) => std::panic::AssertUnwindSafe(async {
+                                                    (tool.execute)(val, call_cancel).await
+                                                })
+                                                .catch_unwind()
+                                                .await
+                                                .unwrap_or_else(|_| Err("Host tool panicked".to_owned())),
                                         }
                                     }
                                 };
@@ -1571,7 +1575,9 @@ impl CodemodeSandbox {
                     "The clock value of result {seq} is not a finite number"
                 ));
             }
-            if seq < 1 || seqs_deliver.lock().expect("seqs lock").contains(&seq) {
+            // Serialize sequence and pending-call claims across concurrent deliveries.
+            let mut seqs = seqs_deliver.lock().expect("seqs lock");
+            if seq < 1 || seqs.contains(&seq) {
                 return Err(format!(
                     "Result number {seq} is not a positive integer used once"
                 ));
@@ -1607,7 +1613,7 @@ impl CodemodeSandbox {
                 None
             };
 
-            seqs_deliver.lock().expect("seqs lock").insert(seq);
+            seqs.insert(seq);
             if let Some((call_idx, started_at)) =
                 pending_deliver.lock().expect("pending lock").remove(&id)
                 && let Some(idx) = call_idx
@@ -1827,7 +1833,7 @@ impl CodemodeSandbox {
         });
 
         Ok(CodemodeRun {
-            result_rx: Mutex::new(Some(result_rx)),
+            result_rx: result_rx.shared(),
             deliver_fn,
             finished,
             cancel: run_cancel,

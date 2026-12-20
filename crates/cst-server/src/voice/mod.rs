@@ -1,4 +1,3 @@
-pub mod polish;
 pub mod settings;
 pub mod worker;
 
@@ -28,7 +27,6 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::session::events::SessionEvents;
-use crate::voice::polish::polish_transcript_via_cstoa;
 use crate::voice::settings::VoiceSettingsStore;
 use crate::voice::worker::{VoiceWorkerManager, WorkerCallError, WorkerLaunchSpec};
 
@@ -99,11 +97,9 @@ impl Default for VoicePackageStatus {
 pub struct TranscribeResponse {
     pub text: String,
     pub raw_text: String,
-    pub polished: bool,
     pub speech_detected: bool,
     pub duration_ms: u64,
     pub decode_ms: u64,
-    pub polish_ms: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -143,27 +139,25 @@ impl Drop for CheckStateGuard {
         if !self.armed {
             return;
         }
-        let snapshot = {
-            let mut st = self.pkg.lock().expect("voice pkg lock");
-            if st.active_op_id.as_deref() != Some(self.op_id.as_str()) {
-                return;
-            }
-            st.active_cancel = None;
-            st.active_op_id = None;
-            st.status.operation_id = None;
-            st.status.state = if self.prev_installed {
-                VoicePackageState::Ready
-            } else {
-                VoicePackageState::Uninstalled
-            };
-            st.status.message = if self.prev_installed {
-                "离线语音包已就绪".to_owned()
-            } else {
-                "未安装离线语音包".to_owned()
-            };
-            st.status.worker_running = self.worker.is_running();
-            st.status.clone()
+        let mut st = self.pkg.lock().expect("voice pkg lock");
+        if st.active_op_id.as_deref() != Some(self.op_id.as_str()) {
+            return;
+        }
+        st.active_cancel = None;
+        st.active_op_id = None;
+        st.status.operation_id = None;
+        st.status.state = if self.prev_installed {
+            VoicePackageState::Ready
+        } else {
+            VoicePackageState::Uninstalled
         };
+        st.status.message = if self.prev_installed {
+            "离线语音包已就绪".to_owned()
+        } else {
+            "未安装离线语音包".to_owned()
+        };
+        st.status.worker_running = self.worker.is_running();
+        let snapshot = &st.status;
         self.events.publish(
             "state",
             &json!({
@@ -192,6 +186,7 @@ pub struct VoiceService {
     package_rw: Arc<AsyncRwLock<()>>,
     /// Bounds concurrent transcription requests in flight to cap buffered audio memory.
     transcribe_sem: Arc<Semaphore>,
+    upload_sem: Semaphore,
     active_install: Arc<AsyncMutex<Option<JoinHandle<()>>>>,
     shutting_down: Arc<AtomicBool>,
 }
@@ -233,7 +228,7 @@ impl VoiceService {
         events: SessionEvents,
     ) -> Self {
         let voice_current_dir = voice_dir.join("current");
-        recover_interrupted_voice_swap(&voice_dir, &voice_current_dir);
+        recover_interrupted_voice_swap(&voice_dir, &voice_current_dir, release_key.as_ref());
         let initial_status = probe_initial_package_status(release_key.as_ref(), &voice_current_dir);
 
         let pkg = Arc::new(Mutex::new(PackageRuntimeState {
@@ -248,7 +243,8 @@ impl VoiceService {
         let mut worker = VoiceWorkerManager::new(voice_current_dir.clone(), release_key.clone());
         let worker_probe = worker.clone();
         worker = worker.with_state_listener(Arc::new(move || {
-            let mut snapshot = pkg_for_cb.lock().expect("voice pkg lock").status.clone();
+            let st = pkg_for_cb.lock().expect("voice pkg lock");
+            let mut snapshot = st.status.clone();
             snapshot.worker_running = worker_probe.is_running();
             events_for_cb.publish(
                 "state",
@@ -277,6 +273,7 @@ impl VoiceService {
             op_lock: Arc::new(AsyncMutex::new(())),
             package_rw: Arc::new(AsyncRwLock::new(())),
             transcribe_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_TRANSCRIBE)),
+            upload_sem: Semaphore::new(MAX_CONCURRENT_TRANSCRIBE),
             active_install: Arc::new(AsyncMutex::new(None)),
             shutting_down: Arc::new(AtomicBool::new(false)),
         }
@@ -302,14 +299,12 @@ impl VoiceService {
     where
         F: FnOnce(&mut PackageRuntimeState),
     {
-        let snapshot = {
-            let mut st = self.pkg.lock().expect("voice pkg lock");
-            mutate(&mut st);
-            st.status.worker_running = self.worker.is_running();
-            st.status.clone()
-        };
-        self.emit_status(&snapshot);
-        snapshot
+        // Serialize mutation and publication, including worker exits and check rollback.
+        let mut st = self.pkg.lock().expect("voice pkg lock");
+        mutate(&mut st);
+        st.status.worker_running = self.worker.is_running();
+        self.emit_status(&st.status);
+        st.status.clone()
     }
 
     fn ensure_same_origin(manifest_url: &str, archive_url: &str) -> Result<(), UpdateError> {
@@ -499,6 +494,7 @@ impl VoiceService {
     /// download, Ed25519/SHA-256 verification, downgrade protection, and atomic activation in the
     /// background while streaming progress via `voice_changed` SSE events.
     pub async fn start_install(self: &Arc<Self>) -> Result<VoicePackageStatus, VoiceControlError> {
+        let mut active = self.active_install.lock().await;
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(VoiceControlError::Busy(
                 "服务正在关闭，无法安装语音包。".into(),
@@ -517,8 +513,7 @@ impl VoiceService {
 
         let op_id = Uuid::new_v4().to_string();
         let cancel = CancellationToken::new();
-        {
-            let mut st = self.pkg.lock().expect("voice pkg lock");
+        let snapshot = self.update_status(|st| {
             st.active_cancel = Some(cancel.clone());
             st.active_op_id = Some(op_id.clone());
             st.status.state = VoicePackageState::Downloading;
@@ -526,16 +521,14 @@ impl VoiceService {
             st.status.downloaded_bytes = Some(0);
             st.status.error_kind = None;
             st.status.message = "正在连接 CSTOA 获取语音包清单…".to_owned();
-        }
-        let snapshot = self.package_status();
-        self.emit_status(&snapshot);
+        });
 
         let svc = Arc::clone(self);
         let handle = tokio::spawn(async move {
             svc.run_install_task(op_guard, activity_lease, op_id, cancel)
                 .await;
         });
-        *self.active_install.lock().await = Some(handle);
+        *active = Some(handle);
 
         Ok(snapshot)
     }
@@ -678,9 +671,24 @@ impl VoiceService {
             return;
         }
 
-        // Re-check downgrade under write lock.
-        if let Some(ref key) = self.release_key
-            && let Ok(installed) = verify_installed_voice_dir(key, &self.voice_current_dir)
+        // Keep the write lease while hashing, off the async executor.
+        let key = self.release_key.clone();
+        let dir = self.voice_current_dir.clone();
+        let Ok(installed) = tokio::task::spawn_blocking(move || {
+            key.and_then(|k| verify_installed_voice_dir(&k, &dir).ok())
+        })
+        .await
+        else {
+            let _ = fs::remove_dir_all(&stage_dir);
+            self.finish_install_error(&op_id, prev_installed, &UpdateError::Other, true);
+            return;
+        };
+        if cancel.is_cancelled() || self.shutting_down.load(Ordering::Acquire) {
+            let _ = fs::remove_dir_all(&stage_dir);
+            self.finish_install_error(&op_id, prev_installed, &UpdateError::Cancelled, true);
+            return;
+        }
+        if let Some(installed) = installed
             && let (Ok(cur_v), Ok(new_v)) = (
                 parse_semver(&installed.info.version),
                 parse_semver(&release.info().version),
@@ -701,7 +709,16 @@ impl VoiceService {
 
         self.worker.stop().await;
 
-        if cancel.is_cancelled() || self.shutting_down.load(Ordering::Acquire) {
+        // Removing the token and admitting the swap are one transition.
+        let commit = {
+            let mut st = self.pkg.lock().expect("voice pkg lock");
+            if cancel.is_cancelled() || self.shutting_down.load(Ordering::Acquire) {
+                false
+            } else {
+                st.active_cancel.take().is_some()
+            }
+        };
+        if !commit {
             let _ = fs::remove_dir_all(&stage_dir);
             self.finish_install_error(&op_id, prev_installed, &UpdateError::Cancelled, true);
             return;
@@ -913,26 +930,14 @@ impl VoiceService {
     }
 
     pub fn cancel_install(&self) -> VoicePackageStatus {
-        let cancel = self
-            .pkg
-            .lock()
-            .expect("voice pkg lock")
-            .active_cancel
-            .clone();
-        if let Some(tok) = cancel {
+        let mut st = self.pkg.lock().expect("voice pkg lock");
+        st.status.worker_running = self.worker.is_running();
+        if let Some(tok) = &st.active_cancel {
             tok.cancel();
-            return self.update_status(|st| {
-                if matches!(
-                    st.status.state,
-                    VoicePackageState::Checking
-                        | VoicePackageState::Downloading
-                        | VoicePackageState::Verifying
-                ) {
-                    st.status.message = "正在取消…".to_owned();
-                }
-            });
+            st.status.message = "正在取消…".to_owned();
+            self.emit_status(&st.status);
         }
-        self.package_status()
+        st.status.clone()
     }
 
     pub async fn remove_package(&self) -> Result<VoicePackageStatus, VoiceControlError> {
@@ -948,18 +953,23 @@ impl VoiceService {
 
         self.worker.stop().await;
         let current_dir = self.voice_current_dir.clone();
-        let remove_res = tokio::task::spawn_blocking(move || {
-            if current_dir.exists() {
-                fs::remove_dir_all(&current_dir)
-                    .map_err(|_| "移除离线语音包失败，请重试。".to_owned())?;
-            }
-            Ok::<(), String>(())
-        })
-        .await
-        .map_err(|_| VoiceControlError::Failed("移除语音包任务异常结束。".into()))?;
-        remove_res.map_err(VoiceControlError::Failed)?;
-
+        let dir = self.voice_dir.clone();
+        let remove_res =
+            tokio::task::spawn_blocking(move || remove_voice_files(&dir, &current_dir)).await;
         self.worker.bump_package_generation();
+        if !matches!(remove_res, Ok(Ok(()))) {
+            let key = self.release_key.clone();
+            let dir = self.voice_current_dir.clone();
+            let disk = tokio::task::spawn_blocking(move || {
+                probe_initial_package_status(key.as_ref(), &dir)
+            })
+            .await
+            .unwrap_or_default();
+            self.update_status(|st| st.status = disk);
+            return Err(VoiceControlError::Failed(
+                "移除离线语音包失败，请重试。".into(),
+            ));
+        }
         let status = self.update_status(|st| {
             st.status.state = VoicePackageState::Uninstalled;
             st.status.installed = false;
@@ -974,7 +984,30 @@ impl VoiceService {
         Ok(status)
     }
 
+    pub(crate) fn try_reserve_upload(
+        &self,
+    ) -> Result<tokio::sync::SemaphorePermit<'_>, VoiceControlError> {
+        self.upload_sem
+            .try_acquire()
+            .map_err(|_| VoiceControlError::Busy("语音转写请求过多，请稍候再试。".into()))
+    }
+
     pub async fn transcribe(
+        &self,
+        pcm16_base64: Option<&str>,
+        wav_base64: Option<&str>,
+        sample_rate: Option<u32>,
+    ) -> Result<TranscribeResponse, VoiceControlError> {
+        // Leave transport headroom under the desktop client's 60s deadline.
+        tokio::time::timeout(
+            Duration::from_secs(55),
+            self.transcribe_inner(pcm16_base64, wav_base64, sample_rate),
+        )
+        .await
+        .map_err(|_| VoiceControlError::Failed("语音转写超时，请缩短单次录音或重试。".to_owned()))?
+    }
+
+    async fn transcribe_inner(
         &self,
         pcm16_base64: Option<&str>,
         wav_base64: Option<&str>,
@@ -1023,38 +1056,18 @@ impl VoiceService {
             return Ok(TranscribeResponse {
                 text: String::new(),
                 raw_text: worker_out.raw_text,
-                polished: false,
                 speech_detected: false,
                 duration_ms: worker_out.duration_ms,
                 decode_ms: worker_out.decode_ms,
-                polish_ms: 0,
             });
         }
 
-        // Re-check latest settings right before sending any text to CSTOA cloud model so disabling
-        // smartPolish mid-transcription immediately prevents outbound upload.
-        let allow_polish = self
-            .settings
-            .read()
-            .await
-            .map(|latest| latest.enabled && latest.smart_polish)
-            .unwrap_or(false);
-
-        let (final_text, polished, polish_ms) = if allow_polish {
-            let outcome = polish_transcript_via_cstoa(&self.host, &worker_out.text).await;
-            (outcome.text, outcome.polished, outcome.polish_ms)
-        } else {
-            (worker_out.text.clone(), false, 0)
-        };
-
         Ok(TranscribeResponse {
-            text: final_text,
+            text: worker_out.text,
             raw_text: worker_out.raw_text,
-            polished,
             speech_detected: true,
             duration_ms: worker_out.duration_ms,
             decode_ms: worker_out.decode_ms,
-            polish_ms,
         })
     }
 
@@ -1069,31 +1082,94 @@ impl VoiceService {
     }
 }
 
-fn recover_interrupted_voice_swap(voice_dir: &Path, current_dir: &Path) {
+fn remove_voice_files(dir: &Path, current: &Path) -> std::io::Result<()> {
+    // Do not acknowledge removal while any backup remains recoverable.
+    if dir.try_exists()? {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            if entry.file_name().to_string_lossy().starts_with("backup-") {
+                fs::remove_dir_all(entry.path())?;
+            }
+        }
+    }
+    if current.try_exists()? {
+        fs::remove_dir_all(current)?;
+    }
+    Ok(())
+}
+
+fn recover_interrupted_voice_swap(voice_dir: &Path, current_dir: &Path, key: Option<&ReleaseKey>) {
     let Ok(entries) = fs::read_dir(voice_dir) else {
         return;
     };
-    let mut backups: Vec<PathBuf> = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
+    let mut backups = Vec::new();
+    let mut incoming = Vec::new();
+    for entry in entries {
+        let Ok(entry) = entry else { return };
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
         if name.starts_with("incoming-") {
-            let _ = fs::remove_dir_all(&path);
+            incoming.push(entry.path());
         } else if name.starts_with("backup-") {
-            backups.push(path);
+            backups.push(entry.path());
         }
     }
-    backups.sort();
-    if !current_dir.exists()
-        && let Some(latest_backup) = backups.pop()
-    {
-        let _ = fs::rename(&latest_backup, current_dir);
+    if !backups.is_empty() {
+        let Some(key) = key else { return };
+        if matches!(current_dir.try_exists(), Ok(false)) {
+            let Some(backup) = rollback_candidate(&backups, &incoming) else {
+                return;
+            };
+            if verify_installed_voice_dir(key, backup).is_err()
+                || fs::rename(backup, current_dir).is_err()
+            {
+                return;
+            }
+        }
+        if verify_installed_voice_dir(key, current_dir).is_err() {
+            return;
+        }
     }
-    for old_backup in backups {
-        let _ = fs::remove_dir_all(old_backup);
+    for path in incoming.into_iter().chain(backups) {
+        let _ = fs::remove_dir_all(path);
     }
+}
+
+fn rollback_candidate<'a>(backups: &'a [PathBuf], incoming: &[PathBuf]) -> Option<&'a PathBuf> {
+    if let [only] = backups {
+        return Some(only);
+    }
+    let mut pairs = backups.iter().filter(|path| {
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix("backup-"))
+            .is_some_and(|id| incoming.contains(&path.with_file_name(format!("incoming-{id}"))))
+    });
+    let matched = pairs.next()?;
+    pairs.next().is_none().then_some(matched)
+}
+
+#[test]
+fn interrupted_swap_requires_an_unambiguous_backup_and_removal_retires_all() {
+    let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let current = dir.join("current");
+    let backups = [dir.join("backup-a"), dir.join("backup-z")];
+    let incoming = [dir.join("incoming-a"), dir.join("incoming-z")];
+    assert_eq!(
+        rollback_candidate(&backups, &incoming[..1]),
+        Some(&backups[0])
+    );
+    assert!(rollback_candidate(&backups, &incoming).is_none());
+    assert!(rollback_candidate(&backups, &[]).is_none());
+    for p in backups.iter().chain(&incoming) {
+        fs::create_dir_all(p).unwrap();
+    }
+    recover_interrupted_voice_swap(&dir, &current, None);
+    assert!(backups.iter().all(|p| p.exists()));
+    fs::create_dir(&current).unwrap();
+    remove_voice_files(&dir, &current).unwrap();
+    assert!(!current.exists() && backups.iter().all(|p| !p.exists()));
+    fs::remove_dir_all(dir).unwrap();
 }
 
 fn probe_initial_package_status(
@@ -1147,8 +1223,10 @@ fn swap_installed_voice_dir(
     expected_sums: &std::collections::BTreeMap<String, String>,
 ) -> Result<(), String> {
     fs::create_dir_all(voice_dir).map_err(|_| "无法创建语音包数据目录。")?;
-    let incoming_dir = voice_dir.join(format!("incoming-{}", Uuid::new_v4()));
-    let backup_dir = voice_dir.join(format!("backup-{}", Uuid::new_v4()));
+    // The matching incoming directory identifies exactly this swap's rollback target.
+    let id = Uuid::new_v4();
+    let incoming_dir = voice_dir.join(format!("incoming-{id}"));
+    let backup_dir = voice_dir.join(format!("backup-{id}"));
 
     // Move or copy unpacked staging tree into `data/voice/` so the final rename is same-volume.
     let copied = if fs::rename(unpacked_dir, &incoming_dir).is_err() {
@@ -1178,8 +1256,8 @@ fn swap_installed_voice_dir(
         } else {
             true
         };
-        let _ = fs::remove_dir_all(&incoming_dir);
         if rollback_ok {
+            let _ = fs::remove_dir_all(&incoming_dir);
             return Err("激活新版离线语音包失败，已恢复旧版语音包。".into());
         }
         return Err("激活新版离线语音包失败且回滚旧版异常，请重新下载安装。".into());

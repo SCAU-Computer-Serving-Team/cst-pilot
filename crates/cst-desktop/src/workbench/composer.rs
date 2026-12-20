@@ -1458,10 +1458,17 @@ impl ComposerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_ime_composing(window, cx) {
+            return;
+        }
         self.textarea.update(cx, |st, cx| {
             let content = st.content();
             let raw = content.text().to_string();
-            if span_range.end <= raw.len() && span_range.start < span_range.end {
+            if content
+                .tokens()
+                .iter()
+                .any(|token| token.range() == span_range)
+            {
                 let mut remove_end = span_range.end;
                 if raw[remove_end..].starts_with(' ') {
                     remove_end += 1;
@@ -1511,10 +1518,7 @@ impl ComposerView {
                     client.with_workspace_mut(|ws| ws.draft_mut(key).attach_image(handle))
                 })
                 .await;
-            let _ = weak.update(cx, |this, cx| {
-                this.last_synced_edit_rev = this
-                    .client
-                    .with_workspace(|ws| ws.draft_edit_revision(&this.draft_key));
+            let _ = weak.update(cx, |_, cx| {
                 if let Err(err) = res {
                     cx.emit(ComposerHostEvent::ErrorMessage(err.to_string()));
                 }
@@ -1550,9 +1554,6 @@ impl ComposerView {
                     })
                     .await;
                 let _ = weak.update(cx, |this, cx| {
-                    this.last_synced_edit_rev = this
-                        .client
-                        .with_workspace(|ws| ws.draft_edit_revision(&this.draft_key));
                     if let Err(err) = res {
                         let msg = err.to_string();
                         if let Some(hub) = this.client.collection_hub() {
@@ -1648,6 +1649,7 @@ impl ComposerView {
             && let DraftKey::Session(sid) = self.draft_key.clone()
         {
             let key = self.draft_key.clone();
+            self.cancel_voice_all_inner();
             self.submitting = Some(key.clone());
             let draft = self.client.with_workspace_mut(|ws| ws.take_draft(&key));
             self.pull_from_workspace(window, cx);
@@ -1699,6 +1701,7 @@ impl ComposerView {
                 }
             });
         }
+        self.cancel_voice_all_inner();
         self.submitting = Some(target_key.clone());
         let client = self.client.clone();
         let submission = client.begin_submit_draft(target_key.clone());
@@ -1866,11 +1869,17 @@ impl ComposerView {
             multiple: true,
             prompt: Some(SharedString::from("选择图片附件")),
         });
-        let ent = cx.entity();
-        cx.spawn(async move |_, cx| {
+        let origin = self.draft_key.clone();
+        cx.spawn(async move |weak, cx| {
             if let Ok(Ok(Some(paths))) = rx.await {
-                ent.update(cx, |this, cx| {
-                    this.attach_image_paths(paths, cx);
+                let _ = weak.update(cx, |this, cx| {
+                    if this.draft_key == origin
+                        && this
+                            .client
+                            .with_workspace(|ws| ws.active_draft_key() == origin)
+                    {
+                        this.attach_image_paths(paths, cx);
+                    }
                 });
             }
         })
@@ -2242,6 +2251,46 @@ impl ComposerView {
         }
     }
 
+    fn voice_package_notice(pkg: &cst_client::VoicePackageStatusDto) -> Option<ComposerHostEvent> {
+        if pkg.installed {
+            return None;
+        }
+        Some(match pkg.state {
+            VoicePackageStateDto::Checking
+            | VoicePackageStateDto::Downloading
+            | VoicePackageStateDto::Verifying => {
+                ComposerHostEvent::TopNotice("语音输入包正在准备中，请等待安装完成后使用。".into())
+            }
+            _ => ComposerHostEvent::VoicePackNotInstalled,
+        })
+    }
+
+    fn finish_voice_start_step(
+        &mut self,
+        id: u64,
+        origin: &DraftKey,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.voice_op_seq != id
+            || !matches!(&self.voice_state,
+            VoiceInputState::Starting { op_id, draft_key, .. } if *op_id == id && draft_key == origin)
+        {
+            return false;
+        }
+        self.voice_start_task = None;
+        if !active
+            || self.draft_key != *origin
+            || !self.voice_settings.enabled
+            || self.client.snapshot().channel_mode == cst_client::ChannelModeDto::WebActive
+        {
+            self.voice_state = VoiceInputState::Idle;
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
     fn start_voice_or_prompt_missing(
         &mut self,
         started_by_hotkey_hold: bool,
@@ -2256,19 +2305,8 @@ impl ComposerView {
         }
         let pkg_opt = self.client.snapshot().voice_package_status.clone();
         if let Some(pkg) = pkg_opt {
-            if !pkg.installed {
-                if matches!(
-                    pkg.state,
-                    VoicePackageStateDto::Checking
-                        | VoicePackageStateDto::Downloading
-                        | VoicePackageStateDto::Verifying
-                ) {
-                    cx.emit(ComposerHostEvent::TopNotice(
-                        "语音输入包正在准备中，请等待安装完成后使用。".into(),
-                    ));
-                } else {
-                    cx.emit(ComposerHostEvent::VoicePackNotInstalled);
-                }
+            if let Some(notice) = Self::voice_package_notice(&pkg) {
+                cx.emit(notice);
                 return;
             }
             self.begin_voice_capture_async(started_by_hotkey_hold, window, cx);
@@ -2288,17 +2326,12 @@ impl ComposerView {
         self.voice_start_task = Some(cx.spawn_in(window, async move |weak, cx| {
             let res = client.get_voice_settings().await;
             let _ = weak.update_in(cx, |this, window, cx| {
-                this.voice_start_task = None;
-                let still_valid = matches!(
-                    &this.voice_state,
-                    VoiceInputState::Starting { op_id: cur_id, draft_key, .. }
-                        if *cur_id == op_id && *draft_key == origin_draft
-                ) && this.voice_op_seq == op_id
-                    && this.draft_key == origin_draft
-                    && this.voice_settings.enabled
-                    && this.client.snapshot().channel_mode != cst_client::ChannelModeDto::WebActive
-                    && window.is_window_active();
-                if !still_valid {
+                if !this.finish_voice_start_step(
+                    op_id,
+                    &origin_draft,
+                    window.is_window_active(),
+                    cx,
+                ) {
                     return;
                 }
                 if started_by_hotkey_hold
@@ -2310,15 +2343,16 @@ impl ComposerView {
                     return;
                 }
                 match res {
-                    Ok(val) => {
-                        let installed = val
-                            .get("package")
-                            .and_then(|p| p.get("installed"))
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                        if !installed {
+                    Ok(_) => {
+                        let snap = this.client.snapshot();
+                        let pkg = snap
+                            .voice_package_status
+                            .as_deref()
+                            .cloned()
+                            .unwrap_or_default();
+                        if let Some(notice) = Self::voice_package_notice(&pkg) {
                             this.voice_state = VoiceInputState::Idle;
-                            cx.emit(ComposerHostEvent::VoicePackNotInstalled);
+                            cx.emit(notice);
                         } else {
                             this.spawn_wasapi_open(
                                 op_id,
@@ -2378,16 +2412,14 @@ impl ComposerView {
                 .spawn(async move { crate::voice::audio::start_capture(dev_opt.as_deref(), true) })
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
-                this.voice_start_task = None;
-                let still_valid = matches!(
-                    &this.voice_state,
-                    VoiceInputState::Starting { op_id: cur_id, draft_key, .. }
-                        if *cur_id == op_id && *draft_key == origin_draft
-                ) && this.voice_op_seq == op_id
-                    && this.draft_key == origin_draft
-                    && this.voice_settings.enabled
-                    && this.client.snapshot().channel_mode != cst_client::ChannelModeDto::WebActive
-                    && window.is_window_active();
+                if !this.finish_voice_start_step(
+                    op_id,
+                    &origin_draft,
+                    window.is_window_active(),
+                    cx,
+                ) {
+                    return;
+                }
 
                 let hold_released = started_by_hotkey_hold
                     && is_standalone_modifier_hotkey(&this.voice_settings.hotkey)
@@ -2395,11 +2427,9 @@ impl ComposerView {
 
                 match open_res {
                     Ok(handle) => {
-                        if !still_valid || hold_released {
+                        if hold_released {
                             handle.cancel();
-                            if matches!(&this.voice_state, VoiceInputState::Starting { op_id: id, .. } if *id == op_id) {
-                                this.voice_state = VoiceInputState::Idle;
-                            }
+                            this.voice_state = VoiceInputState::Idle;
                             cx.notify();
                             return;
                         }
@@ -2440,7 +2470,8 @@ impl ComposerView {
                                         match reason {
                                             CaptureEndReason::MaxDurationReached => {
                                                 cx.emit(ComposerHostEvent::TopNotice(
-                                                    "已达到单次 3 分钟录音上限，正在自动转写。".into(),
+                                                    "已达到单次 3 分钟录音上限，正在自动转写。"
+                                                        .into(),
                                                 ));
                                                 this.stop_voice_and_transcribe(window, cx);
                                             }
@@ -2463,11 +2494,9 @@ impl ComposerView {
                         cx.notify();
                     }
                     Err(err) => {
-                        if still_valid {
-                            this.voice_state = VoiceInputState::Idle;
-                            cx.emit(ComposerHostEvent::ErrorMessage(err));
-                            cx.notify();
-                        }
+                        this.voice_state = VoiceInputState::Idle;
+                        cx.emit(ComposerHostEvent::ErrorMessage(err));
+                        cx.notify();
                     }
                 }
             });
@@ -2623,7 +2652,15 @@ impl ComposerView {
     }
 
     fn insert_transcribed_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_ime_composing(window, cx) {
+            window.cancel_ime_composition();
+            self.had_active_ime_mark = false;
+        }
         self.textarea.update(cx, |st, cx| {
+            // Cancelling the platform IME need not remove gpui-base's marked range.
+            if let Some(mark) = EntityInputHandler::marked_text_range(st, window, cx) {
+                EntityInputHandler::replace_text_in_range(st, Some(mark), "", window, cx);
+            }
             st.insert(text, window, cx);
             st.focus(window, cx);
         });
@@ -2836,6 +2873,7 @@ impl ComposerView {
                                 }
                             }
                         } else if active {
+                            this.cancel_voice_all_inner();
                             this.pull_from_workspace(window, cx);
                             this.focus_handle(cx).focus(window, cx);
                         }
@@ -5004,4 +5042,81 @@ fn extract_draft_text_and_tokens(content: &InputContent) -> (String, Vec<DraftTo
         plain.push_str(&raw[cursor..]);
     }
     (plain, tokens)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probe_and_cached_voice_pack_use_the_same_wait_state() {
+        let mut pkg = cst_client::VoicePackageStatusDto::default();
+        assert!(matches!(
+            ComposerView::voice_package_notice(&pkg),
+            Some(ComposerHostEvent::VoicePackNotInstalled)
+        ));
+        for state in [
+            VoicePackageStateDto::Checking,
+            VoicePackageStateDto::Downloading,
+            VoicePackageStateDto::Verifying,
+        ] {
+            pkg.state = state;
+            assert!(matches!(
+                ComposerView::voice_package_notice(&pkg),
+                Some(ComposerHostEvent::TopNotice(_))
+            ));
+        }
+        pkg.installed = true;
+        assert!(ComposerView::voice_package_notice(&pkg).is_none());
+    }
+
+    #[gpui::test]
+    fn inactive_voice_start_and_ime_preedit_do_not_survive_completion(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let client = ClientHandle::for_snapshot_test(rt.handle(), Default::default());
+        cx.update(gpui_kit::init);
+        let win = cx.open_window(gpui::size(px(900.0), px(720.0)), move |window, cx| {
+            ComposerView::new(client, DraftKey::NewSession, window, cx)
+        });
+        win.update(cx, |view, window, cx| {
+            view.voice_op_seq = 2;
+            view.voice_state = VoiceInputState::Starting {
+                op_id: 2,
+                draft_key: DraftKey::NewSession,
+                started_by_hotkey_hold: false,
+            };
+            assert!(!view.finish_voice_start_step(1, &DraftKey::NewSession, false, cx));
+            assert!(view.is_voice_recording());
+            assert!(!view.finish_voice_start_step(2, &DraftKey::NewSession, false, cx));
+            assert!(!view.is_voice_recording());
+            view.textarea.update(cx, |st, cx| {
+                st.insert("甲😀乙", window, cx);
+                EntityInputHandler::replace_and_mark_text_in_range(
+                    st,
+                    Some(3..3),
+                    "pin",
+                    None,
+                    window,
+                    cx,
+                );
+            });
+            assert!(view.is_ime_composing(window, cx));
+            view.insert_transcribed_text("语音", window, cx);
+            assert!(!view.is_ime_composing(window, cx));
+            view.remove_inline_token_span(1..4, window, cx);
+            assert_eq!(
+                view.textarea.read(cx).content().text().as_ref(),
+                "甲😀语音乙"
+            );
+            view.client.with_workspace(|ws| {
+                assert_eq!(ws.draft(&DraftKey::NewSession).unwrap().text, "甲😀语音乙")
+            });
+        })
+        .unwrap();
+    }
 }

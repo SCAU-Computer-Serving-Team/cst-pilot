@@ -7,10 +7,10 @@ use chrono::{SecondsFormat, Utc};
 use cst_os::{FileIdentity, is_reparse_or_symlink, pin_directory_handle};
 use cst_updater::manifest::{Archive, SignedManifest, validate_release_url, version};
 use cst_updater::voice_manifest::{
-    MAX_VOICE_ARCHIVE_BYTES, MAX_VOICE_UNPACKED_BYTES, VOICE_MANIFEST_DOMAIN, VOICE_SUMS_DOMAIN,
-    VOICE_VAD_REL_PATH, VOICE_WORKER_REL_PATH, VoicePackageManifest, sign_voice_domain,
-    validate_required_voice_entries, validate_voice_manifest_fields, validate_voice_rel_path,
-    verify_voice_manifest,
+    MAX_VOICE_ARCHIVE_BYTES, MAX_VOICE_FILES, MAX_VOICE_UNPACKED_BYTES, VOICE_MANIFEST_DOMAIN,
+    VOICE_SUMS_DOMAIN, VOICE_VAD_REL_PATH, VOICE_WORKER_REL_PATH, VoicePackageManifest,
+    sign_voice_domain, validate_required_voice_entries, validate_voice_manifest_fields,
+    validate_voice_rel_path, verify_voice_manifest,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -149,9 +149,9 @@ fn validate_hotwords_against_vocab(hotwords_text: &str, vocab_text: &str) -> Res
                 let score = score_raw.parse::<f32>().map_err(|_| {
                     format!("hotwords.txt 第 {} 行权重格式无效：{tok}", line_idx + 1)
                 })?;
-                if !score.is_finite() {
+                if !(-20.0..=20.0).contains(&score) {
                     return Err(format!(
-                        "hotwords.txt 第 {} 行权重非有限数值：{tok}",
+                        "hotwords.txt 第 {} 行权重须在 -20 到 20 之间：{tok}",
                         line_idx + 1
                     ));
                 }
@@ -298,9 +298,7 @@ fn atomic_publish_bytes(out_dir: &Path, final_path: &Path, bytes: &[u8]) -> Resu
         let _ = fs::remove_file(&tmp_path);
         return Err(err);
     }
-    if final_path.exists() {
-        let _ = fs::remove_file(final_path);
-    }
+    // Same-directory rename replaces an existing file without unlinking it first.
     if let Err(e) = fs::rename(&tmp_path, final_path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(format!("原子发布输出文件失败：{e}"));
@@ -409,10 +407,16 @@ pub fn run_build_voice_pack(args: impl Iterator<Item = String>) -> Result<(), St
         input_ids.push(fid);
         if name == "bpe.vocab" {
             has_bpe_vocab = true;
-            vocab_content_for_check = String::from_utf8(bytes.clone()).ok();
+            vocab_content_for_check = Some(
+                String::from_utf8(bytes.clone())
+                    .map_err(|_| "model/bpe.vocab 必须为 UTF-8 编码。")?,
+            );
         }
         if name == "tokens.txt" {
-            tokens_content = String::from_utf8(bytes.clone()).ok();
+            tokens_content = Some(
+                String::from_utf8(bytes.clone())
+                    .map_err(|_| "model/tokens.txt 必须为 UTF-8 编码。")?,
+            );
         }
         if name == "hotwords.txt" {
             hotwords_content_for_check = Some(
@@ -435,6 +439,9 @@ pub fn run_build_voice_pack(args: impl Iterator<Item = String>) -> Result<(), St
     }
 
     // 4. Enforce shared completeness and hotwords/vocab validity BEFORE creating archive.
+    if entries.len() > MAX_VOICE_FILES {
+        return Err(format!("语音包文件数超过上限 {MAX_VOICE_FILES}。"));
+    }
     validate_required_voice_entries(entries.keys().map(String::as_str))?;
     if let (Some(hw), Some(vocab)) = (&hotwords_content_for_check, &vocab_content_for_check) {
         validate_hotwords_against_vocab(hw, vocab)?;
@@ -538,6 +545,12 @@ pub fn run_build_voice_pack(args: impl Iterator<Item = String>) -> Result<(), St
             out_manifest.display()
         );
     } else {
+        if out_manifest
+            .try_exists()
+            .map_err(|e| format!("检查签名清单失败：{e}"))?
+        {
+            return Err("输出目录已有签名清单，请另选无签名包输出目录。".into());
+        }
         atomic_publish_bytes(&cfg.out_dir, &zip_path, &zip_bytes)?;
         println!(
             "[xtask] build-voice-pack PASS (unsigned keyless build): zip={} ({} bytes, sha256={zip_sha})",
@@ -564,6 +577,54 @@ mod tests {
         let vad = root.join("silero_vad.onnx");
         fs::write(&vad, b"vad-bytes").unwrap();
         (worker, model_dir, vad)
+    }
+
+    #[test]
+    fn pack_enforces_runtime_score_bounds() {
+        for score in ["-21", "21", "NaN", "inf"] {
+            assert!(validate_hotwords_against_vocab(&format!("AB :{score}"), "▁AB").is_err());
+        }
+        validate_hotwords_against_vocab("AB :20\nAB :-20", "▁AB").unwrap();
+    }
+
+    #[test]
+    fn keyless_pack_checks_vocab_count_and_signed_output() {
+        let tmp = std::env::temp_dir().join(format!("xtask-voice-check-{}", Uuid::new_v4()));
+        let (worker, model, vad) = setup_minimal_model_dir(&tmp);
+        let out = tmp.join("out");
+        let build = || {
+            run_build_voice_pack(
+                [
+                    "--worker",
+                    worker.to_str().unwrap(),
+                    "--model-dir",
+                    model.to_str().unwrap(),
+                    "--vad",
+                    vad.to_str().unwrap(),
+                    "--out-dir",
+                    out.to_str().unwrap(),
+                ]
+                .into_iter()
+                .map(str::to_owned),
+            )
+        };
+        fs::write(model.join("bpe.vocab"), [0xff]).unwrap();
+        assert!(build().unwrap_err().contains("UTF-8"));
+        fs::remove_file(model.join("bpe.vocab")).unwrap();
+        let zip = out.join("cst-pilot-voice-1.0.0-windows-x86_64.zip");
+        atomic_publish_bytes(&out, &zip, b"first").unwrap();
+        atomic_publish_bytes(&out, &zip, b"old").unwrap();
+        fs::write(out.join("voice-manifest.signed.json"), b"signed").unwrap();
+        assert!(build().unwrap_err().contains("签名清单"));
+        assert_eq!(fs::read(&zip).unwrap(), b"old");
+        fs::remove_file(out.join("voice-manifest.signed.json")).unwrap();
+        // Six required files plus the generated vocabulary.
+        for i in 6..MAX_VOICE_FILES {
+            fs::write(model.join(format!("additional-{i}.onnx")), b"x").unwrap();
+        }
+        assert!(build().unwrap_err().contains("文件数"));
+        assert_eq!(fs::read(&zip).unwrap(), b"old");
+        fs::remove_dir_all(tmp).unwrap();
     }
 
     #[test]

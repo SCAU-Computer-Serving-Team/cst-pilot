@@ -31,6 +31,7 @@ async fn settings_keyboard_tabs_and_desktop_theme_commit(cx: &mut TestAppContext
             (SettingsCategory::Preferences, "settings-preferences-tab"),
             (SettingsCategory::Tools, "settings-tools-tab"),
             (SettingsCategory::Capture, "settings-capture-tab"),
+            (SettingsCategory::Voice, "settings-voice-tab"),
             (SettingsCategory::Shortcuts, "settings-shortcuts-tab"),
         ] {
             app.wait_for_element(cx, node, UI).await;
@@ -45,6 +46,8 @@ async fn settings_keyboard_tabs_and_desktop_theme_commit(cx: &mut TestAppContext
             }
         }
         app.press(cx, "ctrl-j");
+        app.press(cx, "left");
+        app.wait_for_element(cx, "settings-voice-tab", UI).await;
         app.press(cx, "left");
         app.wait_for_element(cx, "settings-capture-tab", UI).await;
         app.click(cx, "settings-tab-General");

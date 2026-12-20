@@ -61,6 +61,15 @@ mod tests {
     }
 
     #[test]
+    fn async_flush_handles_maximum_timeout() {
+        let kit = TempKit::new("flush-timeout");
+        let mut opts = LogOptions::new(ProcessRole::Server, kit.layout());
+        opts.install_panic_observer = false;
+        let (_hub, logger) = LoggerHandle::init(opts);
+        assert_eq!(logger.flush_and_close(Duration::MAX), FlushOutcome::Flushed);
+    }
+
+    #[test]
     fn writes_per_instance_slices_rotates_on_size_and_allows_live_shared_reads() {
         let kit = TempKit::new("slice");
         let layout = kit.layout();

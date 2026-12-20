@@ -518,7 +518,7 @@ async fn pwsh_real_execution_truncation_and_block_render_across_gui_and_tui(
             .fixture
             .session_jsonl_files()
             .into_iter()
-            .filter_map(|p| std::fs::read_to_string(p).ok())
+            .map(|p| std::fs::read_to_string(p).expect("read isolated session journal"))
             .collect::<Vec<_>>()
             .join("\n");
         assert!(persisted_all.contains("pwsh-net"));

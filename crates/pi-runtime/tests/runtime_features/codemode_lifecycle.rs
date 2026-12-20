@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pi_runtime::{
-    CodemodeDeclaredTool, CodemodeErrorKind, CodemodeRunOptions, CodemodeSandbox,
+    CodemodeDeclaredTool, CodemodeErrorKind, CodemodeOutcome, CodemodeRunOptions, CodemodeSandbox,
     CodemodeSandboxOptions,
 };
 use serde_json::json;
@@ -129,6 +129,75 @@ async fn closing_and_dropping_sandbox_cancel_started_runs_and_pending_callbacks(
         assert_eq!(result.error.unwrap().kind, CodemodeErrorKind::Aborted);
         assert!(run.is_finished());
     }
+}
+
+#[tokio::test]
+async fn cancelled_wait_can_resume_and_only_one_delivery_claims_a_pending_call() {
+    let sandbox = CodemodeSandbox::new(CodemodeSandboxOptions::default()).unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut opts = options();
+    opts.tools.push(CodemodeDeclaredTool {
+        name: "pending".to_owned(),
+        ..Default::default()
+    });
+    opts.on_call = Arc::new(move |call| {
+        let _ = tx.send(call.id);
+    });
+    let run = sandbox
+        .start("return await tools.pending({});", opts)
+        .unwrap();
+    let id = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(futures_util::poll!(std::pin::pin!(run.wait())).is_pending());
+
+    // The host task runs on this test's current-thread runtime, so it cannot
+    // finish the run until both delivery attempts have returned.
+    let gate = std::sync::Barrier::new(2);
+    let deliver = || {
+        gate.wait();
+        run.deliver(
+            1,
+            1_700_000_000_001.0,
+            id,
+            CodemodeOutcome::ok(Some(json!(42))),
+        )
+    };
+    std::thread::scope(|scope| {
+        let other = scope.spawn(deliver);
+        assert_ne!(deliver().is_ok(), other.join().unwrap().is_ok());
+    });
+    let result = run.wait().await;
+    assert_eq!(result.value, Some(json!(42)));
+    assert_eq!(run.wait().await, result);
+}
+
+#[tokio::test]
+async fn panicking_host_call_rejects_the_promise_instead_of_timing_out() {
+    let sandbox = CodemodeSandbox::new(CodemodeSandboxOptions {
+        tools: vec![pi_runtime::CodemodeTool::new("fail", |_, _| async {
+            panic!("test host failure");
+        })],
+        timeout_ms: Some(2_000),
+        ..Default::default()
+    })
+    .unwrap();
+    let result = sandbox
+        .execute(
+            "try { await tools.fail({}); } catch (e) { return e.message; }",
+            Default::default(),
+        )
+        .await;
+    assert!(result.ok, "{:?}", result.error);
+    assert!(
+        result
+            .value
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .contains("Host tool panicked")
+    );
 }
 
 #[tokio::test]

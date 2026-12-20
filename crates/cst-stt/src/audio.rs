@@ -49,11 +49,12 @@ pub fn decode_audio_to_16k_mono(
         });
     }
 
-    let duration_ms = ((mono.len() as u64) * 1000) / u64::from(src_rate);
-    if duration_ms > MAX_AUDIO_DURATION_MS {
+    let sample_millis = mono.len() as u64 * 1000;
+    if sample_millis > MAX_AUDIO_DURATION_MS * u64::from(src_rate) {
         return Err("单次录音时长超过 3 分钟上限。".into());
     }
 
+    let duration_ms = sample_millis / u64::from(src_rate);
     let samples_16k = if src_rate == TARGET_SAMPLE_RATE {
         mono
     } else {
@@ -254,6 +255,16 @@ mod tests {
         let decoded = decode_audio_to_16k_mono(Some(&b64), None, Some(48_000)).unwrap();
         assert_eq!(decoded.duration_ms, 100);
         assert_eq!(decoded.samples_16k.len(), 1600);
+    }
+
+    #[test]
+    fn duration_limit_is_checked_before_rounding_to_millis() {
+        let mut pcm = vec![0u8; 180 * 16_000 * 2];
+        let decode =
+            |data: &[u8]| decode_audio_to_16k_mono(Some(&STANDARD.encode(data)), None, None);
+        assert_eq!(decode(&pcm).unwrap().duration_ms, MAX_AUDIO_DURATION_MS);
+        pcm.extend_from_slice(&[0, 0]);
+        assert!(decode(&pcm).is_err());
     }
 
     #[test]

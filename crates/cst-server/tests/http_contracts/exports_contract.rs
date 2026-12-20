@@ -1072,9 +1072,15 @@ async fn chromiumoxide_browser_reuse_context_isolation_crash_recovery_and_render
 #[cfg(windows)]
 #[tokio::test]
 async fn elevated_export_browser_spawns_unelevated_medium_il_child_and_exports_png() {
-    if !cst_os::is_elevated().unwrap_or(false) {
+    if !cst_os::is_elevated().expect("query administrator membership") {
         return;
     }
+    let split_full = cst_os::process::has_full_uac_token().expect("query parent elevation type");
+    let parent = cst_os::process::current_process_token_info().expect("query parent token");
+    eprintln!(
+        "PARENT_TOKEN split_full={split_full} session={}",
+        parent.session_id
+    );
 
     let candidates = cst_server::exports::browser::resolve_browser_candidates(None)
         .expect("at least one local Chromium browser must be installed");
@@ -1150,11 +1156,16 @@ async fn elevated_export_browser_spawns_unelevated_medium_il_child_and_exports_p
             child_token.elevated,
             child_token.session_id,
         );
-        assert!(
-            !child_token.elevated,
-            "export browser {} (pid={pid}) must be de-elevated under UAC elevated server",
-            exe.display()
-        );
+        assert_eq!(child_token.session_id, parent.session_id);
+        // Built-in Administrator / UAC disabled uses direct_no_deelevate.
+        // Never allow the error fallback to mask a split-token regression.
+        if split_full {
+            assert!(
+                !child_token.elevated,
+                "export browser {} (pid={pid}) must be de-elevated under UAC elevated server",
+                exe.display()
+            );
+        }
         browser.close().await;
         assert_eq!(fs::read_dir(&work_dir).unwrap().count(), 0);
 

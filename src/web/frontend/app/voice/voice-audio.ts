@@ -1,4 +1,4 @@
-import { apiJson } from "../data/api";
+import { apiJson } from "../data/api.ts";
 
 type VoiceTriggerMode = "hold" | "toggle";
 type VoicePackageState = "uninstalled" | "checking" | "downloading" | "verifying" | "ready" | "error";
@@ -10,7 +10,6 @@ type VoiceSettingsDto = {
 	webMicrophoneId?: string;
 	hotkey: string;
 	triggerMode: VoiceTriggerMode;
-	smartPolish: boolean;
 };
 
 export function effectiveWebMicrophoneId(
@@ -47,11 +46,9 @@ export type VoiceSettingsPayload = {
 export type VoiceTranscribeResult = {
 	text: string;
 	rawText: string;
-	polished: boolean;
 	speechDetected: boolean;
 	durationMs: number;
 	decodeMs: number;
-	polishMs: number;
 };
 
 export type BrowserAudioInputDevice = {
@@ -72,7 +69,8 @@ export type BrowserVoiceCaptureHandle = {
 };
 
 const TARGET_SAMPLE_RATE = 16_000;
-const MAX_CAPTURE_SAMPLES = TARGET_SAMPLE_RATE * 180;
+const MAX_CAPTURE_SECONDS = 180;
+const MAX_CAPTURE_SAMPLES = TARGET_SAMPLE_RATE * MAX_CAPTURE_SECONDS;
 const AUDIO_RESUME_TIMEOUT_MS = 2_000;
 
 export async function listBrowserMicrophones(): Promise<BrowserAudioInputDevice[]> {
@@ -177,6 +175,7 @@ export async function startBrowserVoiceCapture(options: {
 	let processor: ScriptProcessorNode | null = null;
 	let silentGain: GainNode | null = null;
 	let closed = false;
+	let deadline: number | undefined;
 	const onTrackEndedCallbacks: Array<{ track: MediaStreamTrack; fn: () => void }> = [];
 
 	// Establish complete resource cleanup immediately upon acquiring `stream` so any exception
@@ -184,6 +183,7 @@ export async function startBrowserVoiceCapture(options: {
 	const cleanup = () => {
 		if (closed) return;
 		closed = true;
+		if (deadline !== undefined) window.clearTimeout(deadline);
 		for (const item of onTrackEndedCallbacks) {
 			item.track.removeEventListener("ended", item.fn);
 		}
@@ -245,9 +245,14 @@ export async function startBrowserVoiceCapture(options: {
 		const maxSrcSamples = Math.ceil((srcRate / TARGET_SAMPLE_RATE) * MAX_CAPTURE_SAMPLES);
 		let smoothedLevel = 0;
 		let tick = 0;
-		let maxTriggered = false;
+		const finishAtLimit = () => {
+			if (closed) return;
+			cleanup();
+			options.onMaxDuration?.();
+		};
 
 		for (const track of stream.getAudioTracks()) {
+			if (track.readyState === "ended") throw new Error("麦克风连接已中断或权限已撤销，录音已停止。");
 			const onEnded = () => {
 				if (closed) return;
 				cleanup();
@@ -286,17 +291,14 @@ export async function startBrowserVoiceCapture(options: {
 				copy.set(input.subarray(0, copyLen));
 				chunks.push(copy);
 				totalSrcSamples += copyLen;
-				if (totalSrcSamples >= maxSrcSamples && !maxTriggered) {
-					maxTriggered = true;
-					cleanup();
-					options.onMaxDuration?.();
-				}
+				if (totalSrcSamples >= maxSrcSamples) finishAtLimit();
 			}
 		};
 
 		source.connect(processor);
 		processor.connect(silentGain);
 		silentGain.connect(ctx.destination);
+		if (options.recordAudio) deadline = window.setTimeout(finishAtLimit, MAX_CAPTURE_SECONDS * 1000);
 
 		return {
 			cancel: cleanup,

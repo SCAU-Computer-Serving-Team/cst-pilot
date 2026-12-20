@@ -156,7 +156,13 @@ export async function apiJson<T>(
 			});
 			throw new Error("无法连接 CST Pilot 服务，请确认程序仍在运行后重试。", { cause: error });
 		}
-		const data: unknown = await response.json().catch(() => null);
+		const data: unknown = await response.json().catch(() => {
+			options.signal?.throwIfAborted();
+			if (response.ok && response.status !== 204 && response.status !== 205) {
+				throw new ApiFailure(`请求未完成（${response.status}），请重试。`, response.status, "invalid_json");
+			}
+			return null;
+		});
 		options.signal?.throwIfAborted();
 		if (!response.ok) {
 			const message = (data as ApiError | null)?.error?.message;
@@ -236,11 +242,12 @@ export function cancelOauthLogin(
 	flowId?: string,
 	method: "oauth" | "api_key" = "oauth",
 ): Promise<{ cancelled: boolean }> {
+	if (!flowId) return Promise.resolve({ cancelled: false });
 	return apiJson<{ cancelled: boolean }>(
 		`/api/auth/${encodeURIComponent(providerId)}/${method === "oauth" ? "oauth" : "api-key"}/cancel`,
 		{
 			method: "POST",
-			body: flowId ? { flowId } : {},
+			body: { flowId },
 		},
 	);
 }

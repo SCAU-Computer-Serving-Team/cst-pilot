@@ -5,6 +5,17 @@ use std::time::{Duration, Instant};
 
 pub const TARGET_SAMPLE_RATE: u32 = 16_000;
 const MAX_CAPTURE_SAMPLES_16K: usize = (TARGET_SAMPLE_RATE as usize) * 180; // 3 minutes max
+const OPEN_TIMEOUT: Duration = Duration::from_secs(3);
+
+#[cfg(any(windows, test))]
+fn claim_start(permit: &AtomicBool, deadline: Instant) -> bool {
+    permit.swap(false, Ordering::AcqRel) && Instant::now() < deadline
+}
+
+#[cfg(any(windows, test))]
+fn recording_limit(elapsed: Duration, samples: usize) -> bool {
+    elapsed >= Duration::from_secs(180) || samples >= MAX_CAPTURE_SAMPLES_16K
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioInputDevice {
@@ -191,6 +202,9 @@ pub fn start_capture(
         .map(str::to_owned);
 
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
+    let deadline = Instant::now() + OPEN_TIMEOUT;
+    let permit = Arc::new(AtomicBool::new(true));
+    let worker_permit = Arc::clone(&permit);
     let thread = std::thread::Builder::new()
         .name("cst-voice-wasapi".into())
         .spawn(move || {
@@ -203,11 +217,19 @@ pub fn start_capture(
                     meter_bg,
                     end_bg,
                     ready_tx,
+                    (worker_permit, deadline),
                 )
             }
             #[cfg(not(windows))]
             {
-                let _ = (target_id, record_audio, stop_bg, meter_bg, end_bg);
+                let _ = (
+                    target_id,
+                    record_audio,
+                    stop_bg,
+                    meter_bg,
+                    end_bg,
+                    worker_permit,
+                );
                 let err = "当前平台不支持原生麦克风采集。".to_owned();
                 let _ = ready_tx.send(Err(err.clone()));
                 Err(err)
@@ -215,7 +237,7 @@ pub fn start_capture(
         })
         .map_err(|_| "无法启动本地音频采集线程。".to_owned())?;
 
-    match ready_rx.recv_timeout(Duration::from_secs(3)) {
+    match ready_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
         Ok(Ok(())) => Ok(VoiceCaptureHandle {
             stop_flag,
             meter,
@@ -225,16 +247,11 @@ pub fn start_capture(
         }),
         Ok(Err(msg)) => {
             stop_flag.store(true, Ordering::Release);
-            let _ = std::thread::spawn(move || {
-                let _ = thread.join();
-            });
             Err(msg)
         }
         Err(_) => {
+            permit.store(false, Ordering::Release);
             stop_flag.store(true, Ordering::Release);
-            let _ = std::thread::spawn(move || {
-                let _ = thread.join();
-            });
             Err("打开麦克风超时，请检查音频设备状态。".to_owned())
         }
     }
@@ -445,6 +462,7 @@ mod win_wasapi {
         meter: Arc<LiveAudioMeter>,
         end_reason: Arc<Mutex<Option<CaptureEndReason>>>,
         ready_tx: std::sync::mpsc::SyncSender<Result<(), String>>,
+        (permit, deadline): (Arc<AtomicBool>, Instant),
     ) -> Result<CapturedAudio, String> {
         let _com = ComGuard::init();
         // SAFETY: Creates standard Windows MMDeviceEnumerator COM object after ComGuard::init().
@@ -546,6 +564,10 @@ mod win_wasapi {
                 msg
             })?;
 
+        // The timeout and the worker compete for the same one-shot start permit.
+        if !claim_start(&permit, deadline) {
+            return Err("打开麦克风超时，请检查音频设备状态。".to_owned());
+        }
         // SAFETY: Starts shared-mode capture stream.
         if unsafe { audio_client.Start() }.is_err() {
             let msg = "启动麦克风录音失败。".to_owned();
@@ -553,6 +575,7 @@ mod win_wasapi {
             return Err(msg);
         }
 
+        let started = Instant::now();
         let _ = ready_tx.send(Ok(()));
 
         let mut mono_src = Vec::<f32>::with_capacity(if record_audio { 4096 } else { 0 });
@@ -570,7 +593,14 @@ mod win_wasapi {
             std::thread::sleep(Duration::from_millis(16));
             tick = tick.wrapping_add(1);
 
-            loop {
+            while !stop_flag.load(Ordering::Acquire) {
+                if record_audio && recording_limit(started.elapsed(), mono_16k.len()) {
+                    if let Ok(mut g) = end_reason.lock() {
+                        *g = Some(CaptureEndReason::MaxDurationReached);
+                    }
+                    stop_flag.store(true, Ordering::Release);
+                    break;
+                }
                 // SAFETY: Valid IAudioCaptureClient pointer.
                 let packet_len = match unsafe { capture_client.GetNextPacketSize() } {
                     Ok(n) => n,
@@ -672,13 +702,6 @@ mod win_wasapi {
                             MAX_CAPTURE_SAMPLES_16K,
                         );
                     }
-                    if mono_16k.len() >= MAX_CAPTURE_SAMPLES_16K {
-                        if let Ok(mut g) = end_reason.lock() {
-                            *g = Some(CaptureEndReason::MaxDurationReached);
-                        }
-                        stop_flag.store(true, Ordering::Release);
-                        break;
-                    }
                 }
             }
         }
@@ -708,6 +731,23 @@ mod win_wasapi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn microphone_start_requires_live_unclaimed_permit() {
+        let future = Instant::now() + OPEN_TIMEOUT;
+        let permit = AtomicBool::new(true);
+        assert!(!claim_start(&AtomicBool::new(false), future));
+        assert!(!claim_start(&AtomicBool::new(true), Instant::now()));
+        assert!(claim_start(&permit, future));
+        assert!(!claim_start(&permit, future));
+    }
+
+    #[test]
+    fn recording_stops_on_sample_or_time_limit_even_without_packets() {
+        assert!(!recording_limit(Duration::from_secs(179), 0));
+        assert!(recording_limit(Duration::from_secs(180), 0));
+        assert!(recording_limit(Duration::ZERO, MAX_CAPTURE_SAMPLES_16K));
+    }
 
     #[test]
     fn streaming_resampler_drains_consumed_samples_at_48k_and_44k1() {

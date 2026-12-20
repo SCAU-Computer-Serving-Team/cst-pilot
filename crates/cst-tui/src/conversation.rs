@@ -3116,17 +3116,11 @@ fn highlight_runbook_command_monochrome(cmd: &str, palette: TuiPalette) -> Vec<S
             after_slash_switch = false;
             continue;
         }
-        if ch == '&' && i + 1 < bytes.len() && bytes[i + 1] == b'&' {
-            spans.push(Span::styled("&&".to_owned(), dim_st));
-            i += 2;
-            expect_command = true;
-            after_slash_switch = false;
-            continue;
-        }
-        if ch == '|' {
+
+        if matches!(ch, '|' | '&') {
             let start = i;
             i += 1;
-            if i < bytes.len() && bytes[i] == b'|' {
+            if i < bytes.len() && bytes[i] == ch as u8 {
                 i += 1;
             }
             spans.push(Span::styled(cmd[start..i].to_owned(), dim_st));
@@ -3187,6 +3181,17 @@ fn highlight_runbook_command_monochrome(cmd: &str, palette: TuiPalette) -> Vec<S
         spans.push(Span::styled(String::new(), main_st));
     }
     spans
+}
+
+#[test]
+fn runbook_operators_include_single_ampersand() {
+    let command = "& '中文' & echo 1 && echo 2 | cmd || echo 3 &";
+    let spans = highlight_runbook_command_monochrome(command, TuiPalette::light());
+    assert_eq!(spans.iter().filter(|s| s.content == "&").count(), 3);
+    assert_eq!(
+        spans.iter().map(|s| s.content.as_ref()).collect::<String>(),
+        command
+    );
 }
 
 fn split_exported_runbook_path(file_path: &str, fallback_name: &str) -> (String, Option<String>) {

@@ -682,8 +682,6 @@ pub struct VoiceSettingsDto {
     pub hotkey: String,
     #[serde(default)]
     pub trigger_mode: VoiceTriggerModeDto,
-    #[serde(default)]
-    pub smart_polish: bool,
 }
 
 impl VoiceSettingsDto {
@@ -713,7 +711,6 @@ impl Default for VoiceSettingsDto {
             web_microphone_id: String::new(),
             hotkey: "RAlt".to_owned(),
             trigger_mode: VoiceTriggerModeDto::Hold,
-            smart_polish: false,
         }
     }
 }
@@ -769,15 +766,11 @@ pub struct VoiceTranscribeResultDto {
     #[serde(default)]
     pub raw_text: String,
     #[serde(default)]
-    pub polished: bool,
-    #[serde(default)]
     pub speech_detected: bool,
     #[serde(default)]
     pub duration_ms: u64,
     #[serde(default)]
     pub decode_ms: u64,
-    #[serde(default)]
-    pub polish_ms: u64,
 }
 
 /// Immutable, `Arc`-shared client state snapshot published by the background Tokio reducer.

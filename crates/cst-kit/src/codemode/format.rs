@@ -68,6 +68,9 @@ pub fn clip_utf8_bytes(text: &str, max_bytes: usize) -> String {
         return text.to_owned();
     }
     let suffix = "…";
+    if max_bytes < suffix.len() {
+        return text[..text.floor_char_boundary(max_bytes)].to_owned();
+    }
     let budget = max_bytes.saturating_sub(suffix.len());
     let mut end = 0usize;
     for (idx, ch) in text.char_indices() {
@@ -175,13 +178,16 @@ pub fn format_head_tail_bounded(text: &str, max_chars: usize, max_bytes: usize) 
         return (text.to_owned(), false);
     }
     if max_chars == 0 || max_bytes < 96 {
-        return ("[输出已按 0 token 上限截断]".to_owned(), true);
+        return (
+            clip_utf8_bytes("[输出已按 0 token 上限截断]", max_bytes),
+            true,
+        );
     }
 
-    let mut head_char_limit = (max_chars * 65 / 100).max(1);
-    let mut tail_char_limit = (max_chars * 25 / 100).max(1);
-    let mut head_byte_limit = (max_bytes * 65 / 100).max(32);
-    let mut tail_byte_limit = (max_bytes * 25 / 100).max(16);
+    let mut head_char_limit = (max_chars.saturating_mul(65) / 100).max(1);
+    let mut tail_char_limit = (max_chars.saturating_mul(25) / 100).max(1);
+    let mut head_byte_limit = (max_bytes.saturating_mul(65) / 100).max(32);
+    let mut tail_byte_limit = (max_bytes.saturating_mul(25) / 100).max(16);
 
     for _ in 0..8 {
         let mut head_end = 0usize;
@@ -217,7 +223,8 @@ pub fn format_head_tail_bounded(text: &str, max_chars: usize, max_bytes: usize) 
             "\n\n... [输出已截断，省略约 {omitted_chars} 字符 / {omitted_bytes} 字节] ...\n\n"
         );
         let candidate = format!("{}{marker}{}", &text[..head_end], &text[tail_start..]);
-        if candidate.len() <= max_bytes && candidate.chars().count() <= max_chars + 64 {
+        if candidate.len() <= max_bytes && candidate.chars().count() <= max_chars.saturating_add(64)
+        {
             return (candidate, true);
         }
         head_char_limit = (head_char_limit * 80 / 100).max(1);
@@ -230,6 +237,16 @@ pub fn format_head_tail_bounded(text: &str, max_chars: usize, max_bytes: usize) 
         clip_utf8_bytes(text, max_bytes.saturating_sub(48)) + "\n[输出已按字节上限截断]",
         true,
     )
+}
+
+#[test]
+fn bounded_output_respects_byte_limits_and_extreme_budgets() {
+    let text = "文😀".repeat(100);
+    for limit in [0, 1, 2, 3, 20, 95, 100, usize::MAX] {
+        for chars in [0, 1, usize::MAX] {
+            assert!(format_head_tail_bounded(&text, chars, limit).0.len() <= limit);
+        }
+    }
 }
 
 pub struct FormattedCodemodeOutput {

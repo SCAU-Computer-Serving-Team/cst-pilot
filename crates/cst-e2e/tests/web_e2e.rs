@@ -14,6 +14,8 @@ mod settings_and_dialogs;
 mod streaming_and_faults;
 #[path = "web/tools_and_safety.rs"]
 mod tools_and_safety;
+#[path = "web/voice.rs"]
+mod voice;
 
 use cst_client::{AppHttpClient, ClientHandle};
 use cst_e2e::server_harness::E2eServerHarness;

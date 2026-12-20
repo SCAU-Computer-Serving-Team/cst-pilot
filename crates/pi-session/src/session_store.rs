@@ -420,6 +420,8 @@ impl SessionStore for JsonlSessionStore {
                 self.path.display()
             )));
         }
+        self.last_repair = None;
+        self.skipped_intermediate_corrupt_lines = 0;
         if !self.path.exists() {
             self.last_repair = Some(TailRepairOutcome::Clean);
             return Ok(Vec::new());

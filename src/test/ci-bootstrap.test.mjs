@@ -17,15 +17,18 @@ test('CI 在 PSGallery 缺失时注册，已有配置时保持不变，始终安
 $ErrorActionPreference = 'Stop'
 $script:registered = $${registered}
 $script:registrations = 0
+$script:saves = 0
 function Get-PSRepository { param($Name, $ErrorAction) if ($script:registered) { [pscustomobject]@{ Name = 'PSGallery' } } }
 function Register-PSRepository { param([switch]$Default, $ErrorAction) if (!$Default) { throw 'Expected default repository' }; $script:registered = $true; $script:registrations++ }
 function Save-Module { param($Name, $RequiredVersion, $Repository, $Path, [switch]$Force, $ErrorAction)
+  $script:saves++
   if (!$script:registered) { throw 'PSGallery missing' }
   if ($Name -ne 'PSScriptAnalyzer' -or $RequiredVersion -ne '1.24.0' -or $Repository -ne 'PSGallery') { throw 'Unexpected module source/version' }
 }
 & {
 ${step}
 }
+if ($script:saves -ne 1) { throw 'Expected exactly one Save-Module call' }
 if ($script:registrations -ne ${registered ? 0 : 1}) { throw 'Repository registration count mismatch' }
 Write-Output 'bootstrap-ok'
 `;

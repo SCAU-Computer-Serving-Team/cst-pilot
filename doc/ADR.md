@@ -217,6 +217,6 @@
 ## ADR-059：离线语音输入采用持久数据区可选签名包与独立 `cst-stt` 进程
 
 - **日期 / 状态**：`2026-12-19` · 生效
-- **结论**：语音包托管于 CSTOA 双签清单并落盘 `data/voice/`，由 `cst-server` 验签拉起 `cst-stt`（`sherpa-onnx` + `X-ASR-zh-en` + Silero VAD）且空闲回收；聚焦右 Alt 触发，联网可选复用 CSTOA 整理文本。
+- **结论**：离线语音包托管于 CSTOA 双签清单并落盘 `data/voice/`，由 `cst-server` 验签拉起 `cst-stt` 本地识别并空闲回收，聚焦右 Alt 触发。
 - **依据**：主包零增重，升级保留语音包，空闲释放约 480 MB 内存。
 - **放弃**：内置 `cst-server`；云端 2c2g 节点常驻推理。

@@ -21,8 +21,8 @@ impl MonitorInfo {
     pub fn contains_point(&self, px: i32, py: i32) -> bool {
         px >= self.x
             && py >= self.y
-            && px < self.x + self.width as i32
-            && py < self.y + self.height as i32
+            && px.abs_diff(self.x) < self.width
+            && py.abs_diff(self.y) < self.height
     }
 }
 
@@ -43,7 +43,10 @@ pub struct WindowRectInfo {
 
 impl WindowRectInfo {
     pub fn contains(&self, px: i32, py: i32) -> bool {
-        px >= self.x && py >= self.y && px < self.x + self.width && py < self.y + self.height
+        px >= self.x
+            && py >= self.y
+            && px.abs_diff(self.x) < self.width.max(0) as u32
+            && py.abs_diff(self.y) < self.height.max(0) as u32
     }
 }
 
@@ -125,17 +128,21 @@ impl CapturedFrame {
         vw: u32,
         vh: u32,
     ) -> Result<(Vec<u8>, u32, u32), CaptureError> {
-        let rx = (vx - self.origin_x).clamp(0, self.width as i32) as u32;
-        let ry = (vy - self.origin_y).clamp(0, self.height as i32) as u32;
-        let rw = vw.min(self.width.saturating_sub(rx));
-        let rh = vh.min(self.height.saturating_sub(ry));
+        let clip = |start: i32, origin: i32, len: u32, limit: u32| {
+            let offset = i64::from(start) - i64::from(origin);
+            let lo = offset.clamp(0, i64::from(limit));
+            let hi = (offset + i64::from(len)).clamp(lo, i64::from(limit));
+            (lo as u32, (hi - lo) as u32)
+        };
+        let (rx, rw) = clip(vx, self.origin_x, vw, self.width);
+        let (ry, rh) = clip(vy, self.origin_y, vh, self.height);
         crop_rgba(&self.rgba, self.width, self.height, rx, ry, rw, rh)
     }
 
     /// Returns the DPI scale percent at the given frame-local coordinate.
     pub fn scale_percent_at_local(&self, lx: i32, ly: i32) -> u32 {
-        let vx = self.origin_x + lx;
-        let vy = self.origin_y + ly;
+        let vx = self.origin_x.saturating_add(lx);
+        let vy = self.origin_y.saturating_add(ly);
         self.monitors
             .iter()
             .find(|m| m.contains_point(vx, vy))
@@ -150,22 +157,37 @@ impl CapturedFrame {
         self.monitors
             .iter()
             .map(|m| {
-                let left = (m.x - self.origin_x).clamp(0, self.width as i32);
-                let top = (m.y - self.origin_y).clamp(0, self.height as i32);
-                let right = (m.x + m.width as i32 - self.origin_x).clamp(left, self.width as i32);
-                let bottom = (m.y + m.height as i32 - self.origin_y).clamp(top, self.height as i32);
+                let bounds = |start: i32, origin: i32, len: u32, limit: u32| {
+                    let lo = i64::from(start) - i64::from(origin);
+                    let clip = |x: i64| x.clamp(0, i64::from(limit.min(i32::MAX as u32))) as i32;
+                    (clip(lo), clip(lo + i64::from(len)))
+                };
+                let (left, right) = bounds(m.x, self.origin_x, m.width, self.width);
+                let (top, bottom) = bounds(m.y, self.origin_y, m.height, self.height);
                 (left, top, right, bottom)
             })
             .max_by_key(|&(l, t, r, b)| {
-                let dx = r.min(x.saturating_add(w)) - l.max(x);
-                let dy = b.min(y.saturating_add(h)) - t.max(y);
-                (
-                    i64::from(dx.max(0)) * i64::from(dy.max(0)),
-                    dx.min(0) + dy.min(0),
-                )
+                let dx = i64::from(r.min(x.saturating_add(w))) - i64::from(l.max(x));
+                let dy = i64::from(b.min(y.saturating_add(h))) - i64::from(t.max(y));
+                (dx.max(0) * dy.max(0), dx.min(0) + dy.min(0))
             })
             .unwrap_or((0, 0, self.width as i32, self.height as i32))
     }
+}
+
+#[test]
+fn virtual_crop_intersects_both_edges_without_coordinate_overflow() {
+    let frame = CapturedFrame::new(vec![1; 16], 2, 2, -10, 3, vec![]).unwrap();
+    assert!(frame.crop_virtual(-12, 3, 2, 1).is_err());
+    assert!(frame.crop_virtual(i32::MAX, i32::MIN, 1, 1).is_err());
+    assert_eq!(
+        frame.crop_virtual(-11, 2, 2, 2).unwrap(),
+        (vec![1; 4], 1, 1)
+    );
+    assert_eq!(
+        frame.crop_virtual(-9, 4, u32::MAX, u32::MAX).unwrap(),
+        (vec![1; 4], 1, 1)
+    );
 }
 
 /// Crops an RGBA8 pixel buffer cleanly with checked bounds.

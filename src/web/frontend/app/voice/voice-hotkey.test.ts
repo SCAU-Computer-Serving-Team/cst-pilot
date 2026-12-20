@@ -56,3 +56,12 @@ test("matchesVoiceHotkeyDown/Up handles PrintScreen -> PrtSc and physical code",
 	assert.equal(matchesVoiceHotkeyUp("PrtSc", { key: "PrintScreen", code: "PrintScreen" }), true);
 	assert.equal(matchesVoiceHotkeyUp("PrtSc", { key: "PrintScreen", code: "PrintScreen" }, "PrintScreen"), true);
 });
+
+test("主键和组合所需的修饰键才结束按住录音", () => {
+	const shift = { key: "Shift", code: "ShiftLeft" };
+	assert.equal(matchesVoiceHotkeyUp("F2", shift, "F2"), false);
+	assert.equal(matchesVoiceHotkeyUp("Ctrl+V", shift, "KeyV"), false);
+	assert.equal(matchesVoiceHotkeyUp("Ctrl+V", { key: "Control", code: "ControlRight" }, "KeyV"), true);
+	assert.equal(matchesVoiceHotkeyUp("Ctrl+V", { key: "v", code: "KeyV" }, "KeyV"), true);
+	assert.equal(matchesVoiceHotkeyUp("Alt+Shift+V", shift, "KeyV"), true);
+});

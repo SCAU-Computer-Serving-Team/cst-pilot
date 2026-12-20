@@ -107,8 +107,10 @@ pub fn filter_hotwords_by_vocab(hotwords_text: &str, vocab_text: &str) -> String
         }
         let mut words = Vec::new();
         let mut score_valid = true;
+        let mut score = None;
         for tok in trimmed.split_whitespace() {
             if let Some(score_str) = tok.strip_prefix(':') {
+                score = Some(tok);
                 score_valid = score_str
                     .parse::<f32>()
                     .is_ok_and(|v| v.is_finite() && (-20.0..=20.0).contains(&v));
@@ -126,7 +128,10 @@ pub fn filter_hotwords_by_vocab(hotwords_text: &str, vocab_text: &str) -> String
             .iter()
             .all(|w| can_segment_into_vocab(w, &pieces, max_piece_chars))
         {
-            kept.push(trimmed);
+            if let Some(score) = score {
+                words.push(score);
+            }
+            kept.push(words.join(" "));
         }
     }
     if kept.is_empty() {
@@ -186,27 +191,25 @@ fn is_likely_cli_command_context(full: &str, abs_start: usize) -> bool {
     let Some(first) = words.next() else {
         return false;
     };
-    let word_count = 1 + words.count();
-    word_count >= 2
-        && matches!(
-            first,
-            "netsh"
-                | "ipconfig"
-                | "sc"
-                | "reg"
-                | "dism"
-                | "sfc"
-                | "bcdedit"
-                | "diskpart"
-                | "powershell"
-                | "pwsh"
-                | "cmd"
-                | "git"
-                | "curl"
-                | "ssh"
-                | "set"
-                | "export"
-        )
+    matches!(
+        first,
+        "netsh"
+            | "ipconfig"
+            | "sc"
+            | "reg"
+            | "dism"
+            | "sfc"
+            | "bcdedit"
+            | "diskpart"
+            | "powershell"
+            | "pwsh"
+            | "cmd"
+            | "git"
+            | "curl"
+            | "ssh"
+            | "set"
+            | "export"
+    )
 }
 
 /// Cleans raw ASR output: removes redundant spaces around CJK punctuation and between CJK characters,
@@ -324,6 +327,9 @@ mod tests {
 
     #[test]
     fn preserves_cli_commands_identifiers_and_ordinary_english_words() {
+        for command in ["export proxy=http://127.0.0.1", "git proxy"] {
+            assert_eq!(clean_transcript(command), command);
+        }
         assert_eq!(
             clean_transcript("运行 netsh winhttp show proxy 看一下 http_proxy 和 symbiosis。"),
             "运行 netsh winhttp show proxy 看一下 http_proxy 和 symbiosis。"
@@ -332,6 +338,15 @@ mod tests {
             clean_transcript("请检查 bios 和 proxy 设置"),
             "请检查 BIOS 和 Proxy 设置"
         );
+    }
+
+    #[test]
+    fn hotword_output_contains_only_checked_tokens() {
+        let filtered = filter_hotwords_by_vocab(
+            "AB :2.0 # note\nAB # comment\nAB :1.0 unchecked\nAB :nan",
+            "▁AB -1\n",
+        );
+        assert_eq!(filtered, "AB :2.0\nAB\nAB :1.0\n");
     }
 
     #[test]

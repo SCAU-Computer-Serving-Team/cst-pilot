@@ -120,13 +120,16 @@ impl WorkerLoanGuard {
         self.worker.take().expect("worker loaned")
     }
 
-    async fn dispose_broken(mut self) {
+    fn dispose_broken(mut self) {
         if let Some(mut broken) = self.worker.take() {
+            let _ = broken.child.start_kill();
             self.running_flag.store(false, Ordering::Relaxed);
-            shutdown_worker_process(&mut broken).await;
             if let Some(ref cb) = self.on_state_change {
                 cb();
             }
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(Duration::from_secs(2), broken.child.wait()).await;
+            });
         }
     }
 }
@@ -208,8 +211,7 @@ impl VoiceWorkerManager {
             && let Some(ref mut running) = *guard
             && running.child.try_wait().ok().flatten().is_some()
         {
-            *guard = None;
-            self.running_flag.store(false, Ordering::Relaxed);
+            // Leave the exited process for the reaper, which also notifies subscribers.
             return false;
         }
         self.running_flag.load(Ordering::Relaxed)
@@ -363,11 +365,11 @@ impl VoiceWorkerManager {
             && (existing.child.try_wait().ok().flatten().is_some()
                 || existing.package_gen != current_gen
                 || (existing.model_dir != self.voice_current_dir && self.test_override.is_none()))
+            && let Some(mut dead) = guard.take()
         {
-            let mut dead = guard.take().unwrap();
             self.running_flag.store(false, Ordering::Relaxed);
-            shutdown_worker_process(&mut dead).await;
             self.notify_state_change();
+            shutdown_worker_process(&mut dead).await;
         }
 
         let loaned_worker = match guard.take() {
@@ -467,11 +469,11 @@ impl VoiceWorkerManager {
                 Err(WorkerCallError::InvalidInput(msg))
             }
             Ok(Err((true, msg))) => {
-                loan.dispose_broken().await;
+                loan.dispose_broken();
                 Err(WorkerCallError::Failed(msg))
             }
             Err(_) => {
-                loan.dispose_broken().await;
+                loan.dispose_broken();
                 Err(WorkerCallError::Failed(
                     "语音转写超时，请缩短单次录音或重试。".to_owned(),
                 ))
@@ -508,6 +510,36 @@ impl VoiceWorkerManager {
     }
 }
 
+#[tokio::test]
+async fn status_read_preserves_exit_notification() {
+    let changed = Arc::new(AtomicBool::new(false));
+    let notify = changed.clone();
+    let manager = VoiceWorkerManager::new(PathBuf::new(), None)
+        .with_state_listener(Arc::new(move || notify.store(true, Ordering::SeqCst)));
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "no-such-test"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let stdin = child.stdin.take().unwrap();
+    let stdout = BufReader::new(child.stdout.take().unwrap());
+    child.wait().await.unwrap();
+    *manager.worker.lock().await = Some(RunningWorker {
+        child,
+        stdin,
+        stdout,
+        last_used: Instant::now(),
+        model_dir: PathBuf::new(),
+        package_gen: 1,
+    });
+    manager.running_flag.store(true, Ordering::Relaxed);
+    assert!(!manager.is_running());
+    manager.stop().await;
+    assert!(changed.load(Ordering::SeqCst));
+}
+
 async fn shutdown_worker_process(worker: &mut RunningWorker) {
     let shutdown_line = b"{\"id\":\"shutdown\",\"cmd\":\"shutdown\"}\n";
     let _ = tokio::time::timeout(Duration::from_millis(300), async {
@@ -516,8 +548,8 @@ async fn shutdown_worker_process(worker: &mut RunningWorker) {
     })
     .await;
     let exited = tokio::time::timeout(Duration::from_secs(2), worker.child.wait()).await;
-    if exited.is_err() {
-        let _ = worker.child.kill().await;
-        let _ = worker.child.wait().await;
+    if !matches!(exited, Ok(Ok(_))) {
+        let _ = worker.child.start_kill();
+        let _ = tokio::time::timeout(Duration::from_secs(2), worker.child.wait()).await;
     }
 }

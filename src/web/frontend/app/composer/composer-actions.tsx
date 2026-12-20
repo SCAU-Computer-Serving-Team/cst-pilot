@@ -4,6 +4,7 @@ import { type KeyboardEvent, type ReactNode, useCallback, useRef, useState } fro
 import { IconSwap } from "../shell/icon-swap";
 import { KbdFocusOverlay, type KeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
 import { resolveToolbarNavKey } from "../shell/keyboard-navigation";
+import { ActionTooltip } from "../shell/tooltip-group";
 import type { VoiceUiPhase } from "../voice/use-voice-input";
 
 export type ComposerVoiceActionProps = {
@@ -230,10 +231,17 @@ export function ComposerActions({
 			)}
 			{voice?.phase === "failed_retry" && (
 				<output className="composer-voice-pill is-error" aria-live="polite">
-					<span className="composer-voice-err">{voice.failedMessage.slice(0, 18)}</span>
-					<button type="button" className="composer-voice-retry" onClick={voice.onRetry}>
-						重试
-					</button>
+					<span className="composer-voice-err">{voice.failedMessage}</span>
+					<ActionTooltip label={voice.failedMessage}>
+						<button
+							type="button"
+							className="composer-voice-retry"
+							disabled={voice.disabled}
+							onClick={voice.onRetry}
+						>
+							重试
+						</button>
+					</ActionTooltip>
 					<button
 						type="button"
 						className="composer-voice-pill-close"

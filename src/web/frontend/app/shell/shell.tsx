@@ -550,19 +550,27 @@ export function Sidebar({
 		retainSelection(new Set(sessions.map((session) => session.id)));
 	}, [management.managing, sessions, retainSelection]);
 
+	const accountRequest = useRef<AbortController | null>(null);
 	const refreshAccount = useCallback(async () => {
 		if (inactive) return;
+		accountRequest.current?.abort();
+		const controller = new AbortController();
+		accountRequest.current = controller;
 		try {
-			const data = await apiJson<{ providers: ProviderStatus[] }>("/api/auth");
+			const data = await apiJson<{ providers: ProviderStatus[] }>("/api/auth", { signal: controller.signal });
+			if (controller.signal.aborted) return;
 			setProviders(data.providers);
 			setAccountError("");
 		} catch (cause) {
-			setAccountError(cause instanceof Error ? cause.message : "无法读取登录状态");
+			if (!controller.signal.aborted) setAccountError(cause instanceof Error ? cause.message : "无法读取登录状态");
+		} finally {
+			if (accountRequest.current === controller) accountRequest.current = null;
 		}
 	}, [inactive]);
 	useEffect(() => {
 		if (inactive) return;
 		void refreshAccount();
+		return () => accountRequest.current?.abort();
 	}, [inactive, refreshAccount]);
 	useGlobalEvents((name, event) => {
 		if (name === "reset") {

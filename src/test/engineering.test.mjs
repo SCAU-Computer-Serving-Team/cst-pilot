@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFile, readdir } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -9,18 +10,27 @@ import ts from '../../src/web/frontend/node_modules/typescript/lib/typescript.js
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const json = async path => JSON.parse(await readFile(join(root, path), 'utf8'));
 
-test('静态检查拒绝无效 MJS、重复 JSON 键和重复 CSS 属性', async () => {
+test('静态检查拒绝无效 MJS、重复 JSON 键和重复 CSS 属性', async t => {
   const biome = join(root, 'src/web/frontend/node_modules/@biomejs/biome/bin/biome');
-  for (const [file, source] of [
-    ['src/check/invalid.mjs', 'const value = ;'],
-    ['src/check/template.mjs', 'console.log("prefix" + process.argv[0]);'],
-    ['src/web/frontend/invalid.json', '{"key": 1, "key": 2}'],
-    ['src/web/frontend/app/invalid.css', '.x { color: red; color: blue; }'],
+  const cwd = await mkdtemp(join(process.env.CST_WEB_TEST_TMPDIR || tmpdir(), 'cst-biome-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  await copyFile(join(root, 'biome.json'), join(cwd, 'biome.json'));
+  for (const [file, source, valid, rule] of [
+    ['src/check/invalid.mjs', 'const value = ;', 'export const value = 1;', /parse/],
+    ['src/check/template.mjs', 'console.log("prefix" + process.argv[0]);', 'console.log(`prefix${process.argv[0]}`);', /useTemplate/],
+    ['src/web/frontend/invalid.json', '{"key": 1, "key": 2}', '{"key": 1}', /noDuplicateObjectKeys/],
+    ['src/web/frontend/app/invalid.css', '.x { color: red; color: blue; }', '.x { color: red; }', /noDuplicateProperties/],
   ]) {
-    const result = spawnSync(process.execPath, [biome, 'lint', '--stdin-file-path', file], { cwd: root, input: source, encoding: 'utf8' });
-    assert.equal(result.error, undefined);
-    assert.notEqual(result.status, 0, file);
-    assert.doesNotMatch(result.stderr, /no files were processed/i, file);
+    const path = join(cwd, file);
+    await mkdir(dirname(path), { recursive: true });
+    const lint = () => spawnSync(process.execPath, [biome, 'lint', file], { cwd, encoding: 'utf8' });
+    await writeFile(path, valid);
+    const control = lint();
+    assert.equal(control.status, 0, control.stderr);
+    await writeFile(path, source);
+    const result = lint();
+    assert.equal(result.status, 1, file);
+    assert.match(result.stderr, rule, file);
   }
 });
 

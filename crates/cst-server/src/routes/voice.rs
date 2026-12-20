@@ -23,7 +23,7 @@ struct TranscribeJsonBody {
     sample_rate: Option<u32>,
 }
 
-fn map_voice_err(err: VoiceControlError) -> ApiError {
+pub(super) fn map_voice_err(err: VoiceControlError) -> ApiError {
     match err {
         VoiceControlError::Busy(msg) => ApiError::new(StatusCode::CONFLICT, "voice_busy", msg),
         VoiceControlError::NotInstalled(msg) => {
@@ -41,6 +41,52 @@ fn map_voice_err(err: VoiceControlError) -> ApiError {
     }
 }
 
+impl TranscribeJsonBody {
+    fn remove_blank_audio(&mut self) {
+        for field in [&mut self.pcm16_base64, &mut self.wav_base64] {
+            if field.as_deref().is_some_and(|s| s.trim().is_empty()) {
+                *field = None;
+            }
+        }
+    }
+}
+
+fn pcm_sample_rate(headers: &HeaderMap) -> Result<u32, ApiError> {
+    let mut values = headers.get_all("x-cst-sample-rate").iter();
+    let Some(value) = values.next() else {
+        return Ok(16_000);
+    };
+    value
+        .to_str()
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .filter(|_| values.next().is_none())
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "音频采样率超出允许范围",
+            )
+        })
+}
+
+#[test]
+fn raw_sample_rate_and_json_audio_presence_are_unambiguous() {
+    let mut h = HeaderMap::new();
+    assert_eq!(pcm_sample_rate(&h).unwrap(), 16000);
+    h.insert("x-cst-sample-rate", "invalid".parse().unwrap());
+    assert!(pcm_sample_rate(&h).is_err());
+    h.insert("x-cst-sample-rate", "48000".parse().unwrap());
+    assert_eq!(pcm_sample_rate(&h).unwrap(), 48000);
+    h.append("x-cst-sample-rate", "44100".parse().unwrap());
+    assert!(pcm_sample_rate(&h).is_err());
+    let mut body: TranscribeJsonBody =
+        serde_json::from_value(json!({"pcm16Base64":"AAA=","wavBase64":" "})).unwrap();
+    body.remove_blank_audio();
+    assert!(body.wav_base64.is_none());
+    assert_eq!(body.pcm16_base64.as_deref(), Some("AAA="));
+}
+
 fn parse_media_type(headers: &HeaderMap) -> String {
     headers
         .get(http::header::CONTENT_TYPE)
@@ -54,7 +100,7 @@ fn parse_media_type(headers: &HeaderMap) -> String {
 }
 
 pub async fn handle_voice_route(
-    state: &ServerState,
+    state: &std::sync::Arc<ServerState>,
     caller: CallerIdentity,
     method: &Method,
     pathname: &str,
@@ -91,35 +137,51 @@ pub async fn handle_voice_route(
                     "请求的语音输入配置格式无效",
                 )
             })?;
-            let result = state
-                .write_once_keyed(
-                    caller,
-                    method.as_str(),
-                    pathname,
-                    &body,
-                    headers,
-                    "settings-voice",
-                    || async move {
-                        let saved = state
-                            .voice
-                            .settings
-                            .patch(patch)
-                            .await
-                            .map_err(ApiError::from)?;
-                        state.pool.global_events.publish(
-                            "state",
-                            &json!({
-                                "type": "settings_changed",
-                                "scope": "voice",
-                            }),
-                        );
-                        Ok(json!({
-                            "settings": saved,
-                            "package": state.voice.package_status(),
-                        }))
-                    },
+            // Keep admission, receipt, file write and event together if HTTP disconnects.
+            let state = state.clone();
+            let headers = headers.clone();
+            let result = tokio::spawn(async move {
+                let service = state.clone();
+                state
+                    .write_once_keyed(
+                        caller,
+                        "PATCH",
+                        "/api/settings/voice",
+                        &body,
+                        &headers,
+                        "settings-voice",
+                        || async move {
+                            let state = service;
+                            let saved = state
+                                .voice
+                                .settings
+                                .patch(patch)
+                                .await
+                                .map_err(ApiError::from)?;
+                            state.pool.global_events.publish(
+                                "state",
+                                &json!({
+                                    "type": "settings_changed",
+                                    "scope": "voice",
+                                }),
+                            );
+                            Ok(json!({
+                                "settings": saved,
+                                "package": state.voice.package_status(),
+                            }))
+                        },
+                    )
+                    .await
+                    .map_err(ApiError::from)
+            })
+            .await
+            .map_err(|_| {
+                ApiError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal_error",
+                    "保存语音输入设置任务异常结束",
                 )
-                .await?;
+            })??;
             return Ok(Some(json_response(StatusCode::OK, &result, method)));
         }
     }
@@ -181,7 +243,20 @@ pub async fn handle_voice_route(
             .admit_write(caller, Some(state.host.kit().activity_gate()))
             .await
             .map_err(ApiError::from)?;
-        let status = state.voice.remove_package().await.map_err(map_voice_err)?;
+        let voice = state.voice.clone();
+        let status = tokio::spawn(async move {
+            let _lease = _admit;
+            voice.remove_package().await
+        })
+        .await
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "移除语音包任务异常结束。",
+            )
+        })?
+        .map_err(map_voice_err)?;
         return Ok(Some(json_response(
             StatusCode::OK,
             &json!({ "package": status }),
@@ -216,11 +291,7 @@ pub async fn handle_voice_route(
                         "原始 PCM 音频长度无效",
                     ));
                 }
-                let sr = headers
-                    .get("x-cst-sample-rate")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|s| s.parse::<u32>().ok())
-                    .unwrap_or(16_000);
+                let sr = pcm_sample_rate(headers)?;
                 if !(8_000..=192_000).contains(&sr) {
                     return Err(ApiError::new(
                         StatusCode::BAD_REQUEST,
@@ -232,22 +303,17 @@ pub async fn handle_voice_route(
             }
             "application/json" => {
                 let body: Value = read_json_body(raw_body, MAX_VOICE_TRANSCRIBE_BODY_BYTES)?;
-                let parsed: TranscribeJsonBody = serde_json::from_value(body).map_err(|_| {
-                    ApiError::new(
-                        StatusCode::BAD_REQUEST,
-                        "invalid_request",
-                        "转写请求格式无效",
-                    )
-                })?;
-                let has_pcm = parsed
-                    .pcm16_base64
-                    .as_deref()
-                    .is_some_and(|s| !s.trim().is_empty());
-                let has_wav = parsed
-                    .wav_base64
-                    .as_deref()
-                    .is_some_and(|s| !s.trim().is_empty());
-                if has_pcm == has_wav {
+                let mut parsed: TranscribeJsonBody =
+                    serde_json::from_value(body).map_err(|_| {
+                        ApiError::new(
+                            StatusCode::BAD_REQUEST,
+                            "invalid_request",
+                            "转写请求格式无效",
+                        )
+                    })?;
+                parsed.remove_blank_audio();
+                let has_pcm = parsed.pcm16_base64.is_some();
+                if has_pcm == parsed.wav_base64.is_some() {
                     return Err(ApiError::new(
                         StatusCode::BAD_REQUEST,
                         "invalid_request",

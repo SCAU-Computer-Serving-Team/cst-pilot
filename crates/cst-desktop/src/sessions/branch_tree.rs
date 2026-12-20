@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use cst_client::{ClientHandle, DraftKey};
+use cst_client::{ClientHandle, ComposerDraft, DraftKey, WorkspaceState};
 use gpui::{KeyDownEvent, MouseMoveEvent, Pixels, Point, ScrollHandle};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::FocusTrapElement as _;
@@ -1078,6 +1078,7 @@ pub struct BranchTreeView {
     visit: u64,
     pending_operations: BTreeSet<String>,
     loaded_tree: Option<(TreeNodes, Option<String>, u64)>,
+    load_error: Option<String>,
     request: TreeRequest,
     layout: Option<Rc<TreeLayout>>,
     computed: Option<Rc<ComputedTreeView>>,
@@ -1131,6 +1132,7 @@ impl BranchTreeView {
             visit: 0,
             pending_operations: BTreeSet::new(),
             loaded_tree: None,
+            load_error: None,
             request: TreeRequest::default(),
             layout: None,
             computed: None,
@@ -1162,6 +1164,7 @@ impl BranchTreeView {
             self.scroll_handle.set_offset(Default::default());
             self.collapsed_heads.clear();
             self.loaded_tree = None;
+            self.load_error = None;
             self.layout = None;
             self.computed = None;
             self.last_observed_session_rev = 0;
@@ -1349,17 +1352,23 @@ impl BranchTreeView {
         let sid = self.session_id.clone();
         let client = self.client.clone();
         cx.spawn(async move |weak, cx| {
-            let result = client
-                .get_session_tree(sid)
-                .await
-                .ok()
-                .and_then(parse_flat_tree);
+            let result = match client.get_session_tree(sid).await {
+                Ok(val) => parse_flat_tree(val)
+                    .ok_or_else(|| "会话分支树数据格式无效，当前仅展示缓存快照。".to_owned()),
+                Err(err) => Err(format!("完整分支树加载失败：{err}")),
+            };
             let _ = weak.update(cx, |this, cx| {
                 let Some(reload) = this.request.finish(generation) else {
                     return;
                 };
-                if let Some((nodes, leaf)) = result {
-                    this.loaded_tree = Some((nodes, leaf, generation));
+                match result {
+                    Ok((nodes, leaf)) => {
+                        this.loaded_tree = Some((nodes, leaf, generation));
+                        this.load_error = None;
+                    }
+                    Err(msg) => {
+                        this.load_error = Some(msg);
+                    }
                 }
                 if reload {
                     this.trigger_tree_fetch(cx);
@@ -1374,6 +1383,7 @@ impl BranchTreeView {
         self.visit = self.visit.wrapping_add(1);
         self.request.cancel();
         self.is_open = false;
+        self.load_error = None;
         self.keyboard_active = false;
         self.selected_id = None;
         self.pending_focus_entry_id = None;
@@ -1635,18 +1645,24 @@ impl BranchTreeView {
                             .and_then(Value::as_str)
                             .filter(|s| !s.is_empty())
                         {
-                            let applied = client.with_workspace_mut(|ws| {
-                                if ws.draft_edit_revision(&draft_key) != draft_revision {
-                                    return false;
-                                }
-                                ws.draft_mut(draft_key).text = text.to_owned();
-                                true
+                            let outcome = client.with_workspace_mut(|ws| {
+                                apply_navigate_editor_text(ws, &draft_key, draft_revision, text)
                             });
-                            if applied && (summarize || still_viewing) {
-                                cx.emit(BranchTreeEvent::PrefillComposer {
-                                    session_id: sid,
-                                    text: text.to_owned(),
-                                });
+                            match outcome {
+                                NavigateDraftPrefill::Applied if summarize || still_viewing => {
+                                    cx.emit(BranchTreeEvent::PrefillComposer {
+                                        session_id: sid,
+                                        text: text.to_owned(),
+                                    });
+                                }
+                                NavigateDraftPrefill::PreservedExisting
+                                    if summarize || still_viewing =>
+                                {
+                                    cx.emit(BranchTreeEvent::Notice(
+                                        "输入框已有未发送草稿，已保留当前草稿。".to_owned(),
+                                    ));
+                                }
+                                _ => {}
                             }
                         }
                     }
@@ -3205,6 +3221,51 @@ impl Render for BranchTreeView {
             cx,
         );
 
+        let load_error_banner = self.load_error.as_deref().map(|err_msg| {
+            let msg_owned = err_msg.to_owned();
+            div()
+                .id("branch-tree-load-error")
+                .test_support()
+                .w_full()
+                .px(space::GROUP)
+                .py(space::SM)
+                .bg(palette.status_danger_subtle)
+                .border_b_1()
+                .border_color(palette.border_subtle)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(space::MD)
+                .child(
+                    apply_scale(div(), scale::CAPTION)
+                        .min_w_0()
+                        .flex_1()
+                        .text_color(palette.status_danger)
+                        .child(cjk_inline_label(msg_owned)),
+                )
+                .child(
+                    apply_scale(div(), scale::CAPTION_MEDIUM)
+                        .id("branch-tree-load-retry-btn")
+                        .test_support()
+                        .h(height::INLINE)
+                        .px(space::SM)
+                        .rounded(radius::CONTROL)
+                        .border_1()
+                        .border_color(palette.border_strong)
+                        .bg(palette.bg_elevated)
+                        .text_color(palette.text_primary)
+                        .flex()
+                        .items_center()
+                        .hover(|s| s.bg(palette.bg_item_hover))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.load_error = None;
+                            this.trigger_tree_fetch(cx);
+                            cx.notify();
+                        }))
+                        .child(cjk_inline_label("重试")),
+                )
+        });
+
         div()
             .id("branch-tree-view")
             .test_support()
@@ -3222,6 +3283,7 @@ impl Render for BranchTreeView {
             .flex_col()
             .child(header)
             .child(toolbar)
+            .children(load_error_banner)
             .child(
                 div()
                     .relative()
@@ -3240,6 +3302,32 @@ impl Render for BranchTreeView {
             .children(filter_popover)
             .children(summary_modal_opt)
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NavigateDraftPrefill {
+    Applied,
+    PreservedExisting,
+    StaleRevision,
+}
+
+fn apply_navigate_editor_text(
+    ws: &mut WorkspaceState,
+    draft_key: &DraftKey,
+    expected_revision: u64,
+    text: &str,
+) -> NavigateDraftPrefill {
+    if ws.draft_edit_revision(draft_key) != expected_revision {
+        return NavigateDraftPrefill::StaleRevision;
+    }
+    if ws
+        .draft(draft_key)
+        .is_some_and(ComposerDraft::has_unsent_content)
+    {
+        return NavigateDraftPrefill::PreservedExisting;
+    }
+    ws.draft_mut(draft_key.clone()).text = text.to_owned();
+    NavigateDraftPrefill::Applied
 }
 
 #[cfg(test)]
@@ -3364,5 +3452,40 @@ mod tests {
         let labeled_rows = layout_visible_tree(&roots, &vis_labeled);
         assert_eq!(labeled_rows.len(), 1);
         assert_eq!(labeled_rows[0].node.id, "u2");
+    }
+
+    #[test]
+    fn navigate_editor_text_preserves_existing_unsent_draft_and_rejects_stale_revision() {
+        let mut ws = WorkspaceState::default();
+        let key = DraftKey::Session("s1".to_owned());
+
+        let rev0 = ws.draft_edit_revision(&key);
+        assert_eq!(
+            apply_navigate_editor_text(&mut ws, &key, rev0, "来自历史分支的消息"),
+            NavigateDraftPrefill::Applied
+        );
+        assert_eq!(
+            ws.draft(&key).map(|d| d.text.as_str()),
+            Some("来自历史分支的消息")
+        );
+
+        // Pre-existing unsent draft must NOT be overwritten when navigating to another user node.
+        let rev1 = ws.draft_edit_revision(&key);
+        assert_eq!(
+            apply_navigate_editor_text(&mut ws, &key, rev1, "另一条历史消息"),
+            NavigateDraftPrefill::PreservedExisting
+        );
+        assert_eq!(
+            ws.draft(&key).map(|d| d.text.as_str()),
+            Some("来自历史分支的消息")
+        );
+
+        // Clearing the draft bumps revision; a stale revision from before the edit is ignored.
+        ws.draft_mut(key.clone()).text.clear();
+        assert_eq!(
+            apply_navigate_editor_text(&mut ws, &key, rev1, "迟到的导航回填"),
+            NavigateDraftPrefill::StaleRevision
+        );
+        assert_eq!(ws.draft(&key).map(|d| d.text.as_str()), Some(""));
     }
 }

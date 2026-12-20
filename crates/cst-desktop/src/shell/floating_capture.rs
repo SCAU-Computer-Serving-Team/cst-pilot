@@ -153,7 +153,7 @@ const MAX_DISK_PREVIEW_READ_BYTES: u64 = 24 * 1024 * 1024;
 
 #[derive(Clone)]
 enum AsyncImageSlot {
-    Loading,
+    Loading(u64),
     Loaded { image: Arc<Image>, bytes: usize },
     Failed,
 }
@@ -163,6 +163,7 @@ struct BoundedAsyncImageCache {
     max_bytes: usize,
     entries: Vec<(String, AsyncImageSlot)>,
     total_bytes: usize,
+    next_load: u64,
 }
 
 impl BoundedAsyncImageCache {
@@ -172,13 +173,14 @@ impl BoundedAsyncImageCache {
             max_bytes,
             entries: Vec::new(),
             total_bytes: 0,
+            next_load: 0,
         }
     }
 
     fn slot_bytes(slot: &AsyncImageSlot) -> usize {
         match slot {
             AsyncImageSlot::Loaded { bytes, .. } => *bytes,
-            AsyncImageSlot::Loading | AsyncImageSlot::Failed => 0,
+            AsyncImageSlot::Loading(_) | AsyncImageSlot::Failed => 0,
         }
     }
 
@@ -190,7 +192,7 @@ impl BoundedAsyncImageCache {
         Some(cloned)
     }
 
-    fn mark_loading(&mut self, key: String) {
+    fn mark_loading(&mut self, key: String) -> u64 {
         self.remove(&key);
         if self.entries.len() >= self.max_entries && !self.entries.is_empty() {
             let evicted = self.entries.remove(0);
@@ -198,10 +200,18 @@ impl BoundedAsyncImageCache {
                 .total_bytes
                 .saturating_sub(Self::slot_bytes(&evicted.1));
         }
-        self.entries.push((key, AsyncImageSlot::Loading));
+        self.next_load = self.next_load.wrapping_add(1);
+        self.entries
+            .push((key, AsyncImageSlot::Loading(self.next_load)));
+        self.next_load
     }
 
-    fn finish(&mut self, key: String, result: Option<(Arc<Image>, usize)>) {
+    fn finish(&mut self, key: String, load: u64, result: Option<(Arc<Image>, usize)>) {
+        if !self.entries.iter().any(|(k, slot)| {
+            k == &key && matches!(slot, AsyncImageSlot::Loading(id) if *id == load)
+        }) {
+            return;
+        }
         self.remove(&key);
         let slot = match result {
             Some((image, bytes)) if bytes <= self.max_bytes => {
@@ -597,7 +607,7 @@ impl AppShell {
         let existing = DOCK_THUMB_CACHE.with(|c| c.borrow_mut().lookup(&key));
         match existing {
             Some(AsyncImageSlot::Loaded { image, .. }) => return Some(image),
-            Some(AsyncImageSlot::Loading | AsyncImageSlot::Failed) => return None,
+            Some(AsyncImageSlot::Loading(_) | AsyncImageSlot::Failed) => return None,
             None => {}
         }
 
@@ -606,7 +616,7 @@ impl AppShell {
         }
         let source = entry.clone();
 
-        DOCK_THUMB_CACHE.with(|c| c.borrow_mut().mark_loading(key.clone()));
+        let load = DOCK_THUMB_CACHE.with(|c| c.borrow_mut().mark_loading(key.clone()));
         let bg = cx.background_executor().clone();
         cx.spawn(async move |weak, cx| {
             let built = bg
@@ -628,7 +638,7 @@ impl AppShell {
                     let len = bytes.len();
                     (gpui_image_from_bytes(&mime, bytes), len)
                 });
-                DOCK_THUMB_CACHE.with(|c| c.borrow_mut().finish(key, finished));
+                DOCK_THUMB_CACHE.with(|c| c.borrow_mut().finish(key, load, finished));
                 cx.notify();
             });
         })
@@ -660,14 +670,14 @@ impl AppShell {
                     Some(AsyncImageSlot::Loaded { image, .. }) => {
                         return FloatingLightboxLoad::Loaded(image);
                     }
-                    Some(AsyncImageSlot::Loading) => return FloatingLightboxLoad::Loading,
+                    Some(AsyncImageSlot::Loading(_)) => return FloatingLightboxLoad::Loading,
                     Some(AsyncImageSlot::Failed) => return FloatingLightboxLoad::Failed,
                     None => {}
                 }
                 let cid = capture_id.clone();
                 let source = entry.clone();
                 let mime = mime_type.clone();
-                DISK_LIGHTBOX_CACHE.with(|c| c.borrow_mut().mark_loading(cid.clone()));
+                let load = DISK_LIGHTBOX_CACHE.with(|c| c.borrow_mut().mark_loading(cid.clone()));
                 let bg = cx.background_executor().clone();
                 cx.spawn(async move |weak, cx| {
                     let loaded = bg
@@ -678,7 +688,7 @@ impl AppShell {
                             let len = bytes.len();
                             (gpui_image_from_bytes(&mime, bytes), len)
                         });
-                        DISK_LIGHTBOX_CACHE.with(|c| c.borrow_mut().finish(cid, finished));
+                        DISK_LIGHTBOX_CACHE.with(|c| c.borrow_mut().finish(cid, load, finished));
                         cx.notify();
                     });
                 })
@@ -2236,6 +2246,24 @@ mod tests {
     }
 
     #[gpui::test]
+    fn standalone_shell_releases_voice_on_deactivation(cx: &mut gpui::TestAppContext) {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let win = test_shell(cx, &rt);
+        cx.simulate_window_pointer_state(*win, true, true);
+        win.update(cx, |shell, _, _| {
+            shell.pressed_voice_hotkey = Some("F2".into());
+        })
+        .unwrap();
+        cx.simulate_window_pointer_state(*win, false, false);
+        cx.run_until_parked();
+        win.read_with(cx, |shell, _| assert!(shell.pressed_voice_hotkey.is_none()))
+            .unwrap();
+    }
+
+    #[gpui::test]
     fn overflow_capture_survives_server_cleanup_and_is_removed_after_insert(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -2439,8 +2467,16 @@ mod tests {
     fn bounded_async_image_cache_enforces_byte_budget_and_eviction() {
         let mut cache = BoundedAsyncImageCache::new(4, 1024);
         let mk = |n: usize| gpui_image_from_bytes("image/png", vec![0u8; n]);
-        cache.finish("k1".into(), Some((mk(600), 600)));
-        cache.finish("k2".into(), Some((mk(600), 600)));
+        let stale = cache.mark_loading("k1".into());
+        cache.remove("k1");
+        cache.finish("k1".into(), stale, Some((mk(600), 600)));
+        assert!(cache.lookup("k1").is_none());
+        let first = cache.mark_loading("k1".into());
+        cache.finish("k1".into(), stale, None);
+        assert!(matches!(cache.lookup("k1"), Some(AsyncImageSlot::Loading(id)) if id == first));
+        cache.finish("k1".into(), first, Some((mk(600), 600)));
+        let second = cache.mark_loading("k2".into());
+        cache.finish("k2".into(), second, Some((mk(600), 600)));
         // 600 + 600 > 1024 -> k1 must be evicted so total_bytes stays <= 1024
         assert!(cache.lookup("k1").is_none());
         assert!(matches!(

@@ -30,6 +30,19 @@ const toolResult = (id: string, callId: string, toolName: string): TreeEntry =>
 	entry(id, { message: { role: "toolResult", toolCallId: callId, toolName, content: "ok" } });
 const node = (value: TreeEntry, children: TreeNode[] = []): TreeNode => ({ entry: value, children });
 
+test("深分支可过滤、索引工具与折叠，行区间覆盖整条单链", () => {
+	const depth = 12000;
+	let tip = node(user("leaf", "末尾"));
+	for (let i = 1; i < depth; i++) tip = node(user(String(i), "正文"), [tip]);
+	const visible = buildVisibleTree([tip], "leaf");
+	assert.equal(collectToolCalls([tip]).size, 0);
+	const rows = layoutTree(visible, "leaf");
+	assert.equal(rows.length, depth);
+	assert.equal(rows[0].subtreeEnd, depth - 1);
+	assert.equal(applyFold(rows, new Set([String(depth - 1)])).visible.length, 1);
+	assert.equal(rows[depth - 1].node.entry.id, "leaf");
+});
+
 // r →(a 无正文, 隐藏)→ b → c → d(分支点) → e → f(叶)；d 的另一支 g → h
 const tree = (): TreeNode[] => [
 	node(user("1", "你好"), [

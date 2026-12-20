@@ -219,6 +219,7 @@ struct OpWatermarks {
     auth_op_rev: u64,
     account_op_rev: u64,
     update_op_rev: u64,
+    voice_package_op_rev: u64,
     models_op_rev: u64,
     desktop_settings_op_rev: u64,
     desktop_settings_write_in_flight: bool,
@@ -339,6 +340,32 @@ impl SharedClientCore {
             notify_revision(&self.revision_tx, revision);
         }
         (applied, revision)
+    }
+
+    fn apply_voice_package(
+        &self,
+        op: u64,
+        pkg: crate::state::VoicePackageStatusDto,
+    ) -> Arc<crate::state::VoicePackageStatusDto> {
+        let mut wm = self.op_watermarks.lock().expect("op_watermarks lock");
+        let mut guard = self.snapshot.lock().expect("snapshot lock");
+        if op < wm.voice_package_op_rev
+            && let Some(latest) = &guard.voice_package_status
+        {
+            return Arc::clone(latest);
+        }
+        wm.voice_package_op_rev = op;
+        let pkg = Arc::new(pkg);
+        let mut next = (**guard).clone();
+        next.voice_package_status = Some(Arc::clone(&pkg));
+        next.voice_package_revision = next.voice_package_revision.wrapping_add(1);
+        next.revision = next.revision.wrapping_add(1);
+        let revision = next.revision;
+        *guard = Arc::new(next);
+        drop(guard);
+        drop(wm);
+        notify_revision(&self.revision_tx, revision);
+        pkg
     }
 
     fn publish(&self, mutator: impl FnOnce(&mut ClientSnapshot)) -> u64 {
@@ -563,7 +590,7 @@ impl CstClient {
 }
 
 impl ClientHandle {
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn for_snapshot_test(rt_handle: &tokio::runtime::Handle, snapshot: ClientSnapshot) -> Self {
         let app_identity = ProcessIdentity::current().expect("process identity");
         let http = AppHttpClient::new(1, "test-token").expect("dummy loopback client");
@@ -1852,59 +1879,68 @@ impl ClientHandle {
     }
 
     pub fn update_voice_package_snapshot(&self, pkg: crate::state::VoicePackageStatusDto) {
-        let mut guard = self.core.snapshot.lock().expect("snapshot lock");
-        let mut next = (**guard).clone();
-        next.voice_package_status = Some(Arc::new(pkg));
-        next.voice_package_revision = next.voice_package_revision.wrapping_add(1);
-        next.revision = next.revision.wrapping_add(1);
-        let r = next.revision;
-        *guard = Arc::new(next);
-        drop(guard);
-        let _ = self.core.revision_tx.send(r);
+        self.core
+            .apply_voice_package(self.core.alloc_op_revision(), pkg);
     }
 
     pub async fn get_voice_settings(&self) -> Result<Value, ClientError> {
+        let op = self.core.alloc_op_revision();
         let http = self.core.http.clone();
         let res = self
             .spawn_tokio(async move { http.get_voice_settings().await })
             .await?;
+        Ok(self.merge_voice_response(op, res))
+    }
+
+    fn merge_voice_response(&self, op: u64, mut res: Value) -> Value {
         if let Some(pkg_val) = res.get("package")
             && let Ok(pkg_dto) =
                 serde_json::from_value::<crate::state::VoicePackageStatusDto>(pkg_val.clone())
         {
-            self.update_voice_package_snapshot(pkg_dto);
+            let latest = self.core.apply_voice_package(op, pkg_dto);
+            res["package"] = json!(latest.as_ref());
         }
-        Ok(res)
+        res
     }
 
     pub async fn patch_voice_settings(&self, patch: Value) -> Result<Value, ClientError> {
+        let op = self.core.alloc_op_revision();
         let http = self.core.http.clone();
         self.spawn_tokio(async move { http.patch_voice_settings(&patch).await })
             .await
+            .map(|res| self.merge_voice_response(op, res))
     }
 
     pub async fn check_voice_package(&self) -> Result<Value, ClientError> {
+        let op = self.core.alloc_op_revision();
         let http = self.core.http.clone();
         self.spawn_tokio(async move { http.check_voice_package().await })
             .await
+            .map(|res| self.merge_voice_response(op, res))
     }
 
     pub async fn install_voice_package(&self) -> Result<Value, ClientError> {
+        let op = self.core.alloc_op_revision();
         let http = self.core.http.clone();
         self.spawn_tokio(async move { http.install_voice_package().await })
             .await
+            .map(|res| self.merge_voice_response(op, res))
     }
 
     pub async fn cancel_voice_package(&self) -> Result<Value, ClientError> {
+        let op = self.core.alloc_op_revision();
         let http = self.core.http.clone();
         self.spawn_tokio(async move { http.cancel_voice_package().await })
             .await
+            .map(|res| self.merge_voice_response(op, res))
     }
 
     pub async fn remove_voice_package(&self) -> Result<Value, ClientError> {
+        let op = self.core.alloc_op_revision();
         let http = self.core.http.clone();
         self.spawn_tokio(async move { http.remove_voice_package().await })
             .await
+            .map(|res| self.merge_voice_response(op, res))
     }
 
     pub async fn transcribe_voice_pcm16(
@@ -1913,8 +1949,27 @@ impl ClientHandle {
         sample_rate: u32,
     ) -> Result<crate::state::VoiceTranscribeResultDto, ClientError> {
         let http = self.core.http.clone();
-        self.spawn_tokio(async move { http.transcribe_voice_pcm16(&pcm16_le, sample_rate).await })
-            .await
+        self.spawn_cancelable(
+            async move { http.transcribe_voice_pcm16(&pcm16_le, sample_rate).await },
+        )
+        .await
+    }
+
+    async fn spawn_cancelable<F, T>(&self, fut: F) -> Result<T, ClientError>
+    where
+        F: std::future::Future<Output = Result<T, ClientError>> + Send + 'static,
+        T: Send + 'static,
+    {
+        let cancel = CancellationToken::new();
+        let _guard = cancel.clone().drop_guard();
+        self.spawn_tokio(async move {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err(ClientError::Disconnected(String::new())),
+                result = fut => result,
+            }
+        })
+        .await
     }
 
     pub async fn trigger_capture(
@@ -2287,6 +2342,7 @@ struct DirtyRefreshFlags {
     desktop_settings: bool,
     tui_settings: bool,
     update_status: bool,
+    voice: bool,
 }
 
 impl DirtyRefreshFlags {
@@ -2298,6 +2354,7 @@ impl DirtyRefreshFlags {
             || self.desktop_settings
             || self.tui_settings
             || self.update_status
+            || self.voice
     }
 
     fn mark_all(&mut self) {
@@ -2308,6 +2365,7 @@ impl DirtyRefreshFlags {
         self.desktop_settings = true;
         self.tui_settings = true;
         self.update_status = true;
+        self.voice = true;
     }
 
     fn mark_config_reconcile(&mut self) {
@@ -3952,6 +4010,15 @@ async fn run_state_reducer_loop(
                         });
                     }
                 }
+                if flags.voice {
+                    let client = ClientHandle { core: Arc::clone(&core) };
+                    core.publish(|snapshot| {
+                        snapshot.voice_settings_revision = snapshot.voice_settings_revision.wrapping_add(1);
+                    });
+                    tokio::spawn(async move {
+                        let _ = client.get_voice_settings().await;
+                    });
+                }
                 let is_web_active = core.snapshot.lock().expect("snapshot lock").channel_mode == ChannelModeDto::WebActive;
                 let active_sid = core
                     .workspace
@@ -4156,15 +4223,7 @@ fn handle_global_state_payload(
                 && let Ok(pkg_dto) =
                     serde_json::from_value::<crate::state::VoicePackageStatusDto>(pkg_val.clone())
             {
-                let mut guard = core.snapshot.lock().expect("snapshot lock");
-                let mut next = (**guard).clone();
-                next.voice_package_status = Some(Arc::new(pkg_dto));
-                next.voice_package_revision = next.voice_package_revision.wrapping_add(1);
-                next.revision = next.revision.wrapping_add(1);
-                let r = next.revision;
-                *guard = Arc::new(next);
-                drop(guard);
-                notify_revision(revision_tx, r);
+                core.apply_voice_package(core.alloc_op_revision(), pkg_dto);
             }
         }
         "capture_overlay_cancel" => {
@@ -4481,6 +4540,61 @@ mod tests {
     use super::*;
     use crate::state::{UpdatePhaseDto, UpdateStatusDto};
     use cst_os::LaunchReceipt;
+
+    #[tokio::test]
+    async fn voice_replay_gap_and_late_get_preserve_newer_package_and_revision() {
+        let mut dirty = DirtyRefreshFlags::default();
+        dirty.mark_all();
+        assert!(dirty.voice);
+        let client = ClientHandle::for_snapshot_test(
+            &tokio::runtime::Handle::current(),
+            ClientSnapshot::default(),
+        );
+        let rev = client.subscribe_revisions();
+        let op = client.core.alloc_op_revision();
+        handle_global_state_payload(
+            &client.core,
+            &client.core.revision_tx,
+            &json!({"type":"voice_changed","package":{"installed":true}}),
+            &mut dirty,
+        );
+        let before = client.snapshot();
+        let stale = client.merge_voice_response(
+            op,
+            json!({"package":{"installed":false,"state":"downloading"}}),
+        );
+        assert_eq!(stale["package"]["installed"], true);
+        assert_eq!(
+            client.snapshot().voice_package_revision,
+            before.voice_package_revision
+        );
+        notify_revision(&client.core.revision_tx, 100);
+        client.update_voice_package_snapshot(Default::default());
+        assert_eq!(*rev.borrow(), 100);
+    }
+
+    #[tokio::test]
+    async fn dropping_cancelable_request_drops_the_inner_future() {
+        let client = ClientHandle::for_snapshot_test(
+            &tokio::runtime::Handle::current(),
+            ClientSnapshot::default(),
+        );
+        let (started, ready) = oneshot::channel();
+        let (held, released) = oneshot::channel::<()>();
+        let mut task = Box::pin(client.spawn_cancelable(async move {
+            let _held = held;
+            let _ = started.send(());
+            std::future::pending::<Result<(), ClientError>>().await
+        }));
+        tokio::select! { _ = ready => (), _ = &mut task => panic!("unexpected completion") }
+        drop(task);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), released)
+                .await
+                .unwrap()
+                .is_err()
+        );
+    }
 
     fn status_with(phase: UpdatePhaseDto, launch: Option<LaunchReceipt>) -> UpdateStateDto {
         UpdateStateDto {

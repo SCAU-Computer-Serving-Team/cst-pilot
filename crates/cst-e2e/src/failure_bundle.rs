@@ -127,7 +127,16 @@ impl FailureBundle {
             .collect();
 
         let mut pruned_ui = input.ui_snapshot;
+        pruned_ui.route = truncate_redacted(&pruned_ui.route, MAX_STRING_LEN);
         pruned_ui.visible_nodes.truncate(48);
+        pruned_ui.active_modals.truncate(12);
+        for label in pruned_ui
+            .visible_nodes
+            .iter_mut()
+            .chain(&mut pruned_ui.active_modals)
+        {
+            *label = truncate_redacted(label, 160);
+        }
         pruned_ui.visible_texts = pruned_ui
             .visible_texts
             .into_iter()
@@ -145,9 +154,16 @@ impl FailureBundle {
             case_name: input.case_name.to_owned(),
             surface: input.surface.to_owned(),
             timestamp: Local::now().to_rfc3339(),
-            failed_step: input.failed_step.to_owned(),
+            failed_step: truncate_redacted(input.failed_step, MAX_STRING_LEN),
             assertion_message: truncate_redacted(input.assertion_message, 512),
-            step_trail: input.step_trail.into_iter().rev().take(20).rev().collect(),
+            step_trail: input
+                .step_trail
+                .into_iter()
+                .rev()
+                .take(20)
+                .rev()
+                .map(|step| truncate_redacted(&step, MAX_STRING_LEN))
+                .collect(),
             ui_snapshot: pruned_ui,
             recent_logs,
             recent_sse_frames,
@@ -180,16 +196,24 @@ mod tests {
         let bundle = FailureBundle::build(FailureBundleInput {
             case_name: "unit-redact-check",
             surface: "desktop",
-            failed_step: "verify_stream",
+            failed_step: "verify_stream Bearer secret-xyz",
             assertion_message: "expected text with Authorization: Bearer secret-xyz",
-            step_trail: vec!["step1".into(), "step2".into()],
-            ui_snapshot: UiSnapshot::default(),
+            step_trail: vec!["step1".into(), "Bearer secret-xyz".into()],
+            ui_snapshot: UiSnapshot {
+                visible_nodes: vec!["Bearer secret-xyz".into()],
+                active_modals: vec!["Bearer secret-xyz".into()],
+                ..Default::default()
+            },
             collected_events: &[],
             sse_frames: &sse,
             screenshot_path: None,
         });
         assert_eq!(bundle.recent_sse_frames.len(), MAX_RECENT_SSE_FRAMES);
-        assert!(!bundle.assertion_message.contains("secret-xyz"));
+        assert!(
+            !serde_json::to_string(&bundle)
+                .unwrap()
+                .contains("secret-xyz")
+        );
         assert!(
             bundle
                 .recent_sse_frames

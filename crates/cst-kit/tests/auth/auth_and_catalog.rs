@@ -298,6 +298,25 @@ async fn oauth_refresh_distinguishes_expiry_revocation_temporary_failure_and_can
     let mut credential = credential;
     credential.expires = 10000;
     credential.refresh = "test-refresh".into();
+    http.reply(200, json!({"access_token":"second"}));
+    let refreshed = client
+        .refresh(credential.clone(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(refreshed.access, "second");
+    assert_eq!(refreshed.refresh, credential.refresh);
+    http.reply(
+        200,
+        json!({"access_token":"third","refresh_token":"rotated"}),
+    );
+    assert_eq!(
+        client
+            .refresh(refreshed, CancellationToken::new())
+            .await
+            .unwrap()
+            .refresh,
+        "rotated"
+    );
     http.reply(503, json!({"error":"arbitrary-secret-should-not-escape"}));
     assert_eq!(
         client

@@ -189,28 +189,32 @@ impl AppShell {
 
     pub(super) fn refresh_voice_settings_async(&mut self, cx: &mut Context<Self>) {
         let rev = self.snapshot.voice_settings_revision;
-        self.observed_voice_settings_rev = Some(rev);
+        if self.loading_voice_settings_rev == Some(rev) {
+            return;
+        }
+        self.loading_voice_settings_rev = Some(rev);
         self.voice_settings_req_seq = self.voice_settings_req_seq.wrapping_add(1);
         let req_seq = self.voice_settings_req_seq;
         let client = self.client.clone();
         self.voice_settings_refresh_task = Some(cx.spawn(async move |weak, cx| {
-            if let Ok(val) = client.get_voice_settings().await
-                && let Some(raw) = val.get("settings")
-                && let Ok(parsed) =
-                    serde_json::from_value::<cst_client::VoiceSettingsDto>(raw.clone())
-            {
-                let _ = weak.update(cx, |this, cx| {
-                    // Drop stale response if a newer refresh was issued in the meantime.
-                    if this.voice_settings_req_seq != req_seq {
-                        return;
-                    }
-                    this.voice_settings_refresh_task = None;
+            let parsed = client.get_voice_settings().await.ok().and_then(|val| {
+                serde_json::from_value::<cst_client::VoiceSettingsDto>(val.get("settings")?.clone())
+                    .ok()
+            });
+            let _ = weak.update(cx, |this, cx| {
+                if this.voice_settings_req_seq != req_seq {
+                    return;
+                }
+                this.voice_settings_refresh_task = None;
+                this.loading_voice_settings_rev = None;
+                if let Some(parsed) = parsed {
+                    this.observed_voice_settings_rev = Some(rev);
                     this.voice_settings = parsed.clone();
                     this.workbench
                         .update(cx, |wb, cx| wb.sync_voice_settings(parsed, cx));
                     cx.notify();
-                });
-            }
+                }
+            });
         }));
     }
 
@@ -235,6 +239,18 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(spec) = self.pressed_voice_hotkey.as_deref() {
+            let released = if crate::voice::hotkey::is_standalone_modifier_hotkey(spec) {
+                !crate::voice::hotkey::modifier_down(spec, false)
+            } else {
+                crate::voice::hotkey::lost_required_modifier(spec, ev.modifiers)
+            };
+            if released {
+                self.pressed_voice_hotkey = None;
+                self.handle_voice_hotkey_release(window, cx);
+            }
+            return;
+        }
         if self.route == ShellRoute::Settings && self.settings_view.read(cx).is_recording_hotkey(cx)
         {
             let _ = self
@@ -247,15 +263,10 @@ impl AppShell {
         }
         let is_down =
             crate::voice::hotkey::is_standalone_modifier_down(&self.voice_settings.hotkey);
-        if is_down && !self.voice_hotkey_pressed {
-            self.voice_hotkey_pressed = true;
-            if self.can_trigger_focused_voice_hotkey(window, cx) {
-                let composer = self.workbench.read(cx).active_composer().clone();
-                composer.update(cx, |c, cx| c.handle_voice_hotkey_down(window, cx));
-            }
-        } else if !is_down && self.voice_hotkey_pressed {
-            self.voice_hotkey_pressed = false;
-            self.handle_voice_hotkey_release(window, cx);
+        if is_down && self.can_trigger_focused_voice_hotkey(window, cx) {
+            self.pressed_voice_hotkey = Some(self.voice_settings.hotkey.clone());
+            let composer = self.workbench.read(cx).active_composer().clone();
+            composer.update(cx, |c, cx| c.handle_voice_hotkey_down(window, cx));
         }
     }
 
@@ -265,26 +276,10 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.voice_hotkey_pressed
-            || crate::voice::hotkey::is_standalone_modifier_hotkey(&self.voice_settings.hotkey)
+        if let Some(spec) = &self.pressed_voice_hotkey
+            && crate::voice::hotkey::released_main_key(spec, &ev.keystroke.key)
         {
-            return;
-        }
-        let main_key = self
-            .voice_settings
-            .hotkey
-            .rsplit('+')
-            .next()
-            .unwrap_or("")
-            .trim();
-        let released = ev.keystroke.key.as_str();
-        if released.eq_ignore_ascii_case(main_key)
-            || matches!(
-                released.to_ascii_lowercase().as_str(),
-                "control" | "alt" | "shift"
-            )
-        {
-            self.voice_hotkey_pressed = false;
+            self.pressed_voice_hotkey = None;
             self.handle_voice_hotkey_release(window, cx);
         }
     }
@@ -318,8 +313,8 @@ impl AppShell {
             )
             && self.can_trigger_focused_voice_hotkey(window, cx)
         {
-            if !self.voice_hotkey_pressed {
-                self.voice_hotkey_pressed = true;
+            if self.pressed_voice_hotkey.is_none() {
+                self.pressed_voice_hotkey = Some(self.voice_settings.hotkey.clone());
                 let composer = self.workbench.read(cx).active_composer().clone();
                 composer.update(cx, |c, cx| c.handle_voice_hotkey_down(window, cx));
             }

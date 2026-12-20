@@ -111,12 +111,8 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 			sawStreamError.current = true;
 			return;
 		}
-		if (name === "reset") {
-			sawStreamError.current = false;
-			return;
-		}
 		if (!shouldRefreshExportCaptureDefaults(name, raw?.data, sawStreamError.current)) return;
-		if (name === "open") sawStreamError.current = false;
+		if (name === "open" || name === "reset") sawStreamError.current = false;
 		invalidateSetting(CAPTURE_SETTINGS_PATH);
 		void loadSetting<GlobalCaptureExportDefaults>(CAPTURE_SETTINGS_PATH).catch(() => {});
 	});

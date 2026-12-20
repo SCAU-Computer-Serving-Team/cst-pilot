@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { cacheSetting, invalidateSetting, loadSetting, settingGeneration } from "../data/settings-resource-cache";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { cachedSetting, invalidateSetting, loadSetting, updateVoicePackage } from "../data/settings-resource-cache";
 import { useGlobalEvents } from "../data/web-state";
 import { useSettingsResource } from "../settings/use-settings-resource";
 import { hasActiveBlockingModal, hasActiveBlockingPopover } from "../shell/input-shortcuts";
+import { useWorkspaceShell } from "../shell/workspace-shell-context";
 import {
 	type BrowserVoiceCaptureHandle,
 	type CapturedBrowserAudio,
@@ -30,43 +31,52 @@ export function useVoiceInput({
 	onNotice: (message: string) => void;
 	onError: (message: string) => void;
 }) {
+	const appActive = useWorkspaceShell()?.appActive ?? false;
 	const voiceResource = useSettingsResource<VoiceSettingsPayload>("/api/settings/voice");
-	const [phase, setPhase] = useState<VoiceUiPhase>("idle");
+	const [phase, renderPhase] = useState<VoiceUiPhase>("idle");
 	const [bars, setBars] = useState<[number, number, number, number, number]>(DEFAULT_BARS);
 	const [elapsedSecs, setElapsedSecs] = useState(0);
-	const [startedByHold, setStartedByHold] = useState(false);
+	const [startedByHold, renderStartedByHold] = useState(false);
 	const [failedMessage, setFailedMessage] = useState("");
 	const [missingPackOpen, setMissingPackOpen] = useState(false);
 
 	const mountedRef = useRef(true);
 	const disabledRef = useRef(disabled);
-	disabledRef.current = disabled;
 	const phaseRef = useRef<VoiceUiPhase>("idle");
-	phaseRef.current = phase;
 	const startedByHoldRef = useRef(false);
-	startedByHoldRef.current = startedByHold;
+	const setPhase = useCallback((next: VoiceUiPhase) => {
+		phaseRef.current = next;
+		renderPhase(next);
+	}, []);
+	const setStartedByHold = useCallback((next: boolean) => {
+		startedByHoldRef.current = next;
+		renderStartedByHold(next);
+	}, []);
 	const captureRef = useRef<BrowserVoiceCaptureHandle | null>(null);
 	const failedAudioRef = useRef<CapturedBrowserAudio | null>(null);
 	const timerRef = useRef<number | null>(null);
 	const startedAtRef = useRef(0);
 	const hotkeyDownRef = useRef(false);
 	const pressedCodeRef = useRef<string | null>(null);
+	const pressedSpecRef = useRef("");
 	const lastMeterAtRef = useRef(0);
 	const opSeqRef = useRef(0);
 	const startAbortRef = useRef<AbortController | null>(null);
 	const transcribeAbortRef = useRef<AbortController | null>(null);
 
 	const onInsertRef = useRef(onInsertText);
-	onInsertRef.current = onInsertText;
 	const onNoticeRef = useRef(onNotice);
-	onNoticeRef.current = onNotice;
 	const onErrorRef = useRef(onError);
-	onErrorRef.current = onError;
+	const payloadRef = useRef(voiceResource.data);
+	useLayoutEffect(() => {
+		disabledRef.current = disabled || appActive;
+		onInsertRef.current = onInsertText;
+		onNoticeRef.current = onNotice;
+		onErrorRef.current = onError;
+		payloadRef.current = voiceResource.data;
+	}, [disabled, appActive, onInsertText, onNotice, onError, voiceResource.data]);
 
-	const payloadRef = useRef<VoiceSettingsPayload | undefined>(voiceResource.data);
-	payloadRef.current = voiceResource.data;
-
-	useEffect(() => {
+	useLayoutEffect(() => {
 		mountedRef.current = true;
 		return () => {
 			mountedRef.current = false;
@@ -75,7 +85,8 @@ export function useVoiceInput({
 
 	const refreshVoiceSettings = useCallback(() => {
 		invalidateSetting("/api/settings/voice");
-		void loadSetting<VoiceSettingsPayload>("/api/settings/voice", { background: true }).catch(() => {});
+		// 关闭语音必须能打断在途转写，不能排在该前台请求之后。
+		void loadSetting<VoiceSettingsPayload>("/api/settings/voice").catch(() => {});
 	}, []);
 
 	useGlobalEvents((name, raw) => {
@@ -87,19 +98,9 @@ export function useVoiceInput({
 		try {
 			const parsed = JSON.parse(raw?.data ?? "null");
 			if (parsed?.type === "voice_changed" && parsed.package) {
-				if (payloadRef.current) {
-					cacheSetting("/api/settings/voice", {
-						...payloadRef.current,
-						package: parsed.package,
-					});
-				} else {
-					refreshVoiceSettings();
-				}
+				updateVoicePackage(parsed.package);
 			} else if (parsed?.type === "settings_changed" && parsed.scope === "voice") {
 				refreshVoiceSettings();
-			} else if (parsed?.type === "mode_changed" && parsed.mode && parsed.mode !== "web_active") {
-				// Immediately drop mic/recording if session switches back to desktop app.
-				cancelAllRef.current();
 			}
 		} catch {
 			// Ignore malformed SSE payloads.
@@ -127,6 +128,7 @@ export function useVoiceInput({
 		handle?.cancel();
 		failedAudioRef.current = null;
 		if (mountedRef.current) {
+			setMissingPackOpen(false);
 			setFailedMessage("");
 			setBars(DEFAULT_BARS);
 			setElapsedSecs(0);
@@ -135,10 +137,7 @@ export function useVoiceInput({
 				setPhase("idle");
 			}
 		}
-	}, [clearTimer]);
-
-	const cancelAllRef = useRef(cancelAll);
-	cancelAllRef.current = cancelAll;
+	}, [clearTimer, setPhase, setStartedByHold]);
 
 	const cancelRecording = useCallback(() => {
 		const wasActive = phaseRef.current === "starting" || phaseRef.current === "recording";
@@ -159,10 +158,10 @@ export function useVoiceInput({
 			setStartedByHold(false);
 		}
 		return true;
-	}, [clearTimer]);
+	}, [clearTimer, setPhase, setStartedByHold]);
 
 	// Cancel all voice work (starting, recording, transcribing, retry buffer) on draft switch or unmount.
-	useEffect(() => {
+	useLayoutEffect(() => {
 		void draftKey;
 		cancelAll();
 		return () => {
@@ -170,48 +169,50 @@ export function useVoiceInput({
 		};
 	}, [draftKey, cancelAll]);
 
-	// Cancel starting/recording immediately if composer becomes disabled (e.g. sending/busy/standby).
-	useEffect(() => {
-		if (disabled && (phaseRef.current === "starting" || phaseRef.current === "recording")) {
-			cancelRecording();
-		}
-	}, [disabled, cancelRecording]);
+	const voiceUnavailable = voiceResource.data?.settings.enabled === false || Boolean(voiceResource.data?.configError);
+	useLayoutEffect(() => {
+		if (appActive || voiceUnavailable) cancelAll();
+		else if (disabled) cancelRecording();
+	}, [disabled, appActive, voiceUnavailable, cancelRecording, cancelAll]);
 
-	const submitAudio = useCallback(async (audio: CapturedBrowserAudio, opId: number) => {
-		if (!mountedRef.current || opSeqRef.current !== opId) return;
-		setPhase("transcribing");
-		setFailedMessage("");
-		failedAudioRef.current = null;
-		const abort = new AbortController();
-		transcribeAbortRef.current = abort;
-		try {
-			const result = await transcribeVoicePcm16(audio.pcm16Bytes, audio.sampleRate, abort.signal);
-			if (!mountedRef.current || opSeqRef.current !== opId || abort.signal.aborted) return;
-			transcribeAbortRef.current = null;
-			const clean = result.text.trim();
-			setPhase("idle");
-			if (!result.speechDetected || !clean) {
-				onNoticeRef.current("未检测到有效语音。");
-			} else {
-				onInsertRef.current(clean);
+	const submitAudio = useCallback(
+		async (audio: CapturedBrowserAudio, opId: number) => {
+			if (!mountedRef.current || opSeqRef.current !== opId) return;
+			setPhase("transcribing");
+			setFailedMessage("");
+			failedAudioRef.current = null;
+			const abort = new AbortController();
+			transcribeAbortRef.current = abort;
+			try {
+				const result = await transcribeVoicePcm16(audio.pcm16Bytes, audio.sampleRate, abort.signal);
+				if (!mountedRef.current || opSeqRef.current !== opId || abort.signal.aborted) return;
+				transcribeAbortRef.current = null;
+				const clean = result.text.trim();
+				setPhase("idle");
+				if (!result.speechDetected || !clean) {
+					onNoticeRef.current("未检测到有效语音。");
+				} else {
+					onInsertRef.current(clean);
+				}
+			} catch (cause) {
+				if (!mountedRef.current || opSeqRef.current !== opId || abort.signal.aborted) return;
+				transcribeAbortRef.current = null;
+				const msg = cause instanceof Error ? cause.message : "语音识别失败，请重试。";
+				failedAudioRef.current = audio;
+				setFailedMessage(msg);
+				setPhase("failed_retry");
 			}
-		} catch (cause) {
-			if (!mountedRef.current || opSeqRef.current !== opId || abort.signal.aborted) return;
-			transcribeAbortRef.current = null;
-			const msg = cause instanceof Error ? cause.message : "语音识别失败，请重试。";
-			failedAudioRef.current = audio;
-			setFailedMessage(msg);
-			setPhase("failed_retry");
-		}
-	}, []);
+		},
+		[setPhase],
+	);
 
 	const stopAndTranscribe = useCallback(
 		async (expectedOpId?: number) => {
-			clearTimer();
 			const opId = expectedOpId ?? opSeqRef.current;
 			const handle = captureRef.current;
-			captureRef.current = null;
 			if (!handle || opSeqRef.current !== opId) return;
+			clearTimer();
+			captureRef.current = null;
 			setStartedByHold(false);
 			try {
 				const audio = await handle.stop();
@@ -228,7 +229,7 @@ export function useVoiceInput({
 				onErrorRef.current(cause instanceof Error ? cause.message : "录音结束异常。");
 			}
 		},
-		[clearTimer, submitAudio],
+		[clearTimer, submitAudio, setPhase, setStartedByHold],
 	);
 
 	const beginRecording = useCallback(
@@ -242,6 +243,8 @@ export function useVoiceInput({
 				return;
 			}
 			const opId = ++opSeqRef.current;
+			failedAudioRef.current = null;
+			setFailedMessage("");
 			const abort = new AbortController();
 			startAbortRef.current = abort;
 			setStartedByHold(isHold);
@@ -254,13 +257,10 @@ export function useVoiceInput({
 				disabledRef.current ||
 				(isHold && !hotkeyDownRef.current);
 
-			let current = payloadRef.current;
+			let current = cachedSetting<VoiceSettingsPayload>("/api/settings/voice");
 			if (!current) {
 				try {
-					const gen = settingGeneration("/api/settings/voice");
-					const loaded = await loadSetting<VoiceSettingsPayload>("/api/settings/voice");
-					void gen;
-					current = loaded;
+					current = await loadSetting<VoiceSettingsPayload>("/api/settings/voice");
 				} catch (cause) {
 					if (!isStale()) {
 						startAbortRef.current = null;
@@ -278,6 +278,12 @@ export function useVoiceInput({
 				return;
 			}
 
+			if (current.configError) {
+				startAbortRef.current = null;
+				setPhase("idle");
+				onErrorRef.current(current.configError);
+				return;
+			}
 			const pkg = current.package;
 			if (!pkg?.installed) {
 				startAbortRef.current = null;
@@ -356,7 +362,7 @@ export function useVoiceInput({
 				}
 			}
 		},
-		[clearTimer, stopAndTranscribe, cancelRecording],
+		[clearTimer, stopAndTranscribe, cancelRecording, setPhase, setStartedByHold],
 	);
 
 	const toggleButton = useCallback(() => {
@@ -374,7 +380,7 @@ export function useVoiceInput({
 
 	const retryTranscribe = useCallback(() => {
 		const audio = failedAudioRef.current;
-		if (!audio || phaseRef.current !== "failed_retry") return;
+		if (disabledRef.current || !audio || phaseRef.current !== "failed_retry") return;
 		const opId = ++opSeqRef.current;
 		void submitAudio(audio, opId);
 	}, [submitAudio]);
@@ -383,7 +389,7 @@ export function useVoiceInput({
 		failedAudioRef.current = null;
 		setFailedMessage("");
 		if (phaseRef.current === "failed_retry") setPhase("idle");
-	}, []);
+	}, [setPhase]);
 
 	// Focused window voice hotkey (default Right Alt), active only when composer is mounted and not inert/occluded.
 	useEffect(() => {
@@ -417,6 +423,7 @@ export function useVoiceInput({
 			if (event.repeat || hotkeyDownRef.current) return;
 			hotkeyDownRef.current = true;
 			pressedCodeRef.current = event.code;
+			pressedSpecRef.current = spec;
 
 			if (settings.triggerMode === "hold") {
 				void beginRecording(true);
@@ -431,7 +438,7 @@ export function useVoiceInput({
 
 		const onKeyUp = (event: KeyboardEvent) => {
 			if (!hotkeyDownRef.current) return;
-			const spec = payloadRef.current?.settings?.hotkey || "RAlt";
+			const spec = pressedSpecRef.current;
 			if (!matchesVoiceHotkeyUp(spec, event, pressedCodeRef.current)) return;
 			hotkeyDownRef.current = false;
 			pressedCodeRef.current = null;
@@ -479,6 +486,7 @@ export function useVoiceInput({
 		missingPackOpen,
 		setMissingPackOpen,
 		toggleButton,
+		cancelAll,
 		cancelRecording,
 		retryTranscribe,
 		dismissRetry,

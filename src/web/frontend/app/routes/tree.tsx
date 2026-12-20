@@ -131,14 +131,9 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 	const listRef = useRef<HTMLUListElement>(null);
 	useSmoothWheel(listRef);
 	const rowRefs = useRef(new Map<string, HTMLLIElement>());
-	const mounted = useRef(false);
 	const initialLeafScrolled = useRef(false);
 	useLayoutEffect(() => {
-		mounted.current = true;
 		if (!preview) listRef.current?.focus({ preventScroll: true });
-		return () => {
-			mounted.current = false;
-		};
 	}, [preview]);
 	// 选中一行：当前叶位置不变时只给消息弹窗，否则打开选择对话框。
 	const selectRow = useCallback(
@@ -149,20 +144,38 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 		},
 		[preview, leafId],
 	);
+	const jumpRevision = useRef(0);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: 路由或通道变化时废弃上次导航的回填。
+	useLayoutEffect(() => {
+		return () => {
+			jumpRevision.current++;
+		};
+	}, [focusKey, shell?.appActive]);
 	const jump = useCallback(
 		async (entryId: string) => {
 			if (!sessionId || preview) return;
+			const revision = ++jumpRevision.current;
 			setActionError("");
 			try {
 				const result = await apiJson<{ editorText?: string }>(sessionPath(sessionId, "/tree/navigate"), {
 					method: "POST",
 					body: { entryId },
 				});
-				if (result.editorText) sessionStorage.setItem(draftKey(sessionId), result.editorText);
 				invalidateCachedSessionDetail(sessionId);
-				if (mounted.current) navigate(`/s/${sessionId}`, { viewTransition: true });
+				if (revision !== jumpRevision.current) return;
+				if (result.editorText) {
+					const key = draftKey(sessionId);
+					const existingText = sessionStorage.getItem(key)?.trim() ?? "";
+					const existingImages = sessionStorage.getItem(`${key}:images`)?.trim() ?? "";
+					const hasImages = Boolean(existingImages && existingImages !== "[]");
+					if (!existingText && !hasImages) {
+						sessionStorage.setItem(key, result.editorText);
+						sessionStorage.removeItem(`${key}:id`);
+					}
+				}
+				navigate(`/s/${encodeURIComponent(sessionId)}`, { viewTransition: true });
 			} catch (cause) {
-				if (!mounted.current) return;
+				if (revision !== jumpRevision.current) return;
 				setActionError(cause instanceof Error ? cause.message : "分支导航未完成");
 				await refresh();
 			}

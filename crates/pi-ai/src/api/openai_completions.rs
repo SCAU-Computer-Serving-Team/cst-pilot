@@ -1240,9 +1240,11 @@ impl CompletionsStreamProcessor {
                 .get("completion_tokens_details")
                 .and_then(|d| d.get("reasoning_tokens"))
                 .and_then(|v| v.as_u64());
-            let input_tokens = prompt_tokens.saturating_sub(cache_read_tokens + cache_write_tokens);
-            let total_tokens =
-                input_tokens + completion_tokens + cache_read_tokens + cache_write_tokens;
+            let cached = cache_read_tokens.saturating_add(cache_write_tokens);
+            let input_tokens = prompt_tokens.saturating_sub(cached);
+            let total_tokens = input_tokens
+                .saturating_add(completion_tokens)
+                .saturating_add(cached);
 
             output.usage = Usage {
                 input: input_tokens,

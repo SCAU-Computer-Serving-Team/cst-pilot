@@ -50,6 +50,7 @@ export function shouldRefreshExportCaptureDefaults(
 	rawData: string | undefined,
 	sawStreamError: boolean,
 ): boolean {
+	if (eventName === "reset") return true;
 	if (eventName === "open") return sawStreamError;
 	if (eventName !== "state") return false;
 	try {

@@ -96,5 +96,9 @@ export function matchesVoiceHotkeyUp(
 	const mainKey = spec.split("+").at(-1)?.trim().toLowerCase() ?? "";
 	const keyNorm = normalizeMainKeyUp(event);
 	if (keyNorm === mainKey || event.code.toLowerCase() === mainKey) return true;
-	return keyNorm === "control" || keyNorm === "alt" || keyNorm === "shift";
+	const modifier = keyNorm === "control" ? "ctrl" : keyNorm;
+	return norm
+		.split("+")
+		.slice(0, -1)
+		.some((part) => part.trim() === modifier);
 }

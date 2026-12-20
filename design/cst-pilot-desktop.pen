@@ -46389,7 +46389,7 @@
                           "fontSize": "$font-caption",
                           "fontWeight": "500",
                           "lineHeight": 1.3333,
-                          "content": "窗口聚焦且存在输入框时，按住右 Alt（或点击麦克风）开始录音；松开后 0.5 秒内整句转写并追加至光标处，不清空已有草稿"
+                          "content": "窗口聚焦且存在输入框时，按住右 Alt（或点击麦克风）开始录音；松开后在本地整句转写并追加至光标处，不清空已有草稿"
                         }
                       ]
                     }
@@ -85669,74 +85669,6 @@
                                                       ]
                                                     }
                                                   ]
-                                                },
-                                                {
-                                                  "type": "frame",
-                                                  "id": "KOfUQ",
-                                                  "name": "行 · 智能整理文本",
-                                                  "width": "fill_container",
-                                                  "height": 58,
-                                                  "stroke": "$border-subtle",
-                                                  "strokeWidth": {
-                                                    "bottom": 1
-                                                  },
-                                                  "gap": 16,
-                                                  "justifyContent": "space_between",
-                                                  "alignItems": "center",
-                                                  "children": [
-                                                    {
-                                                      "type": "frame",
-                                                      "id": "LXMTX",
-                                                      "name": "左文 · 智能整理文本",
-                                                      "layout": "vertical",
-                                                      "gap": 2,
-                                                      "children": [
-                                                        {
-                                                          "type": "text",
-                                                          "id": "PKGYs",
-                                                          "name": "项标题 · 智能整理文本",
-                                                          "fill": "$text-muted",
-                                                          "fontFamily": "Source Han Sans CN",
-                                                          "fontSize": "$font-ui",
-                                                          "fontWeight": "normal",
-                                                          "lineHeight": 1.4286,
-                                                          "content": "智能整理文本"
-                                                        },
-                                                        {
-                                                          "type": "text",
-                                                          "id": "tA1VX",
-                                                          "name": "项副文 · 智能整理文本",
-                                                          "fill": "$text-muted",
-                                                          "fontFamily": "Source Han Sans CN",
-                                                          "fontSize": "$font-caption",
-                                                          "fontWeight": "normal",
-                                                          "lineHeight": 1.3333,
-                                                          "content": "联网时自动去口癖并修正软硬件术语，离线自动回退原文"
-                                                        }
-                                                      ]
-                                                    },
-                                                    {
-                                                      "type": "frame",
-                                                      "id": "OR9TN",
-                                                      "name": "开关 · 智能整理文本",
-                                                      "width": 36,
-                                                      "height": 20,
-                                                      "fill": "$bg-track-recess",
-                                                      "cornerRadius": "$radius-full",
-                                                      "padding": 2,
-                                                      "alignItems": "center",
-                                                      "children": [
-                                                        {
-                                                          "type": "ellipse",
-                                                          "id": "errDP",
-                                                          "name": "滑块 · 智能整理文本",
-                                                          "width": 16,
-                                                          "height": 16,
-                                                          "fill": "$bg-elevated"
-                                                        }
-                                                      ]
-                                                    }
-                                                  ]
                                                 }
                                               ]
                                             }
@@ -86637,74 +86569,6 @@
                                                       ]
                                                     }
                                                   ]
-                                                },
-                                                {
-                                                  "type": "frame",
-                                                  "id": "j1Fj7Y",
-                                                  "name": "行 · 智能整理文本",
-                                                  "width": "fill_container",
-                                                  "height": 58,
-                                                  "stroke": "$border-subtle",
-                                                  "strokeWidth": {
-                                                    "bottom": 1
-                                                  },
-                                                  "gap": 16,
-                                                  "justifyContent": "space_between",
-                                                  "alignItems": "center",
-                                                  "children": [
-                                                    {
-                                                      "type": "frame",
-                                                      "id": "R3NLZ",
-                                                      "name": "左文 · 智能整理文本",
-                                                      "layout": "vertical",
-                                                      "gap": 2,
-                                                      "children": [
-                                                        {
-                                                          "type": "text",
-                                                          "id": "uuTL1",
-                                                          "name": "项标题 · 智能整理文本",
-                                                          "fill": "$text-muted",
-                                                          "fontFamily": "Source Han Sans CN",
-                                                          "fontSize": "$font-ui",
-                                                          "fontWeight": "normal",
-                                                          "lineHeight": 1.4286,
-                                                          "content": "智能整理文本"
-                                                        },
-                                                        {
-                                                          "type": "text",
-                                                          "id": "G7vRx",
-                                                          "name": "项副文 · 智能整理文本",
-                                                          "fill": "$text-muted",
-                                                          "fontFamily": "Source Han Sans CN",
-                                                          "fontSize": "$font-caption",
-                                                          "fontWeight": "normal",
-                                                          "lineHeight": 1.3333,
-                                                          "content": "联网时自动去口癖并修正软硬件术语，离线自动回退原文"
-                                                        }
-                                                      ]
-                                                    },
-                                                    {
-                                                      "type": "frame",
-                                                      "id": "R27qJ",
-                                                      "name": "开关 · 智能整理文本",
-                                                      "width": 36,
-                                                      "height": 20,
-                                                      "fill": "$bg-track-recess",
-                                                      "cornerRadius": "$radius-full",
-                                                      "padding": 2,
-                                                      "alignItems": "center",
-                                                      "children": [
-                                                        {
-                                                          "type": "ellipse",
-                                                          "id": "fn4Bb",
-                                                          "name": "滑块 · 智能整理文本",
-                                                          "width": 16,
-                                                          "height": 16,
-                                                          "fill": "$bg-elevated"
-                                                        }
-                                                      ]
-                                                    }
-                                                  ]
                                                 }
                                               ]
                                             }
@@ -86969,7 +86833,7 @@
                                                       "type": "text",
                                                       "id": "R1tKPC",
                                                       "name": "组副文",
-                                                      "fill": "$text-muted",
+                                                      "fill": "$text-secondary",
                                                       "fontFamily": "Source Han Sans CN",
                                                       "fontSize": "$font-ui",
                                                       "fontWeight": "normal",
@@ -87599,75 +87463,6 @@
                                                       ]
                                                     }
                                                   ]
-                                                },
-                                                {
-                                                  "type": "frame",
-                                                  "id": "d2ciSE",
-                                                  "name": "行 · 智能整理文本",
-                                                  "width": "fill_container",
-                                                  "height": 58,
-                                                  "stroke": "$border-subtle",
-                                                  "strokeWidth": {
-                                                    "bottom": 1
-                                                  },
-                                                  "gap": 16,
-                                                  "justifyContent": "space_between",
-                                                  "alignItems": "center",
-                                                  "children": [
-                                                    {
-                                                      "type": "frame",
-                                                      "id": "XGNv3",
-                                                      "name": "左文 · 智能整理文本",
-                                                      "layout": "vertical",
-                                                      "gap": 2,
-                                                      "children": [
-                                                        {
-                                                          "type": "text",
-                                                          "id": "rKZyR",
-                                                          "name": "项标题 · 智能整理文本",
-                                                          "fill": "$text-primary",
-                                                          "fontFamily": "Source Han Sans CN",
-                                                          "fontSize": "$font-ui",
-                                                          "fontWeight": "normal",
-                                                          "lineHeight": 1.4286,
-                                                          "content": "智能整理文本"
-                                                        },
-                                                        {
-                                                          "type": "text",
-                                                          "id": "f6KUm",
-                                                          "name": "项副文 · 智能整理文本",
-                                                          "fill": "$text-secondary",
-                                                          "fontFamily": "Source Han Sans CN",
-                                                          "fontSize": "$font-caption",
-                                                          "fontWeight": "normal",
-                                                          "lineHeight": 1.3333,
-                                                          "content": "联网时自动去口癖并修正软硬件术语，离线自动回退原文"
-                                                        }
-                                                      ]
-                                                    },
-                                                    {
-                                                      "type": "frame",
-                                                      "id": "MZcMh",
-                                                      "name": "开关 · 智能整理文本",
-                                                      "width": 36,
-                                                      "height": 20,
-                                                      "fill": "$accent-solid",
-                                                      "cornerRadius": "$radius-full",
-                                                      "padding": 2,
-                                                      "justifyContent": "end",
-                                                      "alignItems": "center",
-                                                      "children": [
-                                                        {
-                                                          "type": "ellipse",
-                                                          "id": "M9Ttd6",
-                                                          "name": "滑块 · 智能整理文本",
-                                                          "width": 16,
-                                                          "height": 16,
-                                                          "fill": "$bg-elevated"
-                                                        }
-                                                      ]
-                                                    }
-                                                  ]
                                                 }
                                               ]
                                             }
@@ -87932,7 +87727,7 @@
                                                       "type": "text",
                                                       "id": "FBfuV",
                                                       "name": "组副文",
-                                                      "fill": "$text-muted",
+                                                      "fill": "$text-secondary",
                                                       "fontFamily": "Source Han Sans CN",
                                                       "fontSize": "$font-ui",
                                                       "fontWeight": "normal",
@@ -88558,75 +88353,6 @@
                                                               ]
                                                             }
                                                           ]
-                                                        }
-                                                      ]
-                                                    }
-                                                  ]
-                                                },
-                                                {
-                                                  "type": "frame",
-                                                  "id": "KqbDF",
-                                                  "name": "行 · 智能整理文本",
-                                                  "width": "fill_container",
-                                                  "height": 58,
-                                                  "stroke": "$border-subtle",
-                                                  "strokeWidth": {
-                                                    "bottom": 1
-                                                  },
-                                                  "gap": 16,
-                                                  "justifyContent": "space_between",
-                                                  "alignItems": "center",
-                                                  "children": [
-                                                    {
-                                                      "type": "frame",
-                                                      "id": "gwcSs",
-                                                      "name": "左文 · 智能整理文本",
-                                                      "layout": "vertical",
-                                                      "gap": 2,
-                                                      "children": [
-                                                        {
-                                                          "type": "text",
-                                                          "id": "kgn8f",
-                                                          "name": "项标题 · 智能整理文本",
-                                                          "fill": "$text-primary",
-                                                          "fontFamily": "Source Han Sans CN",
-                                                          "fontSize": "$font-ui",
-                                                          "fontWeight": "normal",
-                                                          "lineHeight": 1.4286,
-                                                          "content": "智能整理文本"
-                                                        },
-                                                        {
-                                                          "type": "text",
-                                                          "id": "u7UGMc",
-                                                          "name": "项副文 · 智能整理文本",
-                                                          "fill": "$text-secondary",
-                                                          "fontFamily": "Source Han Sans CN",
-                                                          "fontSize": "$font-caption",
-                                                          "fontWeight": "normal",
-                                                          "lineHeight": 1.3333,
-                                                          "content": "联网时自动去口癖并修正软硬件术语，离线自动回退原文"
-                                                        }
-                                                      ]
-                                                    },
-                                                    {
-                                                      "type": "frame",
-                                                      "id": "RbN8o",
-                                                      "name": "开关 · 智能整理文本",
-                                                      "width": 36,
-                                                      "height": 20,
-                                                      "fill": "$accent-solid",
-                                                      "cornerRadius": "$radius-full",
-                                                      "padding": 2,
-                                                      "justifyContent": "end",
-                                                      "alignItems": "center",
-                                                      "children": [
-                                                        {
-                                                          "type": "ellipse",
-                                                          "id": "P1RDyq",
-                                                          "name": "滑块 · 智能整理文本",
-                                                          "width": 16,
-                                                          "height": 16,
-                                                          "fill": "$bg-elevated"
                                                         }
                                                       ]
                                                     }

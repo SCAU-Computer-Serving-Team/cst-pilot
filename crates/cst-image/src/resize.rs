@@ -53,7 +53,7 @@ fn resize_rgba_with_filter(
     filter: FilterType,
 ) -> Result<Vec<u8>, ImageError> {
     validate_rgba(rgba, src_w, src_h)?;
-    if dst_w == 0 || dst_h == 0 {
+    if dst_w == 0 || dst_h == 0 || u64::from(dst_w) * u64::from(dst_h) > (isize::MAX as u64) / 4 {
         return Err(ImageError::InvalidDimensions {
             width: dst_w,
             height: dst_h,

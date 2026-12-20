@@ -2,6 +2,7 @@ import "../settings/settings.css";
 import { Settings as SettingsIcon } from "lucide-react";
 import { type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router";
+import { updateVoicePackage } from "../data/settings-resource-cache";
 import { useGlobalEvents } from "../data/web-state";
 import {
 	enterSettingsInputEditMode,
@@ -441,9 +442,14 @@ export default function Settings() {
 		let paths: readonly string[] = settingsPaths;
 		if (name === "state") {
 			try {
-				const type = JSON.parse(raw?.data ?? "null")?.type;
+				const event = JSON.parse(raw?.data ?? "null");
+				const type = event?.type;
+				if (type === "voice_changed" && event.package) {
+					updateVoicePackage(event.package);
+					return;
+				}
 				if (type === "models_changed") paths = ["/api/models", "/api/settings/web-search"];
-				else if (type === "voice_changed") paths = ["/api/settings/voice"];
+				else if (type === "settings_changed" && event.scope === "voice") paths = ["/api/settings/voice"];
 				else if (type !== "auth_changed" && type !== "settings_changed") return;
 			} catch {
 				return;

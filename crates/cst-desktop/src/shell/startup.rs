@@ -1,5 +1,31 @@
 use super::*;
 
+fn needs_voice_refresh(
+    applied: Option<u64>,
+    previous: &cst_client::ClientSnapshot,
+    current: &cst_client::ClientSnapshot,
+) -> bool {
+    applied != Some(current.voice_settings_revision)
+        && (previous.voice_settings_revision != current.voice_settings_revision
+            || (!previous.connected && current.connected))
+}
+
+#[test]
+fn reconnect_retries_unapplied_voice_revision_only() {
+    let previous = cst_client::ClientSnapshot::default();
+    let mut current = previous.clone();
+    current.connected = true;
+    assert!(needs_voice_refresh(None, &previous, &current));
+    assert!(!needs_voice_refresh(
+        Some(current.voice_settings_revision),
+        &previous,
+        &current
+    ));
+    assert!(!needs_voice_refresh(None, &current, &current));
+    current.voice_settings_revision += 1;
+    assert!(needs_voice_refresh(Some(0), &previous, &current));
+}
+
 impl AppShell {
     pub fn new(
         client: ClientHandle,
@@ -96,19 +122,18 @@ impl AppShell {
             cx.notify();
         }));
 
-        if cx.has_global::<crate::OwnedClientGlobal>() {
-            subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
-                if window.is_window_active() {
-                    crate::sync_system_reduce_motion(cx);
-                    crate::background::refresh_remote_desktop_session();
-                    apply_desktop_theme(this.theme_preference, Some(window), None, cx);
-                    cx.notify();
-                } else if this.voice_hotkey_pressed {
-                    this.voice_hotkey_pressed = false;
+        subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                if this.pressed_voice_hotkey.take().is_some() {
                     this.handle_voice_hotkey_release(window, cx);
                 }
-            }));
-        }
+            } else if cx.has_global::<crate::OwnedClientGlobal>() {
+                crate::sync_system_reduce_motion(cx);
+                crate::background::refresh_remote_desktop_session();
+                apply_desktop_theme(this.theme_preference, Some(window), None, cx);
+                cx.notify();
+            }
+        }));
 
         // Keep keyboard dispatch inside `CstAppShell` whenever a focused child view unmounts or blurs.
         subscriptions.push(cx.on_focus_lost(window, |this, window, cx| {
@@ -254,9 +279,10 @@ impl AppShell {
             missing_voice_pack_cancel_focus: cx.focus_handle().tab_stop(true),
             voice_settings: cst_client::VoiceSettingsDto::default(),
             observed_voice_settings_rev: None,
+            loading_voice_settings_rev: None,
             voice_settings_req_seq: 0,
             voice_settings_refresh_task: None,
-            voice_hotkey_pressed: false,
+            pressed_voice_hotkey: None,
             update_trap_focus: cx.focus_handle(),
             update_dismiss_focus: cx.focus_handle().tab_stop(true),
             workspace_error: None,
@@ -632,9 +658,11 @@ impl AppShell {
                         this.settings_view.update(cx, |sv, cx| {
                             sv.sync_from_snapshot(cx);
                         });
-                        if this.observed_voice_settings_rev
-                            != Some(this.snapshot.voice_settings_revision)
-                        {
+                        if needs_voice_refresh(
+                            this.observed_voice_settings_rev,
+                            &prev_snap,
+                            &this.snapshot,
+                        ) {
                             this.refresh_voice_settings_async(cx);
                         }
                     }

@@ -157,6 +157,50 @@ async fn stream_proxy_reconstructs_events_flushes_unterminated_final_line_and_pr
 }
 
 #[tokio::test]
+async fn proxy_releases_open_response_on_terminal_event_or_error_body_cancellation() {
+    let _serial = PROXY_TEST_LOCK.lock().await;
+    for success in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let stream = stream_proxy(
+            &default_agent_model(),
+            &normalize_context(&Context::default()),
+            ProxyStreamOptions {
+                cancel_token: Some(cancel.clone()),
+                auth_token: "token".to_owned(),
+                proxy_url: format!("http://{}", listener.local_addr().unwrap()),
+                stream_options: ProxySerializableStreamOptions::default(),
+            },
+        );
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 4096];
+            assert!(socket.read(&mut buf).await.unwrap() > 0);
+            let expected = if success {
+                let done = serde_json::to_string(&ProxyAssistantMessageEvent::Done {
+                    reason: StopReason::Stop,
+                    usage: Usage::default(),
+                    provider_thinking_level: None,
+                })
+                .unwrap();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {done}\n\n").as_bytes()).await.unwrap();
+                StopReason::Stop
+            } else {
+                socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 100\r\n\r\n{").await.unwrap();
+                assert!(tokio::time::timeout(Duration::from_millis(100), stream.result()).await.is_err());
+                cancel.cancel();
+                StopReason::Aborted
+            };
+            assert_eq!(stream.result().await.stop_reason, expected);
+            // Keep the response open: the client must release it without waiting for EOF.
+            while socket.read(&mut buf).await.unwrap_or(0) != 0 {}
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
 async fn stream_proxy_reports_error_when_connection_closes_without_terminal_event() {
     let _serial = PROXY_TEST_LOCK.lock().await;
     let events = vec![

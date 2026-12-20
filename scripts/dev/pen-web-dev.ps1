@@ -47,6 +47,12 @@ if ($ProtocolUri) {
     }
 }
 
+# Start-Process joins ArgumentList with spaces. Windows paths cannot contain
+# quotes; double trailing backslashes before the closing quote (e.g. C:\).
+function Quote-NativePath([string]$Path) {
+    return '"' + ($Path -replace '(\\+)$', '$1$1') + '"'
+}
+
 function Test-HttpOk {
     param([string]$Url, [int]$TimeoutMs = 900)
     try {
@@ -176,7 +182,7 @@ try {
         & $protocolScript -Install -Quiet
     }
 
-    $effectiveKitRoot = if ($KitRoot) { (Resolve-Path $KitRoot).Path } else { $repoRoot }
+    $effectiveKitRoot = if ($KitRoot) { (Resolve-Path -LiteralPath $KitRoot).Path } else { $repoRoot }
     $pids = Read-PidRecord
 
     if ($Mode -eq 'standalone') {
@@ -187,7 +193,7 @@ try {
             $serverArgs = @(
                 '--standalone-web',
                 '--port', "$BackendPort",
-                '--kit-root', $effectiveKitRoot
+                '--kit-root', (Quote-NativePath $effectiveKitRoot)
             )
             $serverProc = Start-Process `
                 -FilePath $serverExe `
@@ -223,7 +229,7 @@ try {
         $env:CST_PEN_DEV_STATE_FILE = $bridgeStateFile
         $viteProc = Start-Process `
             -FilePath $nodeExe `
-            -ArgumentList @($rrBin, 'dev', '--host', '127.0.0.1', '--port', "$FrontendPort") `
+            -ArgumentList @((Quote-NativePath $rrBin), 'dev', '--host', '127.0.0.1', '--port', "$FrontendPort") `
             -WorkingDirectory $frontendDir `
             -WindowStyle Hidden `
             -RedirectStandardOutput $viteLogFile `

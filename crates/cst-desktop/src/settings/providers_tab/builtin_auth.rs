@@ -10,11 +10,13 @@ impl ProvidersTabView {
         self.oauth_code_hint = None;
         self.oauth_prompt_id = None;
         let flow_id = self.oauth_flow_id.take();
-        if let Some(pid) = self.active_provider_id.clone() {
+        if let (Some(pid), Some(fid)) = (self.active_provider_id.clone(), flow_id) {
             let client = self.client.clone();
             cx.background_executor()
                 .spawn(async move {
-                    let _ = client.cancel_auth_flow(pid, "oauth".into(), flow_id).await;
+                    let _ = client
+                        .cancel_auth_flow(pid, "oauth".into(), Some(fid))
+                        .await;
                 })
                 .detach();
         }
@@ -92,6 +94,12 @@ impl ProvidersTabView {
         .detach();
     }
 
+    fn owns_oauth(&self, generation: u64, provider: &str) -> bool {
+        self.oauth_pending
+            && self.generation == generation
+            && self.active_provider_id.as_deref() == Some(provider)
+    }
+
     pub(super) fn start_builtin_oauth(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.saving || self.oauth_pending || self.inline_edit_mode {
             return;
@@ -112,6 +120,23 @@ impl ProvidersTabView {
                 .await;
             let flow_id = match start_res {
                 Ok(val) => {
+                    let fid = val.get("flowId").and_then(Value::as_str).map(str::to_owned);
+                    let (current, reused) = weak
+                        .update(cx, |this, _| {
+                            (
+                                this.owns_oauth(generation, &provider),
+                                this.owns_oauth(this.generation, &provider),
+                            )
+                        })
+                        .unwrap_or_default();
+                    if !current {
+                        if !reused && let Some(fid) = fid {
+                            let _ = client
+                                .cancel_auth_flow(provider, "oauth".into(), Some(fid))
+                                .await;
+                        }
+                        return;
+                    }
                     if let Some(url) = val
                         .get("authUrl")
                         .and_then(|a| a.get("url"))
@@ -129,7 +154,7 @@ impl ProvidersTabView {
                         .and_then(Value::as_str)
                         .filter(|s| !s.is_empty())
                         .map(|s| SharedString::from(format!("授权码：{s}")));
-                    let fid = val.get("flowId").and_then(Value::as_str).map(str::to_owned);
+
                     let prompt_id = val
                         .get("prompt")
                         .and_then(|p| p.get("id"))
@@ -168,10 +193,7 @@ impl ProvidersTabView {
                     .timer(std::time::Duration::from_millis(600))
                     .await;
                 let still_alive = weak
-                    .update(cx, |this, _| {
-                        this.generation == generation
-                            && this.active_provider_id.as_deref() == Some(provider.as_str())
-                    })
+                    .update(cx, |this, _| this.owns_oauth(generation, &provider))
                     .unwrap_or(false);
                 if !still_alive {
                     return;
@@ -192,6 +214,8 @@ impl ProvidersTabView {
                         if this.generation == generation {
                             this.oauth_pending = false;
                             this.oauth_code_hint = None;
+                            this.oauth_prompt_id = None;
+                            this.oauth_flow_id = None;
                             cx.notify();
                         }
                     });
@@ -278,10 +302,19 @@ impl ProvidersTabView {
         let client = self.client.clone();
         cx.spawn_in(window, async move |weak, cx| {
             let res = client
-                .respond_auth_flow(provider, "oauth".into(), flow_id, prompt_id, val)
+                .respond_auth_flow(
+                    provider,
+                    "oauth".into(),
+                    flow_id.clone(),
+                    prompt_id.clone(),
+                    val,
+                )
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
-                if this.generation == generation {
+                if this.generation == generation
+                    && this.oauth_flow_id.as_ref() == Some(&flow_id)
+                    && this.oauth_prompt_id.as_ref() == Some(&prompt_id)
+                {
                     match res {
                         Ok(_) => {
                             this.oauth_prompt_id = None;
@@ -352,10 +385,10 @@ impl ProvidersTabView {
                 let _ = client.refresh_models(None).await;
             }
             let _ = weak.update_in(cx, |this, window, cx| {
-                this.endpoint_saving = false;
                 if this.generation != generation {
                     return;
                 }
+                this.endpoint_saving = false;
                 match res {
                     Ok(_) => {
                         let effective_url = this
@@ -629,5 +662,35 @@ impl ProvidersTabView {
     pub(super) fn read_key(&self, cx: &gpui::App) -> Zeroizing<String> {
         let input = Zeroizing::new(self.api_key_input.read(cx).text().to_string());
         Zeroizing::new(input.trim().to_owned())
+    }
+}
+
+#[cfg(test)]
+mod auth_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn cancelled_and_replaced_oauth_starts_are_stale(cx: &mut gpui::TestAppContext) {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let client = ClientHandle::for_snapshot_test(rt.handle(), Default::default());
+        cx.update(gpui_kit::init);
+        let win = cx.open_window(gpui::size(px(900.0), px(720.0)), move |window, cx| {
+            ProvidersTabView::new(client, ScrollHandle::new(), window, cx)
+        });
+        win.update(cx, |tab, _, cx| {
+            tab.active_provider_id = Some("test".into());
+            tab.oauth_pending = true;
+            let generation = tab.generation;
+            assert!(tab.owns_oauth(generation, "test"));
+            tab.cancel_builtin_oauth_if_pending(cx);
+            assert!(!tab.owns_oauth(generation, "test"));
+            tab.oauth_pending = true;
+            assert!(!tab.owns_oauth(generation, "test"));
+            assert!(!tab.owns_oauth(tab.generation, "other"));
+        })
+        .unwrap();
     }
 }

@@ -14,7 +14,7 @@ use std::time::Duration;
 use cst_client::AppHttpClient;
 use cst_e2e::live_ds_gate::{
     ENV_CONSENT, LIVE_DS_MODEL, LIVE_DS_PROVIDER, LIVE_DS_SUITE_TIMEOUT, LiveDsBudgetGuard,
-    LiveDsEnforcingProxy, require_live_ds_consent,
+    LiveDsEnforcingProxy, consume_consent_receipt, require_live_ds_consent,
 };
 use cst_e2e::mock_llm::{MockLlmServer, MockToolCall, MockTurn};
 use cst_e2e::server_harness::{E2eServerHarness, ServerHarnessOptions};
@@ -225,7 +225,7 @@ async fn run_live_ds_contract_flow(
         .fixture
         .session_jsonl_files()
         .into_iter()
-        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .map(|p| std::fs::read_to_string(p).expect("read isolated session journal"))
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
@@ -237,11 +237,10 @@ async fn run_live_ds_contract_flow(
 
 #[test]
 fn live_ds_gate_blocks_without_explicit_per_run_consent() {
-    if std::env::var(ENV_CONSENT).ok().as_deref() != Some("YES") {
-        let err = require_live_ds_consent()
-            .expect_err("real DeepSeek must be refused without explicit per-run consent");
-        assert!(err.contains(ENV_CONSENT) || err.contains("CST_E2E_LIVE_DS_CONSENT_FILE"));
-    }
+    let missing = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let err = consume_consent_receipt("", "test-session", &missing, "test-key", 0)
+        .expect_err("real DeepSeek must be refused without explicit per-run consent");
+    assert!(err.contains(ENV_CONSENT));
 }
 
 #[tokio::test]

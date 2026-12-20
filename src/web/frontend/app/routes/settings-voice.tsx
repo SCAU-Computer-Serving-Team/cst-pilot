@@ -8,19 +8,13 @@ import {
 	useState,
 } from "react";
 import { apiJson } from "../data/api";
-import {
-	cacheSetting,
-	invalidateSetting,
-	loadSetting,
-	patchSetting,
-	settingGeneration,
-} from "../data/settings-resource-cache";
-import { useGlobalEvents } from "../data/web-state";
+import { cachedSetting, patchSetting, updateVoicePackage, voicePackageRevision } from "../data/settings-resource-cache";
 import { focusSettingsStop, SettingsLoadState, SettingsSection, useSettingsFeedback } from "../settings/settings-frame";
 import { SettingsSegment } from "../settings/settings-segment";
 import { useSettingsResource } from "../settings/use-settings-resource";
 import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
 import { usePresenceExit } from "../shell/use-presence-exit";
+import { useWorkspaceShell } from "../shell/workspace-shell-context";
 import {
 	type BrowserAudioInputDevice,
 	type BrowserVoiceCaptureHandle,
@@ -103,7 +97,14 @@ export default function VoiceSettings() {
 	const [micMenuOpen, setMicMenuOpen] = useState(false);
 	const [meterLevel, setMeterLevel] = useState(0);
 	const [monitorError, setMonitorError] = useState("");
-	const [channelSuspended, setChannelSuspended] = useState(false);
+	const channelSuspended = useWorkspaceShell()?.appActive ?? false;
+	const [hidden, setHidden] = useState(() => typeof document !== "undefined" && document.hidden);
+	useEffect(() => {
+		const onVisibility = () => setHidden(document.hidden);
+		document.addEventListener("visibilitychange", onVisibility);
+		onVisibility();
+		return () => document.removeEventListener("visibilitychange", onVisibility);
+	}, []);
 	const micMenuPresence = usePresenceExit(micMenuOpen ? true : null, 150);
 
 	const stackRef = useRef<HTMLDivElement>(null);
@@ -119,8 +120,7 @@ export default function VoiceSettings() {
 	const monitorRef = useRef<BrowserVoiceCaptureHandle | null>(null);
 	const lastMeterPaintRef = useRef(0);
 
-	const dataRef = useRef(voiceState.data);
-	dataRef.current = voiceState.data;
+	const deviceRequest = useRef(0);
 
 	const registerControl = useCallback((id: string, extraRef?: (node: HTMLButtonElement | null) => void) => {
 		return (node: HTMLButtonElement | null) => {
@@ -156,46 +156,19 @@ export default function VoiceSettings() {
 	}, []);
 
 	const refreshDevices = useCallback(async () => {
+		const id = ++deviceRequest.current;
 		const list = await listBrowserMicrophones();
-		setDevices(list);
+		if (id === deviceRequest.current) setDevices(list);
 	}, []);
 
 	useEffect(() => {
 		void refreshDevices();
 	}, [refreshDevices]);
 
-	// Subscribe to real-time package progress and settings sync SSE events.
-	useGlobalEvents((name, raw) => {
-		if (name === "open" || name === "reset") {
-			invalidateSetting("/api/settings/voice");
-			void loadSetting<VoiceSettingsPayload>("/api/settings/voice", { background: true }).catch(() => {});
-			return;
-		}
-		if (name !== "state") return;
-		try {
-			const parsed = JSON.parse(raw?.data ?? "null");
-			if (parsed?.type === "voice_changed" && parsed.package) {
-				const nextPkg = parsed.package as VoicePackageStatusDto;
-				if (dataRef.current) {
-					cacheSetting("/api/settings/voice", {
-						...dataRef.current,
-						package: nextPkg,
-					});
-				} else {
-					invalidateSetting("/api/settings/voice");
-					void loadSetting<VoiceSettingsPayload>("/api/settings/voice", { background: true }).catch(() => {});
-				}
-				if (nextPkg.state !== "ready") setRemoveArmed(false);
-			} else if (parsed?.type === "settings_changed" && parsed.scope === "voice") {
-				invalidateSetting("/api/settings/voice");
-				void loadSetting<VoiceSettingsPayload>("/api/settings/voice", { background: true }).catch(() => {});
-			} else if (parsed?.type === "mode_changed" && parsed.mode) {
-				setChannelSuspended(parsed.mode !== "web_active");
-			}
-		} catch {
-			// Ignore invalid SSE payloads.
-		}
-	});
+	const packageState = voiceState.data?.package?.state;
+	useEffect(() => {
+		if (packageState !== "ready") setRemoveArmed(false);
+	}, [packageState]);
 
 	// Live 6-bar microphone level monitor while installed, enabled, valid, and Web channel active.
 	const installed = Boolean(voiceState.data?.package?.installed);
@@ -203,9 +176,17 @@ export default function VoiceSettings() {
 	const hasConfigError = Boolean(voiceState.data?.configError);
 	const microphoneId = effectiveWebMicrophoneId(voiceState.data?.settings);
 
+	const controlsDisabled = !installed || busy || hasConfigError || channelSuspended;
 	useEffect(() => {
-		const isStandby = () => channelSuspended || document.hidden || Boolean(document.querySelector(".standby-scrim"));
-		if (!installed || !voiceEnabled || hasConfigError || isStandby()) {
+		if (controlsDisabled) {
+			setMicMenuOpen(false);
+			setRecordingHotkey(false);
+		}
+	}, [controlsDisabled]);
+
+	useEffect(() => {
+		const isStandby = () => channelSuspended || hidden || document.hidden;
+		if (!installed || !voiceEnabled || hasConfigError || voiceState.error || isStandby()) {
 			monitorRef.current?.cancel();
 			monitorRef.current = null;
 			setMeterLevel(0);
@@ -250,25 +231,24 @@ export default function VoiceSettings() {
 				}
 			});
 
-		const onVisibility = () => {
-			if (document.hidden) {
-				abort.abort();
-				monitorRef.current?.cancel();
-				monitorRef.current = null;
-				setMeterLevel(0);
-			}
-		};
-		document.addEventListener("visibilitychange", onVisibility);
-
 		return () => {
 			cancelled = true;
 			abort.abort();
-			document.removeEventListener("visibilitychange", onVisibility);
+
 			monitorRef.current?.cancel();
 			monitorRef.current = null;
 			setMeterLevel(0);
 		};
-	}, [installed, voiceEnabled, hasConfigError, channelSuspended, microphoneId, refreshDevices]);
+	}, [
+		installed,
+		voiceEnabled,
+		hasConfigError,
+		voiceState.error,
+		hidden,
+		channelSuspended,
+		microphoneId,
+		refreshDevices,
+	]);
 
 	const patchVoice = useCallback(
 		async (patch: Record<string, unknown>, customMessage?: string) => {
@@ -289,7 +269,7 @@ export default function VoiceSettings() {
 	// Hotkey recorder: stages standalone modifiers until clean keyup so combos like Ctrl+Shift+V
 	// never prematurely commit LCtrl, cancels on Esc or window blur, and ignores AltGr.
 	useEffect(() => {
-		if (!recordingHotkey) return;
+		if (controlsDisabled || !recordingHotkey) return;
 		let stagedModifier: { spec: string; code: string } | null = null;
 		const restore = () => {
 			if (hotkeyTriggerRef.current) {
@@ -346,7 +326,7 @@ export default function VoiceSettings() {
 			window.removeEventListener("keyup", onKeyUp, true);
 			window.removeEventListener("blur", onBlur);
 		};
-	}, [recordingHotkey, patchVoice]);
+	}, [controlsDisabled, recordingHotkey, patchVoice]);
 
 	useEffect(() => {
 		if (!micMenuOpen) return;
@@ -401,19 +381,11 @@ export default function VoiceSettings() {
 		async (path: string, method: "POST" | "DELETE", onDone?: (pkg: VoicePackageStatusDto) => void) => {
 			if (pkgBusy) return;
 			setPkgBusy(true);
-			const genBefore = settingGeneration("/api/settings/voice");
+			const genBefore = voicePackageRevision();
 			try {
 				const res = await apiJson<{ package?: VoicePackageStatusDto }>(path, { method });
-				if (res.package && dataRef.current) {
-					// Avoid overwriting a newer SSE `voice_changed` snapshot with a stale HTTP response.
-					cacheSetting(
-						"/api/settings/voice",
-						{
-							...dataRef.current,
-							package: res.package,
-						},
-						genBefore,
-					);
+				if (res.package) {
+					updateVoicePackage(res.package, genBefore);
 					onDone?.(res.package);
 				}
 			} catch (cause) {
@@ -492,6 +464,7 @@ export default function VoiceSettings() {
 					</div>
 					<button
 						ref={registerControl("voice-reset-corrupt")}
+						disabled={busy}
 						type="button"
 						className="settings-btn-subtle"
 						{...controlFocusProps("voice-reset-corrupt")}
@@ -551,11 +524,19 @@ export default function VoiceSettings() {
 									ref={registerControl("voice-pkg-cancel")}
 									type="button"
 									className="settings-btn-subtle"
+									disabled={pkgBusy}
 									{...controlFocusProps("voice-pkg-cancel")}
 									onClick={(event) => {
 										syncClickPointerState(event.detail);
-										void runPackageAction("/api/voice/package/cancel", "POST", () => {
-											feedback("正在取消语音包下载…");
+										void runPackageAction("/api/voice/package/cancel", "POST", (next) => {
+											const latest = cachedSetting<VoiceSettingsPayload>("/api/settings/voice")?.package;
+											if (
+												next.state === "downloading" &&
+												latest?.state === "downloading" &&
+												latest.operationId === next.operationId
+											) {
+												feedback("正在取消语音包下载…");
+											}
 										});
 									}}
 								>
@@ -655,6 +636,7 @@ export default function VoiceSettings() {
 										<button
 											type="button"
 											className="settings-inline-action"
+											disabled={controlsDisabled}
 											onClick={() => {
 												void patchVoice(
 													{ webMicrophoneId: "", microphoneId: "" },
@@ -691,7 +673,7 @@ export default function VoiceSettings() {
 									aria-haspopup="listbox"
 									aria-expanded={micMenuOpen}
 									aria-label={`麦克风：${currentMicLabel}`}
-									disabled={!installed || Boolean(configError)}
+									disabled={controlsDisabled}
 									{...controlFocusProps("voice-mic")}
 									onKeyDown={(event) => {
 										if (event.altKey && event.key === "ArrowDown" && installed && !micMenuOpen) {
@@ -703,10 +685,8 @@ export default function VoiceSettings() {
 									onClick={(event) => {
 										syncClickPointerState(event.detail);
 										if (!installed) return;
-										setMicMenuOpen((prev) => {
-											if (!prev) void refreshDevices();
-											return !prev;
-										});
+										if (!micMenuOpen) void refreshDevices();
+										setMicMenuOpen(!micMenuOpen);
 									}}
 								>
 									<span className="settings-voice-mic-label">{currentMicLabel}</span>
@@ -723,6 +703,7 @@ export default function VoiceSettings() {
 										<button
 											type="button"
 											role="option"
+											disabled={controlsDisabled || !micMenuOpen}
 											className="settings-format-option"
 											aria-selected={!currentMicId}
 											onClick={() => {
@@ -746,6 +727,7 @@ export default function VoiceSettings() {
 													key={dev.id}
 													type="button"
 													role="option"
+													disabled={controlsDisabled || !micMenuOpen}
 													className="settings-format-option"
 													aria-selected={selected}
 													onClick={() => {
@@ -780,7 +762,7 @@ export default function VoiceSettings() {
 								type="button"
 								className={`settings-hotkey-trigger${recordingHotkey ? " is-recording" : ""}`}
 								data-recording={recordingHotkey || undefined}
-								disabled={!installed || Boolean(configError)}
+								disabled={controlsDisabled}
 								aria-label={recordingHotkey ? "取消快捷键录制" : "设置语音输入快捷键"}
 								{...controlFocusProps("voice-hotkey")}
 								onClick={(event) => {
@@ -796,7 +778,7 @@ export default function VoiceSettings() {
 									ref={registerControl("voice-hotkey-reset")}
 									type="button"
 									className="settings-link-btn"
-									disabled={!installed || busy}
+									disabled={controlsDisabled}
 									{...controlFocusProps("voice-hotkey-reset")}
 									onClick={(event) => {
 										syncClickPointerState(event.detail);
@@ -822,25 +804,6 @@ export default function VoiceSettings() {
 							disabled={!installed || busy || Boolean(configError)}
 							onChange={(next) => {
 								void patchVoice({ triggerMode: next }, "已自动保存");
-							}}
-						/>
-					</div>
-
-					<div className="settings-flat-row">
-						<div className="settings-row-copy">
-							<span>智能整理口语</span>
-							<span className="settings-description">转写完成后自动整理标点与口语停顿，网络异常时保留原文</span>
-						</div>
-						<VoiceSwitch
-							label="智能整理口语"
-							checked={settings.smartPolish}
-							disabled={!installed || Boolean(configError)}
-							busy={busy}
-							buttonRef={registerControl("voice-smart-polish")}
-							{...controlFocusProps("voice-smart-polish")}
-							onChange={(next, event) => {
-								syncClickPointerState(event.detail);
-								void patchVoice({ smartPolish: next }, "已自动保存");
 							}}
 						/>
 					</div>

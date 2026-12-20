@@ -87,6 +87,7 @@ test("跨标签页修改全局设置触发 settings_changed 后，共享缓存�
 	assert.equal(shouldRefreshExportCaptureDefaults("state", JSON.stringify({ type: "settings_changed" }), false), true);
 	assert.equal(shouldRefreshExportCaptureDefaults("open", undefined, false), false);
 	assert.equal(shouldRefreshExportCaptureDefaults("open", undefined, true), true);
+	assert.equal(shouldRefreshExportCaptureDefaults("reset", undefined, false), true);
 
 	remote = {
 		settings: { exportCompressEnabled: false, compression: { preset: "low" } },

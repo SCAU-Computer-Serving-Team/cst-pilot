@@ -855,8 +855,11 @@ mod tests {
                 ("vad/silero_vad.onnx", b"vad"),
             ],
         );
-        // Must fail main app release verification because domain prefix differs.
-        assert!(rk.verify(&envelope).is_err());
+        verify_voice_manifest(&rk, &envelope).unwrap();
+        assert_eq!(
+            rk.verify(&envelope).err().as_deref(),
+            Some("升级签名验证失败。")
+        );
         let _ = fs::remove_dir_all(&tmp);
     }
 }

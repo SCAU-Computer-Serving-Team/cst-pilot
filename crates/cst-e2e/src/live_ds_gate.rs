@@ -127,7 +127,10 @@ pub fn consume_consent_receipt(
     if receipt.token != token {
         return Err("已拦截真实 DeepSeek 调用：授权凭据令牌与环境变量不匹配。".to_owned());
     }
-    if receipt.expires_at_unix < now_unix || receipt.issued_at_unix > now_unix + 60 {
+    if receipt.expires_at_unix <= now_unix
+        || receipt.expires_at_unix <= receipt.issued_at_unix
+        || receipt.issued_at_unix > now_unix.saturating_add(60)
+    {
         return Err("已拦截真实 DeepSeek 调用：一次性授权凭据已过期或时间无效。".to_owned());
     }
 
@@ -180,10 +183,14 @@ impl Default for LiveDsBudgetGuard {
 
 impl LiveDsBudgetGuard {
     pub fn new(max_requests: usize, max_duration: Duration) -> Self {
+        let now = Instant::now();
+        let deadline = now
+            .checked_add(max_duration)
+            .unwrap_or_else(|| now + LIVE_DS_SUITE_TIMEOUT);
         Self {
             requests_used: AtomicUsize::new(0),
             max_requests,
-            deadline: Instant::now() + max_duration,
+            deadline,
             max_duration,
         }
     }
@@ -203,16 +210,25 @@ impl LiveDsBudgetGuard {
                 self.max_duration
             ));
         }
-        let next = self.requests_used.fetch_add(1, Ordering::SeqCst) + 1;
-        if next > self.max_requests {
-            self.requests_used
-                .store(self.max_requests, Ordering::SeqCst);
-            return Err(format!(
-                "真实 DeepSeek 熔断触发：出站请求次数 {next} 超过硬上限 {}。",
-                self.max_requests
-            ));
+        let mut cur = self.requests_used.load(Ordering::SeqCst);
+        loop {
+            if cur >= self.max_requests {
+                return Err(format!(
+                    "真实 DeepSeek 熔断触发：出站请求次数 {} 超过硬上限 {}。",
+                    cur.saturating_add(1),
+                    self.max_requests
+                ));
+            }
+            match self.requests_used.compare_exchange_weak(
+                cur,
+                cur + 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return Ok(cur + 1),
+                Err(observed) => cur = observed,
+            }
         }
-        Ok(next)
     }
 
     pub fn requests_used(&self) -> usize {
@@ -256,7 +272,10 @@ impl LiveDsEnforcingProxy {
         budget: Arc<LiveDsBudgetGuard>,
         bypass_proxy: bool,
     ) -> Result<Self, String> {
-        let mut builder = reqwest::Client::builder();
+        // The request budget covers each outbound attempt; never follow an upstream redirect.
+        let mut builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never());
         if bypass_proxy {
             builder = builder.no_proxy();
         }
@@ -281,14 +300,17 @@ impl LiveDsEnforcingProxy {
         let loop_cancel = cancel.clone();
 
         let task = tokio::spawn(async move {
+            let mut connections = tokio::task::JoinSet::new();
             loop {
                 tokio::select! {
+                    biased;
                     _ = loop_cancel.cancelled() => break,
+                    _ = connections.join_next(), if !connections.is_empty() => {},
                     accepted = listener.accept() => {
                         let Ok((stream, _)) = accepted else { continue };
                         let io = TokioIo::new(stream);
                         let st = Arc::clone(&state);
-                        tokio::spawn(async move {
+                        connections.spawn(async move {
                             let svc = service_fn(move |req| {
                                 let st = Arc::clone(&st);
                                 async move { Ok::<_, Infallible>(forward_enforced(req, st).await) }
@@ -298,6 +320,7 @@ impl LiveDsEnforcingProxy {
                     }
                 }
             }
+            connections.shutdown().await;
         });
 
         Ok(Self {
@@ -330,26 +353,22 @@ impl Drop for LiveDsEnforcingProxy {
     }
 }
 
-fn clamp_max_tokens(raw_body: &[u8]) -> Vec<u8> {
-    let Ok(mut val) = serde_json::from_slice::<Value>(raw_body) else {
-        return raw_body.to_vec();
-    };
-    let Some(obj) = val.as_object_mut() else {
-        return raw_body.to_vec();
-    };
-    let clamp_field = |map: &mut serde_json::Map<String, Value>, key: &str| {
-        if let Some(current) = map.get(key).and_then(Value::as_u64)
-            && current > LIVE_DS_MAX_TOKENS
-        {
-            map.insert(key.to_owned(), json!(LIVE_DS_MAX_TOKENS));
+fn is_safe_origin_path(path_and_query: &str) -> bool {
+    path_and_query.starts_with('/') && !path_and_query.starts_with("//")
+}
+
+fn clamp_max_tokens(raw_body: &[u8]) -> Option<Vec<u8>> {
+    let mut val = serde_json::from_slice::<Value>(raw_body).ok()?;
+    let obj = val.as_object_mut()?;
+    for key in ["max_tokens", "max_completion_tokens"] {
+        if let Some(limit) = obj.get_mut(key) {
+            *limit = json!(limit.as_u64()?.min(LIVE_DS_MAX_TOKENS));
         }
-    };
-    clamp_field(obj, "max_tokens");
-    clamp_field(obj, "max_completion_tokens");
+    }
     if !obj.contains_key("max_tokens") && !obj.contains_key("max_completion_tokens") {
         obj.insert("max_tokens".to_owned(), json!(LIVE_DS_MAX_TOKENS));
     }
-    serde_json::to_vec(&val).unwrap_or_else(|_| raw_body.to_vec())
+    serde_json::to_vec(&val).ok()
 }
 
 fn json_error_response(status: StatusCode, code: &str, message: &str) -> Response<Full<Bytes>> {
@@ -379,6 +398,13 @@ async fn forward_enforced(req: Request<Incoming>, state: Arc<ProxyState>) -> Res
         .path_and_query()
         .map(|pq| pq.as_str().to_owned())
         .unwrap_or_else(|| "/".to_owned());
+    if !is_safe_origin_path(&path_and_query) {
+        return json_error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_path",
+            "代理仅允许转发以单个斜杠开头的相对路径",
+        );
+    }
     let content_type = req
         .headers()
         .get(http::header::CONTENT_TYPE)
@@ -390,22 +416,46 @@ async fn forward_enforced(req: Request<Incoming>, state: Arc<ProxyState>) -> Res
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
 
-    let body_bytes = match req.into_body().collect().await {
-        Ok(collected) => collected.to_bytes(),
-        Err(e) => {
+    let body_bytes =
+        match tokio::time::timeout_at(state.budget.deadline(), req.into_body().collect()).await {
+            Err(_) => {
+                return json_error_response(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "live_ds_timeout",
+                    "读取请求体超时",
+                );
+            }
+            Ok(Ok(collected)) => collected.to_bytes(),
+            Ok(Err(e)) => {
+                return json_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_body",
+                    &format!("读取请求体失败: {e}"),
+                );
+            }
+        };
+    let outbound_body = if method == http::Method::POST
+        && path_and_query.to_ascii_lowercase().contains("completions")
+    {
+        let Some(body) = clamp_max_tokens(&body_bytes) else {
             return json_error_response(
                 StatusCode::BAD_REQUEST,
                 "invalid_body",
-                &format!("读取请求体失败: {e}"),
+                "请求体或输出上限无效",
             );
-        }
-    };
-    let outbound_body = if method == http::Method::POST && path_and_query.contains("completions") {
-        clamp_max_tokens(&body_bytes)
+        };
+        body
     } else {
         body_bytes.to_vec()
     };
 
+    if state.budget.remaining().is_zero() {
+        return json_error_response(
+            StatusCode::GATEWAY_TIMEOUT,
+            "live_ds_timeout",
+            "请求已超过截止时间",
+        );
+    }
     let target_url = format!("{}{}", state.upstream_base, path_and_query);
     let mut outbound = state
         .client
@@ -522,6 +572,18 @@ mod tests {
             "replayed receipt must be rejected"
         );
 
+        fs::write(&path, serde_json::to_vec(&receipt).unwrap()).unwrap();
+        assert!(
+            consume_consent_receipt(
+                "YES",
+                &receipt.token,
+                &path,
+                "sk-fake",
+                receipt.expires_at_unix
+            )
+            .is_err()
+        );
+
         // Expired receipt must fail.
         let expired_path =
             std::env::temp_dir().join(format!("cst-e2e-expired-{}.json", Uuid::new_v4()));
@@ -537,8 +599,84 @@ mod tests {
         assert!(!expired_path.exists());
     }
 
+    #[test]
+    fn completion_budget_rejects_unbounded_payloads() {
+        for malformed in [
+            "{",
+            "[]",
+            r#"{"max_tokens":null}"#,
+            r#"{"max_completion_tokens":-1}"#,
+        ] {
+            assert!(clamp_max_tokens(malformed.as_bytes()).is_none());
+        }
+        let capped = clamp_max_tokens(br#"{"max_tokens":16,"max_completion_tokens":999}"#).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&capped).unwrap(),
+            json!({"max_tokens":16,"max_completion_tokens":512})
+        );
+        assert!(is_safe_origin_path("/v1/chat/completions"));
+        assert!(!is_safe_origin_path("//evil.example/v1/chat/completions"));
+        assert!(!is_safe_origin_path("@evil.example/v1/chat/completions"));
+    }
+
     #[tokio::test]
-    async fn enforcing_proxy_injects_ram_key_clamps_max_tokens_and_blocks_over_cap() {
+    async fn proxy_checks_injected_key_before_redaction_and_does_not_follow_redirects() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let upstream = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let svc = service_fn(|req: Request<Incoming>| async move {
+                let mut response = Response::new(Full::new(Bytes::new()));
+                *response.status_mut() = if req
+                    .headers()
+                    .get("authorization")
+                    .is_some_and(|v| v == "Bearer test-injected")
+                {
+                    StatusCode::TEMPORARY_REDIRECT
+                } else {
+                    StatusCode::UNAUTHORIZED
+                };
+                response.headers_mut().insert(
+                    http::header::LOCATION,
+                    HeaderValue::from_static("/redirect"),
+                );
+                Ok::<_, Infallible>(response)
+            });
+            http1::Builder::new()
+                .serve_connection(TokioIo::new(stream), svc)
+                .await
+                .unwrap();
+        });
+        let proxy = LiveDsEnforcingProxy::start_for_upstream(
+            &origin,
+            "test-injected",
+            Arc::new(LiveDsBudgetGuard::default()),
+            true,
+        )
+        .await
+        .unwrap();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let response = client
+            .get(format!("{}/models", proxy.base_url()))
+            .bearer_auth("test-placeholder")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+        proxy.shutdown().await;
+        tokio::time::timeout(Duration::from_secs(3), upstream)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn enforcing_proxy_clamps_max_tokens_and_blocks_over_cap() {
         let mock = MockLlmServer::start().await.expect("start mock upstream");
         mock.enqueue(MockTurn::text("first ok"));
         mock.enqueue(MockTurn::text("second ok"));
@@ -595,7 +733,7 @@ mod tests {
             recorded[0]
                 .headers
                 .get("authorization")
-                .is_some_and(|v| v != "Bearer cst-e2e-live-proxy-ram-only")
+                .is_some_and(|v| v == "[REDACTED]")
         );
 
         proxy.shutdown().await;

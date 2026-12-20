@@ -103,6 +103,7 @@ test("displaySessionTitle 兼容缺省、null 与空白标题且不抛异常", (
 test("后台会话从运行中变为完成时记入未读集合，当前会话、重跑与删除均不误标", () => {
 	assert.equal(activeChatSessionIdFromPath("/s/abc"), "abc");
 	assert.equal(activeChatSessionIdFromPath("/s/abc/"), "abc");
+	assert.equal(activeChatSessionIdFromPath("/s/%E4/"), "%E4");
 	assert.equal(activeChatSessionIdFromPath("/s/abc/tree"), null);
 	assert.equal(activeChatSessionIdFromPath("/s/abc/export"), null);
 	assert.equal(activeChatSessionIdFromPath("/"), null);

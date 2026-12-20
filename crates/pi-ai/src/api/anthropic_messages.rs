@@ -883,10 +883,12 @@ impl AnthropicStreamProcessor {
         {
             output.usage.reasoning = Some(think_tok);
         }
-        output.usage.total_tokens = output.usage.input
-            + output.usage.output
-            + output.usage.cache_read
-            + output.usage.cache_write;
+        output.usage.total_tokens = output
+            .usage
+            .input
+            .saturating_add(output.usage.output)
+            .saturating_add(output.usage.cache_read)
+            .saturating_add(output.usage.cache_write);
         calculate_cost(&model.cost, &mut output.usage);
     }
 }

@@ -62,6 +62,9 @@ $exactBlockedEnv = @(
     'GH_TOKEN',
     'GITHUB_TOKEN',
     'CST_PILOT_DATA_DIR',
+    'CST_PILOT_ROOT',
+    'CST_RELEASE_PRIVATE_KEY_FILE',
+    'CST_RELEASE_ADMIN_TOKEN',
     'GOOGLE_APPLICATION_CREDENTIALS',
     'CST_E2E_LIVE_DS_CONSENT',
     'CST_E2E_LIVE_DS_SESSION_TOKEN',
@@ -183,6 +186,8 @@ try {
             if ($includeIgnored) {
                 $extraArgs.Add('--include-ignored')
                 $extraArgs.Add('--test-threads=1')
+            } elseif ($lane.name -in @('web', 'desktop', 'tui')) {
+                $extraArgs.Add('--test-threads=4')
             }
             if (-not [string]::IsNullOrWhiteSpace($Filter)) {
                 $extraArgs.Add($Filter)

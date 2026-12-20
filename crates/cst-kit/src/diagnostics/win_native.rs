@@ -23,38 +23,49 @@ pub const STORAGE: &str = r"ROOT\Microsoft\Windows\Storage";
 #[derive(Clone)]
 pub struct Control {
     pub cancel: CancellationToken,
-    deadline: Instant,
+    started: Instant,
+    timeout: Duration,
 }
 impl Control {
     pub fn new(cancel: CancellationToken, timeout: Duration) -> Self {
         Self {
             cancel,
-            deadline: Instant::now() + timeout,
+            started: Instant::now(),
+            timeout,
         }
     }
     pub fn check(&self) -> Result<(), String> {
         if self.cancel.is_cancelled() {
             Err("诊断已取消。".into())
-        } else if Instant::now() >= self.deadline {
+        } else if self.remaining().is_zero() {
             Err("诊断超时。".into())
         } else {
             Ok(())
         }
     }
     pub fn remaining(&self) -> Duration {
-        self.deadline.saturating_duration_since(Instant::now())
+        self.timeout.saturating_sub(self.started.elapsed())
     }
     pub fn sleep(&self, duration: Duration) -> Result<(), String> {
-        let end = Instant::now() + duration;
-        while Instant::now() < end {
+        let started = Instant::now();
+        while started.elapsed() < duration {
             self.check()?;
             std::thread::sleep(
-                end.saturating_duration_since(Instant::now())
+                duration
+                    .saturating_sub(started.elapsed())
                     .min(Duration::from_millis(20)),
             );
         }
         self.check()
     }
+}
+
+#[test]
+fn extreme_timeout_is_cancellable() {
+    let c = Control::new(CancellationToken::new(), Duration::MAX);
+    c.check().unwrap();
+    c.cancel.cancel();
+    assert!(c.sleep(Duration::MAX).is_err());
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

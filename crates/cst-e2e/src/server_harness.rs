@@ -39,26 +39,10 @@ where
         if v.trim().is_empty() {
             continue;
         }
-        let is_exact_secret = matches!(
-            k,
-            "HF_TOKEN"
-                | "COPILOT_GITHUB_TOKEN"
-                | "GH_TOKEN"
-                | "GITHUB_TOKEN"
-                | "CST_PILOT_DATA_DIR"
-                | "CST_E2E_LIVE_DS_CONSENT"
-                | "CST_E2E_LIVE_DS_SESSION_TOKEN"
-                | "CST_E2E_LIVE_DS_CONSENT_FILE"
-        );
-        let is_cred_suffix = k.ends_with("_API_KEY")
-            || k.ends_with("_AUTH_TOKEN")
-            || k.ends_with("_OAUTH_TOKEN")
-            || k.ends_with("_API_TOKEN")
-            || k.ends_with("_BEARER_TOKEN");
-        let is_existing_adc =
-            k == "GOOGLE_APPLICATION_CREDENTIALS" && std::path::Path::new(v.trim()).is_file();
-        if is_exact_secret || is_cred_suffix || is_existing_adc {
-            leaked.push(k.to_owned());
+        let is_existing_adc = k.eq_ignore_ascii_case("GOOGLE_APPLICATION_CREDENTIALS")
+            && std::path::Path::new(v.trim()).is_file();
+        if crate::fixture::is_host_credential(k) || is_existing_adc {
+            leaked.push(k.to_ascii_uppercase());
         }
     }
     leaked.sort();
@@ -69,7 +53,14 @@ fn ensure_host_credentials_isolated(allow_live_ds: bool) -> Result<(), String> {
     if allow_live_ds {
         return Ok(());
     }
-    let snapshot: Vec<(String, String)> = std::env::vars().collect();
+    let snapshot: Vec<(String, String)> = std::env::vars_os()
+        .map(|(key, value)| {
+            (
+                key.to_string_lossy().into_owned(),
+                value.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
     let leaked = detect_unisolated_host_env(snapshot.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     if !leaked.is_empty() {
         return Err(format!(
@@ -343,9 +334,9 @@ mod tests {
     #[test]
     fn detects_provider_tokens_and_host_data_dir_override() {
         let found = detect_unisolated_host_env([
-            ("HF_TOKEN", "hf_fake"),
+            ("Hf_Token", "hf_fake"),
             ("COPILOT_GITHUB_TOKEN", "ghu_fake"),
-            ("DEEPSEEK_API_KEY", "sk-fake"),
+            ("DeepSeek_Api_Key", "sk-fake"),
             ("CST_PILOT_DATA_DIR", r"C:\Users\dev\data"),
             ("CST_E2E_LIVE_DS_CONSENT", "YES"),
             ("PATH", r"C:\Windows\System32"),

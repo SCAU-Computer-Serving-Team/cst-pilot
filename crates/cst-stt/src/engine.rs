@@ -260,7 +260,7 @@ impl SherpaEngine {
     }
 
     fn run_vad(&mut self, samples: &[f32]) -> Vec<f32> {
-        self.vad.clear();
+        self.vad.reset();
         let win = 512usize;
         let mut i = 0;
         while i < samples.len() {
@@ -283,6 +283,27 @@ impl SherpaEngine {
         self.vad.clear();
         speech
     }
+}
+
+#[cfg(all(test, feature = "sherpa"))]
+#[test]
+#[ignore = "requires CST_TEST_STT_MODEL_DIR and a speech WAV in CST_TEST_STT_WAV"]
+fn reused_detector_starts_each_recording_in_silence() {
+    let model = std::env::var_os("CST_TEST_STT_MODEL_DIR").unwrap();
+    let wav = std::fs::read(std::env::var_os("CST_TEST_STT_WAV").unwrap()).unwrap();
+    let (samples, rate) = crate::audio::parse_wav_mono(&wav).unwrap();
+    let samples = crate::audio::resample_linear(&samples, rate, crate::audio::TARGET_SAMPLE_RATE);
+    let mut engine = SherpaEngine::load(Path::new(&model), 1).unwrap();
+    for chunk in samples.as_chunks::<512>().0 {
+        engine.vad.accept_waveform(chunk);
+        if engine.vad.detected() {
+            break;
+        }
+    }
+    assert!(engine.vad.detected(), "fixture must contain speech");
+    engine.vad.flush();
+    assert!(engine.run_vad(&[0.0; 4096]).is_empty());
+    assert!(!engine.vad.detected());
 }
 
 #[cfg(feature = "sherpa")]

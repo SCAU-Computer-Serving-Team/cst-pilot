@@ -55,9 +55,6 @@ pub struct VoiceSettings {
     pub hotkey: String,
     #[serde(default)]
     pub trigger_mode: VoiceTriggerMode,
-    /// Cloud CSTOA transcript polishing is opt-in (defaults to false).
-    #[serde(default)]
-    pub smart_polish: bool,
 }
 
 fn default_true() -> bool {
@@ -77,7 +74,6 @@ impl Default for VoiceSettings {
             web_microphone_id: String::new(),
             hotkey: DEFAULT_VOICE_HOTKEY.to_owned(),
             trigger_mode: VoiceTriggerMode::Hold,
-            smart_polish: false,
         }
     }
 }
@@ -91,7 +87,6 @@ pub struct VoiceSettingsPatch {
     pub web_microphone_id: Option<String>,
     pub hotkey: Option<String>,
     pub trigger_mode: Option<VoiceTriggerMode>,
-    pub smart_polish: Option<bool>,
     pub reset: Option<bool>,
 }
 
@@ -117,9 +112,39 @@ pub fn normalize_voice_hotkey(raw: &str) -> Result<String, String> {
     }) {
         return Err("语音快捷键不支持 Windows 徽标键组合。".into());
     }
-    cst_capture::HotkeySpec::parse(trimmed)
-        .map_err(|_| "不支持该语音快捷键组合，请使用右 Alt、功能键或组合键。".to_owned())?;
-    Ok(trimmed.to_owned())
+    let invalid = || "不支持该语音快捷键组合，请使用右 Alt、功能键或组合键。".to_owned();
+    let cst_capture::HotkeySpec::Standard { modifiers, vk } =
+        cst_capture::HotkeySpec::parse(trimmed).map_err(|_| invalid())?
+    else {
+        return Err(invalid());
+    };
+    // Both focused hotkey recorders require a modifier except for function/system keys.
+    if modifiers & 7 == 0 && !matches!(vk, 0x70..=0x87 | 0x2c | 0x13 | 0x91) {
+        return Err(invalid());
+    }
+    let mut canonical = String::new();
+    for (bit, label) in [(2, "Ctrl+"), (1, "Alt+"), (4, "Shift+")] {
+        if modifiers & bit != 0 {
+            canonical.push_str(label);
+        }
+    }
+    match vk {
+        0x70..=0x87 => canonical.push_str(&format!("F{}", vk - 0x70 + 1)),
+        0x30..=0x39 | 0x41..=0x5a => canonical.push(vk as u8 as char),
+        0x20 => canonical.push_str("Space"),
+
+        0x21 => canonical.push_str("PageUp"),
+        0x22 => canonical.push_str("PageDown"),
+        0x23 => canonical.push_str("End"),
+        0x24 => canonical.push_str("Home"),
+        0x2c => canonical.push_str("PrtSc"),
+        0x2d => canonical.push_str("Insert"),
+        0x2e => canonical.push_str("Delete"),
+        0x13 => canonical.push_str("Pause"),
+        0x91 => canonical.push_str("ScrollLock"),
+        _ => return Err(invalid()),
+    }
+    Ok(canonical)
 }
 
 fn validate_mic_id(mic: &str) -> Result<(), SettingsError> {
@@ -135,14 +160,6 @@ fn decode_voice_map(map: &serde_json::Map<String, Value>) -> Result<VoiceSetting
         Some(v) => v.as_bool().ok_or_else(|| {
             SettingsError::ConfigurationUnavailable(
                 "语音输入配置 voice.json 中的 enabled 字段类型无效。".to_owned(),
-            )
-        })?,
-    };
-    let smart_polish = match map.get("smartPolish") {
-        None => false,
-        Some(v) => v.as_bool().ok_or_else(|| {
-            SettingsError::ConfigurationUnavailable(
-                "语音输入配置 voice.json 中的 smartPolish 字段类型无效。".to_owned(),
             )
         })?,
     };
@@ -181,7 +198,6 @@ fn decode_voice_map(map: &serde_json::Map<String, Value>) -> Result<VoiceSetting
         web_microphone_id,
         hotkey,
         trigger_mode,
-        smart_polish,
     })
 }
 
@@ -265,6 +281,20 @@ impl VoiceSettingsStore {
         if let Some(enabled) = patch.enabled {
             next.enabled = enabled;
         }
+        // A platform switching to the system default also clears the legacy
+        // fallback. Preserve the other platform's effective ID under the save lock.
+        if patch.microphone_id.as_deref() == Some("") && !next.microphone_id.is_empty() {
+            if patch.desktop_microphone_id.as_deref() == Some("")
+                && next.web_microphone_id.is_empty()
+            {
+                next.web_microphone_id.clone_from(&next.microphone_id);
+            }
+            if patch.web_microphone_id.as_deref() == Some("")
+                && next.desktop_microphone_id.is_empty()
+            {
+                next.desktop_microphone_id.clone_from(&next.microphone_id);
+            }
+        }
         if let Some(mic) = patch.microphone_id {
             next.microphone_id = mic;
         }
@@ -279,9 +309,6 @@ impl VoiceSettingsStore {
         }
         if let Some(mode) = patch.trigger_mode {
             next.trigger_mode = mode;
-        }
-        if let Some(polish) = patch.smart_polish {
-            next.smart_polish = polish;
         }
 
         map.insert("enabled".to_owned(), Value::Bool(next.enabled));
@@ -302,7 +329,7 @@ impl VoiceSettingsStore {
             "triggerMode".to_owned(),
             Value::String(next.trigger_mode.as_str().to_owned()),
         );
-        map.insert("smartPolish".to_owned(), Value::Bool(next.smart_polish));
+        map.remove("smartPolish");
 
         atomic_write_json(&self.file, &Value::Object(map), "保存语音输入设置")
             .await
@@ -324,16 +351,59 @@ mod tests {
             normalize_voice_hotkey("Ctrl+Shift+V").unwrap(),
             "Ctrl+Shift+V"
         );
+        assert_eq!(
+            normalize_voice_hotkey("shift+Control+v").unwrap(),
+            "Ctrl+Shift+V"
+        );
+        assert_eq!(normalize_voice_hotkey("v+alt+ctrl").unwrap(), "Ctrl+Alt+V");
+        assert_eq!(normalize_voice_hotkey("PrintScreen").unwrap(), "PrtSc");
+        assert!(normalize_voice_hotkey("V").is_err());
+        assert!(normalize_voice_hotkey("Ctrl+Tab").is_err());
+        assert!(normalize_voice_hotkey("LCtrl+RCtrl").is_err());
         assert!(normalize_voice_hotkey("").is_err());
         assert!(normalize_voice_hotkey("Win+V").is_err());
     }
 
+    #[tokio::test]
+    async fn default_mic_migrates_the_other_platforms_legacy_id() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(&root).unwrap();
+        let store = VoiceSettingsStore::new(&root);
+        for desktop in [true, false] {
+            store
+                .patch(VoiceSettingsPatch {
+                    reset: Some(true),
+                    microphone_id: Some("legacy".into()),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            store
+                .patch(VoiceSettingsPatch {
+                    microphone_id: Some(String::new()),
+                    desktop_microphone_id: desktop.then(String::new),
+                    web_microphone_id: (!desktop).then(String::new),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            let cfg = store.read().await.unwrap();
+            assert!(cfg.microphone_id.is_empty());
+            assert_eq!(cfg.web_microphone_id, if desktop { "legacy" } else { "" });
+            assert_eq!(
+                cfg.desktop_microphone_id,
+                if desktop { "" } else { "legacy" }
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
-    fn smart_polish_defaults_off_and_invalid_type_fails_closed() {
+    fn enabled_defaults_true_and_invalid_type_fails_closed() {
         let def = VoiceSettings::default();
-        assert!(!def.smart_polish);
+        assert!(def.enabled);
         let mut bad = serde_json::Map::new();
-        bad.insert("smartPolish".into(), Value::String("false".into()));
+        bad.insert("enabled".into(), Value::String("true".into()));
         assert!(decode_voice_map(&bad).is_err());
     }
 }

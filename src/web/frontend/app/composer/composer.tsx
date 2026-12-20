@@ -100,7 +100,7 @@ export function Composer({
 	onStop?: () => Promise<void>;
 	onCommand?: (name: "compact", text: string) => Promise<void>;
 	onFork?: () => void;
-	onSummary?: (instructions: string) => Promise<void>;
+	onSummary?: (instructions: string) => Promise<boolean>;
 	onSubmittingChange?: (submitting: boolean) => void;
 }) {
 	const busyRef = useRef(busy);
@@ -109,6 +109,7 @@ export function Composer({
 	onSubmittingChangeRef.current = onSubmittingChange;
 	useEffect(
 		() => () => {
+			editorRevision.current++;
 			onSubmittingChangeRef.current?.(false);
 		},
 		[],
@@ -458,18 +459,30 @@ export function Composer({
 	const usage = sessionUsage ? sessionUsage.contextUsage : sessionId ? (contextUsage ?? null) : null;
 	const cacheHitRate = sessionUsage?.usage?.cacheHitRate ?? null;
 	async function submit() {
-		if (busyRef.current || submitLock.current || sending || attaching || imagesLoading || restoring.current) return;
+		if (
+			voiceRecording ||
+			busyRef.current ||
+			submitLock.current ||
+			sending ||
+			attaching ||
+			imagesLoading ||
+			restoring.current
+		)
+			return;
 		// 自定义总结提示词：回车不是发消息，而是带着这段提示词去发起导航与总结。
 		if (summaryTag) {
 			if (!text.trim() || !onSummary) return;
+			const revision = editorRevision.current;
 			submitLock.current = true;
 			onSubmittingChangeRef.current?.(true);
 			setSending(true);
 			setError("");
 			try {
 				if (!(await ensureCredentials())) return;
-				if (busyRef.current) return;
-				await onSummary(text.trim());
+				if (busyRef.current || editorRevision.current !== revision) return;
+				if (!(await onSummary(text.trim()))) return;
+				if (editorRevision.current !== revision) return;
+				voice.cancelAll();
 				renderEditor("");
 				setMessageId(crypto.randomUUID());
 				sessionStorage.removeItem(draftKey);
@@ -516,7 +529,7 @@ export function Composer({
 			} else if (command === "/compact") {
 				if (!onCommand) throw new Error("请先进入会话，再使用此命令。");
 				if (!(await ensureCredentials())) return;
-				if (busyRef.current) return;
+				if (busyRef.current || editorRevision.current !== revision) return;
 				await onCommand("compact", body);
 			} else {
 				if (!onSend) throw new Error("当前无法提交消息");
@@ -543,6 +556,7 @@ export function Composer({
 			}
 			// 等待配置或本地保存期间的新输入归下一条草稿，不能被迟到完成清空。
 			if (editorRevision.current !== revision) return;
+			voice.cancelAll();
 			submittedImages.forEach((image) => {
 				URL.revokeObjectURL(image.url);
 			});
@@ -586,7 +600,10 @@ export function Composer({
 		submitLock,
 		editorRevision,
 		readEditor,
-		renderEditor,
+		renderEditor: (serialized) => {
+			voice.cancelAll();
+			renderEditor(serialized);
+		},
 		setSavedCount,
 		setError,
 	});
@@ -683,8 +700,17 @@ export function Composer({
 		const root = editorRef.current;
 		if (!root) return;
 		const selection = window.getSelection();
-		if (selection && selection.rangeCount > 0 && root.contains(selection.anchorNode)) {
-			const range = selection.getRangeAt(0).cloneRange();
+		const current = selection?.rangeCount ? selection.getRangeAt(0) : null;
+		const end = current?.endContainer;
+		const target = end instanceof Element ? end : end?.parentElement;
+		if (
+			selection &&
+			current &&
+			root.contains(current.startContainer) &&
+			root.contains(current.endContainer) &&
+			!target?.closest(".composer-chip")
+		) {
+			const range = current.cloneRange();
 			// Never overwrite an active non-collapsed user selection made while waiting for transcription;
 			// collapse to the end of the selection so spoken text inserts cleanly without data loss.
 			if (!range.collapsed) {
@@ -711,6 +737,7 @@ export function Composer({
 		onNotice: (message) => showCaptureNotice(message, "success"),
 		onError: (message) => setError(message),
 	});
+	const voiceRecording = voice.phase === "starting" || voice.phase === "recording";
 	const slashPresence = usePresenceExit(suggestions.length > 0 ? suggestions : null);
 	const filePresence = usePresenceExit(fileSuggestions.length > 0 ? fileSuggestions : null);
 	const renderedSlashSuggestions = slashPresence.value ?? [];
@@ -1044,8 +1071,7 @@ export function Composer({
 						sending ||
 						attaching ||
 						imagesLoading ||
-						voice.phase === "starting" ||
-						voice.phase === "recording" ||
+						voiceRecording ||
 						(summaryTag ? !text.trim() : (nothingToSend && !running) || (!onSend && !onStop && !onCommand))
 					}
 					submitLabel={summaryTag ? "开始分支总结" : running && nothingToSend ? "停止生成" : "发送消息"}

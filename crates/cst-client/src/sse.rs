@@ -367,6 +367,19 @@ impl BoundedMultiplexReceiver {
     }
 }
 
+// The server sends a heartbeat every 20 s. Bound each wait, not the stream lifetime.
+const SSE_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+async fn next_sse_chunk<S: futures_util::Stream + Unpin>(
+    stream: &mut S,
+    idle: Duration,
+) -> Option<S::Item> {
+    tokio::time::timeout(idle, stream.next())
+        .await
+        .ok()
+        .flatten()
+}
+
 /// Runs the dedicated `/api/app/events` keepalive loop.
 /// Never awaits UI rendering or HTTP snapshot reloads, ensuring the kernel TCP buffer stays drained
 /// even if the UI main thread blocks for >30s.
@@ -383,7 +396,7 @@ pub(crate) async fn run_keepalive_sse_loop(
         let open_res = tokio::select! {
             biased;
             _ = stop.cancelled() => break,
-            r = http.open_sse_stream("/api/app/events", last_event_id.as_deref()) => r,
+            r = tokio::time::timeout(SSE_IDLE_TIMEOUT, http.open_sse_stream("/api/app/events", last_event_id.as_deref())) => r.unwrap_or_else(|_| Err(crate::ClientError::Disconnected("事件流连接超时".into()))),
         };
 
         let resp = match open_res {
@@ -445,7 +458,7 @@ pub(crate) async fn run_keepalive_sse_loop(
             let next_chunk = tokio::select! {
                 biased;
                 _ = stop.cancelled() => return,
-                c = stream.next() => c,
+                c = next_sse_chunk(&mut stream, SSE_IDLE_TIMEOUT) => c,
             };
             let Some(Ok(bytes)) = next_chunk else {
                 if let Some(hub) = http.collection_hub() {
@@ -532,7 +545,7 @@ pub(crate) async fn run_multiplex_sse_loop(
         let open_res = tokio::select! {
             biased;
             _ = mode_cancel.cancelled() => break,
-            r = http.open_sse_stream(&path, last_cursor.as_deref()) => r,
+            r = tokio::time::timeout(SSE_IDLE_TIMEOUT, http.open_sse_stream(&path, last_cursor.as_deref())) => r.unwrap_or_else(|_| Err(crate::ClientError::Disconnected("事件流连接超时".into()))),
         };
 
         let resp = match open_res {
@@ -600,7 +613,7 @@ pub(crate) async fn run_multiplex_sse_loop(
             let next_chunk = tokio::select! {
                 biased;
                 _ = mode_cancel.cancelled() => return,
-                c = stream.next() => c,
+                c = next_sse_chunk(&mut stream, SSE_IDLE_TIMEOUT) => c,
             };
             let Some(Ok(bytes)) = next_chunk else {
                 if let Some(hub) = http.collection_hub() {
@@ -780,6 +793,15 @@ pub(crate) async fn run_multiplex_sse_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stalled_stream_enters_disconnect_path() {
+        let mut stalled = futures_util::stream::pending::<u8>();
+        assert_eq!(
+            next_sse_chunk(&mut stalled, Duration::from_millis(1)).await,
+            None
+        );
+    }
 
     proptest::proptest! {
         #![proptest_config(proptest::test_runner::Config::with_cases(8))]

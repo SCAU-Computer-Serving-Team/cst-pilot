@@ -17,6 +17,14 @@ use crate::resize::{fit_within_max_edge, resize_rgba_fast, validate_rgba};
 /// Step-down long-edge ladder used only by the internal multi-turn LLM context budget guard.
 const BUDGET_EDGE_LADDER: &[u32] = &[1920, 1600, 1280, 1024];
 
+fn decode_limits((width, height): (u32, u32), decoded_bytes: u64) -> image::ImageResult<Limits> {
+    // Grayscale and RGB expand when converted to the RGBA8 output.
+    let rgba_bytes = (u64::from(width) * u64::from(height)).saturating_mul(4);
+    let mut limits = Limits::default();
+    limits.reserve(decoded_bytes.max(rgba_bytes))?;
+    Ok(limits)
+}
+
 /// Decodes any supported encoded image into RGBA8 in its display orientation.
 pub fn decode_to_rgba(raw: &[u8]) -> Result<(Vec<u8>, u32, u32), ImageError> {
     let mut decoder = ImageReader::new(Cursor::new(raw))
@@ -25,11 +33,8 @@ pub fn decode_to_rgba(raw: &[u8]) -> Result<(Vec<u8>, u32, u32), ImageError> {
         .into_decoder()
         .map_err(|err| ImageError::Decode(err.to_string()))?;
     let decode_error = |err: image::ImageError| ImageError::Decode(err.to_string());
-    // Match ImageReader::decode's allocation check before allocating the output image.
-    let mut limits = Limits::default();
-    limits
-        .reserve(decoder.total_bytes())
-        .map_err(decode_error)?;
+    let limits =
+        decode_limits(decoder.dimensions(), decoder.total_bytes()).map_err(decode_error)?;
     decoder.set_limits(limits).map_err(decode_error)?;
     let orientation = decoder.orientation().map_err(decode_error)?;
     let mut image = DynamicImage::from_decoder(decoder).map_err(decode_error)?;
@@ -409,6 +414,16 @@ fn finish_image(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checks_expanded_rgba_and_resize_dimensions_before_allocation() {
+        assert!(decode_limits((16384, 16384), 16384 * 16384).is_err());
+        assert!(decode_limits((1, 1), 1).is_ok());
+        assert!(matches!(
+            crate::resize_rgba_lanczos3(&[0; 4], 1, 1, u32::MAX, u32::MAX),
+            Err(ImageError::InvalidDimensions { .. })
+        ));
+    }
 
     #[test]
     fn decode_applies_jpeg_exif_rotation_to_pixels() {

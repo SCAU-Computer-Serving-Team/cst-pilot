@@ -227,7 +227,9 @@ async fn runbook(page: &WebPage, server: &E2eServerHarness, opened: &Mutex<Vec<P
         .eval_json(
             r#"(async () => {
         const detail = await (await fetch('/api' + location.pathname.replace('/s/', '/sessions/'))).json();
-        return (detail.runbookExecutions ?? []).length;
+        const executions = detail.runbookExecutions ?? detail.session?.runbookExecutions;
+        if (!Array.isArray(executions)) throw new Error('missing runbook executions');
+        return executions.length;
     })()"#,
         )
         .await
@@ -237,7 +239,9 @@ async fn runbook(page: &WebPage, server: &E2eServerHarness, opened: &Mutex<Vec<P
     page.wait_for_text("PowerShell · 已完成 · 退出码 0")
         .await
         .unwrap();
-    page.click(".rb-exec-collapsed").await.unwrap();
+    page.click(".rb-exec-header[aria-expanded='false']")
+        .await
+        .unwrap();
     page.wait_for_selector(".rb-exec-output").await.unwrap();
     let output: String = page
         .eval_json("document.querySelector('.rb-exec-output').innerText.trim()")
@@ -356,11 +360,11 @@ async fn assert_secret_absent(page: &WebPage, server: &E2eServerHarness) {
 }
 
 fn persisted(server: &E2eServerHarness, text: &str) -> bool {
-    server
-        .fixture
-        .session_jsonl_files()
-        .iter()
-        .any(|file| std::fs::read_to_string(file).is_ok_and(|data| data.contains(text)))
+    server.fixture.session_jsonl_files().iter().any(|file| {
+        std::fs::read_to_string(file)
+            .expect("read session journal")
+            .contains(text)
+    })
 }
 
 #[cfg(windows)]

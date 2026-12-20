@@ -373,7 +373,9 @@ pub fn stream_proxy(
                 )
                 .trim_end()
                 .to_owned();
-                if let Ok(text) = response.text().await
+                if let Ok(text) =
+                    pi_ai::api::read_response_text_cancellable(response, cancel_token.as_ref())
+                        .await
                     && let Ok(val) = serde_json::from_str::<JsonValue>(&text)
                     && let Some(err_str) = val.get("error").and_then(|v| v.as_str())
                     && !err_str.is_empty()
@@ -421,7 +423,8 @@ pub fn stream_proxy(
                             AssistantMessageEvent::Done { .. }
                                 | AssistantMessageEvent::Error { .. }
                         ) {
-                            saw_terminal_event = true;
+                            writer.push(ev);
+                            return Ok(true);
                         }
                         writer.push(ev);
                     }

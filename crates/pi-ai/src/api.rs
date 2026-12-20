@@ -35,7 +35,10 @@ const ESTIMATED_IMAGE_CHARS: u64 = 4800;
 // =============================================================================
 
 pub fn calculate_cost(cost: &ModelCost, usage: &mut Usage) {
-    let total_input = usage.input + usage.cache_read + usage.cache_write;
+    let total_input = usage
+        .input
+        .saturating_add(usage.cache_read)
+        .saturating_add(usage.cache_write);
     let mut rates_input = cost.input;
     let mut rates_output = cost.output;
     let mut rates_cache_read = cost.cache_read;
@@ -341,7 +344,7 @@ pub fn adjust_max_tokens_for_thinking(
     let mut thinking_budget = thinking_budget_for_level(reasoning_level, custom_budgets);
     let max_tokens = match base_max_tokens {
         None => model_max_tokens,
-        Some(base) => (base + thinking_budget).min(model_max_tokens),
+        Some(base) => base.saturating_add(thinking_budget).min(model_max_tokens),
     };
     if max_tokens <= thinking_budget {
         thinking_budget = thinking_budget.min(max_tokens.saturating_sub(MIN_ANSWER_TOKENS));
@@ -784,6 +787,8 @@ pub struct SseEvent {
 #[derive(Debug, Default)]
 pub struct SseParser {
     incomplete_utf8: Vec<u8>,
+    started: bool,
+    after_cr: bool,
     buffer: String,
     current_event: Option<String>,
     current_data: Vec<String>,
@@ -839,14 +844,29 @@ impl SseParser {
     fn drain_lines(&mut self) -> Vec<SseEvent> {
         let mut events = Vec::new();
 
-        while let Some(newline_pos) = self.buffer.find('\n') {
-            let mut line = self.buffer[..newline_pos].to_owned();
-            self.buffer.drain(..=newline_pos);
-            if line.ends_with('\r') {
-                line.pop();
+        if !self.started && !self.buffer.is_empty() {
+            self.started = true;
+            if self.buffer.starts_with('\u{feff}') {
+                self.buffer.remove(0);
             }
-            self.process_line(&line, &mut events);
         }
+        let mut start = 0;
+        while start < self.buffer.len() {
+            // CR terminates a line immediately. Its optional LF may arrive in the next chunk.
+            if std::mem::take(&mut self.after_cr) && self.buffer.as_bytes()[start] == b'\n' {
+                start += 1;
+                continue;
+            }
+            let Some(offset) = self.buffer[start..].find(['\r', '\n']) else {
+                break;
+            };
+            let end = start + offset;
+            self.after_cr = self.buffer.as_bytes()[end] == b'\r';
+            let line = self.buffer[start..end].to_owned();
+            self.process_line(&line, &mut events);
+            start = end + 1;
+        }
+        self.buffer.drain(..start);
 
         events
     }
@@ -858,10 +878,7 @@ impl SseParser {
         }
         let mut events = Vec::new();
         if !self.buffer.is_empty() {
-            let mut line = std::mem::take(&mut self.buffer);
-            if line.ends_with('\r') {
-                line.pop();
-            }
+            let line = std::mem::take(&mut self.buffer);
             self.process_line(&line, &mut events);
         }
         self.flush_event(&mut events);

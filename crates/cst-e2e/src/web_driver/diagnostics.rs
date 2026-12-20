@@ -30,7 +30,12 @@ fn record(errors: &Errors, message: String) {
     if entries.len() == MAX_ERRORS {
         entries.pop_front();
     }
-    entries.push_back(message.chars().take(500).collect());
+    entries.push_back(
+        cst_collect::redact_hard_credentials(&message)
+            .chars()
+            .take(500)
+            .collect(),
+    );
 }
 
 impl PageDiagnostics {
