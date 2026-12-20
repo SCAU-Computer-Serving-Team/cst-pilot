@@ -1,12 +1,11 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cst_kit::update::manifest::ReleaseKey;
-use cst_kit::update::voice_manifest::{VerifiedPinnedVoicePack, verify_installed_voice_dir_pinned};
-use cst_os::FileIdentity;
+use cst_kit::update::voice_manifest::verify_installed_voice_dir;
 use serde::Deserialize;
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -81,32 +80,12 @@ pub struct WorkerLaunchSpec {
     pub extra_args: Vec<String>,
 }
 
-struct PinnedLaunchSpec {
-    exe: PathBuf,
-    model_dir: PathBuf,
-    extra_args: Vec<String>,
-    pinned: Option<VerifiedPinnedVoicePack>,
-}
-
-fn track_draining_child(draining: &Mutex<Vec<JoinHandle<()>>>, mut child: Child) {
-    let _ = child.start_kill();
-    if let Ok(rt) = tokio::runtime::Handle::try_current() {
-        let handle = rt.spawn(async move {
-            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-        });
-        let mut list = draining.lock().unwrap_or_else(|e| e.into_inner());
-        list.retain(|h| !h.is_finished());
-        list.push(handle);
-    }
-}
-
 /// Drop guard that owns a temporarily checked-out `RunningWorker`. If the async transcribe future
 /// is cancelled or fails due to I/O/timeout, `Drop` immediately terminates the child process so
 /// partial stdin/stdout frames can never desynchronize a subsequent request.
 struct WorkerLoanGuard {
     worker: Option<RunningWorker>,
     running_flag: Arc<AtomicBool>,
-    draining: Arc<Mutex<Vec<JoinHandle<()>>>>,
     on_state_change: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
@@ -114,13 +93,11 @@ impl WorkerLoanGuard {
     fn new(
         worker: RunningWorker,
         running_flag: Arc<AtomicBool>,
-        draining: Arc<Mutex<Vec<JoinHandle<()>>>>,
         on_state_change: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Self {
         Self {
             worker: Some(worker),
             running_flag,
-            draining,
             on_state_change,
         }
     }
@@ -134,9 +111,9 @@ impl WorkerLoanGuard {
     }
 
     fn dispose_broken(mut self) {
-        if let Some(broken) = self.worker.take() {
+        if let Some(mut broken) = self.worker.take() {
             self.running_flag.store(false, Ordering::Relaxed);
-            track_draining_child(&self.draining, broken.child);
+            let _ = broken.child.start_kill();
             if let Some(ref cb) = self.on_state_change {
                 cb();
             }
@@ -146,9 +123,9 @@ impl WorkerLoanGuard {
 
 impl Drop for WorkerLoanGuard {
     fn drop(&mut self) {
-        if let Some(abandoned) = self.worker.take() {
+        if let Some(mut abandoned) = self.worker.take() {
             self.running_flag.store(false, Ordering::Relaxed);
-            track_draining_child(&self.draining, abandoned.child);
+            let _ = abandoned.child.start_kill();
             if let Some(ref cb) = self.on_state_change {
                 cb();
             }
@@ -157,7 +134,7 @@ impl Drop for WorkerLoanGuard {
 }
 
 /// Supervises the optional out-of-process `cst-stt.exe` worker:
-/// - Verifies Ed25519 manifest + file SHA-256 with pinned directory/file handles across spawn + load.
+/// - Verifies Ed25519 manifest + file SHA-256 before spawning.
 /// - Serializes inference requests over newline-delimited JSON stdio pipes with unified deadlines.
 /// - Preserves warm worker across clean client `invalid_input` rejections.
 /// - Automatically reaps the worker after 10 minutes of inactivity and shuts down reaper cleanly.
@@ -169,7 +146,6 @@ pub struct VoiceWorkerManager {
     worker: Arc<AsyncMutex<Option<RunningWorker>>>,
     running_flag: Arc<AtomicBool>,
     package_gen: Arc<AtomicU64>,
-    draining: Arc<Mutex<Vec<JoinHandle<()>>>>,
     reaper_cancel: CancellationToken,
     reaper_handle: Arc<AsyncMutex<Option<JoinHandle<()>>>>,
     on_state_change: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -184,7 +160,6 @@ impl VoiceWorkerManager {
             worker: Arc::new(AsyncMutex::new(None)),
             running_flag: Arc::new(AtomicBool::new(false)),
             package_gen: Arc::new(AtomicU64::new(1)),
-            draining: Arc::new(Mutex::new(Vec::new())),
             reaper_cancel: CancellationToken::new(),
             reaper_handle: Arc::new(AsyncMutex::new(None)),
             on_state_change: None,
@@ -267,28 +242,20 @@ impl VoiceWorkerManager {
         *handle_guard = Some(handle);
     }
 
-    fn resolve_verified_launch_spec(&self) -> Result<PinnedLaunchSpec, String> {
+    fn resolve_verified_launch_spec(&self) -> Result<WorkerLaunchSpec, String> {
         if let Some(ref ov) = self.test_override {
-            return Ok(PinnedLaunchSpec {
-                exe: ov.exe.clone(),
-                model_dir: ov.model_dir.clone(),
-                extra_args: ov.extra_args.clone(),
-                pinned: None,
-            });
+            return Ok(ov.clone());
         }
         let key = self
             .release_key
             .as_ref()
             .ok_or("当前构建未内置语音包验签公钥，无法启动识别服务。")?;
-        let pinned = verify_installed_voice_dir_pinned(key, &self.voice_current_dir)
+        let installed = verify_installed_voice_dir(key, &self.voice_current_dir)
             .map_err(|_| "离线语音包校验未通过，请在设置中重新下载安装。".to_owned())?;
-        let exe = pinned.installed.worker_exe.clone();
-        let model_dir = pinned.installed.root_dir.clone();
-        Ok(PinnedLaunchSpec {
-            exe,
-            model_dir,
+        Ok(WorkerLaunchSpec {
+            exe: installed.worker_exe,
+            model_dir: installed.root_dir,
             extra_args: Vec::new(),
-            pinned: Some(pinned),
         })
     }
 
@@ -298,15 +265,6 @@ impl VoiceWorkerManager {
             tokio::task::spawn_blocking(move || manager_clone.resolve_verified_launch_spec())
                 .await
                 .map_err(|_| "语音包安全校验任务异常中断。".to_owned())??;
-
-        // Re-confirm the executable identity matches the pinned verified handle right before spawn.
-        if let Some(ref pinned) = spec.pinned {
-            let live_id = FileIdentity::from_path(&spec.exe)
-                .map_err(|_| "启动前复核识别程序身份失败。".to_owned())?;
-            if live_id != pinned.worker_identity {
-                return Err("启动前检测到语音识别程序身份变化，已中止启动。".to_owned());
-            }
-        }
 
         let mut cmd = Command::new(&spec.exe);
         cmd.arg("--model-dir")
@@ -346,9 +304,6 @@ impl VoiceWorkerManager {
             let _ = child.kill().await;
             return Err("本地语音识别模型加载失败，请在设置中重新安装语音包。".to_owned());
         }
-
-        // Keep `pinned` handles open across the entire spawn + model load until `ready` is received.
-        drop(spec.pinned);
 
         self.ensure_reaper_started().await;
         Ok(RunningWorker {
@@ -398,7 +353,6 @@ impl VoiceWorkerManager {
         let mut loan = WorkerLoanGuard::new(
             loaned_worker,
             Arc::clone(&self.running_flag),
-            Arc::clone(&self.draining),
             self.on_state_change.clone(),
         );
 
@@ -507,13 +461,6 @@ impl VoiceWorkerManager {
             false
         };
         drop(guard);
-        let pending: Vec<JoinHandle<()>> = {
-            let mut list = self.draining.lock().unwrap_or_else(|e| e.into_inner());
-            std::mem::take(&mut *list)
-        };
-        for handle in pending {
-            let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
-        }
         if stopped {
             self.notify_state_change();
         }

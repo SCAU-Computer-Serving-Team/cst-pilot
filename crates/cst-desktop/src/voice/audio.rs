@@ -8,11 +8,6 @@ const MAX_CAPTURE_SAMPLES_16K: usize = (TARGET_SAMPLE_RATE as usize) * 180; // 3
 const OPEN_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[cfg(any(windows, test))]
-fn claim_start(permit: &AtomicBool, deadline: Instant) -> bool {
-    permit.swap(false, Ordering::AcqRel) && Instant::now() < deadline
-}
-
-#[cfg(any(windows, test))]
 fn recording_limit(elapsed: Duration, samples: usize) -> bool {
     elapsed >= Duration::from_secs(180) || samples >= MAX_CAPTURE_SAMPLES_16K
 }
@@ -202,9 +197,6 @@ pub fn start_capture(
         .map(str::to_owned);
 
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
-    let deadline = Instant::now() + OPEN_TIMEOUT;
-    let permit = Arc::new(AtomicBool::new(true));
-    let worker_permit = Arc::clone(&permit);
     let thread = std::thread::Builder::new()
         .name("cst-voice-wasapi".into())
         .spawn(move || {
@@ -217,19 +209,11 @@ pub fn start_capture(
                     meter_bg,
                     end_bg,
                     ready_tx,
-                    (worker_permit, deadline),
                 )
             }
             #[cfg(not(windows))]
             {
-                let _ = (
-                    target_id,
-                    record_audio,
-                    stop_bg,
-                    meter_bg,
-                    end_bg,
-                    worker_permit,
-                );
+                let _ = (target_id, record_audio, stop_bg, meter_bg, end_bg);
                 let err = "当前平台不支持原生麦克风采集。".to_owned();
                 let _ = ready_tx.send(Err(err.clone()));
                 Err(err)
@@ -237,7 +221,7 @@ pub fn start_capture(
         })
         .map_err(|_| "无法启动本地音频采集线程。".to_owned())?;
 
-    match ready_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+    match ready_rx.recv_timeout(OPEN_TIMEOUT) {
         Ok(Ok(())) => Ok(VoiceCaptureHandle {
             stop_flag,
             meter,
@@ -250,7 +234,6 @@ pub fn start_capture(
             Err(msg)
         }
         Err(_) => {
-            permit.store(false, Ordering::Release);
             stop_flag.store(true, Ordering::Release);
             Err("打开麦克风超时，请检查音频设备状态。".to_owned())
         }
@@ -462,7 +445,6 @@ mod win_wasapi {
         meter: Arc<LiveAudioMeter>,
         end_reason: Arc<Mutex<Option<CaptureEndReason>>>,
         ready_tx: std::sync::mpsc::SyncSender<Result<(), String>>,
-        (permit, deadline): (Arc<AtomicBool>, Instant),
     ) -> Result<CapturedAudio, String> {
         let _com = ComGuard::init();
         // SAFETY: Creates standard Windows MMDeviceEnumerator COM object after ComGuard::init().
@@ -564,10 +546,6 @@ mod win_wasapi {
                 msg
             })?;
 
-        // The timeout and the worker compete for the same one-shot start permit.
-        if !claim_start(&permit, deadline) {
-            return Err("打开麦克风超时，请检查音频设备状态。".to_owned());
-        }
         // SAFETY: Starts shared-mode capture stream.
         if unsafe { audio_client.Start() }.is_err() {
             let msg = "启动麦克风录音失败。".to_owned();
@@ -731,16 +709,6 @@ mod win_wasapi {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn microphone_start_requires_live_unclaimed_permit() {
-        let future = Instant::now() + OPEN_TIMEOUT;
-        let permit = AtomicBool::new(true);
-        assert!(!claim_start(&AtomicBool::new(false), future));
-        assert!(!claim_start(&AtomicBool::new(true), Instant::now()));
-        assert!(claim_start(&permit, future));
-        assert!(!claim_start(&permit, future));
-    }
 
     #[test]
     fn recording_stops_on_sample_or_time_limit_even_without_packets() {

@@ -185,52 +185,6 @@ async fn authorized_browser(server: &RunningServer) -> reqwest::Client {
 }
 
 #[tokio::test]
-async fn voice_upload_admission_precedes_body_and_is_released_on_disconnect() {
-    let fixture = ContractFixture::new();
-    let server = fixture.start_server(false).await;
-    let port = server.port();
-    let head = format!(
-        "POST /api/voice/transcribe HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {}\r\nContent-Type: audio/pcm\r\nExpect: 100-continue\r\nContent-Length: 8\r\n\r\n",
-        server.app_token()
-    );
-    let mut uploads = Vec::new();
-    for expected in [100, 100, 409] {
-        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        stream.write_all(head.as_bytes()).await.unwrap();
-        let mut prefix = [0; 12];
-        tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut prefix))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(prefix.as_slice(), format!("HTTP/1.1 {expected}").as_bytes());
-        uploads.push(stream);
-    }
-    drop(uploads);
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let res = client
-                .post(format!("{}/api/voice/transcribe", server.base_url()))
-                .bearer_auth(server.app_token())
-                .header("content-type", "audio/pcm")
-                .header("x-cst-sample-rate", "invalid")
-                .body("aa")
-                .send()
-                .await
-                .unwrap();
-            if res.status() != 409 {
-                assert_eq!(res.status(), 400);
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
-    server.shutdown().await;
-}
-
-#[tokio::test]
 async fn standalone_ticket_is_single_use_and_capture_is_isolated_between_clients() {
     let fixture = ContractFixture::new();
     let server = fixture.start_server(true).await;

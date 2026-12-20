@@ -42,9 +42,6 @@ impl VoiceTriggerMode {
 pub struct VoiceSettings {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// Legacy shared microphone ID preserved for backwards compatibility.
-    #[serde(default)]
-    pub microphone_id: String,
     /// Desktop (WASAPI) explicit endpoint ID; empty string means follow system default.
     #[serde(default)]
     pub desktop_microphone_id: String,
@@ -69,7 +66,6 @@ impl Default for VoiceSettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            microphone_id: String::new(),
             desktop_microphone_id: String::new(),
             web_microphone_id: String::new(),
             hotkey: DEFAULT_VOICE_HOTKEY.to_owned(),
@@ -82,7 +78,6 @@ impl Default for VoiceSettings {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VoiceSettingsPatch {
     pub enabled: Option<bool>,
-    pub microphone_id: Option<String>,
     pub desktop_microphone_id: Option<String>,
     pub web_microphone_id: Option<String>,
     pub hotkey: Option<String>,
@@ -163,12 +158,6 @@ fn decode_voice_map(map: &serde_json::Map<String, Value>) -> Result<VoiceSetting
             )
         })?,
     };
-    let microphone_id = map
-        .get("microphoneId")
-        .and_then(Value::as_str)
-        .filter(|s| s.len() <= 256 && !s.chars().any(char::is_control))
-        .unwrap_or("")
-        .to_owned();
     let desktop_microphone_id = map
         .get("desktopMicrophoneId")
         .and_then(Value::as_str)
@@ -193,7 +182,6 @@ fn decode_voice_map(map: &serde_json::Map<String, Value>) -> Result<VoiceSetting
         .unwrap_or_default();
     Ok(VoiceSettings {
         enabled,
-        microphone_id,
         desktop_microphone_id,
         web_microphone_id,
         hotkey,
@@ -256,9 +244,6 @@ impl VoiceSettingsStore {
             Some(raw) => Some(normalize_voice_hotkey(raw).map_err(SettingsError::InvalidInput)?),
             None => None,
         };
-        if let Some(ref mic) = patch.microphone_id {
-            validate_mic_id(mic)?;
-        }
         if let Some(ref mic) = patch.desktop_microphone_id {
             validate_mic_id(mic)?;
         }
@@ -281,23 +266,6 @@ impl VoiceSettingsStore {
         if let Some(enabled) = patch.enabled {
             next.enabled = enabled;
         }
-        // A platform switching to the system default also clears the legacy
-        // fallback. Preserve the other platform's effective ID under the save lock.
-        if patch.microphone_id.as_deref() == Some("") && !next.microphone_id.is_empty() {
-            if patch.desktop_microphone_id.as_deref() == Some("")
-                && next.web_microphone_id.is_empty()
-            {
-                next.web_microphone_id.clone_from(&next.microphone_id);
-            }
-            if patch.web_microphone_id.as_deref() == Some("")
-                && next.desktop_microphone_id.is_empty()
-            {
-                next.desktop_microphone_id.clone_from(&next.microphone_id);
-            }
-        }
-        if let Some(mic) = patch.microphone_id {
-            next.microphone_id = mic;
-        }
         if let Some(mic) = patch.desktop_microphone_id {
             next.desktop_microphone_id = mic;
         }
@@ -313,10 +281,6 @@ impl VoiceSettingsStore {
 
         map.insert("enabled".to_owned(), Value::Bool(next.enabled));
         map.insert(
-            "microphoneId".to_owned(),
-            Value::String(next.microphone_id.clone()),
-        );
-        map.insert(
             "desktopMicrophoneId".to_owned(),
             Value::String(next.desktop_microphone_id.clone()),
         );
@@ -329,6 +293,7 @@ impl VoiceSettingsStore {
             "triggerMode".to_owned(),
             Value::String(next.trigger_mode.as_str().to_owned()),
         );
+        map.remove("microphoneId");
         map.remove("smartPolish");
 
         atomic_write_json(&self.file, &Value::Object(map), "保存语音输入设置")
@@ -362,40 +327,6 @@ mod tests {
         assert!(normalize_voice_hotkey("LCtrl+RCtrl").is_err());
         assert!(normalize_voice_hotkey("").is_err());
         assert!(normalize_voice_hotkey("Win+V").is_err());
-    }
-
-    #[tokio::test]
-    async fn default_mic_migrates_the_other_platforms_legacy_id() {
-        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-        fs::create_dir_all(&root).unwrap();
-        let store = VoiceSettingsStore::new(&root);
-        for desktop in [true, false] {
-            store
-                .patch(VoiceSettingsPatch {
-                    reset: Some(true),
-                    microphone_id: Some("legacy".into()),
-                    ..Default::default()
-                })
-                .await
-                .unwrap();
-            store
-                .patch(VoiceSettingsPatch {
-                    microphone_id: Some(String::new()),
-                    desktop_microphone_id: desktop.then(String::new),
-                    web_microphone_id: (!desktop).then(String::new),
-                    ..Default::default()
-                })
-                .await
-                .unwrap();
-            let cfg = store.read().await.unwrap();
-            assert!(cfg.microphone_id.is_empty());
-            assert_eq!(cfg.web_microphone_id, if desktop { "legacy" } else { "" });
-            assert_eq!(
-                cfg.desktop_microphone_id,
-                if desktop { "" } else { "legacy" }
-            );
-        }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

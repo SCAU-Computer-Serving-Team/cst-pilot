@@ -8,12 +8,6 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-/// Hard ceiling for a single newline-delimited JSON request frame (18 MiB covers 12 MiB audio
-/// base64-encoded to ~16 MiB plus JSON envelope).
-const MAX_REQUEST_LINE_BYTES: usize = 18 * 1024 * 1024;
-const MAX_ID_BYTES: usize = 128;
-const MAX_CMD_BYTES: usize = 32;
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WorkerRequest {
@@ -127,67 +121,7 @@ fn write_json_line(out: &mut impl Write, value: &impl Serialize) -> io::Result<(
     out.flush()
 }
 
-enum BoundedLine {
-    Eof,
-    Line(String),
-    TooLong,
-}
-
-/// Reads at most `max_bytes` until `\n` without allocating unbounded memory; if a frame exceeds
-/// `max_bytes`, drains bytes until the next `\n` (or EOF) and reports `BoundedLine::TooLong`.
-fn read_bounded_line(reader: &mut impl BufRead, max_bytes: usize) -> io::Result<BoundedLine> {
-    let mut buf = Vec::new();
-    let mut oversized = false;
-    loop {
-        let available = reader.fill_buf()?;
-        if available.is_empty() {
-            if oversized {
-                return Ok(BoundedLine::TooLong);
-            }
-            if buf.is_empty() {
-                return Ok(BoundedLine::Eof);
-            }
-            let text = String::from_utf8(buf)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            return Ok(BoundedLine::Line(text));
-        }
-        if let Some(nl_pos) = available.iter().position(|&b| b == b'\n') {
-            let take = nl_pos + 1;
-            if !oversized && buf.len().saturating_add(take) <= max_bytes {
-                buf.extend_from_slice(&available[..take]);
-            } else {
-                oversized = true;
-            }
-            reader.consume(take);
-            if oversized {
-                return Ok(BoundedLine::TooLong);
-            }
-            let text = String::from_utf8(buf)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            return Ok(BoundedLine::Line(text));
-        }
-        let avail_len = available.len();
-        if !oversized && buf.len().saturating_add(avail_len) <= max_bytes {
-            buf.extend_from_slice(available);
-        } else {
-            oversized = true;
-            buf.clear();
-        }
-        reader.consume(avail_len);
-    }
-}
-
 fn handle_request(eng: &mut dyn engine::SttEngine, req: WorkerRequest) -> (WorkerResponse, bool) {
-    if req.id.len() > MAX_ID_BYTES || req.cmd.len() > MAX_CMD_BYTES {
-        return (
-            WorkerResponse::err(
-                req.id.chars().take(64).collect(),
-                "invalid_input",
-                "请求标识或指令字段超出长度上限。",
-            ),
-            false,
-        );
-    }
     match req.cmd.as_str() {
         "ping" => (
             WorkerResponse {
@@ -294,27 +228,10 @@ fn main() {
         return;
     }
 
-    let mut stdin = io::stdin().lock();
-    loop {
-        let line = match read_bounded_line(&mut stdin, MAX_REQUEST_LINE_BYTES) {
-            Ok(BoundedLine::Eof) => break,
-            Ok(BoundedLine::TooLong) => {
-                if write_json_line(
-                    &mut stdout,
-                    &WorkerResponse::err(
-                        String::new(),
-                        "invalid_input",
-                        "单条请求长度超出安全上限。",
-                    ),
-                )
-                .is_err()
-                {
-                    break;
-                }
-                continue;
-            }
-            Ok(BoundedLine::Line(s)) => s,
-            Err(_) => break,
+    let stdin = io::stdin().lock();
+    for line in stdin.lines() {
+        let Ok(line) = line else {
+            break;
         };
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -348,22 +265,6 @@ fn main() {
 mod tests {
     use super::*;
     use base64::{Engine, engine::general_purpose::STANDARD};
-    use std::io::Cursor;
-
-    #[test]
-    fn bounded_line_reader_rejects_oversized_frame_and_recovers() {
-        let input = b"12345678901234567890\nok\n";
-        let mut cursor = Cursor::new(&input[..]);
-        assert!(matches!(
-            read_bounded_line(&mut cursor, 10).unwrap(),
-            BoundedLine::TooLong
-        ));
-        let next = read_bounded_line(&mut cursor, 10).unwrap();
-        match next {
-            BoundedLine::Line(s) => assert_eq!(s.trim(), "ok"),
-            _ => panic!("expected next line to recover cleanly"),
-        }
-    }
 
     #[test]
     fn mock_worker_handles_ping_silence_speech_and_shutdown() {

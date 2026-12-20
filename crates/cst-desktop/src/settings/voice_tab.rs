@@ -978,7 +978,7 @@ impl VoiceTabView {
         if id == Some("") {
             if !current_mic.is_empty() {
                 self.patch_settings(
-                    json!({ "desktopMicrophoneId": "", "microphoneId": "" }),
+                    json!({ "desktopMicrophoneId": "" }),
                     Some("已切换为系统默认麦克风".to_owned()),
                     cx,
                 );

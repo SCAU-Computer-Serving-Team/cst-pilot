@@ -1,13 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use cst_os::{
-    FileIdentity, is_reparse_or_symlink, pin_directory_handle, try_open_read_in_pinned_dir,
-};
+use cst_os::is_reparse_or_symlink;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
@@ -92,15 +89,6 @@ pub struct VerifiedInstalledVoicePack {
     pub total_bytes: u64,
 }
 
-/// Verified voice-pack directory holding pinned read-only directory/file handles to prevent
-/// TOCTOU file replacement between Ed25519/SHA-256 verification and worker launch.
-pub struct VerifiedPinnedVoicePack {
-    pub installed: VerifiedInstalledVoicePack,
-    pub worker_identity: FileIdentity,
-    _pinned_dirs: Vec<File>,
-    _pinned_files: Vec<File>,
-}
-
 /// Resolves the compile-time voice-pack manifest URL under the same trust root as app updates.
 pub fn resolve_compiled_voice_manifest_url_from_opt(
     voice_url_env: Option<&str>,
@@ -154,38 +142,7 @@ fn is_lower_sha256_hex(text: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn is_windows_reserved_device_name(seg: &str) -> bool {
-    let stem = seg.split('.').next().unwrap_or(seg);
-    let upper = stem.to_ascii_uppercase();
-    matches!(
-        upper.as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    )
-}
-
-/// Validates a relative path inside a voice-pack archive (`/`-separated, portable Windows-safe
-/// filenames, no traversal, no reserved device names, no trailing dots/spaces).
+/// Validates a relative path inside a voice-pack archive (`/`-separated, no traversal).
 pub fn validate_voice_rel_path(path: &str) -> Result<(), String> {
     if path.is_empty()
         || path.len() > 240
@@ -206,18 +163,6 @@ pub fn validate_voice_rel_path(path: &str) -> Result<(), String> {
         }
         if seg.is_empty() || seg == "." || seg == ".." {
             return Err("语音包路径包含非法目录跳转。".into());
-        }
-        if seg.ends_with('.') || seg.ends_with(' ') || seg.starts_with(' ') {
-            return Err("语音包文件名包含非法首尾空格或句点。".into());
-        }
-        if is_windows_reserved_device_name(seg) {
-            return Err("语音包路径包含 Windows 保留设备名。".into());
-        }
-        if seg.bytes().any(|b| {
-            !(0x20..0x7f).contains(&b)
-                || matches!(b, b'<' | b'>' | b':' | b'"' | b'|' | b'?' | b'*')
-        }) {
-            return Err("语音包路径包含非法或不可移植字符。".into());
         }
     }
     Ok(())
@@ -444,33 +389,26 @@ fn expected_subdirs(sums: &BTreeMap<String, String>) -> BTreeSet<String> {
     dirs
 }
 
-/// Verifies an installed voice-pack directory (`data/voice/current/`) against the trusted Ed25519
-/// key while pinning directory and file handles (preventing delete/rename/write races across the
-/// check-to-launch window).
-pub fn verify_installed_voice_dir_pinned(
+/// Verifies an installed voice-pack directory (`data/voice/current/`) against the trusted Ed25519 key.
+pub fn verify_installed_voice_dir(
     key: &ReleaseKey,
     current_dir: &Path,
-) -> Result<VerifiedPinnedVoicePack, String> {
+) -> Result<VerifiedInstalledVoicePack, String> {
     let root_meta =
         fs::symlink_metadata(current_dir).map_err(|_| "未找到已安装的离线语音包目录。")?;
     if is_reparse_or_symlink(&root_meta) || !root_meta.is_dir() {
         return Err("语音包目录包含非法链接或重解析点。".into());
     }
-    let (root_handle, root_id) = pin_directory_handle(current_dir)?;
 
     let manifest_path = current_dir.join(VOICE_SIGNED_MANIFEST_FILE);
-    let Some((mut manifest_file, _manifest_id, manifest_len)) = try_open_read_in_pinned_dir(
-        &root_handle,
-        &manifest_path,
-        OsStr::new(VOICE_SIGNED_MANIFEST_FILE),
-    )?
-    else {
-        return Err("未找到已安装的语音包签名清单。".into());
-    };
-    if manifest_len == 0 || manifest_len > MAX_MANIFEST_BYTES as u64 {
-        return Err("语音包签名清单体积无效或超出上限。".into());
+    let manifest_meta =
+        fs::symlink_metadata(&manifest_path).map_err(|_| "未找到已安装的语音包签名清单。")?;
+    if is_reparse_or_symlink(&manifest_meta) || !manifest_meta.is_file() {
+        return Err("语音包签名清单文件类型无效。".into());
     }
-    let mut envelope = Vec::with_capacity(manifest_len as usize);
+    let mut manifest_file =
+        File::open(&manifest_path).map_err(|_| "未找到已安装的语音包签名清单。")?;
+    let mut envelope = Vec::new();
     (&mut manifest_file)
         .take((MAX_MANIFEST_BYTES as u64).saturating_add(1))
         .read_to_end(&mut envelope)
@@ -480,45 +418,25 @@ pub fn verify_installed_voice_dir_pinned(
     }
 
     let verified = verify_voice_manifest(key, &envelope)?;
-    let (total_bytes, worker_identity, pinned_dirs, pinned_files) =
-        verify_voice_tree_pinned(current_dir, root_handle, &verified.sums, None)?;
-
+    let total_bytes = verify_voice_tree(current_dir, &verified.sums, None)?;
     if total_bytes != verified.info.archive.unpacked_size {
         return Err("语音包目录总体积与清单声明不一致。".into());
     }
-    let current_id = FileIdentity::from_path(current_dir)?;
-    if current_id != root_id {
-        return Err("校验期间语音包目录真实身份发生变化。".into());
-    }
 
-    let worker_exe = current_dir.join(VOICE_WORKER_REL_PATH);
-    Ok(VerifiedPinnedVoicePack {
-        installed: VerifiedInstalledVoicePack {
-            info: verified.info,
-            root_dir: current_dir.to_path_buf(),
-            worker_exe,
-            total_bytes,
-        },
-        worker_identity,
-        _pinned_dirs: pinned_dirs,
-        _pinned_files: pinned_files,
+    Ok(VerifiedInstalledVoicePack {
+        info: verified.info,
+        root_dir: current_dir.to_path_buf(),
+        worker_exe: current_dir.join(VOICE_WORKER_REL_PATH),
+        total_bytes,
     })
 }
 
-/// Verifies an installed voice-pack directory (`data/voice/current/`) against the trusted Ed25519 key.
-pub fn verify_installed_voice_dir(
-    key: &ReleaseKey,
-    current_dir: &Path,
-) -> Result<VerifiedInstalledVoicePack, String> {
-    Ok(verify_installed_voice_dir_pinned(key, current_dir)?.installed)
-}
-
-fn verify_voice_tree_pinned(
+/// Verifies every listed file in `dir` matches `sums` and no unlisted files exist.
+pub fn verify_voice_tree(
     dir: &Path,
-    root_handle: File,
     sums: &BTreeMap<String, String>,
     cancel: Option<&CancellationToken>,
-) -> Result<(u64, FileIdentity, Vec<File>, Vec<File>), String> {
+) -> Result<u64, String> {
     let allowed_dirs = expected_subdirs(sums);
     let mut disk_files = BTreeSet::new();
     collect_relative_files_bounded(dir, dir, 0, &allowed_dirs, &mut disk_files)?;
@@ -528,69 +446,22 @@ fn verify_voice_tree_pinned(
         return Err("语音包文件清单与磁盘内容不一致。".into());
     }
 
-    let mut dir_handles: BTreeMap<String, File> = BTreeMap::new();
-    dir_handles.insert(String::new(), root_handle);
-    for subdir in &allowed_dirs {
-        let full_sub = dir.join(subdir);
-        let sub_meta = fs::symlink_metadata(&full_sub).map_err(|_| "缺少语音包必需子目录。")?;
-        if is_reparse_or_symlink(&sub_meta) || !sub_meta.is_dir() {
-            return Err("语音包子目录包含非法链接或重解析点。".into());
-        }
-        let (h, _) = pin_directory_handle(&full_sub)?;
-        dir_handles.insert(subdir.clone(), h);
-    }
-
     let mut total_bytes = 0u64;
-    let mut worker_identity: Option<FileIdentity> = None;
-    let mut pinned_files = Vec::with_capacity(sums.len());
-
     for (rel, expected_hash) in sums {
         if !disk_files.contains(rel) {
             return Err("语音包缺少必要文件，请重新下载安装。".into());
         }
-        let (parent_rel, file_name) = match rel.rsplit_once('/') {
-            Some((p, n)) => (p, n),
-            None => ("", rel.as_str()),
-        };
-        let parent_handle = dir_handles
-            .get(parent_rel)
-            .ok_or("语音包父目录锁定句柄缺失。")?;
-        let full = dir.join(rel);
-        let Some((mut file, file_id, file_len)) =
-            try_open_read_in_pinned_dir(parent_handle, &full, OsStr::new(file_name))?
-        else {
-            return Err("语音包缺少必要文件，请重新下载安装。".into());
-        };
-        if file_len > MAX_VOICE_UNPACKED_BYTES {
-            return Err("语音包单文件体积超出限制。".into());
-        }
+        let mut file =
+            File::open(dir.join(rel)).map_err(|_| "语音包缺少必要文件，请重新下载安装。")?;
         let (actual, size) = sha256_reader_bounded(&mut file, MAX_VOICE_UNPACKED_BYTES, cancel)?;
-        if actual != *expected_hash || size != file_len {
+        if actual != *expected_hash {
             return Err("语音包文件安全校验未通过，请重新下载安装。".into());
         }
         total_bytes = total_bytes
             .checked_add(size)
             .filter(|v| *v <= MAX_VOICE_UNPACKED_BYTES)
             .ok_or("语音包体积超出上限。")?;
-        if rel == VOICE_WORKER_REL_PATH {
-            worker_identity = Some(file_id);
-        }
-        pinned_files.push(file);
     }
-
-    let worker_id = worker_identity.ok_or("语音包缺少核心识别程序 cst-stt.exe。")?;
-    let pinned_dirs: Vec<File> = dir_handles.into_values().collect();
-    Ok((total_bytes, worker_id, pinned_dirs, pinned_files))
-}
-
-/// Verifies every listed file in `dir` matches `sums` and no unlisted files exist.
-pub fn verify_voice_tree(
-    dir: &Path,
-    sums: &BTreeMap<String, String>,
-    cancel: Option<&CancellationToken>,
-) -> Result<u64, String> {
-    let (root_handle, _) = pin_directory_handle(dir)?;
-    let (total_bytes, _, _, _) = verify_voice_tree_pinned(dir, root_handle, sums, cancel)?;
     Ok(total_bytes)
 }
 
@@ -821,7 +692,7 @@ mod tests {
     }
 
     #[test]
-    fn voice_manifest_rejects_incomplete_package_and_windows_reserved_paths() {
+    fn voice_manifest_rejects_incomplete_package_and_unsafe_paths() {
         let (sk, rk) = sample_signing_key();
         let tmp = std::env::temp_dir().join(format!("cst-voice-inc-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&tmp).unwrap();
@@ -832,9 +703,9 @@ mod tests {
         );
         assert!(verify_voice_manifest(&rk, &incomplete_env).is_err());
 
-        assert!(validate_voice_rel_path("model/A.onnx.").is_err());
-        assert!(validate_voice_rel_path("model/CON.onnx").is_err());
-        assert!(validate_voice_rel_path("model/aux ").is_err());
+        assert!(validate_voice_rel_path("../escape.onnx").is_err());
+        assert!(validate_voice_rel_path("/abs.onnx").is_err());
+        assert!(validate_voice_rel_path("C:drive.onnx").is_err());
         let _ = fs::remove_dir_all(&tmp);
     }
 

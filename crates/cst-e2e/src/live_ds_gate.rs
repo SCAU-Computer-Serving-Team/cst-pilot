@@ -210,25 +210,16 @@ impl LiveDsBudgetGuard {
                 self.max_duration
             ));
         }
-        let mut cur = self.requests_used.load(Ordering::SeqCst);
-        loop {
-            if cur >= self.max_requests {
-                return Err(format!(
-                    "真实 DeepSeek 熔断触发：出站请求次数 {} 超过硬上限 {}。",
-                    cur.saturating_add(1),
-                    self.max_requests
-                ));
-            }
-            match self.requests_used.compare_exchange_weak(
-                cur,
-                cur + 1,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            ) {
-                Ok(_) => return Ok(cur + 1),
-                Err(observed) => cur = observed,
-            }
+        let next = self.requests_used.fetch_add(1, Ordering::SeqCst) + 1;
+        if next > self.max_requests {
+            self.requests_used
+                .store(self.max_requests, Ordering::SeqCst);
+            return Err(format!(
+                "真实 DeepSeek 熔断触发：出站请求次数 {next} 超过硬上限 {}。",
+                self.max_requests
+            ));
         }
+        Ok(next)
     }
 
     pub fn requests_used(&self) -> usize {
@@ -353,10 +344,6 @@ impl Drop for LiveDsEnforcingProxy {
     }
 }
 
-fn is_safe_origin_path(path_and_query: &str) -> bool {
-    path_and_query.starts_with('/') && !path_and_query.starts_with("//")
-}
-
 fn clamp_max_tokens(raw_body: &[u8]) -> Option<Vec<u8>> {
     let mut val = serde_json::from_slice::<Value>(raw_body).ok()?;
     let obj = val.as_object_mut()?;
@@ -398,13 +385,6 @@ async fn forward_enforced(req: Request<Incoming>, state: Arc<ProxyState>) -> Res
         .path_and_query()
         .map(|pq| pq.as_str().to_owned())
         .unwrap_or_else(|| "/".to_owned());
-    if !is_safe_origin_path(&path_and_query) {
-        return json_error_response(
-            StatusCode::BAD_REQUEST,
-            "invalid_path",
-            "代理仅允许转发以单个斜杠开头的相对路径",
-        );
-    }
     let content_type = req
         .headers()
         .get(http::header::CONTENT_TYPE)
@@ -597,82 +577,6 @@ mod tests {
             consume_consent_receipt("YES", &expired.token, &expired_path, "sk-fake", now).is_err()
         );
         assert!(!expired_path.exists());
-    }
-
-    #[test]
-    fn completion_budget_rejects_unbounded_payloads() {
-        for malformed in [
-            "{",
-            "[]",
-            r#"{"max_tokens":null}"#,
-            r#"{"max_completion_tokens":-1}"#,
-        ] {
-            assert!(clamp_max_tokens(malformed.as_bytes()).is_none());
-        }
-        let capped = clamp_max_tokens(br#"{"max_tokens":16,"max_completion_tokens":999}"#).unwrap();
-        assert_eq!(
-            serde_json::from_slice::<Value>(&capped).unwrap(),
-            json!({"max_tokens":16,"max_completion_tokens":512})
-        );
-        assert!(is_safe_origin_path("/v1/chat/completions"));
-        assert!(!is_safe_origin_path("//evil.example/v1/chat/completions"));
-        assert!(!is_safe_origin_path("@evil.example/v1/chat/completions"));
-    }
-
-    #[tokio::test]
-    async fn proxy_checks_injected_key_before_redaction_and_does_not_follow_redirects() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let upstream = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let svc = service_fn(|req: Request<Incoming>| async move {
-                let mut response = Response::new(Full::new(Bytes::new()));
-                *response.status_mut() = if req
-                    .headers()
-                    .get("authorization")
-                    .is_some_and(|v| v == "Bearer test-injected")
-                {
-                    StatusCode::TEMPORARY_REDIRECT
-                } else {
-                    StatusCode::UNAUTHORIZED
-                };
-                response.headers_mut().insert(
-                    http::header::LOCATION,
-                    HeaderValue::from_static("/redirect"),
-                );
-                Ok::<_, Infallible>(response)
-            });
-            http1::Builder::new()
-                .serve_connection(TokioIo::new(stream), svc)
-                .await
-                .unwrap();
-        });
-        let proxy = LiveDsEnforcingProxy::start_for_upstream(
-            &origin,
-            "test-injected",
-            Arc::new(LiveDsBudgetGuard::default()),
-            true,
-        )
-        .await
-        .unwrap();
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(5))
-            .build()
-            .unwrap();
-        let response = client
-            .get(format!("{}/models", proxy.base_url()))
-            .bearer_auth("test-placeholder")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
-        proxy.shutdown().await;
-        tokio::time::timeout(Duration::from_secs(3), upstream)
-            .await
-            .unwrap()
-            .unwrap();
     }
 
     #[tokio::test]
