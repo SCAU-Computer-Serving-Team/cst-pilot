@@ -7,7 +7,7 @@ pub mod network;
 pub mod service;
 pub mod verify;
 
-pub use cst_updater::{applier, layout, lock, manifest, process};
+pub use cst_updater::{applier, layout, lock, manifest, process, voice_manifest};
 pub use network::UpdateError;
 
 use std::{path::Path, sync::Arc};

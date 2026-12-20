@@ -1,6 +1,6 @@
 import { Button, Popover } from "@heroui/react";
 import { CheckCircle2, CircleAlert, Download, EllipsisVertical, HardDrive, ListTree, Share2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams, useViewTransitionState } from "react-router";
 import { Composer, type ComposerConfig } from "../composer/composer";
 import {
@@ -121,7 +121,7 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 	const loadedEntriesRef = useRef(loadedDetail?.entries);
 	loadedEntriesRef.current = loadedDetail?.entries;
 	const active = useRef(false);
-	useEffect(() => {
+	useLayoutEffect(() => {
 		active.current = true;
 		return () => {
 			active.current = false;
@@ -227,12 +227,18 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 	const [summarizing, setSummarizing] = useState(false);
 	const startedSummary = useRef("");
 	const choice = useMemo(() => (example ? undefined : branchSummaryChoice(params)), [example, params]);
+	const summaryRoute = useRef(location.key);
+	useLayoutEffect(() => {
+		summaryRoute.current = location.key;
+	}, [location.key]);
 	const clearChoice = useCallback(() => {
-		if (sessionId) navigate(`/s/${sessionId}`, { replace: true });
-	}, [navigate, sessionId]);
+		if (!sessionId || !active.current || appActiveRef.current || summaryRoute.current !== location.key) return false;
+		navigate(`/s/${encodeURIComponent(sessionId)}`, { replace: true });
+		return true;
+	}, [navigate, sessionId, location.key]);
 	const runSummary = useCallback(
 		async (entryId: string, customInstructions?: string) => {
-			if (!sessionId) return;
+			if (!sessionId) return false;
 			setSummarizing(true);
 			try {
 				const result = await apiJson<NavigateResult>(sessionPath(sessionId, "/tree/navigate"), {
@@ -241,8 +247,10 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 					body: summaryBody(entryId, customInstructions),
 				});
 				if (result.cancelled) showToast("warning", "已取消分支总结，会话位置没有变化。", 3500);
+				return !result.cancelled;
 			} catch (cause) {
 				showToast("danger", cause instanceof Error ? cause.message : "分支总结未完成", 4500);
+				return false;
 			} finally {
 				setSummarizing(false);
 				await refresh();
@@ -328,7 +336,7 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 		return () => window.removeEventListener("keydown", onEscape);
 	}, [example, runningNow, shell?.appActive, shell?.overlay, stop]);
 	async function command(name: "compact", text: string) {
-		if (!sessionId || syncPendingRef.current) return;
+		if (!sessionId || syncPendingRef.current) throw new Error("会话尚未就绪");
 		if (name === "compact")
 			await apiJson(sessionPath(sessionId, "/compact"), { method: "POST", body: { instructions: text } });
 		await refresh();
@@ -566,8 +574,7 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 					onSummary={
 						choice?.mode === "custom"
 							? async (instructions) => {
-									await runSummary(choice.entryId, instructions);
-									clearChoice();
+									return (await runSummary(choice.entryId, instructions)) && clearChoice();
 								}
 							: undefined
 					}

@@ -426,6 +426,27 @@ button.settings-key-kbd:disabled { opacity: 0.45; cursor: not-allowed; }
 .settings-advanced-trigger svg { transition: transform var(--normal) var(--ease-out); }
 .settings-advanced[data-open="true"] .settings-advanced-trigger svg { transform: rotate(90deg); }
 
+/* 语音输入设置页（离线包状态 + 6 段实时音量条 + 未安装淡化态） */
+.settings-voice-pkg-title { display: inline-flex; align-items: center; gap: var(--space-inline); }
+.settings-voice-dot { width: 7px; height: 7px; border-radius: var(--radius-full); background: var(--text-muted); flex: none; }
+.settings-voice-dot[data-state="ready"] { background: var(--status-success); }
+.settings-voice-dot[data-state="checking"], .settings-voice-dot[data-state="downloading"], .settings-voice-dot[data-state="verifying"] { background: var(--accent-ink); }
+.settings-voice-dot[data-state="error"] { background: var(--status-danger); }
+.settings-voice-progress { width: 320px; max-width: 100%; height: 4px; margin-top: 4px; border-radius: var(--radius-full); background: var(--bg-track-recess); overflow: hidden; }
+.settings-voice-progress-fill { height: 100%; border-radius: var(--radius-full); background: var(--accent-solid); transition: width var(--normal) var(--ease-out); }
+.settings-voice-primary-btn { height: var(--h-compact); padding: 0 12px; border-radius: var(--radius-control); font-size: var(--font-caption); font-weight: 500; cursor: default; white-space: nowrap; }
+.settings-voice-remove-armed { border-color: var(--status-danger); background: var(--status-danger); color: var(--text-on-accent); }
+.settings-voice-remove-armed:hover:not(:disabled) { border-color: var(--status-danger); background: var(--status-danger); color: var(--text-on-accent); }
+.settings-voice-hint { margin: 0 0 6px; }
+.settings-voice [data-disabled-section="true"] { opacity: 0.48; }
+.settings-voice-mic-control { display: inline-flex; align-items: center; gap: var(--space-inline); flex: none; }
+.settings-voice-meter { display: inline-flex; align-items: center; gap: 2.5px; height: 18px; padding: 0 6px; }
+.settings-voice-meter-bar { width: 2.5px; border-radius: var(--radius-full); background: var(--border-strong); transition: background-color 80ms var(--ease-out); }
+.settings-voice-meter-bar[data-active="true"] { background: var(--accent-solid); }
+.settings-voice-mic-trigger { min-width: 164px; max-width: 240px; cursor: default; }
+.settings-voice-mic-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.settings-voice-mic-menu { width: 260px; max-height: 240px; overflow-y: auto; }
+
 @media (max-width: 960px) {
   .settings-layout > .workspace-content { margin-left: 248px; }
   .settings-layout.sidebar-collapsed > .workspace-content { margin-left: 0; }

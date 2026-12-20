@@ -117,34 +117,56 @@ export function visibleByFilter(node: TreeNode, filter: ViewFilter): boolean {
 	}
 }
 
+// 长会话可形成数千层单链。先序遍历的逆序保证每个孩子先于父节点处理。
+function preorder(roots: TreeNode[], compare?: (a: TreeNode, b: TreeNode) => number): TreeNode[] {
+	const result: TreeNode[] = [];
+	const stack: TreeNode[] = [];
+	const push = (nodes: TreeNode[]) => {
+		const ordered = compare && nodes.length > 1 ? [...nodes].sort(compare) : nodes;
+		for (let i = ordered.length - 1; i >= 0; i--) stack.push(ordered[i]);
+	};
+	push(roots);
+	while (stack.length) {
+		const node = stack.pop()!;
+		result.push(node);
+		push(node.children);
+	}
+	return result;
+}
+
+function activePath(nodes: TreeNode[], leafId: string | null, includeMarked = false): Set<TreeNode> {
+	const active = new Set<TreeNode>();
+	for (let i = nodes.length - 1; i >= 0; i--) {
+		const node = nodes[i];
+		if (
+			node.entry.id === leafId ||
+			(includeMarked && node.activePath) ||
+			node.children.some((child) => active.has(child))
+		) {
+			active.add(node);
+		}
+	}
+	return active;
+}
+
 /** 过滤不可见条目；被隐藏条目的子条目挂到最近的可见祖先（TUI 的 findVisibleAncestor）。 */
 export function buildVisibleTree(roots: TreeNode[], leafId: string | null, filter: ViewFilter = "default"): TreeNode[] {
-	const active = new Set<TreeNode>();
-	const mark = (node: TreeNode): boolean => {
-		let onPath = node.entry.id === leafId;
-		for (const child of node.children) if (mark(child)) onPath = true;
-		if (onPath) active.add(node);
-		return onPath;
-	};
-	roots.forEach(mark);
-	const ranks = new Map<TreeNode, number>();
-	let rank = 0;
-	const rankNodes = (nodes: TreeNode[]) => {
-		for (const node of [...nodes].sort(
-			(a, b) => Number(active.has(b)) - Number(active.has(a)) || byTimestamp(a, b),
-		)) {
-			ranks.set(node, rank++);
-			rankNodes(node.children);
+	const nodes = preorder(roots);
+	const active = activePath(nodes, leafId);
+	const ranked = preorder(roots, (a, b) => Number(active.has(b)) - Number(active.has(a)) || byTimestamp(a, b));
+	const ranks = new Map(ranked.map((node, rank) => [node, rank]));
+	const visible: TreeNode[] = [];
+	const parents = new Map<TreeNode, TreeNode[]>();
+	for (const node of nodes) {
+		let target = parents.get(node) ?? visible;
+		if (visibleByDefault(node.entry, leafId) && visibleByFilter(node, filter)) {
+			const children: TreeNode[] = [];
+			target.push({ ...node, activePath: active.has(node), traversalOrder: ranks.get(node), children });
+			target = children;
 		}
-	};
-	rankNodes(roots);
-	const attach = (node: TreeNode): TreeNode[] => {
-		const children = node.children.flatMap(attach);
-		return visibleByDefault(node.entry, leafId) && visibleByFilter(node, filter)
-			? [{ ...node, activePath: active.has(node), traversalOrder: ranks.get(node), children }]
-			: children;
-	};
-	return roots.flatMap(attach);
+		for (const child of node.children) parents.set(child, target);
+	}
+	return visible;
 }
 
 /** 一行的绘制参数，字段与 TUI 的 FlatNode 对应。 */
@@ -197,19 +219,12 @@ const byTimestamp = (a: TreeNode, b: TreeNode) =>
 export function layoutTree(roots: TreeNode[], leafId: string | null): TreeRow[] {
 	const rows: TreeRow[] = [];
 	if (roots.length === 0) return rows;
-	const containsLeaf = new Map<TreeNode, boolean>();
-	const mark = (node: TreeNode): boolean => {
-		let has = node.entry.id === leafId || node.activePath === true;
-		for (const child of node.children) if (mark(child)) has = true;
-		containsLeaf.set(node, has);
-		return has;
-	};
-	roots.forEach(mark);
+	const containsLeaf = activePath(preorder(roots), leafId, true);
 	const order = (nodes: TreeNode[]) =>
 		[...nodes].sort((a, b) => {
 			if (a.traversalOrder !== undefined && b.traversalOrder !== undefined)
 				return a.traversalOrder - b.traversalOrder;
-			return Number(containsLeaf.get(b) ?? false) - Number(containsLeaf.get(a) ?? false) || byTimestamp(a, b);
+			return Number(containsLeaf.has(b)) - Number(containsLeaf.has(a)) || byTimestamp(a, b);
 		});
 
 	type StackItem = {
@@ -278,17 +293,14 @@ export function layoutTree(roots: TreeNode[], leafId: string | null): TreeRow[] 
 				parentChildCount: children.length,
 			});
 		}
-		// 子树占据的行区间：后代按 DFS 紧跟在后面。
-		rows[index].subtreeEnd = index + countDescendants(item.node);
+	}
+	// 子树按先序连续排列，逆序将最远行号传给父行。
+	for (let i = rows.length - 1; i >= 0; i--) {
+		const row = rows[i];
+		const parent = rows[row.parentIndex];
+		if (parent) parent.subtreeEnd = Math.max(parent.subtreeEnd, row.subtreeEnd);
 	}
 	return rows;
-}
-
-/** 可见后代总数，用于回填行区间。 */
-function countDescendants(node: TreeNode): number {
-	let total = 0;
-	for (const child of node.children) total += 1 + countDescendants(child);
-	return total;
 }
 
 /** 行在某一列的绘制形态。 */
@@ -402,7 +414,7 @@ export function rowText(
 /** 从 assistant 消息中提取工具调用，供工具结果行查名与参数。 */
 export function collectToolCalls(roots: TreeNode[]): Map<string, { name: string; arguments: Record<string, unknown> }> {
 	const map = new Map<string, { name: string; arguments: Record<string, unknown> }>();
-	const walk = (node: TreeNode) => {
+	for (const node of preorder(roots)) {
 		const content = node.entry.message?.content;
 		if (node.entry.type === "message" && node.entry.message?.role === "assistant" && Array.isArray(content)) {
 			for (const block of content) {
@@ -412,9 +424,7 @@ export function collectToolCalls(roots: TreeNode[]): Map<string, { name: string;
 				}
 			}
 		}
-		node.children.forEach(walk);
-	};
-	roots.forEach(walk);
+	}
 	return map;
 }
 

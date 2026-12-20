@@ -310,7 +310,7 @@ class MultiplexShard {
 
 		type SyncOutcome =
 			| { kind: "ok"; subscribed: string[] }
-			| { kind: "not_found"; sessionId?: string; message: string }
+			| { kind: "not_found"; sessionId: string; message: string }
 			| { kind: "app_active" }
 			| { kind: "transient" };
 
@@ -337,15 +337,17 @@ class MultiplexShard {
 			} | null;
 
 			request.signal.throwIfAborted();
-			if (response.ok) {
-				outcome = {
-					kind: "ok",
-					subscribed: Array.isArray(data?.subscribedSessions) ? data.subscribedSessions : target,
-				};
-			} else if (response.status === 404) {
+			if (response.ok && Array.isArray(data?.subscribedSessions)) {
+				outcome = { kind: "ok", subscribed: data.subscribedSessions };
+			} else if (
+				response.status === 404 &&
+				data?.error?.code === "session_not_found" &&
+				data.error.sessionId &&
+				target.includes(data.error.sessionId)
+			) {
 				outcome = {
 					kind: "not_found",
-					sessionId: data?.error?.sessionId,
+					sessionId: data.error.sessionId,
 					message: data?.error?.message ?? "订阅的会话不存在",
 				};
 			} else if (response.status === 403 && data?.error?.code === "web_mode_inactive") {
@@ -378,9 +380,8 @@ class MultiplexShard {
 		}
 
 		if (outcome.kind === "not_found") {
-			const missingId = outcome.sessionId ?? target.find((sid) => !this.confirmedSessions.has(sid));
-			if (missingId) {
-				this.coordinator.rejectSession(missingId, outcome.message);
+			if (this.desiredSessions.has(outcome.sessionId)) {
+				this.coordinator.rejectSession(outcome.sessionId, outcome.message);
 			}
 			if (!setsEqual(this.desiredSessions, this.confirmedSessions)) {
 				void this.syncSubscriptions();
@@ -437,6 +438,7 @@ export class EventStreamCoordinator {
 	private mode: "unprobed" | "probing" | "multiplex" | "app_active" = "unprobed";
 	private probeAttempt = 0;
 	private probeTimer: ReturnType<typeof setTimeout> | undefined;
+	private probeRequest?: AbortController;
 	private readonly ports = new Map<PortLike, PortSubscription>();
 	private readonly shards: MultiplexShard[] = [];
 	private readonly rejectedSessions = new Set<string>();
@@ -598,9 +600,14 @@ export class EventStreamCoordinator {
 			this.probeTimer = undefined;
 		}
 
+		const request = new AbortController();
+		this.probeRequest = request;
+		const timeout = setTimeout(() => request.abort(), this.subscriptionTimeoutMs);
+		request.signal.addEventListener("abort", () => clearTimeout(timeout), { once: true });
 		try {
 			const response = await this.fetchImpl("/api/events/capabilities", {
 				method: "GET",
+				signal: request.signal,
 				cache: "no-store",
 				credentials: "same-origin",
 			});
@@ -611,7 +618,8 @@ export class EventStreamCoordinator {
 				error?: { code?: string };
 			} | null;
 
-			if (this.mode !== "probing") return;
+			if (this.mode !== "probing" || this.probeRequest !== request) return;
+			request.signal.throwIfAborted();
 			if (
 				(response.status === 403 && data?.error?.code === "web_mode_inactive") ||
 				data?.stage === "app_active" ||
@@ -633,9 +641,12 @@ export class EventStreamCoordinator {
 			}
 		} catch {
 			/* 网络错误按退避重试状态探测。 */
+		} finally {
+			clearTimeout(timeout);
+			if (this.probeRequest === request) this.probeRequest = undefined;
 		}
 
-		if (this.mode !== "probing") return;
+		if (this.mode !== "probing" || this.probeRequest) return;
 		// Transient failure on the capability probe: notify error & schedule retry backoff
 		this.mode = "unprobed";
 		this.broadcastGlobal("error");
@@ -737,6 +748,13 @@ export class EventStreamCoordinator {
 	}
 
 	private stopAllShards(): void {
+		this.probeRequest?.abort();
+		this.probeRequest = undefined;
+		if (this.mode === "probing") this.mode = "unprobed";
+		if (this.probeTimer !== undefined) {
+			clearTimeout(this.probeTimer);
+			this.probeTimer = undefined;
+		}
 		for (const shard of this.shards) {
 			shard.stop();
 		}

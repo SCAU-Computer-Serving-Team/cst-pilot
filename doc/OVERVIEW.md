@@ -51,7 +51,8 @@ flowchart TB
 | 系统原语 | [cst-os](../crates/cst-os) | 工具包四区目录定位、跨进程命名管道锁、默认提权与降级原语、原子文件写入 |
 | 图像与截图 | [cst-image](../crates/cst-image)、[cst-capture](../crates/cst-capture) | 静态编入图像缩放与自适应压缩（零外置动态 DLL，复用至会话导出）；Win32 全局热键、Raw Input 双 Ctrl、前台环境快照与全屏框选标注叠加层 |
 | 业务与工具核 | [cst-kit](../crates/cst-kit) | 开放工具白名单（[kit.rs](../crates/cst-kit/src/kit.rs)）、Windows 原生诊断与存储快照（[storage/mod.rs](../crates/cst-kit/src/storage/mod.rs)）、联网检索、命令清单 `runbook`、BitLocker、CSTOA 认证、遥测与升级 |
-| 后台服务 | [cst-server](../crates/cst-server) | 单实例托管、通道门禁、HTTP/SSE 路由、会话池、持久化收件箱、交互式 Runbook 执行与会话导出 |
+| 后台服务 | [cst-server](../crates/cst-server) | 单实例托管、通道门禁、HTTP/SSE 路由、会话池、持久化收件箱、交互式 Runbook 执行、离线语音包托管与会话导出 |
+| 离线语音引擎 | [cst-stt](../crates/cst-stt) | 可选独立子进程，基于 `sherpa-onnx` 与 Silero VAD 执行本地离线语音转写，按需从签名语音包拉起 |
 | 采集与日志 | [cst-collect](../crates/cst-collect)、[cst-log](../crates/cst-log) | 纯内存事件归一化与按域广播；按实例分片的 JSONL 排障日志 |
 | 会话检索 | [cst-search](../crates/cst-search) | 标题与正文的拼音、模糊及片段高亮索引 |
 | 软件端与视图 | [cst-client](../crates/cst-client)、[cst-desktop](../crates/cst-desktop)、[cst-tui](../crates/cst-tui) | 本机状态同步；GPUI 桌面工作台与同窗 Ratatui 内存网格终端视图 |
@@ -96,9 +97,9 @@ flowchart TB
 | 目录 | 内容 | 隔离规则 |
 |---|---|---|
 | `app/` | 只读程序区：后台服务、更新器、[app/prompts](../app/prompts)、[app/skills](../app/skills)、引导脚本（`app/tools/pwsh-bootstrap.ps1`）、默认配置、字体与遥测资产 | 随包分发，升级经双重验签替换 |
-| `data/` | 持久数据区：`config/`、`sessions/`、`inbox/`、`exports/`、`telemetry/`、`logs/` | 升级完整保留；凭据文件禁止进发行包与日志 |
+| `data/` | 持久数据区：`config/`、`sessions/`、`inbox/`、`exports/`、`voice/`、`telemetry/`、`logs/` | 升级完整保留；凭据文件禁止进发行包与日志 |
 | `artifacts/` | 交付产物区：按日归档的命令清单 `.txt` 与会话导出 PNG / 离线 HTML | 排他原子写入，导出读取核验 SHA-256 |
-| `.state/` | 运行态与锁目录：`server.json`、写锁、升级事务与临时目录 | `PathGuard` 全面封锁模型工具访问 |
+| `.state/` | 运行态与锁目录：`server.json`、写锁、升级事务、`voice/` 暂存与临时目录 | `PathGuard` 全面封锁模型工具访问 |
 
 三项隔离红线：
 

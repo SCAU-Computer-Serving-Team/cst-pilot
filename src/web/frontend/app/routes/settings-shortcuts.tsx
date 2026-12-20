@@ -1,13 +1,14 @@
 import { TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiJson } from "../data/api";
+import { patchSetting } from "../data/settings-resource-cache";
 import {
 	formatCaptureHotkeyLabel as formatHotkeyLabel,
 	keyEventToCaptureHotkeySpec as keyEventToHotkeySpec,
 } from "../settings/capture-hotkey";
 import { focusSettingsStop, SettingsSection, useSettingsFeedback } from "../settings/settings-frame";
-import { cacheSetting } from "../settings/settings-resource-cache";
 import { useSettingsResource } from "../settings/use-settings-resource";
+import type { VoiceSettingsPayload } from "../voice/voice-audio";
+import { formatVoiceHotkeyLabel } from "../voice/voice-hotkey";
 
 type CaptureShortcutsPayload = {
 	settings: {
@@ -45,6 +46,7 @@ const staticShortcutGroups = [
 		items: [
 			{ command: "发送当前消息（中文输入法候选态下仅选词）", keys: "Enter" },
 			{ command: "在聊天输入框中换行", keys: "Shift + Enter" },
+			{ command: "语音输入转写（仅页面聚焦且当前存在输入框时触发）", keys: "右 Alt" },
 			{ command: "打开模型与思考强度选择器", keys: "Alt + M" },
 			{ command: "唤出斜杠命令与诊断技能补全面板", keys: "行首 /" },
 			{ command: "检索当前会话工作目录文件并附加引用", keys: "@" },
@@ -61,7 +63,9 @@ const staticShortcutGroups = [
 
 export default function ShortcutSettings() {
 	const captureState = useSettingsResource<CaptureShortcutsPayload>("/api/settings/capture");
+	const voiceState = useSettingsResource<VoiceSettingsPayload>("/api/settings/voice");
 	const feedback = useSettingsFeedback();
+	const voiceHotkeyLabel = formatVoiceHotkeyLabel(voiceState.data?.settings?.hotkey ?? "RAlt");
 	const [recordingField, setRecordingField] = useState<"regionHotkey" | "quickHotkey" | null>(null);
 	const [busy, setBusy] = useState(false);
 
@@ -69,12 +73,7 @@ export default function ShortcutSettings() {
 		async (patch: Record<string, unknown>, message: string) => {
 			setBusy(true);
 			try {
-				const updated = await apiJson<CaptureShortcutsPayload>("/api/settings/capture", {
-					method: "PATCH",
-					idempotencyKey: crypto.randomUUID(),
-					body: patch,
-				});
-				cacheSetting("/api/settings/capture", updated);
+				await patchSetting<CaptureShortcutsPayload>("/api/settings/capture", patch);
 				feedback(message);
 			} catch (cause) {
 				feedback(cause instanceof Error ? cause.message : "快捷键保存失败", "warning");
@@ -198,12 +197,15 @@ export default function ShortcutSettings() {
 			{staticShortcutGroups.map((group) => (
 				<SettingsSection title={group.title} key={group.title}>
 					<div className="settings-flat-list settings-shortcuts">
-						{group.items.map((shortcut) => (
-							<div className="settings-flat-row" key={shortcut.keys}>
-								<span>{shortcut.command}</span>
-								<kbd className="settings-key-kbd">{shortcut.keys}</kbd>
-							</div>
-						))}
+						{group.items.map((shortcut) => {
+							const keys = shortcut.command.startsWith("语音输入转写") ? voiceHotkeyLabel : shortcut.keys;
+							return (
+								<div className="settings-flat-row" key={shortcut.command}>
+									<span>{shortcut.command}</span>
+									<kbd className="settings-key-kbd">{keys}</kbd>
+								</div>
+							);
+						})}
 					</div>
 				</SettingsSection>
 			))}

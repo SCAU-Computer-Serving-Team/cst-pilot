@@ -16,6 +16,7 @@ pub(crate) mod server;
 pub mod session;
 pub(crate) mod settings;
 pub(crate) mod state;
+pub mod voice;
 
 pub use runbook::RunbookExecutorFn;
 pub use server::RunningServer;

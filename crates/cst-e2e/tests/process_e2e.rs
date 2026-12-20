@@ -89,31 +89,18 @@ fn resolve_binary_dir() -> Result<PathBuf, String> {
 }
 
 fn scrub_isolated_env(cmd: &mut AsyncCommand) {
-    let blocked_keys: Vec<String> = std::env::vars()
-        .filter_map(|(k, _)| {
-            let is_exact = matches!(
-                k.as_str(),
-                "HF_TOKEN"
-                    | "COPILOT_GITHUB_TOKEN"
-                    | "GH_TOKEN"
-                    | "GITHUB_TOKEN"
-                    | "CST_PILOT_DATA_DIR"
-                    | "GOOGLE_APPLICATION_CREDENTIALS"
-                    | "CST_E2E_LIVE_DS_CONSENT"
-                    | "CST_E2E_LIVE_DS_SESSION_TOKEN"
-                    | "CST_E2E_LIVE_DS_CONSENT_FILE"
-            );
-            let is_suffix = k.ends_with("_API_KEY")
-                || k.ends_with("_AUTH_TOKEN")
-                || k.ends_with("_OAUTH_TOKEN")
-                || k.ends_with("_API_TOKEN")
-                || k.ends_with("_BEARER_TOKEN");
-            (is_exact || is_suffix).then_some(k)
-        })
-        .collect();
-    for key in blocked_keys {
-        cmd.env_remove(key);
+    for (key, _) in std::env::vars_os() {
+        if cst_e2e::fixture::is_host_credential(&key.to_string_lossy()) {
+            cmd.env_remove(key);
+        }
     }
+    cmd.env_remove("CST_RELEASE_PRIVATE_KEY_FILE")
+        .env_remove("CST_RELEASE_ADMIN_TOKEN");
+    // Keep ADC discovery away from the host profile even when the parent has an explicit path.
+    cmd.env(
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        std::env::temp_dir().join(format!("cst-e2e-no-adc-{}.json", uuid::Uuid::new_v4())),
+    );
     cmd.env("CST_OFFLINE", "1")
         .env("PI_OFFLINE", "1")
         .env("CST_ALLOW_UNELEVATED", "1")
@@ -317,6 +304,8 @@ fn process_lane_fixture_and_invariants_compile_without_heavy_deps() {
     assert!(fixture.root().join("VERSION").is_file());
     assert!(fixture.root().join("app/prompts/AGENTS.md").is_file());
     assert_zero_leftover_processes(&[]).expect("empty leftover list passes");
+    assert!(cst_e2e::fixture::is_host_credential("provider_Api_Key"));
+    assert!(!cst_e2e::fixture::is_host_credential("PATH"));
 }
 
 #[tokio::test]

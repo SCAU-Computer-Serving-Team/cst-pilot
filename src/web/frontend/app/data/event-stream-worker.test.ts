@@ -620,3 +620,44 @@ test("断流或关闭分片将取消 PUT；旧代次的迟到响应不能确认�
 	await turn();
 	assert.ok(!tab.messages.some((message) => message.type === "session" && message.sessionId === "s2"));
 });
+
+test("旧能力探测在待机和最后一个端口离开时取消，迟到结果不影响新探测", async () => {
+	const requests: Array<{ signal: AbortSignal; resolve: (response: Response) => void }> = [];
+	const coordinator = new EventStreamCoordinator({
+		fetchImpl: (_, init) => new Promise((resolve) => requests.push({ resolve, signal: init!.signal! })),
+	});
+	const { port } = createFakePort();
+	coordinator.updatePort(port, true, []);
+	coordinator.enterAppActive();
+	assert.ok(requests[0].signal.aborted);
+	coordinator.resumeFromStandby();
+	requests[0].resolve(Response.json({ stage: "app_active" }));
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(coordinator.currentMode, "probing");
+	coordinator.removePort(port);
+	assert.ok(requests[1].signal.aborted);
+	assert.equal(coordinator.currentMode, "unprobed");
+});
+
+test("无明确会话 ID 的 404 不会剔除正常订阅，截断响应不确认订阅", async () => {
+	const source = new FakeEventSource("stream");
+	let puts = 0;
+	const coordinator = new EventStreamCoordinator({
+		debounceMs: 0,
+		createEventSource: () => source,
+		fetchImpl: async (_, init) => {
+			if (init?.method === "GET") return Response.json({ multiplexStream: true });
+			return ++puts === 1 ? new Response(null, { status: 404 }) : new Response("{");
+		},
+	});
+	const { port, messages } = createFakePort();
+	coordinator.updatePort(port, true, ["s1"]);
+	await new Promise((resolve) => setImmediate(resolve));
+	for (let i = 0; i < 2; i++) {
+		source.emit("state", { type: "stream_ready", subscribedSessions: [] });
+		await new Promise((resolve) => setImmediate(resolve));
+	}
+	coordinator.removePort(port);
+	assert.equal(puts, 2);
+	assert.ok(!messages.some((m) => m.type === "session_not_found" || (m.type === "session" && m.name === "open")));
+});

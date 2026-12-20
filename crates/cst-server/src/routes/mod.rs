@@ -10,6 +10,7 @@ pub mod sessions;
 pub mod settings;
 pub mod static_files;
 pub mod usage;
+pub mod voice;
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -578,10 +579,27 @@ pub async fn handle_http_request(
     let is_capture_submit_raw = method == Method::POST
         && pathname == "/api/capture/submit-raw"
         && matches!(caller, crate::mode::CallerIdentity::App);
+    let is_voice_transcribe = method == Method::POST && pathname == "/api/voice/transcribe";
+    // Hold through decoding and dispatch, including early errors and disconnects.
+    let _upload = if is_voice_transcribe {
+        match state.voice.try_reserve_upload() {
+            Ok(permit) => Some(permit),
+            Err(err) => {
+                return Ok(attach_request_id_header(
+                    error_response(&voice::map_voice_err(err)),
+                    &req_id,
+                ));
+            }
+        }
+    } else {
+        None
+    };
     let max_body_limit = if pathname == "/api/logs/web" {
         8 * 1024
     } else if is_capture_submit_raw {
         cst_capture::MAX_LOSSLESS_CAPTURE_BYTES
+    } else if is_voice_transcribe {
+        voice::MAX_VOICE_TRANSCRIBE_BODY_BYTES
     } else if is_messages_post || is_capture_submit {
         17 * 1024 * 1024
     } else {
@@ -839,6 +857,14 @@ async fn dispatch_api_route(
 
     if let Some(resp) = Box::pin(capture::handle_capture_route(
         state, caller, method, pathname, query, headers, raw_body,
+    ))
+    .await?
+    {
+        return Ok(Some(resp));
+    }
+
+    if let Some(resp) = Box::pin(voice::handle_voice_route(
+        state, caller, method, pathname, headers, raw_body,
     ))
     .await?
     {

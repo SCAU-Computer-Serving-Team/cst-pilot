@@ -43,6 +43,23 @@ pub enum LoginViewEvent {
     ErrorMessage(String),
 }
 
+fn current_oauth_request(
+    generation: u64,
+    requested: u64,
+    active_provider: Option<&str>,
+    provider: &str,
+) -> bool {
+    generation == requested && active_provider == Some(provider)
+}
+
+#[test]
+fn obsolete_login_cannot_launch_a_browser() {
+    assert!(!current_oauth_request(2, 1, Some("a"), "a"));
+    assert!(!current_oauth_request(1, 1, None, "a"));
+    assert!(!current_oauth_request(1, 1, Some("b"), "a"));
+    assert!(current_oauth_request(1, 1, Some("a"), "a"));
+}
+
 /// Login View (`cst-pilot-desktop.pen` 「04 · 账号与登录」 `tM7YQ` light / `jiQRy` dark):
 /// Full-bleed `$bg-workspace` with absolute left `864×800` dynamic sky shader canvas + 9-stop horizontal fade,
 /// and right `300px` centered login viewport (`172×172` QR box `cstoa-qr-image-box` with `148×148` QR image).
@@ -664,9 +681,7 @@ impl LoginView {
                         .or_else(|| val.get("deviceCode").and_then(|d| d.get("verificationUri")))
                         .and_then(Value::as_str)
                         .map(str::to_owned);
-                    if let Some(ref url) = url_opt {
-                        open_url_in_trusted_browser(url);
-                    }
+
                     let code_opt = val
                         .get("deviceCode")
                         .and_then(|d| d.get("userCode"))
@@ -676,7 +691,15 @@ impl LoginView {
                         .map(|s| SharedString::from(format!("授权码：{s}")));
                     let fid = val.get("flowId").and_then(Value::as_str).map(str::to_owned);
                     let _ = weak.update_in(cx, |this, window, cx| {
-                        if this.generation == generation {
+                        if current_oauth_request(
+                            this.generation,
+                            generation,
+                            this.oauth_active_provider.as_deref(),
+                            &provider_id,
+                        ) {
+                            if let Some(ref url) = url_opt {
+                                open_url_in_trusted_browser(url);
+                            }
                             this.oauth_flow_id = fid.clone();
                             this.oauth_auth_url = url_opt;
                             this.oauth_user_code = code_opt;
@@ -704,9 +727,13 @@ impl LoginView {
                     .await;
                 let still_alive = weak
                     .update(cx, |this, _| {
-                        this.generation == generation
-                            && this.tab == LoginMethodTab::OAuth
-                            && this.oauth_active_provider.as_deref() == Some(provider_id.as_str())
+                        this.tab == LoginMethodTab::OAuth
+                            && current_oauth_request(
+                                this.generation,
+                                generation,
+                                this.oauth_active_provider.as_deref(),
+                                &provider_id,
+                            )
                     })
                     .unwrap_or(false);
                 if !still_alive {

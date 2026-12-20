@@ -1428,7 +1428,10 @@ impl TuiTreePanel {
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
                 out.push((
-                    format!("[compaction: {}k tokens]", (tokens + 500) / 1000),
+                    format!(
+                        "[compaction: {}k tokens]",
+                        (u128::from(tokens) + 500) / 1000
+                    ),
                     palette.accent_ink,
                     false,
                 ));
@@ -2099,4 +2102,17 @@ fn slice_styled_spans(
         }
     }
     out
+}
+
+#[test]
+fn compaction_tokens_round_without_overflow() {
+    let mut panel = TuiTreePanel::new_loading("s".into());
+    panel.push_raw_entry(
+        &serde_json::json!({"id":"a", "type":"compaction","tokensBefore":u64::MAX}),
+        None,
+    );
+    assert_eq!(
+        panel.display_segments(&panel.entries[0], TuiPalette::light())[0].0,
+        "[compaction: 18446744073709552k tokens]"
+    );
 }

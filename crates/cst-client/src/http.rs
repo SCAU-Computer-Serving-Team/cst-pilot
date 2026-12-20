@@ -1758,6 +1758,91 @@ impl AppHttpClient {
         .await
     }
 
+    pub async fn get_voice_settings(&self) -> Result<Value, ClientError> {
+        self.request_value(
+            Method::GET,
+            "/api/settings/voice",
+            None,
+            None,
+            Some(Duration::from_secs(10)),
+        )
+        .await
+    }
+
+    pub async fn patch_voice_settings(&self, patch: &Value) -> Result<Value, ClientError> {
+        self.request_value(
+            Method::PATCH,
+            "/api/settings/voice",
+            Some(patch),
+            None,
+            Some(Duration::from_secs(10)),
+        )
+        .await
+    }
+
+    pub async fn check_voice_package(&self) -> Result<Value, ClientError> {
+        self.request_value(
+            Method::POST,
+            "/api/voice/package/check",
+            Some(&json!({})),
+            None,
+            Some(Duration::from_secs(20)),
+        )
+        .await
+    }
+
+    pub async fn install_voice_package(&self) -> Result<Value, ClientError> {
+        self.request_value(
+            Method::POST,
+            "/api/voice/package/install",
+            Some(&json!({})),
+            None,
+            Some(Duration::from_secs(20)),
+        )
+        .await
+    }
+
+    pub async fn cancel_voice_package(&self) -> Result<Value, ClientError> {
+        self.request_value(
+            Method::POST,
+            "/api/voice/package/cancel",
+            Some(&json!({})),
+            None,
+            Some(Duration::from_secs(10)),
+        )
+        .await
+    }
+
+    pub async fn remove_voice_package(&self) -> Result<Value, ClientError> {
+        self.request_value(
+            Method::DELETE,
+            "/api/voice/package",
+            None,
+            None,
+            Some(Duration::from_secs(20)),
+        )
+        .await
+    }
+
+    pub async fn transcribe_voice_pcm16(
+        &self,
+        pcm16_le: &[u8],
+        sample_rate: u32,
+    ) -> Result<crate::state::VoiceTranscribeResultDto, ClientError> {
+        let body = json!({
+            "pcm16Base64": base64::engine::general_purpose::STANDARD.encode(pcm16_le),
+            "sampleRate": sample_rate,
+        });
+        self.request_json(
+            Method::POST,
+            "/api/voice/transcribe",
+            Some(&body),
+            None,
+            Some(Duration::from_secs(60)),
+        )
+        .await
+    }
+
     pub async fn trigger_capture(
         &self,
         mode: &str,

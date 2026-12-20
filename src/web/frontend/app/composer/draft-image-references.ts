@@ -31,7 +31,8 @@ export function parseImageHashes(value: string | null): string[] {
 	if (value === null) return [];
 	const parsed: unknown = JSON.parse(value);
 	if (!Array.isArray(parsed) || !parsed.every((hash) => typeof hash === "string")) throw new Error("图片草稿记录损坏");
-	return [...new Set(parsed)];
+	// 草稿按位置关联附图与环境信息，只有回收扫描需要去重。
+	return parsed;
 }
 
 export function readDraftImageHashes(storage: Storage): string[] {

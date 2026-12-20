@@ -7,6 +7,7 @@ pub mod layout;
 pub mod manifest;
 pub mod process;
 pub mod verify;
+pub mod voice_manifest;
 
 pub mod json {
     pub use cst_os::json::{

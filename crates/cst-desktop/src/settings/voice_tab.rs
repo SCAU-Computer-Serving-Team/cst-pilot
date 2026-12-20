@@ -1,0 +1,2417 @@
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::time::Duration;
+
+use cst_client::{
+    ClientHandle, KeyboardFocusStyleDto, VoicePackageStateDto, VoicePackageStatusDto,
+    VoiceSettingsDto, VoiceTriggerModeDto,
+};
+use gpui::{
+    Bounds, FocusHandle, KeyDownEvent, ModifiersChangedEvent, MouseMoveEvent, Pixels, Point,
+    ScrollHandle, Task,
+};
+use gpui_kit::assets::IconName;
+use gpui_kit::base::ElementExt as _;
+use gpui_kit::base::motion::{Transition, transition};
+use gpui_kit::component::Icon;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    App, Context, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, TestSupportExt, Window, div,
+    px,
+};
+use serde_json::{Value, json};
+
+use crate::accessibility::A11yElementExt as _;
+use crate::theme::kbd_focus::{
+    KbdDynamicBoundsTracker, KbdDynamicSpec, KbdMenuStep, KbdRailPlacement,
+    pointer_moved_past_threshold, render_gliding_dynamic_indicator, resolve_menu_nav_key,
+    scroll_dynamic_target_into_view,
+};
+use crate::theme::{
+    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, motion, radius, scale, space,
+};
+use crate::voice::audio::{AudioInputDevice, LiveAudioMeter, VoiceCaptureHandle};
+use crate::voice::hotkey::{detect_recorded_modifier_hotkey, format_voice_hotkey_label};
+
+#[derive(Debug, Clone)]
+pub enum VoiceTabEvent {
+    ReturnToTabBar,
+    Notice(String),
+    ErrorMessage(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VoiceTarget {
+    LoadRetry,
+    ResetCorrupt,
+    PackagePrimary,
+    PackageSecondary,
+    Enabled,
+    MicTrigger,
+    HotkeyRecord,
+    HotkeyReset,
+    TriggerMode,
+}
+
+#[derive(Default)]
+struct VoiceSettingsRequests {
+    last_load_revision: Option<u64>,
+    in_flight: bool,
+    patches: VecDeque<(Value, Option<String>)>,
+}
+
+impl VoiceSettingsRequests {
+    fn start_load(&mut self, revision: u64, manual: bool) -> bool {
+        if self.in_flight || (!manual && self.last_load_revision == Some(revision)) {
+            return false;
+        }
+        self.last_load_revision = Some(revision);
+        self.in_flight = true;
+        true
+    }
+
+    fn start_patch(&mut self) -> Option<(Value, Option<String>)> {
+        if self.in_flight {
+            return None;
+        }
+        let patch = self.patches.pop_front()?;
+        self.in_flight = true;
+        Some(patch)
+    }
+
+    fn finish(&mut self) {
+        self.in_flight = false;
+    }
+}
+
+#[derive(Clone, Default)]
+struct SegBoundsCache {
+    container_left: f32,
+    items: Vec<(f32, f32)>,
+}
+
+pub struct VoiceTabView {
+    client: ClientHandle,
+    body_scroll: ScrollHandle,
+    settings: VoiceSettingsDto,
+    package_status: VoicePackageStatusDto,
+    config_error: Option<String>,
+    load_error: Option<SharedString>,
+    requests: VoiceSettingsRequests,
+    package_action_busy: bool,
+    remove_confirm_armed: bool,
+    removing_package: bool,
+    devices_req_seq: u64,
+    devices: Vec<AudioInputDevice>,
+    devices_loaded: bool,
+    mic_dropdown_open: bool,
+    mic_menu_idx: usize,
+    mic_menu_kbd_active: bool,
+    mic_menu_tracker: KbdDynamicBoundsTracker,
+    recording_hotkey: bool,
+    pending_recorded_modifier: Option<String>,
+    active_on_screen: bool,
+    monitor_req_seq: u64,
+    monitor_open_task: Option<Task<()>>,
+    monitor_handle: Option<VoiceCaptureHandle>,
+    monitor_meter: Option<std::sync::Arc<LiveAudioMeter>>,
+    monitor_device_id: String,
+    monitor_level: f32,
+    monitor_task: Option<Task<()>>,
+    focus_handle: FocusHandle,
+    selected_target: VoiceTarget,
+    kbd_active: bool,
+    suppress_next_focus_kbd: bool,
+    last_pointer: Option<Point<Pixels>>,
+    tracker: KbdDynamicBoundsTracker,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<VoiceTabEvent> for VoiceTabView {}
+
+impl Drop for VoiceTabView {
+    fn drop(&mut self) {
+        self.stop_mic_monitor_inner();
+    }
+}
+
+impl VoiceTabView {
+    pub fn new(
+        client: ClientHandle,
+        body_scroll: ScrollHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus_handle = cx.focus_handle().tab_stop(true);
+        let initial_pkg = client
+            .snapshot()
+            .voice_package_status
+            .as_deref()
+            .cloned()
+            .unwrap_or_default();
+        let subs = vec![
+            cx.on_focus(&focus_handle, window, |this, window, cx| {
+                if this.suppress_next_focus_kbd {
+                    this.suppress_next_focus_kbd = false;
+                    return;
+                }
+                if !this.kbd_active && !this.mic_dropdown_open {
+                    this.kbd_active = true;
+                    this.last_pointer = Some(window.mouse_position());
+                    cx.notify();
+                }
+            }),
+            cx.on_blur(&focus_handle, window, |this, _, cx| {
+                let mut dirty = false;
+                if this.recording_hotkey {
+                    this.recording_hotkey = false;
+                    this.pending_recorded_modifier = None;
+                    dirty = true;
+                }
+                if this.kbd_active {
+                    this.kbd_active = false;
+                    dirty = true;
+                }
+                if this.mic_menu_kbd_active {
+                    this.mic_menu_kbd_active = false;
+                    dirty = true;
+                }
+                this.tracker.cancel_pending_scroll();
+                if dirty {
+                    cx.notify();
+                }
+            }),
+        ];
+        Self {
+            client,
+            body_scroll,
+            settings: VoiceSettingsDto::default(),
+            package_status: initial_pkg,
+            config_error: None,
+            load_error: None,
+            requests: VoiceSettingsRequests::default(),
+            package_action_busy: false,
+            remove_confirm_armed: false,
+            removing_package: false,
+            devices_req_seq: 0,
+            devices: Vec::new(),
+            devices_loaded: false,
+            mic_dropdown_open: false,
+            mic_menu_idx: 0,
+            mic_menu_kbd_active: false,
+            mic_menu_tracker: KbdDynamicBoundsTracker::new(),
+            recording_hotkey: false,
+            pending_recorded_modifier: None,
+            active_on_screen: false,
+            monitor_req_seq: 0,
+            monitor_open_task: None,
+            monitor_handle: None,
+            monitor_meter: None,
+            monitor_device_id: String::new(),
+            monitor_level: 0.0,
+            monitor_task: None,
+            focus_handle,
+            selected_target: VoiceTarget::PackagePrimary,
+            kbd_active: false,
+            suppress_next_focus_kbd: false,
+            last_pointer: None,
+            tracker: KbdDynamicBoundsTracker::new(),
+            _subscriptions: subs,
+        }
+    }
+
+    pub fn settings(&self) -> &VoiceSettingsDto {
+        &self.settings
+    }
+
+    pub fn is_recording_hotkey(&self) -> bool {
+        self.recording_hotkey
+    }
+
+    pub fn has_dropdown(&self) -> bool {
+        self.mic_dropdown_open
+    }
+
+    pub fn enter(&mut self, cx: &mut Context<Self>) {
+        self.active_on_screen = true;
+        self.remove_confirm_armed = false;
+        self.refresh_devices_async(cx);
+        self.load_settings(true, cx);
+        self.reconcile_mic_monitor(cx);
+    }
+
+    pub fn leave(&mut self, cx: &mut Context<Self>) {
+        self.active_on_screen = false;
+        self.recording_hotkey = false;
+        self.pending_recorded_modifier = None;
+        self.mic_dropdown_open = false;
+        self.mic_menu_kbd_active = false;
+        self.remove_confirm_armed = false;
+        self.kbd_active = false;
+        self.tracker.cancel_pending_scroll();
+        self.stop_mic_monitor_inner();
+        cx.notify();
+    }
+
+    pub fn stop_mic_monitor(&mut self, cx: &mut Context<Self>) {
+        self.stop_mic_monitor_inner();
+        cx.notify();
+    }
+
+    pub fn sync_if_stale(&mut self, cx: &mut Context<Self>) {
+        self.sync_from_snapshot(cx);
+        self.load_settings(false, cx);
+    }
+
+    pub fn sync_from_snapshot(&mut self, cx: &mut Context<Self>) {
+        let snap = self.client.snapshot();
+        self.sync_package(cx);
+        if self.requests.last_load_revision != Some(snap.voice_settings_revision) {
+            self.load_settings(false, cx);
+        }
+    }
+
+    fn sync_package(&mut self, cx: &mut Context<Self>) {
+        let snap = self.client.snapshot();
+        if let Some(pkg) = snap.voice_package_status.as_deref()
+            && self.package_status != *pkg
+        {
+            self.package_status = pkg.clone();
+            if pkg.state != VoicePackageStateDto::Ready {
+                self.remove_confirm_armed = false;
+            }
+            if !pkg.installed {
+                self.mic_dropdown_open = false;
+                self.mic_menu_kbd_active = false;
+                self.mic_menu_idx = 0;
+                self.recording_hotkey = false;
+                self.pending_recorded_modifier = None;
+            }
+            self.ensure_valid_target();
+            cx.notify();
+        }
+        self.reconcile_mic_monitor(cx);
+    }
+
+    fn ensure_valid_target(&mut self) {
+        if !self
+            .build_stops()
+            .iter()
+            .any(|(_, target)| *target == self.selected_target)
+        {
+            self.selected_target = VoiceTarget::PackagePrimary;
+        }
+    }
+
+    pub fn focus_from_tabbar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.suppress_next_focus_kbd = false;
+        self.kbd_active = true;
+        self.last_pointer = Some(window.mouse_position());
+        let stops = self.build_stops();
+        if let Some(&(_, first)) = stops.first() {
+            self.selected_target = first;
+        }
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn dismiss_dropdowns_on_scroll(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.mic_dropdown_open {
+            self.mic_dropdown_open = false;
+            self.mic_menu_kbd_active = false;
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    pub fn dismiss_click_outside_dropdowns(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut closed = false;
+        if self.mic_dropdown_open {
+            self.mic_dropdown_open = false;
+            self.mic_menu_kbd_active = false;
+            closed = true;
+        }
+        if self.remove_confirm_armed {
+            self.remove_confirm_armed = false;
+            closed = true;
+        }
+        if closed {
+            cx.notify();
+        }
+        closed
+    }
+
+    pub fn dismiss_topmost(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.recording_hotkey {
+            self.recording_hotkey = false;
+            self.pending_recorded_modifier = None;
+            cx.notify();
+            return true;
+        }
+        if self.mic_dropdown_open {
+            self.mic_dropdown_open = false;
+            self.mic_menu_kbd_active = false;
+            cx.notify();
+            return true;
+        }
+        if self.remove_confirm_armed {
+            self.remove_confirm_armed = false;
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    fn refresh_devices_async(&mut self, cx: &mut Context<Self>) {
+        self.devices_req_seq = self.devices_req_seq.wrapping_add(1);
+        let seq = self.devices_req_seq;
+        cx.spawn(async move |weak, cx| {
+            let devices = cx
+                .background_executor()
+                .spawn(async { crate::voice::audio::list_input_devices() })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if seq != this.devices_req_seq {
+                    return;
+                }
+                this.set_devices(devices);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn set_devices(&mut self, devices: Vec<AudioInputDevice>) {
+        if self.mic_dropdown_open {
+            if self.mic_menu_idx == self.devices.len() + 1 {
+                self.mic_menu_idx = devices.len() + 1;
+            } else if self.mic_menu_idx != 0 {
+                let selected = self.devices.get(self.mic_menu_idx - 1);
+                if let Some(i) =
+                    selected.and_then(|d| devices.iter().position(|new| new.id == d.id))
+                {
+                    self.mic_menu_idx = i + 1;
+                } else {
+                    self.mic_dropdown_open = false;
+                    self.mic_menu_kbd_active = false;
+                    self.mic_menu_idx = 0;
+                }
+            }
+        }
+        self.devices = devices;
+        self.devices_loaded = true;
+    }
+
+    fn stop_mic_monitor_inner(&mut self) {
+        self.monitor_req_seq = self.monitor_req_seq.wrapping_add(1);
+        self.monitor_open_task = None;
+        self.monitor_task = None;
+        if let Some(handle) = self.monitor_handle.take() {
+            handle.cancel();
+        }
+        self.monitor_meter = None;
+        self.monitor_level = 0.0;
+    }
+
+    fn should_run_mic_monitor(&self) -> bool {
+        self.active_on_screen
+            && self.package_status.installed
+            && !self.removing_package
+            && self.settings.enabled
+            && self.config_error.is_none()
+            && self.load_error.is_none()
+            && self.client.snapshot().channel_mode != cst_client::ChannelModeDto::WebActive
+    }
+
+    fn reconcile_mic_monitor(&mut self, cx: &mut Context<Self>) {
+        if !self.should_run_mic_monitor() {
+            self.stop_mic_monitor_inner();
+            return;
+        }
+        let wanted_id = self.settings.effective_desktop_microphone_id().to_owned();
+        if (self.monitor_handle.is_some() || self.monitor_open_task.is_some())
+            && self.monitor_device_id == wanted_id
+        {
+            return;
+        }
+        self.stop_mic_monitor_inner();
+        self.monitor_device_id = wanted_id.clone();
+        self.monitor_req_seq = self.monitor_req_seq.wrapping_add(1);
+        let req_seq = self.monitor_req_seq;
+        let device_arg = (!wanted_id.is_empty()).then_some(wanted_id);
+        self.monitor_open_task = Some(cx.spawn(async move |weak, cx| {
+            let open_res = cx
+                .background_executor()
+                .spawn(
+                    async move { crate::voice::audio::start_capture(device_arg.as_deref(), false) },
+                )
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.monitor_open_task = None;
+                match open_res {
+                    Ok(handle) => {
+                        if this.monitor_req_seq != req_seq || !this.should_run_mic_monitor() {
+                            handle.cancel();
+                            return;
+                        }
+                        let meter = handle.meter();
+                        this.monitor_meter = Some(meter.clone());
+                        this.monitor_handle = Some(handle);
+                        this.monitor_task = Some(cx.spawn(async move |weak, cx| {
+                            loop {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(64))
+                                    .await;
+                                let level = meter.level();
+                                let keep_going = weak.update(cx, |this, cx| {
+                                    if !this.should_run_mic_monitor()
+                                        || this.monitor_req_seq != req_seq
+                                    {
+                                        this.stop_mic_monitor_inner();
+                                        return false;
+                                    }
+                                    let term = this
+                                        .monitor_handle
+                                        .as_ref()
+                                        .and_then(|h| h.terminal_reason());
+                                    if term.is_some() {
+                                        this.stop_mic_monitor_inner();
+                                        cx.notify();
+                                        return false;
+                                    }
+                                    if (this.monitor_level - level).abs() > 0.015 {
+                                        this.monitor_level = level;
+                                        cx.notify();
+                                    }
+                                    true
+                                });
+                                if !matches!(keep_going, Ok(true)) {
+                                    break;
+                                }
+                            }
+                        }));
+                        cx.notify();
+                    }
+                    Err(_) => {
+                        if this.monitor_req_seq == req_seq {
+                            this.monitor_level = 0.0;
+                            cx.notify();
+                        }
+                    }
+                }
+            });
+        }));
+    }
+
+    fn load_settings(&mut self, manual: bool, cx: &mut Context<Self>) {
+        let rev = self.client.snapshot().voice_settings_revision;
+        if !self.requests.start_load(rev, manual) {
+            return;
+        }
+        let client = self.client.clone();
+        cx.spawn(async move |weak, cx| {
+            let result = client.get_voice_settings().await;
+            let _ = weak.update(cx, |this, cx| {
+                this.requests.finish();
+                match result {
+                    Ok(value) => this.apply_settings_response(&value, cx),
+                    Err(err) => {
+                        this.load_error = Some(err.to_string().into());
+                        this.stop_mic_monitor_inner();
+                    }
+                }
+                this.start_next_patch(cx);
+                this.load_settings(false, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn apply_settings_response(&mut self, value: &Value, cx: &mut Context<Self>) {
+        self.load_error = None;
+        if let Some(settings) = value.get("settings")
+            && let Ok(parsed) = serde_json::from_value::<VoiceSettingsDto>(settings.clone())
+        {
+            self.settings = parsed;
+        }
+
+        self.config_error = value
+            .get("configError")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        self.ensure_valid_target();
+        self.sync_package(cx);
+    }
+
+    fn patch_settings(&mut self, patch: Value, notice: Option<String>, cx: &mut Context<Self>) {
+        self.requests.patches.push_back((patch, notice));
+        self.start_next_patch(cx);
+    }
+
+    fn start_next_patch(&mut self, cx: &mut Context<Self>) {
+        let Some((patch, success_notice)) = self.requests.start_patch() else {
+            return;
+        };
+        let client = self.client.clone();
+        cx.spawn(async move |weak, cx| {
+            let result = client.patch_voice_settings(patch).await;
+            let _ = weak.update(cx, |this, cx| {
+                this.requests.finish();
+                match result {
+                    Ok(value) => {
+                        this.apply_settings_response(&value, cx);
+                        if let Some(msg) = success_notice {
+                            cx.emit(VoiceTabEvent::Notice(msg));
+                        }
+                    }
+                    Err(err) => cx.emit(VoiceTabEvent::ErrorMessage(err.to_string())),
+                }
+                this.start_next_patch(cx);
+                this.load_settings(false, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn trigger_check_package(&mut self, cx: &mut Context<Self>) {
+        if self.package_action_busy {
+            return;
+        }
+        self.package_action_busy = true;
+        self.remove_confirm_armed = false;
+        let client = self.client.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = client.check_voice_package().await;
+            let _ = weak.update(cx, |this, cx| {
+                this.package_action_busy = false;
+                match res {
+                    Ok(_) => {
+                        this.sync_package(cx);
+                        if this.package_status.state == VoicePackageStateDto::Error
+                            || this.package_status.error_kind.is_some()
+                        {
+                            let msg = if this.package_status.message.is_empty() {
+                                "检查语音包更新失败。".to_owned()
+                            } else {
+                                this.package_status.message.clone()
+                            };
+                            cx.emit(VoiceTabEvent::ErrorMessage(msg));
+                        } else if this.package_status.update_available {
+                            cx.emit(VoiceTabEvent::Notice("发现新版语音输入包。".to_owned()));
+                        } else if this.package_status.installed {
+                            cx.emit(VoiceTabEvent::Notice(
+                                "当前语音输入包已是最新版本。".to_owned(),
+                            ));
+                        }
+                    }
+                    Err(err) => cx.emit(VoiceTabEvent::ErrorMessage(err.to_string())),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn trigger_install_package(&mut self, cx: &mut Context<Self>) {
+        if self.package_action_busy {
+            return;
+        }
+        self.package_action_busy = true;
+        self.remove_confirm_armed = false;
+        let client = self.client.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = client.install_voice_package().await;
+            let _ = weak.update(cx, |this, cx| {
+                this.package_action_busy = false;
+                match res {
+                    Ok(_) => this.sync_package(cx),
+                    Err(err) => cx.emit(VoiceTabEvent::ErrorMessage(err.to_string())),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn trigger_cancel_package(&mut self, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = client.cancel_voice_package().await;
+            let _ = weak.update(cx, |this, cx| {
+                match res {
+                    Ok(_) => {
+                        this.sync_package(cx);
+                        if this.package_status.state == VoicePackageStateDto::Downloading {
+                            cx.emit(VoiceTabEvent::Notice("正在取消语音包下载…".to_owned()));
+                        }
+                    }
+                    Err(err) => cx.emit(VoiceTabEvent::ErrorMessage(err.to_string())),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn trigger_remove_package(&mut self, cx: &mut Context<Self>) {
+        if self.package_action_busy {
+            return;
+        }
+        if !self.remove_confirm_armed {
+            self.remove_confirm_armed = true;
+            cx.notify();
+            return;
+        }
+        self.remove_confirm_armed = false;
+        self.package_action_busy = true;
+        self.removing_package = true;
+        self.stop_mic_monitor_inner();
+        let client = self.client.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = client.remove_voice_package().await;
+            let _ = weak.update(cx, |this, cx| {
+                this.package_action_busy = false;
+                this.removing_package = false;
+                this.sync_package(cx);
+                match res {
+                    Ok(_) => {
+                        cx.emit(VoiceTabEvent::Notice("已移除离线语音输入包。".to_owned()));
+                    }
+                    Err(err) => cx.emit(VoiceTabEvent::ErrorMessage(err.to_string())),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Stages a standalone modifier key (`RAlt`, `LAlt`, `RCtrl`, `LCtrl`) while recording and
+    /// commits it ONLY on clean release without another key pressed, so combos like `Ctrl+Shift+V`
+    /// never prematurely commit `LCtrl`.
+    pub fn handle_recorded_modifiers(
+        &mut self,
+        ev: &ModifiersChangedEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.recording_hotkey {
+            return false;
+        }
+        let any_mod_down =
+            ev.modifiers.alt || ev.modifiers.control || ev.modifiers.shift || ev.modifiers.platform;
+        if any_mod_down {
+            if let Some(spec) = detect_recorded_modifier_hotkey() {
+                self.pending_recorded_modifier = Some(spec);
+            } else {
+                // Multiple modifiers held (e.g. Ctrl+Shift): wait for main key instead of committing.
+                self.pending_recorded_modifier = None;
+            }
+            return true;
+        }
+        if let Some(spec) = self.pending_recorded_modifier.take() {
+            self.recording_hotkey = false;
+            let label = format_voice_hotkey_label(&spec);
+            self.patch_settings(
+                json!({ "hotkey": spec }),
+                Some(format!("语音快捷键已更新为 {label}")),
+                cx,
+            );
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    /// Captures standard keystroke or `Esc` cancel while recording a voice hotkey.
+    pub fn handle_recorded_hotkey(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.recording_hotkey {
+            return false;
+        }
+        cx.stop_propagation();
+        window.prevent_default();
+        self.pending_recorded_modifier = None;
+        if ev.is_held || ev.keystroke.modifiers.platform {
+            return true;
+        }
+        if ev.keystroke.key.as_str() == "escape" {
+            self.recording_hotkey = false;
+            cx.notify();
+            return true;
+        }
+        if let Some(spec) = crate::settings::keystroke_to_hotkey_spec(&ev.keystroke) {
+            self.recording_hotkey = false;
+            let label = format_voice_hotkey_label(&spec);
+            self.patch_settings(
+                json!({ "hotkey": spec }),
+                Some(format!("语音快捷键已更新为 {label}")),
+                cx,
+            );
+            cx.notify();
+        }
+        true
+    }
+
+    fn build_stops(&self) -> Vec<(usize, VoiceTarget)> {
+        let mut stops = Vec::with_capacity(10);
+        let mut group = 0usize;
+        if self.load_error.is_some() {
+            stops.push((group, VoiceTarget::LoadRetry));
+            group += 1;
+        }
+        if self.config_error.is_some() {
+            stops.push((group, VoiceTarget::ResetCorrupt));
+            group += 1;
+        }
+        stops.push((group, VoiceTarget::PackagePrimary));
+        if self.package_status.state == VoicePackageStateDto::Ready {
+            stops.push((group, VoiceTarget::PackageSecondary));
+        }
+        group += 1;
+        if self.package_status.installed {
+            stops.push((group, VoiceTarget::Enabled));
+            group += 1;
+            stops.push((group, VoiceTarget::MicTrigger));
+            group += 1;
+            stops.push((group, VoiceTarget::HotkeyRecord));
+            if !self.settings.hotkey.trim().eq_ignore_ascii_case("RAlt") {
+                stops.push((group, VoiceTarget::HotkeyReset));
+            }
+            group += 1;
+            stops.push((group, VoiceTarget::TriggerMode));
+        }
+        stops
+    }
+
+    fn target_track_key(&self, target: VoiceTarget) -> SharedString {
+        match target {
+            VoiceTarget::LoadRetry => "voice-retry-load-btn".into(),
+            VoiceTarget::ResetCorrupt => "voice-reset-corrupt-btn".into(),
+            VoiceTarget::PackagePrimary => "voice-pkg-primary-btn".into(),
+            VoiceTarget::PackageSecondary => "voice-pkg-secondary-btn".into(),
+            VoiceTarget::Enabled => "voice-enabled".into(),
+            VoiceTarget::MicTrigger => "voice-mic-trigger".into(),
+            VoiceTarget::HotkeyRecord => "voice-hk-record".into(),
+            VoiceTarget::HotkeyReset => "voice-hk-reset".into(),
+            VoiceTarget::TriggerMode => match self.settings.trigger_mode {
+                VoiceTriggerModeDto::Hold => "voice-trigger-mode-hold".into(),
+                VoiceTriggerModeDto::Toggle => "voice-trigger-mode-toggle".into(),
+            },
+        }
+    }
+
+    fn mic_menu_item_count(&self) -> usize {
+        // 0: 系统默认麦克风, 1..=devices.len(): real devices, last: 刷新设备列表
+        self.devices.len() + 2
+    }
+
+    fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.recording_hotkey {
+            let _ = self.handle_recorded_hotkey(event, window, cx);
+            return;
+        }
+        if !self.focus_handle.is_focused(window) {
+            return;
+        }
+        if self.mic_dropdown_open {
+            let count = self.mic_menu_item_count();
+            match resolve_menu_nav_key(
+                event.keystroke.key.as_str(),
+                event.keystroke.modifiers,
+                event.is_held,
+                self.mic_menu_idx,
+                count,
+                true,
+            ) {
+                KbdMenuStep::Move(next) => {
+                    self.mic_menu_idx = next;
+                    self.mic_menu_kbd_active = true;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+                KbdMenuStep::Activate(idx) => {
+                    self.activate_mic_menu_item(self.mic_menu_id(idx).as_deref(), cx);
+                    cx.stop_propagation();
+                }
+                KbdMenuStep::BackLeft => {
+                    self.mic_dropdown_open = false;
+                    self.mic_menu_kbd_active = false;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+                _ => {}
+            }
+            return;
+        }
+        if event.keystroke.modifiers != gpui::Modifiers::default() {
+            return;
+        }
+        let stops = self.build_stops();
+        if stops.is_empty() {
+            return;
+        }
+        let cur_idx = stops
+            .iter()
+            .position(|&(_, t)| t == self.selected_target)
+            .unwrap_or(0);
+        let cur_group = stops[cur_idx].0;
+        let key = event.keystroke.key.as_str();
+        match key {
+            "up" => {
+                if cur_group == 0 {
+                    self.kbd_active = false;
+                    cx.emit(VoiceTabEvent::ReturnToTabBar);
+                } else if let Some(&(_, prev)) = stops.iter().rev().find(|&&(g, _)| g < cur_group) {
+                    self.selected_target = prev;
+                    self.kbd_active = true;
+                    self.last_pointer = Some(window.mouse_position());
+                    scroll_dynamic_target_into_view(
+                        &self.body_scroll,
+                        &self.tracker,
+                        self.target_track_key(prev),
+                        16.0,
+                        window,
+                    );
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "down" => {
+                if let Some(&(_, next)) = stops.iter().find(|&&(g, _)| g > cur_group) {
+                    self.selected_target = next;
+                    self.kbd_active = true;
+                    self.last_pointer = Some(window.mouse_position());
+                    scroll_dynamic_target_into_view(
+                        &self.body_scroll,
+                        &self.tracker,
+                        self.target_track_key(next),
+                        16.0,
+                        window,
+                    );
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "left" | "right" => {
+                let forward = key == "right";
+                self.kbd_active = true;
+                self.last_pointer = Some(window.mouse_position());
+                if self.selected_target == VoiceTarget::TriggerMode {
+                    let next = if forward { "toggle" } else { "hold" };
+                    let cur = match self.settings.trigger_mode {
+                        VoiceTriggerModeDto::Hold => "hold",
+                        VoiceTriggerModeDto::Toggle => "toggle",
+                    };
+                    if next != cur {
+                        self.patch_settings(
+                            json!({ "triggerMode": next }),
+                            Some("已自动保存".to_owned()),
+                            cx,
+                        );
+                    }
+                } else {
+                    let siblings: Vec<VoiceTarget> = stops
+                        .iter()
+                        .filter(|&&(g, _)| g == cur_group)
+                        .map(|&(_, t)| t)
+                        .collect();
+                    if let Some(pos) = siblings.iter().position(|&t| t == self.selected_target) {
+                        let next_pos = if forward {
+                            (pos + 1).min(siblings.len() - 1)
+                        } else {
+                            pos.saturating_sub(1)
+                        };
+                        self.selected_target = siblings[next_pos];
+                    }
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "enter" | "space" if !event.is_held => {
+                self.kbd_active = true;
+                self.last_pointer = Some(window.mouse_position());
+                self.activate_target(self.selected_target, cx);
+                cx.stop_propagation();
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    // None denotes refresh, the empty ID denotes the system default.
+    fn mic_menu_id(&self, idx: usize) -> Option<String> {
+        if idx == 0 {
+            Some(String::new())
+        } else {
+            self.devices.get(idx - 1).map(|d| d.id.clone())
+        }
+    }
+
+    fn activate_mic_menu_item(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
+        if !self.mic_dropdown_open || !self.package_status.installed {
+            return;
+        }
+        self.mic_dropdown_open = false;
+        self.mic_menu_kbd_active = false;
+        let current_mic = self.settings.effective_desktop_microphone_id().to_owned();
+        if id == Some("") {
+            if !current_mic.is_empty() {
+                self.patch_settings(
+                    json!({ "desktopMicrophoneId": "", "microphoneId": "" }),
+                    Some("已切换为系统默认麦克风".to_owned()),
+                    cx,
+                );
+            }
+        } else if let Some(id) = id {
+            if let Some(dev) = self.devices.iter().find(|dev| dev.id == id)
+                && current_mic != dev.id
+            {
+                self.patch_settings(
+                    json!({ "desktopMicrophoneId": dev.id }),
+                    Some(format!("已切换麦克风：{}", dev.name)),
+                    cx,
+                );
+            }
+        } else {
+            self.refresh_devices_async(cx);
+            cx.emit(VoiceTabEvent::Notice("已刷新麦克风列表。".to_owned()));
+        }
+        cx.notify();
+    }
+
+    fn activate_target(&mut self, target: VoiceTarget, cx: &mut Context<Self>) {
+        match target {
+            VoiceTarget::LoadRetry => self.load_settings(true, cx),
+            VoiceTarget::ResetCorrupt => self.patch_settings(
+                json!({ "reset": true }),
+                Some("已恢复默认配置".to_owned()),
+                cx,
+            ),
+            VoiceTarget::PackagePrimary => match self.package_status.state {
+                VoicePackageStateDto::Uninstalled | VoicePackageStateDto::Error => {
+                    self.trigger_install_package(cx);
+                }
+                VoicePackageStateDto::Downloading => {
+                    self.trigger_cancel_package(cx);
+                }
+                VoicePackageStateDto::Ready => {
+                    if self.package_status.update_available {
+                        self.trigger_install_package(cx);
+                    } else {
+                        self.trigger_check_package(cx);
+                    }
+                }
+                VoicePackageStateDto::Checking | VoicePackageStateDto::Verifying => {}
+            },
+            VoiceTarget::PackageSecondary => {
+                self.trigger_remove_package(cx);
+            }
+            VoiceTarget::Enabled => {
+                let next = !self.settings.enabled;
+                self.patch_settings(
+                    json!({ "enabled": next }),
+                    Some("已自动保存".to_owned()),
+                    cx,
+                );
+            }
+            VoiceTarget::MicTrigger => {
+                self.mic_dropdown_open = !self.mic_dropdown_open;
+                self.mic_menu_kbd_active = self.mic_dropdown_open;
+                self.mic_menu_idx = self.current_mic_menu_index();
+                if self.mic_dropdown_open && !self.devices_loaded {
+                    self.refresh_devices_async(cx);
+                }
+            }
+            VoiceTarget::HotkeyRecord => {
+                self.recording_hotkey = !self.recording_hotkey;
+            }
+            VoiceTarget::HotkeyReset => {
+                self.patch_settings(
+                    json!({ "hotkey": "RAlt" }),
+                    Some("语音快捷键已恢复为右 Alt".to_owned()),
+                    cx,
+                );
+            }
+            VoiceTarget::TriggerMode => {
+                let next = match self.settings.trigger_mode {
+                    VoiceTriggerModeDto::Hold => "toggle",
+                    VoiceTriggerModeDto::Toggle => "hold",
+                };
+                self.patch_settings(
+                    json!({ "triggerMode": next }),
+                    Some("已自动保存".to_owned()),
+                    cx,
+                );
+            }
+        }
+    }
+
+    fn current_mic_menu_index(&self) -> usize {
+        let cur = self.settings.effective_desktop_microphone_id();
+        if cur.is_empty() {
+            return 0;
+        }
+        self.devices
+            .iter()
+            .position(|d| d.id == cur)
+            .map_or(0, |i| i + 1)
+    }
+
+    fn current_mic_label(&self) -> String {
+        let cur = self.settings.effective_desktop_microphone_id();
+        if cur.is_empty() {
+            if let Some(def) = self.devices.iter().find(|d| d.is_default) {
+                return format!("系统默认（{}）", def.name);
+            }
+            return "系统默认麦克风".to_owned();
+        }
+        self.devices
+            .iter()
+            .find(|d| d.id == cur)
+            .map(|d| d.name.clone())
+            .unwrap_or_else(|| "已保存的麦克风（未连接）".to_owned())
+    }
+}
+
+impl Render for VoiceTabView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = DesktopThemeGlobal::current(cx);
+        let palette = theme.palette;
+        let kbd_style = self.client.snapshot().desktop_settings.keyboard_focus_style;
+        let entity = cx.entity();
+
+        self.tracker.clear();
+        self.mic_menu_tracker.clear();
+
+        let kbd_active = self.kbd_active && self.focus_handle.is_focused(window);
+        let installed = self.package_status.installed;
+
+        // ─── Group 1: 离线语音包 ─────────────────────────────────────────
+        let mut g1 = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(section_heading("离线语音包", &palette));
+
+        if let Some(ref err_msg) = self.load_error {
+            let e_retry = entity.clone();
+            let tr = self.tracker.clone();
+            let mut retry_btn = apply_scale(div(), scale::UI_MEDIUM)
+                .id("voice-retry-load-btn")
+                .test_support()
+                .a11y_button("voice-retry-load-btn", "重新读取语音输入设置")
+                .h(px(28.0))
+                .px(px(12.0))
+                .rounded(radius::CONTROL)
+                .border_1()
+                .border_color(palette.border_strong)
+                .bg(palette.bg_surface)
+                .text_color(palette.text_primary)
+                .flex()
+                .items_center()
+                .on_prepaint(move |bounds, _, _| tr.set("voice-retry-load-btn", bounds))
+                .active(|s| s.bg(palette.bg_active_press))
+                .on_click(move |_, _, cx| {
+                    e_retry.update(cx, |this, cx| this.load_settings(true, cx));
+                })
+                .child(cjk_inline_label("重试"));
+            if !kbd_active {
+                retry_btn = retry_btn.hover(|s| s.bg(palette.bg_item_hover));
+            }
+            g1 = g1.child(render_setting_row(
+                "voice-row-load-error",
+                "无法读取语音输入配置",
+                Some((err_msg.as_ref(), true)),
+                &palette,
+                retry_btn,
+            ));
+        }
+
+        if let Some(ref err_msg) = self.config_error {
+            let e_reset = entity.clone();
+            let tr = self.tracker.clone();
+            let mut btn = apply_scale(div(), scale::UI_MEDIUM)
+                .id("voice-reset-corrupt-btn")
+                .test_support()
+                .a11y_button("voice-reset-corrupt-btn", "恢复默认配置")
+                .h(px(28.0))
+                .px(px(12.0))
+                .rounded(radius::CONTROL)
+                .border_1()
+                .border_color(palette.border_strong)
+                .bg(palette.bg_surface)
+                .text_color(palette.text_primary)
+                .flex()
+                .items_center()
+                .on_prepaint(move |bounds, _, _| tr.set("voice-reset-corrupt-btn", bounds))
+                .active(|s| s.bg(palette.bg_active_press))
+                .on_click(move |_, _, cx| {
+                    e_reset.update(cx, |this, cx| {
+                        this.patch_settings(
+                            json!({ "reset": true }),
+                            Some("已恢复默认语音配置".to_owned()),
+                            cx,
+                        );
+                    });
+                })
+                .child(cjk_inline_label("恢复默认"));
+            if !kbd_active {
+                btn = btn.hover(|s| s.bg(palette.bg_item_hover));
+            }
+            g1 = g1.child(render_setting_row(
+                "voice-row-config-corrupt",
+                "配置文件已损坏",
+                Some((err_msg.as_str(), true)),
+                &palette,
+                btn,
+            ));
+        }
+
+        g1 = g1.child(self.render_package_status_row(&palette, kbd_active, &entity));
+
+        // ─── Group 2: 使用方式 ───────────────────────────────────────────
+        let mut g2 = div()
+            .w_full()
+            .pt(px(40.0))
+            .flex()
+            .flex_col()
+            .child(section_heading("使用方式", &palette));
+
+        if !installed {
+            g2 = g2.child(
+                apply_scale(div(), scale::CAPTION)
+                    .pb(px(6.0))
+                    .text_color(palette.text_muted)
+                    .child(cjk_inline_label("安装离线语音输入包后即可配置以下选项")),
+            );
+        }
+
+        // Row 1: 启用语音输入
+        let e_en = entity.clone();
+        let enabled_ctrl = render_switch(
+            "voice-enabled",
+            "启用语音输入",
+            self.settings.enabled,
+            installed,
+            self.tracker.clone(),
+            &palette,
+            move |next, _, cx| {
+                e_en.update(cx, |this, cx| {
+                    this.kbd_active = false;
+                    this.patch_settings(
+                        json!({ "enabled": next }),
+                        Some("已自动保存".to_owned()),
+                        cx,
+                    );
+                });
+            },
+            window,
+            cx,
+        );
+
+        // Row 2: 麦克风 + 6-bar 实时音量条
+        let mic_ctrl = self.render_mic_control(
+            installed, kbd_active, kbd_style, &palette, &entity, window, cx,
+        );
+
+        // Row 3: 触发快捷键
+        let hk_ctrl = self.render_hotkey_control(installed, kbd_active, &palette, &entity);
+
+        // Row 4: 触发方式
+        let e_mode = entity.clone();
+        let mode_str = match self.settings.trigger_mode {
+            VoiceTriggerModeDto::Hold => "hold",
+            VoiceTriggerModeDto::Toggle => "toggle",
+        };
+        let mode_ctrl = render_segmented_control(
+            "voice-trigger-mode",
+            &[("hold", "按住说话"), ("toggle", "点击切换")],
+            mode_str,
+            installed,
+            kbd_active,
+            self.tracker.clone(),
+            &palette,
+            move |val, _, cx| {
+                let owned = val.to_owned();
+                e_mode.update(cx, |this, cx| {
+                    this.kbd_active = false;
+                    this.patch_settings(
+                        json!({ "triggerMode": owned }),
+                        Some("已自动保存".to_owned()),
+                        cx,
+                    );
+                });
+            },
+            window,
+            cx,
+        );
+
+        let rows_wrap = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .when(!installed, |el| el.opacity(0.48))
+            .child(render_setting_row(
+                "voice-row-enabled",
+                "启用语音输入",
+                Some(("在输入框点击麦克风或使用快捷键启动本地语音识别", false)),
+                &palette,
+                enabled_ctrl,
+            ))
+            .child(render_setting_row(
+                "voice-row-mic",
+                "麦克风",
+                Some(("默认跟随系统录音设备，右侧显示当前实时输入音量", false)),
+                &palette,
+                mic_ctrl,
+            ))
+            .child(render_setting_row(
+                "voice-row-hotkey",
+                "触发快捷键",
+                Some(("仅在软件窗口聚焦且当前页面存在输入框时触发", false)),
+                &palette,
+                hk_ctrl,
+            ))
+            .child(render_setting_row(
+                "voice-row-trigger-mode",
+                "触发方式",
+                Some((
+                    "按住说话松手即识别；点击切换按一次开始、再按一次结束",
+                    false,
+                )),
+                &palette,
+                mode_ctrl,
+            ));
+
+        g2 = g2.child(rows_wrap);
+
+        let active_spec = (kbd_active && !self.mic_dropdown_open).then(|| {
+            KbdDynamicSpec::control(
+                self.target_track_key(self.selected_target),
+                KbdRailPlacement::LeftOutside,
+            )
+        });
+
+        div()
+            .id("settings-voice-tab")
+            .test_support()
+            .a11y_region("settings-voice-tab", "语音输入设置")
+            .relative()
+            .w_full()
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _w, cx| {
+                if this.kbd_active
+                    && pointer_moved_past_threshold(&mut this.last_pointer, ev.position)
+                {
+                    this.kbd_active = false;
+                    cx.notify();
+                }
+            }))
+            .flex()
+            .flex_col()
+            .child(g1)
+            .child(g2)
+            .child(render_gliding_dynamic_indicator(
+                "settings-voice-kbd-ind",
+                kbd_style,
+                active_spec,
+                self.tracker.clone(),
+                &palette,
+                window,
+                cx,
+            ))
+    }
+}
+
+impl VoiceTabView {
+    fn render_package_status_row(
+        &self,
+        palette: &DesktopPalette,
+        kbd_active: bool,
+        entity: &gpui::Entity<Self>,
+    ) -> impl IntoElement {
+        let pkg = &self.package_status;
+        let state = pkg.state;
+        let tr_pri = self.tracker.clone();
+        let tr_sec = self.tracker.clone();
+
+        let (title_badge_color, status_title, status_desc, is_err) = match state {
+            VoicePackageStateDto::Uninstalled => (
+                palette.text_muted,
+                "离线语音输入包".to_owned(),
+                "未安装（约 140 MB），下载并安全校验通过后可在本地离线转写".to_owned(),
+                false,
+            ),
+            VoicePackageStateDto::Checking => (
+                palette.accent_ink,
+                "离线语音输入包".to_owned(),
+                "正在从官方发布源检查语音输入包…".to_owned(),
+                false,
+            ),
+            VoicePackageStateDto::Downloading => {
+                let desc = match (pkg.downloaded_bytes, pkg.archive_bytes) {
+                    (Some(done), Some(total)) if total > 0 => {
+                        let pct = ((done as f64 / total as f64) * 100.0).clamp(0.0, 100.0);
+                        format!(
+                            "正在下载语音输入包… {:.0}%（{:.1} / {:.1} MB）",
+                            pct,
+                            done as f64 / 1_048_576.0,
+                            total as f64 / 1_048_576.0
+                        )
+                    }
+                    (Some(done), _) if done > 0 => {
+                        format!("正在下载语音输入包… {:.1} MB", done as f64 / 1_048_576.0)
+                    }
+                    _ => "正在下载语音输入包…".to_owned(),
+                };
+                (palette.accent_ink, "离线语音输入包".to_owned(), desc, false)
+            }
+            VoicePackageStateDto::Verifying => (
+                palette.accent_ink,
+                "离线语音输入包".to_owned(),
+                "正在校验签名与文件完整性…".to_owned(),
+                false,
+            ),
+            VoicePackageStateDto::Ready => {
+                if pkg.error_kind.is_some() && !pkg.message.trim().is_empty() {
+                    (
+                        palette.status_warning,
+                        "离线语音输入包".to_owned(),
+                        pkg.message.clone(),
+                        true,
+                    )
+                } else {
+                    let ver = pkg.installed_version.as_deref().unwrap_or("已安装");
+                    let size_part = pkg
+                        .installed_bytes
+                        .filter(|&b| b > 0)
+                        .map(|b| format!(" · {:.0} MB", b as f64 / 1_048_576.0))
+                        .unwrap_or_default();
+                    let upd_part = if pkg.update_available {
+                        pkg.available_version
+                            .as_deref()
+                            .map(|v| format!(" · 发现新版本 {v}"))
+                            .unwrap_or_else(|| " · 发现新版本".to_owned())
+                    } else {
+                        String::new()
+                    };
+                    (
+                        palette.status_success,
+                        "离线语音输入包".to_owned(),
+                        format!("已安装 {ver}{size_part}{upd_part}"),
+                        false,
+                    )
+                }
+            }
+            VoicePackageStateDto::Error => (
+                palette.status_danger,
+                "离线语音输入包".to_owned(),
+                if pkg.message.trim().is_empty() {
+                    "语音输入包操作失败，请稍后重试。".to_owned()
+                } else {
+                    pkg.message.clone()
+                },
+                true,
+            ),
+        };
+
+        let progress_ratio: Option<f32> = match state {
+            VoicePackageStateDto::Downloading => match (pkg.downloaded_bytes, pkg.archive_bytes) {
+                (Some(done), Some(total)) if total > 0 => {
+                    Some((done as f32 / total as f32).clamp(0.02, 1.0))
+                }
+                _ => Some(0.18),
+            },
+            VoicePackageStateDto::Verifying => Some(1.0),
+            _ => None,
+        };
+
+        let mut left = div()
+            .min_w_0()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .w(px(7.0))
+                            .h(px(7.0))
+                            .rounded(radius::FULL)
+                            .bg(title_badge_color),
+                    )
+                    .child(
+                        apply_scale(div(), scale::BODY)
+                            .text_color(palette.text_primary)
+                            .child(cjk_inline_label(status_title)),
+                    ),
+            )
+            .child(
+                apply_scale(div(), scale::CAPTION)
+                    .text_color(if is_err {
+                        palette.status_danger
+                    } else {
+                        palette.text_muted
+                    })
+                    .child(SharedString::from(status_desc)),
+            );
+
+        if let Some(ratio) = progress_ratio {
+            left = left.child(
+                div()
+                    .mt(px(4.0))
+                    .w(px(320.0))
+                    .h(px(4.0))
+                    .rounded(radius::FULL)
+                    .bg(palette.bg_track_recess)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .h_full()
+                            .w(gpui::relative(ratio))
+                            .rounded(radius::FULL)
+                            .bg(palette.accent_solid),
+                    ),
+            );
+        }
+
+        let mut actions = div().flex_shrink_0().flex().items_center().gap(px(8.0));
+
+        match state {
+            VoicePackageStateDto::Uninstalled | VoicePackageStateDto::Error => {
+                let e_inst = entity.clone();
+                let label = if state == VoicePackageStateDto::Error {
+                    "重试下载"
+                } else {
+                    "下载语音包"
+                };
+                let mut btn = apply_scale(div(), scale::UI_MEDIUM)
+                    .id("voice-pkg-primary-btn")
+                    .test_support()
+                    .a11y_button("voice-pkg-primary-btn", label)
+                    .h(px(28.0))
+                    .px(px(12.0))
+                    .rounded(radius::CONTROL)
+                    .bg(palette.accent_solid)
+                    .text_color(palette.text_on_accent)
+                    .flex()
+                    .items_center()
+                    .when(self.package_action_busy, |el| el.opacity(0.6))
+                    .on_prepaint(move |bounds, _, _| tr_pri.set("voice-pkg-primary-btn", bounds))
+                    .on_click(move |_, _, cx| {
+                        e_inst.update(cx, |this, cx| {
+                            this.kbd_active = false;
+                            this.trigger_install_package(cx);
+                        });
+                    })
+                    .child(cjk_inline_label(label));
+                if !kbd_active && !self.package_action_busy {
+                    btn = btn.hover(|s| s.bg(palette.accent_hover));
+                }
+                actions = actions.child(btn);
+            }
+            VoicePackageStateDto::Checking | VoicePackageStateDto::Verifying => {
+                let label = if state == VoicePackageStateDto::Checking {
+                    "检查中…"
+                } else {
+                    "校验中…"
+                };
+                actions = actions.child(
+                    apply_scale(div(), scale::UI_MEDIUM)
+                        .id("voice-pkg-primary-btn")
+                        .h(px(28.0))
+                        .px(px(12.0))
+                        .rounded(radius::CONTROL)
+                        .border_1()
+                        .border_color(palette.border_subtle)
+                        .bg(palette.bg_surface)
+                        .text_color(palette.text_muted)
+                        .flex()
+                        .items_center()
+                        .on_prepaint(move |bounds, _, _| {
+                            tr_pri.set("voice-pkg-primary-btn", bounds)
+                        })
+                        .child(cjk_inline_label(label)),
+                );
+            }
+            VoicePackageStateDto::Downloading => {
+                let e_cancel = entity.clone();
+                let mut cancel_btn = apply_scale(div(), scale::UI_MEDIUM)
+                    .id("voice-pkg-primary-btn")
+                    .test_support()
+                    .a11y_button("voice-pkg-primary-btn", "取消下载")
+                    .h(px(28.0))
+                    .px(px(12.0))
+                    .rounded(radius::CONTROL)
+                    .border_1()
+                    .border_color(palette.border_strong)
+                    .bg(palette.bg_surface)
+                    .text_color(palette.text_primary)
+                    .flex()
+                    .items_center()
+                    .on_prepaint(move |bounds, _, _| tr_pri.set("voice-pkg-primary-btn", bounds))
+                    .active(|s| s.bg(palette.bg_active_press))
+                    .on_click(move |_, _, cx| {
+                        e_cancel.update(cx, |this, cx| {
+                            this.kbd_active = false;
+                            this.trigger_cancel_package(cx);
+                        });
+                    })
+                    .child(cjk_inline_label("取消"));
+                if !kbd_active {
+                    cancel_btn = cancel_btn.hover(|s| s.bg(palette.bg_item_hover));
+                }
+                actions = actions.child(cancel_btn);
+            }
+            VoicePackageStateDto::Ready => {
+                let e_pri = entity.clone();
+                let e_rm = entity.clone();
+                let update_avail = pkg.update_available;
+                let pri_label = if update_avail {
+                    "更新语音包"
+                } else {
+                    "检查更新"
+                };
+                let mut pri_btn = apply_scale(div(), scale::UI_MEDIUM)
+                    .id("voice-pkg-primary-btn")
+                    .test_support()
+                    .a11y_button("voice-pkg-primary-btn", pri_label)
+                    .h(px(28.0))
+                    .px(px(12.0))
+                    .rounded(radius::CONTROL)
+                    .flex()
+                    .items_center()
+                    .on_prepaint(move |bounds, _, _| tr_pri.set("voice-pkg-primary-btn", bounds))
+                    .on_click(move |_, _, cx| {
+                        e_pri.update(cx, |this, cx| {
+                            this.kbd_active = false;
+                            if update_avail {
+                                this.trigger_install_package(cx);
+                            } else {
+                                this.trigger_check_package(cx);
+                            }
+                        });
+                    })
+                    .child(cjk_inline_label(pri_label));
+                if update_avail {
+                    pri_btn = pri_btn
+                        .bg(palette.accent_solid)
+                        .text_color(palette.text_on_accent);
+                    if !kbd_active {
+                        pri_btn = pri_btn.hover(|s| s.bg(palette.accent_hover));
+                    }
+                } else {
+                    pri_btn = pri_btn
+                        .border_1()
+                        .border_color(palette.border_strong)
+                        .bg(palette.bg_surface)
+                        .text_color(palette.text_primary)
+                        .active(|s| s.bg(palette.bg_active_press));
+                    if !kbd_active {
+                        pri_btn = pri_btn.hover(|s| s.bg(palette.bg_item_hover));
+                    }
+                }
+
+                let rm_label = if self.remove_confirm_armed {
+                    "确认移除"
+                } else {
+                    "移除"
+                };
+                let mut rm_btn = apply_scale(div(), scale::UI_MEDIUM)
+                    .id("voice-pkg-secondary-btn")
+                    .test_support()
+                    .a11y_button("voice-pkg-secondary-btn", rm_label)
+                    .h(px(28.0))
+                    .px(px(10.0))
+                    .rounded(radius::CONTROL)
+                    .border_1()
+                    .border_color(if self.remove_confirm_armed {
+                        palette.status_danger
+                    } else {
+                        palette.border_subtle
+                    })
+                    .bg(if self.remove_confirm_armed {
+                        palette.status_danger
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .text_color(if self.remove_confirm_armed {
+                        palette.text_on_accent
+                    } else {
+                        palette.text_secondary
+                    })
+                    .flex()
+                    .items_center()
+                    .on_prepaint(move |bounds, _, _| tr_sec.set("voice-pkg-secondary-btn", bounds))
+                    .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, _, cx| {
+                        e_rm.update(cx, |this, cx| {
+                            this.kbd_active = false;
+                            this.trigger_remove_package(cx);
+                        });
+                    })
+                    .child(cjk_inline_label(rm_label));
+                if !kbd_active && !self.remove_confirm_armed {
+                    rm_btn = rm_btn.hover(|s| {
+                        s.bg(palette.bg_item_hover)
+                            .text_color(palette.status_danger)
+                    });
+                }
+
+                actions = actions.child(pri_btn).child(rm_btn);
+            }
+        }
+
+        div()
+            .id("voice-row-package")
+            .w_full()
+            .min_h(px(64.0))
+            .py(px(12.0))
+            .border_b_1()
+            .border_color(palette.border_subtle)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(space::LG)
+            .child(left)
+            .child(actions)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_mic_control(
+        &self,
+        enabled: bool,
+        kbd_active: bool,
+        kbd_style: KeyboardFocusStyleDto,
+        palette: &DesktopPalette,
+        entity: &gpui::Entity<Self>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui::AnyElement {
+        // 6-bar real-time WASAPI level meter
+        const BAR_HEIGHTS: [f32; 6] = [5.0, 8.0, 11.0, 14.0, 11.0, 8.0];
+        let active_bars = if enabled && self.settings.enabled {
+            (self.monitor_level * 6.5).round().clamp(0.0, 6.0) as usize
+        } else {
+            0
+        };
+        let mut meter_row = div()
+            .id("voice-mic-meter")
+            .h(px(18.0))
+            .px(px(6.0))
+            .flex()
+            .items_center()
+            .gap(px(2.5));
+        for (i, bar_h) in BAR_HEIGHTS.iter().enumerate() {
+            let lit = i < active_bars;
+            meter_row = meter_row.child(div().w(px(2.5)).h(px(*bar_h)).rounded(radius::FULL).bg(
+                if lit {
+                    palette.accent_solid
+                } else {
+                    palette.border_strong
+                },
+            ));
+        }
+
+        let is_open = self.mic_dropdown_open && enabled;
+        let pop_p = motion::surface_presence(
+            "voice-mic-popover-p",
+            is_open,
+            motion::POPOVER_OPEN,
+            window,
+            cx,
+        );
+        let chev = motion::animated_chevron(
+            "voice-mic-chev",
+            is_open,
+            true,
+            px(12.0),
+            palette.text_secondary,
+            window,
+            cx,
+        );
+        let label = self.current_mic_label();
+        let tr = self.tracker.clone();
+        let e_toggle = entity.clone();
+
+        let mut trigger = apply_scale(div(), scale::CAPTION_MEDIUM)
+            .id("voice-mic-trigger")
+            .test_support()
+            .a11y_button("voice-mic-trigger", format!("麦克风：{label}"))
+            .h(px(28.0))
+            .min_w(px(164.0))
+            .max_w(px(250.0))
+            .px(px(10.0))
+            .rounded(radius::CONTROL)
+            .border_1()
+            .border_color(if is_open {
+                palette.border_focus
+            } else {
+                palette.border_subtle
+            })
+            .bg(palette.bg_workspace)
+            .text_color(palette.text_primary)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .on_prepaint(move |bounds, _, _| tr.set("voice-mic-trigger", bounds))
+            .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, _, cx| {
+                if !enabled {
+                    return;
+                }
+                cx.stop_propagation();
+                e_toggle.update(cx, |this, cx| {
+                    this.kbd_active = false;
+                    this.mic_dropdown_open = !this.mic_dropdown_open;
+                    this.mic_menu_kbd_active = false;
+                    this.mic_menu_idx = this.current_mic_menu_index();
+                    if this.mic_dropdown_open {
+                        this.refresh_devices_async(cx);
+                    }
+                    cx.notify();
+                });
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .child(cjk_inline_label(label)),
+            )
+            .child(chev);
+        if enabled && !kbd_active {
+            trigger = trigger.hover(|s| s.bg(palette.bg_item_hover));
+        }
+
+        let mut dropdown_wrap = div().relative().child(trigger);
+
+        if pop_p > 0.01 {
+            let mut menu = div()
+                .id("voice-mic-menu")
+                .relative()
+                .occlude()
+                .w(px(280.0))
+                .max_h(px(240.0))
+                .p(px(4.0))
+                .rounded(radius::ROW)
+                .border_1()
+                .border_color(palette.border_subtle)
+                .bg(palette.bg_elevated)
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+            // Item 0: 系统默认麦克风
+            let cur_mic = self.settings.effective_desktop_microphone_id();
+            let default_selected = cur_mic.is_empty();
+            menu = menu.child(self.render_mic_menu_item(
+                0,
+                "系统默认麦克风".to_owned(),
+                default_selected,
+                palette,
+                entity,
+            ));
+
+            for (i, dev) in self.devices.iter().enumerate() {
+                let selected = cur_mic == dev.id;
+                let suffix = if dev.is_default { "（默认）" } else { "" };
+                menu = menu.child(self.render_mic_menu_item(
+                    i + 1,
+                    format!("{}{}", dev.name, suffix),
+                    selected,
+                    palette,
+                    entity,
+                ));
+            }
+
+            let refresh_idx = self.devices.len() + 1;
+            menu = menu
+                .child(
+                    div()
+                        .my(px(2.0))
+                        .h(px(1.0))
+                        .w_full()
+                        .bg(palette.border_subtle),
+                )
+                .child(self.render_mic_menu_item(
+                    refresh_idx,
+                    "刷新设备列表".to_owned(),
+                    false,
+                    palette,
+                    entity,
+                ));
+
+            let menu_spec = (is_open && self.mic_menu_kbd_active).then(|| {
+                let clamped = self
+                    .mic_menu_idx
+                    .min(self.mic_menu_item_count().saturating_sub(1));
+                KbdDynamicSpec::control(
+                    format!("voice-mic-opt-{clamped}"),
+                    KbdRailPlacement::LeftInside,
+                )
+                .with_radius(6.0)
+            });
+            menu = menu.child(render_gliding_dynamic_indicator(
+                "voice-mic-menu-kbd",
+                kbd_style,
+                menu_spec,
+                self.mic_menu_tracker.clone(),
+                palette,
+                window,
+                cx,
+            ));
+
+            let pop_el = motion::apply_popover_motion(
+                menu,
+                pop_p,
+                -6.0,
+                window.scale_factor(),
+                palette.craft_lift_shadows(),
+            );
+            dropdown_wrap = dropdown_wrap.child(
+                gpui::deferred(div().absolute().top(px(32.0)).right_0().child(pop_el))
+                    .with_priority(20),
+            );
+        }
+
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(meter_row)
+            .child(dropdown_wrap)
+            .into_any_element()
+    }
+
+    fn render_mic_menu_item(
+        &self,
+        idx: usize,
+        label: String,
+        selected: bool,
+        palette: &DesktopPalette,
+        entity: &gpui::Entity<Self>,
+    ) -> impl IntoElement {
+        let device_id = self.mic_menu_id(idx);
+        let item_id = SharedString::from(format!("voice-mic-opt-{idx}"));
+        let tr = self.mic_menu_tracker.clone();
+        let key = item_id.clone();
+        let e = entity.clone();
+        let mut row = apply_scale(div(), scale::CAPTION)
+            .id(item_id.clone())
+            .test_support()
+            .a11y_button(item_id, label.clone())
+            .h(px(28.0))
+            .px(px(8.0))
+            .rounded(radius::CONTROL)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .text_color(palette.text_primary)
+            .bg(if selected {
+                palette.bg_item_active
+            } else {
+                gpui::transparent_black()
+            })
+            .on_prepaint(move |bounds, _, _| tr.set(key.clone(), bounds))
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                e.update(cx, |this, cx| {
+                    this.activate_mic_menu_item(device_id.as_deref(), cx)
+                });
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .child(cjk_inline_label(label)),
+            );
+        if !self.mic_menu_kbd_active {
+            row = row.hover(|s| s.bg(palette.bg_item_hover));
+        }
+        if selected {
+            row = row.child(
+                Icon::new(IconName::Check)
+                    .size(px(13.0))
+                    .text_color(palette.accent_ink),
+            );
+        }
+        row
+    }
+
+    fn render_hotkey_control(
+        &self,
+        enabled: bool,
+        kbd_active: bool,
+        palette: &DesktopPalette,
+        entity: &gpui::Entity<Self>,
+    ) -> impl IntoElement {
+        let recording = self.recording_hotkey;
+        let display = if recording {
+            "按下快捷键…（Esc 取消）".to_owned()
+        } else {
+            format_voice_hotkey_label(&self.settings.hotkey)
+        };
+        let is_custom = !self.settings.hotkey.trim().eq_ignore_ascii_case("RAlt");
+        let tr_rec = self.tracker.clone();
+        let e_rec = entity.clone();
+
+        let mut rec_btn = apply_scale(div(), scale::CAPTION_MEDIUM)
+            .id("voice-hk-record")
+            .test_support()
+            .a11y_button(
+                "voice-hk-record",
+                if recording {
+                    "取消快捷键录制"
+                } else {
+                    "设置语音输入快捷键"
+                },
+            )
+            .h(px(28.0))
+            .px(px(10.0))
+            .rounded(radius::CONTROL)
+            .border_1()
+            .border_color(if recording {
+                palette.accent_ink
+            } else {
+                palette.border_subtle
+            })
+            .bg(if recording {
+                palette.accent_subtle
+            } else {
+                palette.bg_surface
+            })
+            .text_color(if recording {
+                palette.accent_ink
+            } else {
+                palette.text_primary
+            })
+            .flex()
+            .items_center()
+            .on_prepaint(move |bounds, _, _| tr_rec.set("voice-hk-record", bounds))
+            .active(|s| s.bg(palette.bg_active_press))
+            .on_click(move |_, w, cx| {
+                if !enabled {
+                    return;
+                }
+                e_rec.update(cx, |this, cx| {
+                    this.kbd_active = false;
+                    this.recording_hotkey = !this.recording_hotkey;
+                    if this.recording_hotkey {
+                        this.suppress_next_focus_kbd = true;
+                        this.focus_handle.focus(w, cx);
+                    }
+                    cx.notify();
+                });
+            })
+            .child(SharedString::from(display));
+        if enabled && !kbd_active {
+            rec_btn = rec_btn.hover(|s| {
+                s.border_color(palette.border_strong)
+                    .bg(palette.bg_item_hover)
+            });
+        }
+
+        let mut row = div().flex().items_center().gap(px(8.0)).child(rec_btn);
+        if is_custom {
+            let tr_rst = self.tracker.clone();
+            let e_rst = entity.clone();
+            let mut reset_btn = apply_scale(div(), scale::CAPTION)
+                .id("voice-hk-reset")
+                .test_support()
+                .a11y_button("voice-hk-reset", "恢复默认语音快捷键")
+                .h(px(28.0))
+                .px(px(6.0))
+                .rounded(radius::CONTROL)
+                .text_color(palette.text_secondary)
+                .flex()
+                .items_center()
+                .on_prepaint(move |bounds, _, _| tr_rst.set("voice-hk-reset", bounds))
+                .active(|s| s.bg(palette.bg_active_press))
+                .on_click(move |_, _, cx| {
+                    if !enabled {
+                        return;
+                    }
+                    e_rst.update(cx, |this, cx| {
+                        this.kbd_active = false;
+                        this.recording_hotkey = false;
+                        this.patch_settings(
+                            json!({ "hotkey": "RAlt" }),
+                            Some("语音快捷键已恢复为右 Alt".to_owned()),
+                            cx,
+                        );
+                    });
+                })
+                .child(cjk_inline_label("恢复默认"));
+            if enabled && !kbd_active {
+                reset_btn = reset_btn
+                    .hover(|s| s.bg(palette.bg_item_hover).text_color(palette.text_primary));
+            }
+            row = row.child(reset_btn);
+        }
+        row
+    }
+}
+
+fn section_heading(title: &'static str, palette: &DesktopPalette) -> impl IntoElement {
+    apply_scale(div(), scale::BODY_SEMIBOLD)
+        .w_full()
+        .pb(px(12.0))
+        .border_b_1()
+        .border_color(palette.border_subtle)
+        .text_color(palette.text_primary)
+        .child(cjk_inline_label(title))
+}
+
+fn render_setting_row(
+    id: &'static str,
+    label: &'static str,
+    subtitle: Option<(&str, bool)>,
+    palette: &DesktopPalette,
+    control: impl IntoElement,
+) -> impl IntoElement {
+    let mut left = div()
+        .min_w_0()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(
+            apply_scale(div(), scale::BODY)
+                .text_color(palette.text_primary)
+                .child(cjk_inline_label(label)),
+        );
+    if let Some((sub, is_err)) = subtitle {
+        left = left.child(
+            apply_scale(div(), scale::CAPTION)
+                .text_color(if is_err {
+                    palette.status_danger
+                } else {
+                    palette.text_muted
+                })
+                .child(SharedString::from(sub.to_owned())),
+        );
+    }
+
+    div()
+        .id(id)
+        .w_full()
+        .min_h(px(56.0))
+        .py(px(10.0))
+        .border_b_1()
+        .border_color(palette.border_subtle)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(space::LG)
+        .child(left)
+        .child(div().flex_shrink_0().child(control))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_switch(
+    id: &'static str,
+    a11y_label: &'static str,
+    checked: bool,
+    interactive: bool,
+    tracker: KbdDynamicBoundsTracker,
+    palette: &DesktopPalette,
+    on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::AnyElement {
+    let t = motion::animated_state_progress(format!("switch-{id}"), checked, window, cx);
+    let knob_x = motion::snap_device_px(t * 16.0, window.scale_factor());
+    let track_bg = motion::lerp_hsla(palette.bg_track_recess, palette.accent_solid, t);
+    let track_border = motion::lerp_hsla(palette.border_subtle, palette.accent_solid, t);
+
+    div()
+        .id(id)
+        .test_support()
+        .a11y_toggle_button(id, a11y_label, checked)
+        .w(px(36.0))
+        .h(px(20.0))
+        .p(px(1.0))
+        .rounded(radius::FULL)
+        .bg(track_bg)
+        .border_1()
+        .border_color(track_border)
+        .flex()
+        .items_center()
+        .on_prepaint(move |bounds, _, _| {
+            tracker.set(id, bounds);
+        })
+        .on_click(move |_, w, cx| {
+            if interactive {
+                on_toggle(!checked, w, cx);
+            }
+        })
+        .child(
+            div()
+                .relative()
+                .left(px(knob_x))
+                .w(px(16.0))
+                .h(px(16.0))
+                .rounded(radius::FULL)
+                .bg(palette.text_on_accent)
+                .shadow(palette.craft_lift_shadows()),
+        )
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_segmented_control(
+    prefix: &'static str,
+    options: &[(&str, &str)],
+    current: &str,
+    interactive: bool,
+    kbd_active: bool,
+    tracker: KbdDynamicBoundsTracker,
+    palette: &DesktopPalette,
+    on_select: impl Fn(&str, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::AnyElement {
+    let on_select = Rc::new(on_select);
+    let selected_idx = options.iter().position(|(v, _)| *v == current).unwrap_or(0);
+    let cache = window.use_keyed_state(
+        SharedString::from(format!("seg-bounds-{prefix}")),
+        cx,
+        |_, _| {
+            Rc::new(RefCell::new(SegBoundsCache {
+                container_left: 0.0,
+                items: vec![(0.0, 0.0); options.len()],
+            }))
+        },
+    );
+    let cache_rc = cache.read(cx).clone();
+    let snap = cache_rc.borrow().clone();
+    let (raw_left, raw_w) = snap.items.get(selected_idx).copied().unwrap_or((0.0, 0.0));
+    let has_measured = raw_w > 1.0;
+
+    let pill_x = if has_measured {
+        motion::snap_device_px(
+            transition(
+                SharedString::from(format!("seg-pill-x-{prefix}")),
+                (raw_left - snap.container_left).max(0.0),
+                Transition::new(motion::NORMAL).ease(motion::ease_in_out()),
+                window,
+                cx,
+            ),
+            window.scale_factor(),
+        )
+    } else {
+        0.0
+    };
+    let pill_w = if has_measured {
+        motion::snap_device_px(
+            transition(
+                SharedString::from(format!("seg-pill-w-{prefix}")),
+                raw_w,
+                Transition::new(motion::NORMAL).ease(motion::ease_in_out()),
+                window,
+                cx,
+            ),
+            window.scale_factor(),
+        )
+    } else {
+        0.0
+    };
+
+    let cache_container = Rc::clone(&cache_rc);
+    let mut track = div()
+        .id(SharedString::from(format!("seg-track-{prefix}")))
+        .relative()
+        .p(px(2.0))
+        .rounded(px(6.0))
+        .bg(palette.bg_track_recess)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .flex()
+        .items_center()
+        .gap(px(2.0))
+        .on_prepaint(move |bounds: Bounds<Pixels>, window, _| {
+            let left = f32::from(bounds.origin.x);
+            let mut c = cache_container.borrow_mut();
+            if (c.container_left - left).abs() > 0.5 {
+                c.container_left = left;
+                window.refresh();
+            }
+        });
+
+    if has_measured && pill_w > 1.0 {
+        track = track.child(
+            div()
+                .absolute()
+                .top(px(2.0))
+                .left(px(pill_x))
+                .w(px(pill_w))
+                .h(px(24.0))
+                .rounded(radius::CONTROL)
+                .bg(palette.bg_elevated)
+                .border_1()
+                .border_color(palette.border_subtle)
+                .shadow(palette.craft_lift_shadows()),
+        );
+    }
+
+    for (idx, &(val, label)) in options.iter().enumerate() {
+        let selected = idx == selected_idx;
+        let cb = Rc::clone(&on_select);
+        let val_owned = val.to_owned();
+        let btn_id = SharedString::from(format!("{prefix}-{val}"));
+        let label_owned = label.to_owned();
+        let cache_item = Rc::clone(&cache_rc);
+        let tr_item = tracker.clone();
+        let key_item = btn_id.clone();
+        let mut btn = apply_scale(
+            div(),
+            if selected {
+                scale::CAPTION_MEDIUM
+            } else {
+                scale::CAPTION
+            },
+        )
+        .id(btn_id.clone())
+        .test_support()
+        .a11y_button(btn_id, label_owned)
+        .relative()
+        .h(px(24.0))
+        .px(px(10.0))
+        .rounded(radius::CONTROL)
+        .bg(if selected && !has_measured {
+            palette.bg_elevated
+        } else {
+            gpui::transparent_black()
+        })
+        .text_color(if selected {
+            palette.text_primary
+        } else {
+            palette.text_secondary
+        })
+        .flex()
+        .items_center()
+        .on_prepaint(move |bounds: Bounds<Pixels>, window, _| {
+            tr_item.set(key_item.clone(), bounds);
+            let left = f32::from(bounds.origin.x);
+            let width = f32::from(bounds.size.width);
+            let mut c = cache_item.borrow_mut();
+            let changed = c
+                .items
+                .get(idx)
+                .is_none_or(|&(l, w)| (l - left).abs() > 0.5 || (w - width).abs() > 0.5);
+            if changed {
+                if idx >= c.items.len() {
+                    c.items.resize(idx + 1, (0.0, 0.0));
+                }
+                c.items[idx] = (left, width);
+                window.refresh();
+            }
+        })
+        .on_click(move |_, w, cx| {
+            if interactive && !selected {
+                cb(&val_owned, w, cx);
+            }
+        })
+        .child(cjk_inline_label(label));
+        if interactive && !kbd_active && !selected {
+            let hover_fg = palette.text_primary;
+            btn = btn.hover(move |s| s.text_color(hover_fg));
+        }
+        track = track.child(btn);
+    }
+    track.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loading_new_revision_waits_for_the_current_request() {
+        let mut requests = VoiceSettingsRequests::default();
+        assert!(requests.start_load(1, false));
+        assert!(!requests.start_load(2, false));
+        requests.finish();
+        assert!(requests.start_load(2, false));
+        requests.finish();
+        assert!(!requests.start_load(2, false));
+    }
+
+    #[gpui::test]
+    fn device_refresh_and_package_loss_keep_input_targets_valid(cx: &mut gpui::TestAppContext) {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let client = ClientHandle::for_snapshot_test(rt.handle(), Default::default());
+        cx.update(gpui_kit::init);
+        let win = cx.open_window(gpui::size(px(900.0), px(720.0)), move |window, cx| {
+            VoiceTabView::new(client, ScrollHandle::new(), window, cx)
+        });
+        win.update(cx, |tab, _, cx| {
+            let dev = |id: &str| AudioInputDevice {
+                id: id.into(),
+                name: id.into(),
+                is_default: false,
+            };
+            tab.package_status.installed = true;
+            tab.set_devices(vec![dev("a"), dev("b")]);
+            tab.mic_dropdown_open = true;
+            tab.mic_menu_kbd_active = true;
+            tab.mic_menu_idx = 1;
+            tab.set_devices(vec![dev("b"), dev("a")]);
+            assert_eq!(tab.mic_menu_idx, 2);
+            tab.set_devices(vec![dev("b")]);
+            assert!(!tab.has_dropdown());
+            tab.mic_dropdown_open = true;
+            tab.selected_target = VoiceTarget::Enabled;
+            tab.recording_hotkey = true;
+            tab.active_on_screen = true;
+            tab.removing_package = true;
+            assert!(!tab.should_run_mic_monitor());
+            tab.removing_package = false;
+            assert!(tab.should_run_mic_monitor());
+            tab.monitor_level = 0.75;
+            tab.client.update_voice_package_snapshot(Default::default());
+            tab.sync_package(cx);
+            assert_eq!(tab.monitor_level, 0.0);
+            assert!(!tab.has_dropdown() && !tab.recording_hotkey);
+            assert_eq!(tab.selected_target, VoiceTarget::PackagePrimary);
+        })
+        .unwrap();
+    }
+}

@@ -550,6 +550,15 @@ mod tail_repair_guard {
             std::fs::read_to_string(&path).unwrap(),
             format!("{header}\n")
         );
+        assert_eq!(store.load_entries().unwrap().len(), 1);
+        assert_eq!(store.last_tail_repair(), Some(&TailRepairOutcome::Clean));
+
+        std::fs::write(&path, format!("{header}\nbroken\n{header}\n")).unwrap();
+        store.load_entries().unwrap();
+        assert_eq!(store.skipped_intermediate_corrupt_lines(), 1);
+        std::fs::write(&path, "").unwrap();
+        assert!(store.load_entries().unwrap().is_empty());
+        assert_eq!(store.skipped_intermediate_corrupt_lines(), 0);
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();
     }

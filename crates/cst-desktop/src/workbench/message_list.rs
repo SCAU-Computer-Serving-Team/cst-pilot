@@ -1723,9 +1723,7 @@ impl MessageListView {
             match nav_res {
                 Err(err) => {
                     let _ = weak.update(cx, |this, cx| {
-                        this.action_in_flight = false;
-                        cx.emit(MessageListEvent::ErrorMessage(err.to_string()));
-                        cx.notify();
+                        this.finish_action_error(&session_id, err, cx);
                     });
                     return;
                 }
@@ -1812,13 +1810,16 @@ impl MessageListView {
         self.action_in_flight = true;
         cx.notify();
 
+        let visit = self.attachment_generation;
         let client = self.client.clone();
         cx.spawn(async move |weak, cx| {
             let res = client.fork_session(session_id.clone(), entry_id).await;
             let _ = client.refresh_globals().await;
             let _ = weak.update(cx, |this, cx| {
                 this.action_in_flight = false;
-                if this.session_id.as_deref() != Some(&session_id) {
+                if this.session_id.as_deref() != Some(&session_id)
+                    || this.attachment_generation != visit
+                {
                     cx.notify();
                     return;
                 }

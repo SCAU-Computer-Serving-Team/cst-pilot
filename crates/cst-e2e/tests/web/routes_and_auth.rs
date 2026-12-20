@@ -8,6 +8,51 @@ use serde_json::Value;
 use super::*;
 
 #[tokio::test]
+async fn web_late_actions_do_not_replace_new_drafts_or_settings() {
+    WebBrowser::run("web_late_actions", Default::default(), async |browser, server| {
+        let id = seed_session(server, "草稿隔离").await;
+        let (_app, _context, page) = active_page(browser, server).await;
+        page.add_init_script(r#"
+            const originalFetch = window.fetch.bind(window);
+            window.fetch = async (path, options) => {
+                if (String(path).endsWith('/tree/navigate')) return Response.json({cancelled:true});
+                if (path === '/api/auth/custom/second') return Response.json({
+                    id:'second', name:'第二个服务', baseUrl:'http://localhost', api:'openai-completions',
+                    models:[], apiKeySet:false, revision:'test'
+                });
+                if (path === '/api/settings/web-search/test') {
+                    window.probe = options.signal;
+                    return new Promise(resolve => window.finishProbe = () => resolve(Response.json({ok:false, message:'旧测试'})));
+                }
+                return originalFetch(path, options);
+            };
+        "#).await.unwrap();
+        navigate(&page, server, &format!("/s/{id}?branch=test&mode=custom")).await;
+        page.fill(COMPOSER, "保留这段提示词").await.unwrap();
+        page.click("button[aria-label='开始分支总结']:not(:disabled)").await.unwrap();
+        page.wait_for_text("已取消分支总结").await.unwrap();
+        page.wait_for_selector("button[aria-label='开始分支总结']:not(:disabled)").await.unwrap();
+        assert_eq!(page.eval_json::<String>("document.querySelector('.composer-input').textContent").await.unwrap(), "保留这段提示词");
+
+        navigate(&page, server, "/settings/custom").await;
+        page.fill("input[aria-label='API Key']", "local-only-test").await.unwrap();
+        page.eval_json::<bool>("history.pushState({key:'second'}, '', '?provider=second'); dispatchEvent(new PopStateEvent('popstate'))").await.unwrap();
+        page.wait_for("provider loaded", "document.querySelector('input[placeholder=\"如 本地网关\"]')?.value === '第二个服务'").await.unwrap();
+        assert_eq!(page.eval_json::<String>("document.querySelector('input[aria-label=\"API Key\"]').value").await.unwrap(), "");
+
+        navigate(&page, server, "/settings/tools").await;
+        page.click(".settings-service-row:has([data-provider='exa']) .settings-inline-action").await.unwrap();
+        click_text(&page, "button", "测试连接").await;
+        page.wait_for("probe started", "!!window.finishProbe").await.unwrap();
+        page.click(".settings-back").await.unwrap();
+        page.click(".settings-service-row:has([data-provider='deepseek']) .settings-inline-action").await.unwrap();
+        page.wait_for("old probe aborted", "!!window.probe?.aborted").await.unwrap();
+        page.eval_json::<bool>("(window.finishProbe(), true)").await.unwrap();
+        assert_no_js_errors(&page);
+    }).await;
+}
+
+#[tokio::test]
 async fn web_route_registry_renders_every_route() {
     WebBrowser::run("web_routes", Default::default(), async |browser, server| {
         let session = seed_session(server, "路由覆盖会话").await;
@@ -39,6 +84,12 @@ async fn web_route_registry_renders_every_route() {
             ("/sessions", "", "[aria-label='会话列表']", "全部会话"),
             ("/settings", "", "a[href='/settings/add']", "已配置"),
             ("/settings/add", "", "h2", "可添加的提供商"),
+            (
+                "/settings/capture",
+                "",
+                "[aria-label='截图与热键']",
+                "截图与热键",
+            ),
             ("/settings/custom", "", "h2", "服务连接"),
             ("/settings/general", "", "[aria-label='常规设置']", "常规"),
             (
@@ -57,9 +108,10 @@ async fn web_route_registry_renders_every_route() {
             (
                 "/settings/tools",
                 "",
-                "[aria-label='截图与热键']",
-                "截图与热键",
+                "section[aria-label='联网检索']",
+                "启用联网检索",
             ),
+            ("/settings/voice", "", ".settings-voice", "离线语音输入包"),
         ] {
             browser.step(format!("render {template}"));
             let path = template.replace(":sessionId", &session);

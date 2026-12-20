@@ -17,6 +17,7 @@ import { hasOpenDismissiblePanel, usePanelDismiss } from "../shell/panel-dismiss
 import { useSmoothWheel } from "../shell/smooth-wheel";
 import { usePresenceExit } from "../shell/use-presence-exit";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
+import { useVoiceInput } from "../voice/use-voice-input";
 import { ComposerActions } from "./composer-actions";
 import { useComposerDraftEditing, useComposerDraftImages } from "./composer-draft";
 import {
@@ -99,7 +100,7 @@ export function Composer({
 	onStop?: () => Promise<void>;
 	onCommand?: (name: "compact", text: string) => Promise<void>;
 	onFork?: () => void;
-	onSummary?: (instructions: string) => Promise<void>;
+	onSummary?: (instructions: string) => Promise<boolean>;
 	onSubmittingChange?: (submitting: boolean) => void;
 }) {
 	const busyRef = useRef(busy);
@@ -108,6 +109,7 @@ export function Composer({
 	onSubmittingChangeRef.current = onSubmittingChange;
 	useEffect(
 		() => () => {
+			editorRevision.current++;
 			onSubmittingChangeRef.current?.(false);
 		},
 		[],
@@ -457,18 +459,30 @@ export function Composer({
 	const usage = sessionUsage ? sessionUsage.contextUsage : sessionId ? (contextUsage ?? null) : null;
 	const cacheHitRate = sessionUsage?.usage?.cacheHitRate ?? null;
 	async function submit() {
-		if (busyRef.current || submitLock.current || sending || attaching || imagesLoading || restoring.current) return;
+		if (
+			voiceRecording ||
+			busyRef.current ||
+			submitLock.current ||
+			sending ||
+			attaching ||
+			imagesLoading ||
+			restoring.current
+		)
+			return;
 		// 自定义总结提示词：回车不是发消息，而是带着这段提示词去发起导航与总结。
 		if (summaryTag) {
 			if (!text.trim() || !onSummary) return;
+			const revision = editorRevision.current;
 			submitLock.current = true;
 			onSubmittingChangeRef.current?.(true);
 			setSending(true);
 			setError("");
 			try {
 				if (!(await ensureCredentials())) return;
-				if (busyRef.current) return;
-				await onSummary(text.trim());
+				if (busyRef.current || editorRevision.current !== revision) return;
+				if (!(await onSummary(text.trim()))) return;
+				if (editorRevision.current !== revision) return;
+				voice.cancelAll();
 				renderEditor("");
 				setMessageId(crypto.randomUUID());
 				sessionStorage.removeItem(draftKey);
@@ -515,7 +529,7 @@ export function Composer({
 			} else if (command === "/compact") {
 				if (!onCommand) throw new Error("请先进入会话，再使用此命令。");
 				if (!(await ensureCredentials())) return;
-				if (busyRef.current) return;
+				if (busyRef.current || editorRevision.current !== revision) return;
 				await onCommand("compact", body);
 			} else {
 				if (!onSend) throw new Error("当前无法提交消息");
@@ -542,6 +556,7 @@ export function Composer({
 			}
 			// 等待配置或本地保存期间的新输入归下一条草稿，不能被迟到完成清空。
 			if (editorRevision.current !== revision) return;
+			voice.cancelAll();
 			submittedImages.forEach((image) => {
 				URL.revokeObjectURL(image.url);
 			});
@@ -585,7 +600,10 @@ export function Composer({
 		submitLock,
 		editorRevision,
 		readEditor,
-		renderEditor,
+		renderEditor: (serialized) => {
+			voice.cancelAll();
+			renderEditor(serialized);
+		},
 		setSavedCount,
 		setError,
 	});
@@ -678,6 +696,48 @@ export function Composer({
 		return () => window.removeEventListener("pointerdown", onPointerDown, true);
 	}, [suggestionsOpen]);
 	const nothingToSend = !text.trim() && !images.length && chipCount === 0;
+	function insertTranscribedText(spoken: string) {
+		const root = editorRef.current;
+		if (!root) return;
+		const selection = window.getSelection();
+		const current = selection?.rangeCount ? selection.getRangeAt(0) : null;
+		const end = current?.endContainer;
+		const target = end instanceof Element ? end : end?.parentElement;
+		if (
+			selection &&
+			current &&
+			root.contains(current.startContainer) &&
+			root.contains(current.endContainer) &&
+			!target?.closest(".composer-chip")
+		) {
+			const range = current.cloneRange();
+			// Never overwrite an active non-collapsed user selection made while waiting for transcription;
+			// collapse to the end of the selection so spoken text inserts cleanly without data loss.
+			if (!range.collapsed) {
+				range.collapse(false);
+			}
+			const node = document.createTextNode(spoken);
+			range.insertNode(node);
+			range.setStartAfter(node);
+			range.collapse(true);
+			selection.removeAllRanges();
+			selection.addRange(range);
+		} else {
+			root.focus();
+			const node = document.createTextNode(spoken);
+			root.appendChild(node);
+			caretToEnd();
+		}
+		syncFromEditor();
+	}
+	const voice = useVoiceInput({
+		disabled: busy || sending,
+		draftKey,
+		onInsertText: insertTranscribedText,
+		onNotice: (message) => showCaptureNotice(message, "success"),
+		onError: (message) => setError(message),
+	});
+	const voiceRecording = voice.phase === "starting" || voice.phase === "recording";
 	const slashPresence = usePresenceExit(suggestions.length > 0 ? suggestions : null);
 	const filePresence = usePresenceExit(fileSuggestions.length > 0 ? fileSuggestions : null);
 	const renderedSlashSuggestions = slashPresence.value ?? [];
@@ -696,6 +756,18 @@ export function Composer({
 		<div className={`composer-shell ${home ? "composer-shell--home" : "composer-shell--chat"}`}>
 			{missingKey && (
 				<ModelKeyDialog model={missingKey.model} reason={missingKey.reason} onClose={() => setMissingKey(null)} />
+			)}
+			{voice.missingPackOpen && (
+				<ConfirmDialog
+					title="未安装语音输入包"
+					description="离线语音识别需要先下载语音输入包（约 140 MB），下载并安全校验通过后即可本地使用。当前输入框内的草稿内容已保留。"
+					confirmLabel="前往设置"
+					onCancel={() => voice.setMissingPackOpen(false)}
+					onConfirm={() => {
+						voice.setMissingPackOpen(false);
+						void navigate("/settings/voice", { viewTransition: true });
+					}}
+				/>
 			)}
 			{pendingEditId && (
 				<ConfirmDialog
@@ -980,12 +1052,26 @@ export function Composer({
 					captureDisabled={captureBusy}
 					onAttach={(files) => void attach(files)}
 					onCapture={() => void triggerRegionCapture()}
+					voice={{
+						phase: voice.phase,
+						bars: voice.bars,
+						elapsedSecs: voice.elapsedSecs,
+						startedByHold: voice.startedByHold,
+						failedMessage: voice.failedMessage,
+						hotkeyLabel: voice.hotkeyLabel,
+						disabled: busy || sending,
+						onToggle: voice.toggleButton,
+						onCancel: () => void voice.cancelRecording(),
+						onRetry: voice.retryTranscribe,
+						onDismissRetry: voice.dismissRetry,
+					}}
 					stopping={running && nothingToSend}
 					submitDisabled={
 						busy ||
 						sending ||
 						attaching ||
 						imagesLoading ||
+						voiceRecording ||
 						(summaryTag ? !text.trim() : (nothingToSend && !running) || (!onSend && !onStop && !onCommand))
 					}
 					submitLabel={summaryTag ? "开始分支总结" : running && nothingToSend ? "停止生成" : "发送消息"}

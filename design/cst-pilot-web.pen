@@ -7899,6 +7899,40 @@
                             },
                             {
                               "type": "frame",
+                              "id": "B1bL6",
+                              "name": "分类项 · 语音输入",
+                              "height": 40,
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "ldVwi",
+                                  "name": "分类文字 7对齐槽",
+                                  "padding": [
+                                    0,
+                                    0,
+                                    "$space-micro",
+                                    0
+                                  ],
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "ga1Op",
+                                      "name": "分类文字 7",
+                                      "fill": "$text-secondary",
+                                      "fontFamily": "Source Han Sans CN",
+                                      "fontSize": "$font-body",
+                                      "fontWeight": "normal",
+                                      "lineHeight": 1.5,
+                                      "content": "语音输入"
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
                               "id": "WDK90",
                               "name": "分类项 · 快捷键",
                               "height": 40,
@@ -8016,15 +8050,15 @@
                                   "type": "frame",
                                   "id": "eHW3X",
                                   "name": "左侧操作组",
-                                  "gap": "$space-tight",
+                                  "gap": "$space-micro",
                                   "alignItems": "center",
                                   "children": [
                                     {
                                       "type": "frame",
                                       "id": "S8sayN",
                                       "name": "添加附件",
-                                      "width": 28,
-                                      "height": 28,
+                                      "width": 24,
+                                      "height": 24,
                                       "cornerRadius": "$radius-control",
                                       "justifyContent": "center",
                                       "alignItems": "center",
@@ -8045,8 +8079,8 @@
                                       "type": "frame",
                                       "id": "jDPr1",
                                       "name": "框选截图",
-                                      "width": 28,
-                                      "height": 28,
+                                      "width": 24,
+                                      "height": 24,
                                       "cornerRadius": "$radius-control",
                                       "justifyContent": "center",
                                       "alignItems": "center",
@@ -8060,6 +8094,28 @@
                                           "height": 16,
                                           "library": "lucide",
                                           "icon": "scissors",
+                                          "fill": "$text-secondary"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "XQlni",
+                                      "name": "语音输入",
+                                      "width": 24,
+                                      "height": 24,
+                                      "cornerRadius": "$radius-control",
+                                      "justifyContent": "center",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "icon",
+                                          "id": "wUcbu",
+                                          "name": "语音输入图标",
+                                          "width": 16,
+                                          "height": 16,
+                                          "library": "lucide",
+                                          "icon": "mic",
                                           "fill": "$text-secondary"
                                         }
                                       ]

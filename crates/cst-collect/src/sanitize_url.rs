@@ -40,6 +40,7 @@ const SENSITIVE_QUERY_KEYS: &[&str] = &[
 ];
 
 const SENSITIVE_OBJECT_KEYS: &[&str] = &[
+    "token",
     "apikey",
     "api_key",
     "api-key",
@@ -76,6 +77,8 @@ const SENSITIVE_OBJECT_KEYS: &[&str] = &[
 ];
 
 const FREE_TEXT_KV_KEYS: &[&str] = &[
+    "token",
+    "secret",
     "authorization",
     "proxy-authorization",
     "x-api-key",
@@ -367,7 +370,7 @@ fn redact_auth_schemes(mut text: String) -> String {
                 .bytes()
                 .take_while(|b| {
                     b.is_ascii_alphanumeric()
-                        || matches!(b, b'-' | b'_' | b'.' | b'=' | b'+' | b'/' | b':')
+                        || matches!(b, b'-' | b'_' | b'~' | b'.' | b'=' | b'+' | b'/' | b':')
                 })
                 .count();
             if token_len > 0 {

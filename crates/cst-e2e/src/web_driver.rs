@@ -143,7 +143,6 @@ impl WebBrowser {
     }
 
     pub async fn shutdown(mut self) -> Result<()> {
-        self.shut_down = true;
         #[cfg(windows)]
         let pid = self.pid.or_else(|| {
             self.browser
@@ -176,6 +175,8 @@ impl WebBrowser {
             handler.abort();
             let _ = handler.await;
         }
+        // Keep Drop armed if shutdown is cancelled while awaiting Chromium.
+        self.shut_down = forced.is_ok();
         remove_profile(&self.profile).await?;
         forced?;
         Ok(())
@@ -289,7 +290,9 @@ impl Drop for WebBrowser {
             handler.abort();
         }
         #[cfg(windows)]
-        if let Some(pid) = self.pid {
+        if let Some(pid) = self.pid
+            && !matches!(self.browser.try_wait(), Ok(Some(_)))
+        {
             use std::os::windows::process::CommandExt;
             let _ = std::process::Command::new("taskkill.exe")
                 .args(["/pid", &pid.to_string(), "/t", "/f"])
@@ -345,6 +348,12 @@ impl WebPage {
         .await?;
         let diagnostics = Arc::new(PageDiagnostics::attach(&page).await?);
         Ok(Self { page, diagnostics })
+    }
+
+    /// Install page-local device doubles before the SPA can request hardware access.
+    pub async fn add_init_script(&self, script: &str) -> Result<()> {
+        self.page.add_init_script(script).await?;
+        Ok(())
     }
 
     pub async fn goto(&self, url: &str) -> Result<()> {

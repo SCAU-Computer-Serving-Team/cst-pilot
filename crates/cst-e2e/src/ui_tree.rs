@@ -23,6 +23,7 @@ pub const DESKTOP_SETTINGS_TABS: &[&str] = &[
     "Preferences",
     "Tools",
     "Capture",
+    "Voice",
     "Shortcuts",
 ];
 
@@ -35,6 +36,7 @@ pub const DESKTOP_MODALS: &[&str] = &[
     "topbar_more_menu",
     "recent_exports_drawer",
     "missing_key_dialog",
+    "missing_voice_pack_dialog",
     "web_switch_confirm",
     "update_dialog",
     "exit_confirm_dialog",
@@ -90,6 +92,7 @@ pub const WEB_ROUTES: &[&str] = &[
     "/settings/provider",
     "/settings/shortcuts",
     "/settings/tools",
+    "/settings/voice",
 ];
 
 #[cfg(feature = "desktop")]
@@ -124,6 +127,7 @@ pub fn desktop_settings_tab_key(tab: cst_desktop::settings::SettingsCategory) ->
         SettingsCategory::Preferences => "Preferences",
         SettingsCategory::Tools => "Tools",
         SettingsCategory::Capture => "Capture",
+        SettingsCategory::Voice => "Voice",
         SettingsCategory::Shortcuts => "Shortcuts",
     }
 }

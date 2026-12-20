@@ -1174,10 +1174,11 @@ impl ResponsesStreamProcessor {
             let total_tokens = usage
                 .get("total_tokens")
                 .and_then(|v| v.as_u64())
-                .unwrap_or(input_tokens + output_tokens);
+                .unwrap_or(input_tokens.saturating_add(output_tokens));
 
             output.usage = Usage {
-                input: input_tokens.saturating_sub(cached_tokens + cache_write_tokens),
+                input: input_tokens
+                    .saturating_sub(cached_tokens.saturating_add(cache_write_tokens)),
                 output: output_tokens,
                 cache_read: cached_tokens,
                 cache_write: cache_write_tokens,

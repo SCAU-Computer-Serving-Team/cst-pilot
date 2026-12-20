@@ -22,6 +22,7 @@ import { apiJson } from "../data/api";
 import type { CapturedEnvContext } from "../data/types";
 import { useGlobalEvents } from "../data/web-state";
 import { type PreviewQueueItem, QueueImageLightbox } from "../images/image-preview";
+import { activeChatSessionIdFromPath } from "../shell/session-list";
 import { usePresenceExit } from "../shell/use-presence-exit";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
 
@@ -85,13 +86,11 @@ export function useFloatingCaptures() {
 }
 
 function isComposerRoute(pathname: string): boolean {
-	if (pathname === "/") return true;
-	return /^\/s\/[^/]+$/.test(pathname);
+	return pathname === "/" || activeChatSessionIdFromPath(pathname) !== null;
 }
 
 function activeSessionIdFromPath(pathname: string): string | undefined {
-	const match = /^\/s\/([^/]+)$/.exec(pathname);
-	return match?.[1] ? decodeURIComponent(match[1]) : undefined;
+	return activeChatSessionIdFromPath(pathname) ?? undefined;
 }
 
 export type CaptureNoticeAction = {
@@ -147,6 +146,12 @@ export function FloatingCaptureProvider({
 	const pendingForRouteRef = useRef<Map<string, CapturedGroupItem[]>>(new Map());
 	const consumedCaptureIds = useRef<Set<string>>(new Set());
 	const inFlightCaptureIds = useRef<Set<string>>(new Set());
+	const claims = useRef<AbortController | null>(null);
+	useEffect(() => {
+		const controller = new AbortController();
+		claims.current = controller;
+		return () => controller.abort();
+	}, []);
 	const deferredVisibleCaptures = useRef<Array<{ captureId: string; originTabId?: string; originDraftKey?: string }>>(
 		[],
 	);
@@ -172,7 +177,7 @@ export function FloatingCaptureProvider({
 		if (!items.length) return;
 		const urls = items.map((item) => item.url);
 		for (const url of urls) pendingRevokeUrls.current.add(url);
-		if (typeof window === "undefined") {
+		if (typeof window === "undefined" || claims.current?.signal.aborted) {
 			for (const url of urls) {
 				pendingRevokeUrls.current.delete(url);
 				URL.revokeObjectURL(url);
@@ -190,6 +195,10 @@ export function FloatingCaptureProvider({
 
 	const restoreToFloatingQueue = useCallback((items: readonly CapturedGroupItem[]) => {
 		if (!items.length) return;
+		if (claims.current?.signal.aborted) {
+			for (const item of items) URL.revokeObjectURL(item.url);
+			return;
+		}
 		setFloatingQueue((prev) => {
 			const next = [...items, ...prev];
 			while (next.length > MAX_FLOATING_CAPTURES) {
@@ -210,12 +219,12 @@ export function FloatingCaptureProvider({
 				const ok = await Promise.resolve(receiver.onReceive(items));
 				if (ok) {
 					revokeItemsDeferred(items);
-				} else {
-					restoreToFloatingQueue(items);
+					return;
 				}
 			} catch {
-				restoreToFloatingQueue(items);
+				// 接收失败和拒绝接收都保留截图。
 			}
+			restoreToFloatingQueue(items);
 		},
 		[restoreToFloatingQueue, revokeItemsDeferred],
 	);
@@ -316,7 +325,8 @@ export function FloatingCaptureProvider({
 
 	const claimCapture = useCallback(
 		(captureId: string, originTabId?: string, originDraftKey?: string) => {
-			if (appActiveRef.current) return;
+			const signal = claims.current?.signal;
+			if (appActiveRef.current || !signal || signal.aborted) return;
 			if (consumedCaptureIds.current.has(captureId) || inFlightCaptureIds.current.has(captureId)) return;
 			// 降级无 SharedWorker 场景下，隐藏标签页不得抢先领取，待恢复可见再领取（B01）
 			if (typeof document !== "undefined" && document.visibilityState !== "visible") {
@@ -350,8 +360,9 @@ export function FloatingCaptureProvider({
 				trigger?: string;
 				envContext?: CapturedEnvContext;
 				focusApp?: boolean;
-			}>(`/api/capture/${encodeURIComponent(captureId)}?claimant=${encodeURIComponent(claimant)}`)
+			}>(`/api/capture/${encodeURIComponent(captureId)}?claimant=${encodeURIComponent(claimant)}`, { signal })
 				.then(async (cap) => {
+					if (signal.aborted) return;
 					// 先校验并解码，再交付至目标草稿或可见浮窗；全部落位后再标记已消费并发送 /ack（P1-06）
 					const binary = atob(cap.dataBase64);
 					if (binary.length === 0) throw new Error("截图数据为空");
@@ -378,7 +389,7 @@ export function FloatingCaptureProvider({
 						? makeDraftKey(activeSessionIdFromPath(currentPath))
 						: null;
 
-					if (lockedDraftKey && currentDraftKey === lockedDraftKey) {
+					if (!appActiveRef.current && lockedDraftKey && currentDraftKey === lockedDraftKey) {
 						if (receiverRef.current && receiverRef.current.draftKey === lockedDraftKey) {
 							await deliverToReceiver(receiverRef.current, [item]);
 						} else {
@@ -405,6 +416,7 @@ export function FloatingCaptureProvider({
 					void ackCaptureWithRetry(captureId, claimant);
 				})
 				.catch((cause) => {
+					if (signal.aborted) return;
 					const status =
 						cause && typeof cause === "object" && "status" in cause
 							? (cause as { status?: number }).status

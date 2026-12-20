@@ -1,5 +1,17 @@
 use super::*;
 
+// Focus restoration and Escape give credentials priority; keep the other dialog pending.
+fn voice_prompt_visible(has_voice_prompt: bool, has_key_prompt: bool) -> bool {
+    has_voice_prompt && !has_key_prompt
+}
+
+#[test]
+fn credentials_defer_voice_prompt_until_dismissal() {
+    assert!(!voice_prompt_visible(true, true));
+    assert!(voice_prompt_visible(true, false));
+    assert!(!voice_prompt_visible(false, false));
+}
+
 impl AppShell {
     pub(super) fn render_modal_stack(
         &mut self,
@@ -80,6 +92,67 @@ impl AppShell {
             }
         } else {
             self.last_missing_key = None;
+        }
+
+        // `440px` Missing Voice Pack Guidance Dialog (`bmY2O`)
+        let show_voice_pack = voice_prompt_visible(
+            self.missing_voice_pack_modal.is_some(),
+            self.missing_key_modal.is_some(),
+        );
+        if let Some(ref mv_state) = self.missing_voice_pack_modal {
+            self.last_missing_voice_pack = Some(mv_state.clone());
+        }
+        let missing_voice_p = motion::surface_presence(
+            "missing-voice-pack-scrim-p",
+            show_voice_pack,
+            motion::MODAL_OPEN,
+            window,
+            cx,
+        );
+        let missing_voice_nav = crate::theme::kbd_focus::use_dialog_action_nav(
+            "missing-voice-pack",
+            show_voice_pack,
+            1,
+            window,
+            cx,
+        );
+        if show_voice_pack {
+            let ent_cancel = entity.clone();
+            let ent_go = entity.clone();
+            root = root.child(render_missing_voice_pack_dialog(
+                missing_voice_p,
+                kbd_style,
+                missing_voice_nav,
+                &palette,
+                transparency_enabled,
+                scale_factor,
+                &self.missing_voice_pack_trap_focus,
+                &self.missing_voice_pack_cancel_focus,
+                move |w, cx| {
+                    ent_cancel.update(cx, |this, cx| {
+                        let _ = this.dismiss_topmost_surface(w, cx);
+                    });
+                },
+                move |w, cx| {
+                    ent_go.update(cx, |this, cx| {
+                        this.missing_voice_pack_modal = None;
+                        this.open_settings_route(Some(SettingsCategory::Voice), true, w, cx);
+                    });
+                },
+                window,
+                cx,
+            ));
+        } else if missing_voice_p > 0.001 && self.missing_key_modal.is_none() {
+            if self.last_missing_voice_pack.is_some() {
+                root = root.child(render_missing_voice_pack_dialog_inert(
+                    missing_voice_p,
+                    &palette,
+                    transparency_enabled,
+                    scale_factor,
+                ));
+            }
+        } else {
+            self.last_missing_voice_pack = None;
         }
 
         // `384px` Software Update Dialog (`kOm7J` / `TqiZo`)

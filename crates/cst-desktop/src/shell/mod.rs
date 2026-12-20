@@ -85,6 +85,10 @@ use crate::theme::{
     cjk_inline_label, height, layout, motion, radius, scale, space,
 };
 use crate::tui::{TuiView, TuiViewEvent};
+use crate::voice::missing_pack_modal::{
+    MissingVoicePackModalState, render_missing_voice_pack_dialog,
+    render_missing_voice_pack_dialog_inert,
+};
 use crate::workbench::composer::SlashNavigationTarget;
 use crate::workbench::{WorkbenchEvent, WorkbenchView, render_home_brand_arcs};
 
@@ -222,6 +226,7 @@ pub struct AppShell {
     recent_exports_cache: Vec<RecentExportSummary>,
     recent_exports_task: Option<Task<()>>,
     missing_key_modal: Option<MissingKeyModalState>,
+    missing_voice_pack_modal: Option<MissingVoicePackModalState>,
     pending_return_session_id: Option<Option<String>>,
     startup_missing_key_checked: bool,
     update_dialog: UpdateDialogState,
@@ -273,6 +278,14 @@ pub struct AppShell {
     web_lock_prior_focus: Option<FocusHandle>,
     missing_key_trap_focus: FocusHandle,
     missing_key_cancel_focus: FocusHandle,
+    missing_voice_pack_trap_focus: FocusHandle,
+    missing_voice_pack_cancel_focus: FocusHandle,
+    voice_settings: cst_client::VoiceSettingsDto,
+    observed_voice_settings_rev: Option<u64>,
+    loading_voice_settings_rev: Option<u64>,
+    voice_settings_req_seq: u64,
+    voice_settings_refresh_task: Option<Task<()>>,
+    pressed_voice_hotkey: Option<String>,
     update_trap_focus: FocusHandle,
     update_dismiss_focus: FocusHandle,
     workspace_error: Option<SharedString>,
@@ -333,6 +346,7 @@ pub struct AppShell {
     last_topbar_session_more_id: Option<String>,
     last_rename_title: Option<String>,
     last_missing_key: Option<MissingKeyModalState>,
+    last_missing_voice_pack: Option<MissingVoicePackModalState>,
     last_update_dialog: Option<UpdateDialogInertSnapshot>,
     last_exit_dialog: Option<(ExitCheckReport, bool)>,
     banner_presence: TransitionState<f32>,

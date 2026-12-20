@@ -700,14 +700,15 @@ impl GoogleStreamProcessor {
                 .get("thoughtsTokenCount")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0);
+            let output_tokens = candidates_tokens.saturating_add(thoughts_tokens);
             let total_tokens = um
                 .get("totalTokenCount")
                 .and_then(|v| v.as_u64())
-                .unwrap_or(prompt_tokens + candidates_tokens + thoughts_tokens);
+                .unwrap_or(prompt_tokens.saturating_add(output_tokens));
 
             output.usage = Usage {
                 input: prompt_tokens.saturating_sub(cached_tokens),
-                output: candidates_tokens + thoughts_tokens,
+                output: output_tokens,
                 cache_read: cached_tokens,
                 cache_write: 0,
                 cache_write_1h: None,

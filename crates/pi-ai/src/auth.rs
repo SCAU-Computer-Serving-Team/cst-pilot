@@ -912,6 +912,20 @@ pub struct OAuthAuth {
 const OAUTH_HTTP_TIMEOUT_MS: u64 = 15_000;
 const OAUTH_REFRESH_SKEW_MS: u64 = 5 * 60 * 1000;
 
+fn refresh_expiry_ms(now: u64, seconds: u64) -> Result<u64, String> {
+    seconds
+        .checked_mul(1000)
+        .and_then(|ms| now.checked_add(ms))
+        .ok_or_else(|| "OAuth response expires_in out of range".to_owned())
+}
+
+#[test]
+fn refresh_expiry_rejects_out_of_range_lifetimes() {
+    assert_eq!(refresh_expiry_ms(123, 60).unwrap(), 60_123);
+    assert!(refresh_expiry_ms(123, u64::MAX).is_err());
+    assert!(refresh_expiry_ms(u64::MAX, 1).is_err());
+}
+
 fn resolve_oauth_token_url(cred: &OAuthCredential, env_var: &str, default_url: &str) -> String {
     if let Some(url) = cred
         .extra
@@ -1195,7 +1209,7 @@ impl OAuthAuth {
                     Ok(OAuthCredential {
                         access,
                         refresh,
-                        expires: (now_ms() + expires_in * 1000)
+                        expires: refresh_expiry_ms(now_ms(), expires_in)?
                             .saturating_sub(OAUTH_REFRESH_SKEW_MS),
                         extra: cred.extra,
                     })
@@ -1253,7 +1267,7 @@ impl OAuthAuth {
                     Ok(OAuthCredential {
                         access,
                         refresh,
-                        expires: (now_ms() + expires_in * 1000)
+                        expires: refresh_expiry_ms(now_ms(), expires_in)?
                             .saturating_sub(OAUTH_REFRESH_SKEW_MS),
                         extra: cred.extra,
                     })
@@ -1373,7 +1387,7 @@ impl OAuthAuth {
                     Ok(OAuthCredential {
                         access,
                         refresh,
-                        expires: now_ms() + expires_in * 1000,
+                        expires: refresh_expiry_ms(now_ms(), expires_in)?,
                         extra: cred.extra,
                     })
                 })
@@ -1444,7 +1458,7 @@ impl OAuthAuth {
                     Ok(OAuthCredential {
                         access,
                         refresh,
-                        expires: now_ms() + expires_in * 1000,
+                        expires: refresh_expiry_ms(now_ms(), expires_in)?,
                         extra: cred.extra,
                     })
                 })
@@ -1504,7 +1518,7 @@ impl OAuthAuth {
                     Ok(OAuthCredential {
                         access,
                         refresh,
-                        expires: (now_ms() + expires_in * 1000)
+                        expires: refresh_expiry_ms(now_ms(), expires_in)?
                             .saturating_sub(OAUTH_REFRESH_SKEW_MS),
                         extra: cred.extra,
                     })

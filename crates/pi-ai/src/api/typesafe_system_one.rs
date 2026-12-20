@@ -196,7 +196,7 @@ fn parse_usage(val: Option<&Value>, model: &ClassifierModel) -> Option<Usage> {
         cache_write: 0,
         cache_write_1h: None,
         reasoning: None,
-        total_tokens: input + output,
+        total_tokens: input.saturating_add(output),
         cost: UsageCost::default(),
     };
     calculate_cost(&model.cost, &mut usage);

@@ -1,6 +1,6 @@
 import { Checkbox, ListBox, Select } from "@heroui/react";
 import { Check, ChevronDown, Eye, EyeOff, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
-import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { apiJson } from "../data/api";
 import { commonOutputLimit, DEFAULT_CONTEXT_WINDOW, FALLBACK_MAX_TOKENS } from "../settings/custom-model-defaults";
@@ -59,6 +59,10 @@ const protocols = [
 export default function CustomModelService() {
 	const [params] = useSearchParams();
 	const editing = params.get("provider");
+	return <CustomServiceForm key={editing ?? ""} editing={editing} />;
+}
+
+function CustomServiceForm({ editing }: { editing: string | null }) {
 	const navigate = useNavigate();
 	const feedback = useSettingsFeedback();
 	const [form, setForm] = useState(() => ({
@@ -95,6 +99,13 @@ export default function CustomModelService() {
 	const cancelConfirmRef = useRef<HTMLButtonElement>(null);
 	const restoreRemoveFocusRef = useRef(false);
 	const shell = useWorkspaceShell();
+	const active = useRef(false);
+	useLayoutEffect(() => {
+		active.current = !shell?.appActive;
+		return () => {
+			active.current = false;
+		};
+	}, [shell?.appActive]);
 
 	const closeProtocolPopover = useCallback(() => {
 		setProtocolOpen(false);
@@ -238,6 +249,7 @@ export default function CustomModelService() {
 				method: "POST",
 				body,
 			});
+			if (!active.current) return;
 			if (result.ok) {
 				feedback(`${result.message}（${result.latencyMs} ms）`);
 			} else {
@@ -256,7 +268,7 @@ export default function CustomModelService() {
 		setError("");
 		try {
 			await apiJson("/api/models/refresh", { method: "POST" });
-			feedback("模型目录已刷新");
+			if (active.current) feedback("模型目录已刷新");
 		} catch (cause) {
 			setError(cause instanceof Error ? cause.message : "拉取模型目录失败，请重试");
 		} finally {
@@ -279,6 +291,7 @@ export default function CustomModelService() {
 					...(revision ? { revision } : {}),
 				},
 			});
+			if (!active.current) return;
 			setKey("");
 			feedback(editing ? "提供商配置已更新" : "自定义提供商已添加");
 			void navigate("/settings", { viewTransition: true });
@@ -295,6 +308,7 @@ export default function CustomModelService() {
 		setError("");
 		try {
 			await apiJson(`/api/auth/custom/${encodeURIComponent(editing)}`, { method: "DELETE", body: { revision } });
+			if (!active.current) return;
 			feedback("自定义提供商已移除");
 			void navigate("/settings", { viewTransition: true });
 		} catch (cause) {

@@ -204,10 +204,10 @@ test("DESIGN.md 动效红线与双端设置页分类对齐", () => {
 
   const desktopSettings = readText("crates/cst-desktop/src/settings/mod.rs");
   const webRoutes = readText("src/web/frontend/app/routes.ts");
-  for (const file of ["routes/settings-general.tsx", "routes/settings-services.tsx", "routes/settings-models.tsx", "routes/settings-tools.tsx", "routes/settings-capture.tsx", "routes/settings-shortcuts.tsx"]) {
+  for (const file of ["routes/settings-general.tsx", "routes/settings-services.tsx", "routes/settings-models.tsx", "routes/settings-tools.tsx", "routes/settings-capture.tsx", "routes/settings-voice.tsx", "routes/settings-shortcuts.tsx"]) {
     assert.ok(webRoutes.includes(file), `Web routes.ts 缺少 ${file}`);
   }
-  for (const variant of ["General", "Providers", "Preferences", "Tools", "Capture", "Shortcuts"]) {
+  for (const variant of ["General", "Providers", "Preferences", "Tools", "Capture", "Voice", "Shortcuts"]) {
     assert.ok(desktopSettings.includes(`SettingsCategory::${variant}`), `cst-desktop 缺少 SettingsCategory::${variant}`);
   }
 });

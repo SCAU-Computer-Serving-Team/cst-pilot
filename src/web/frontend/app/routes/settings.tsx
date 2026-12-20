@@ -2,6 +2,7 @@ import "../settings/settings.css";
 import { Settings as SettingsIcon } from "lucide-react";
 import { type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router";
+import { updateVoicePackage } from "../data/settings-resource-cache";
 import { useGlobalEvents } from "../data/web-state";
 import {
 	enterSettingsInputEditMode,
@@ -25,6 +26,7 @@ const tabs = [
 	{ to: "/settings/models", label: "模型偏好" },
 	{ to: "/settings/tools", label: "工具配置" },
 	{ to: "/settings/capture", label: "截图设置" },
+	{ to: "/settings/voice", label: "语音输入" },
 	{ to: "/settings/shortcuts", label: "快捷键" },
 ];
 const ROW_SIBLING_CONTAINER_SELECTOR =
@@ -426,6 +428,9 @@ export default function Settings() {
 
 	const sawStreamError = useRef(false);
 	useEffect(() => {
+		if (shell?.appActive) sawStreamError.current = true;
+	}, [shell?.appActive]);
+	useEffect(() => {
 		void preloadSettings();
 		return () => {
 			// TUI 可能在 Web 设置页关闭期间更改共享文件；下次进入重新读取。
@@ -440,8 +445,14 @@ export default function Settings() {
 		let paths: readonly string[] = settingsPaths;
 		if (name === "state") {
 			try {
-				const type = JSON.parse(raw?.data ?? "null")?.type;
+				const event = JSON.parse(raw?.data ?? "null");
+				const type = event?.type;
+				if (type === "voice_changed" && event.package) {
+					updateVoicePackage(event.package);
+					return;
+				}
 				if (type === "models_changed") paths = ["/api/models", "/api/settings/web-search"];
+				else if (type === "settings_changed" && event.scope === "voice") paths = ["/api/settings/voice"];
 				else if (type !== "auth_changed" && type !== "settings_changed") return;
 			} catch {
 				return;

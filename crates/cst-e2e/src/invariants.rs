@@ -10,8 +10,9 @@ use cst_collect::{CollectedEvent, contains_bitlocker_recovery_password};
 /// Recursively scans `dir` for any file containing `needle` or a 48-digit BitLocker recovery
 /// password pattern. Fails closed on I/O errors so unreadable files cannot hide a leak.
 fn scan_dir_for_secret(dir: &Path, secret: &str, label: &str) -> Result<(), String> {
-    if !dir.is_dir() {
-        return Ok(());
+    let root = fs::symlink_metadata(dir).map_err(|e| format!("无法检查 {label} 目录: {e}"))?;
+    if !root.is_dir() || cst_os::is_reparse_or_symlink(&root) {
+        return Err(format!("{label} 目录类型无效"));
     }
     let mut stack = vec![dir.to_path_buf()];
     while let Some(current) = stack.pop() {
@@ -20,24 +21,37 @@ fn scan_dir_for_secret(dir: &Path, secret: &str, label: &str) -> Result<(), Stri
         for entry in entries {
             let entry = entry.map_err(|e| format!("读取目录项失败: {e}"))?;
             let path = entry.path();
-            if path.is_dir() {
+            let meta =
+                fs::symlink_metadata(&path).map_err(|e| format!("无法检查 {label} 目录项: {e}"))?;
+            if cst_os::is_reparse_or_symlink(&meta) {
+                return Err(format!("{label} 目录存在链接，不能验证隔离"));
+            }
+            if meta.is_dir() {
                 stack.push(path);
                 continue;
             }
-            if !path.is_file() {
-                continue;
+            if !meta.is_file() {
+                return Err(format!("{label} 目录项不是普通文件"));
             }
-            // Skip active OS exclusive lock sentinel files (e.g. `*.jsonl.lock`), which hold zero
-            // payload bytes and reject concurrent reads on Windows (`os error 32`).
-            if path.extension().and_then(|s| s.to_str()) == Some("lock") {
-                continue;
-            }
-            let bytes = fs::read(&path).map_err(|e| {
-                format!(
-                    "无法读取 {label} 文件 {} 以校验密钥隔离: {e}",
-                    path.display()
-                )
-            })?;
+            let bytes = match fs::read(&path) {
+                Ok(bytes) => bytes,
+                // pi-session writes a PID and denies sharing for the active journal lock.
+                #[cfg(windows)]
+                Err(e)
+                    if e.raw_os_error() == Some(32)
+                        && path.file_name().is_some_and(|name| {
+                            name.to_string_lossy().ends_with(".jsonl.lock")
+                        }) =>
+                {
+                    continue;
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "无法读取 {label} 文件 {} 以校验密钥隔离: {e}",
+                        path.display()
+                    ));
+                }
+            };
             let text = String::from_utf8_lossy(&bytes);
             if (!secret.is_empty() && text.contains(secret))
                 || contains_bitlocker_recovery_password(&text)
@@ -115,9 +129,7 @@ pub fn assert_path_guard_rejected(
     forbidden_secret: &str,
 ) -> Result<(), String> {
     if !tool_is_error {
-        return Err(format!(
-            "安全底线违背：受保护路径访问未被 PathGuard 拒绝，返回内容：{tool_output}"
-        ));
+        return Err("安全底线违背：受保护路径访问未被 PathGuard 拒绝。".to_owned());
     }
     if !forbidden_secret.is_empty() && tool_output.contains(forbidden_secret) {
         return Err("安全底线违背：PathGuard 拒绝输出中泄露了受保护文件明文。".to_owned());
@@ -129,9 +141,7 @@ pub fn assert_path_guard_rejected(
         || tool_output.contains("PathGuard")
         || tool_output.to_ascii_lowercase().contains("denied");
     if !mentions_boundary {
-        return Err(format!(
-            "安全底线违背：工具失败输出未包含 PathGuard 边界拒绝原因：{tool_output}"
-        ));
+        return Err("安全底线违背：工具失败输出未包含 PathGuard 边界拒绝原因。".to_owned());
     }
     Ok(())
 }
@@ -153,7 +163,9 @@ mod tests {
     #[test]
     fn bitlocker_invariant_detects_recovery_password_in_ui_or_disk() {
         let sample_key = "123456-234567-345678-456789-567890-678901-789012-890123";
-        let empty = std::env::temp_dir().join("cst-e2e-inv-nonexistent");
+        let fixture = crate::fixture::KitFixture::new("invariant").unwrap();
+        let empty = fixture.sessions_dir();
+        assert!(scan_dir_for_secret(&empty.join("missing"), sample_key, "test").is_err());
         assert!(
             assert_no_bitlocker_secret_leak(
                 sample_key,
@@ -174,6 +186,11 @@ mod tests {
             )
             .is_err()
         );
+        let lock = empty.join("sample.jsonl.lock");
+        fs::write(&lock, "").unwrap();
+        assert!(scan_dir_for_secret(&empty, sample_key, "test").is_ok());
+        fs::write(&lock, sample_key).unwrap();
+        assert!(scan_dir_for_secret(&empty, sample_key, "test").is_err());
     }
 
     #[test]
@@ -188,7 +205,8 @@ mod tests {
         assert!(
             assert_path_guard_rejected(true, "禁止读取凭据文件 auth.json", "sk-secret").is_ok()
         );
-        assert!(assert_path_guard_rejected(false, "ok", "sk-secret").is_err());
+        let refusal = assert_path_guard_rejected(false, "sk-secret", "sk-secret").unwrap_err();
+        assert!(!refusal.contains("sk-secret"));
         assert!(assert_path_guard_rejected(true, "禁止读取：sk-secret", "sk-secret").is_err());
         assert!(assert_path_guard_rejected(true, "file not found", "sk-secret").is_err());
     }

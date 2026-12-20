@@ -142,6 +142,22 @@ mod tests {
     }
 
     #[test]
+    fn redact_token_fields_and_entire_bearer_token() {
+        let raw = "Bearer a~b/c== token=one Secret: two count=3";
+        assert_eq!(
+            redact_hard_credentials(raw),
+            "Bearer [REDACTED] token=[REDACTED] Secret: [REDACTED] count=3"
+        );
+        let mut fields = json!({"Token":"sample", "tokens":3});
+        assert_eq!(
+            summarize_tool_arguments("read", &fields),
+            json!({"tokens":3})
+        );
+        redact_json_hard_credentials(&mut fields);
+        assert_eq!(fields, json!({"Token":"[REDACTED]", "tokens":3}));
+    }
+
+    #[test]
     fn redaction_handles_quoted_values_header_whitespace_and_case_insensitive_urls() {
         let raw = concat!(
             "Bearer\tabc ",

@@ -2,13 +2,13 @@ import { Button, Checkbox } from "@heroui/react";
 import { ArrowDown, ArrowLeft, ArrowUp, ChevronRight, Eye, EyeOff } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiJson } from "../data/api";
+import { patchSetting } from "../data/settings-resource-cache";
 import {
 	focusSettingsStop,
 	isEditableSettingsInput,
 	SettingsLoadState,
 	useSettingsFeedback,
 } from "../settings/settings-frame";
-import { cacheSetting } from "../settings/settings-resource-cache";
 import { SettingsSegment } from "../settings/settings-segment";
 import { useSettingsResource } from "../settings/use-settings-resource";
 import { IconSwap } from "../shell/icon-swap";
@@ -101,6 +101,15 @@ export default function ToolsSettings() {
 	const [subpage, setSubpage] = useState<WebSearchProviderId | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [testing, setTesting] = useState(false);
+	const pageRevision = useRef(0);
+	const probe = useRef<AbortController | null>(null);
+	useEffect(
+		() => () => {
+			pageRevision.current++;
+			probe.current?.abort();
+		},
+		[],
+	);
 	const [error, setError] = useState("");
 
 	// Subpage draft state
@@ -144,6 +153,10 @@ export default function ToolsSettings() {
 
 	const closeSubpage = useCallback(() => {
 		const returnPid = returnProviderRef.current;
+		pageRevision.current++;
+		probe.current?.abort();
+		probe.current = null;
+		setTesting(false);
 		setSubpage(null);
 		setEditingKey(false);
 		setApiKeyDraft("");
@@ -205,11 +218,7 @@ export default function ToolsSettings() {
 		if (!state.data || busy) return;
 		setBusy(true);
 		try {
-			const saved = await apiJson<WebSearchSettingsData>("/api/settings/web-search", {
-				method: "PATCH",
-				body: patch,
-			});
-			cacheSetting("/api/settings/web-search", saved);
+			await patchSetting<WebSearchSettingsData>("/api/settings/web-search", patch);
 			feedback();
 		} catch (cause) {
 			feedback(cause instanceof Error ? cause.message : "保存工具配置失败", "warning");
@@ -248,6 +257,8 @@ export default function ToolsSettings() {
 
 	async function runProbe() {
 		if (!subpage || testing || busy) return;
+		const controller = new AbortController();
+		probe.current = controller;
 		setTesting(true);
 		setError("");
 		try {
@@ -259,21 +270,28 @@ export default function ToolsSettings() {
 			const result = await apiJson<ProbeResult>("/api/settings/web-search/test", {
 				method: "POST",
 				body,
+				signal: controller.signal,
 			});
+			if (controller.signal.aborted) return;
 			if (result.ok) {
 				feedback(`${result.message}（${result.latencyMs} ms）`);
 			} else {
 				setError(result.message || "连接测试失败，请检查配置。");
 			}
 		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : "连接测试失败，请稍后重试。");
+			if (!controller.signal.aborted)
+				setError(cause instanceof Error ? cause.message : "连接测试失败，请稍后重试。");
 		} finally {
-			setTesting(false);
+			if (probe.current === controller) {
+				probe.current = null;
+				setTesting(false);
+			}
 		}
 	}
 
 	async function saveSubpage() {
 		if (!subpage || !state.data || busy) return;
+		const revision = pageRevision.current;
 		setBusy(true);
 		setError("");
 		try {
@@ -299,15 +317,13 @@ export default function ToolsSettings() {
 				providerPatch.reuseModelApiKey = isOfficialDeepSeekUrl(trimmedUrl) && dsReuseModelKey;
 				rootPatch.providers = { deepseek: providerPatch };
 			}
-			const saved = await apiJson<WebSearchSettingsData>("/api/settings/web-search", {
-				method: "PATCH",
-				body: rootPatch,
-			});
-			cacheSetting("/api/settings/web-search", saved);
+			await patchSetting<WebSearchSettingsData>("/api/settings/web-search", rootPatch);
+			if (revision !== pageRevision.current) return;
 			closeSubpage();
 			feedback("工具配置已保存");
 		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : "保存工具配置失败，请检查输入。");
+			if (revision === pageRevision.current)
+				setError(cause instanceof Error ? cause.message : "保存工具配置失败，请检查输入。");
 		} finally {
 			setBusy(false);
 		}

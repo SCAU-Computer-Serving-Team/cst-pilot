@@ -377,6 +377,16 @@ impl ReleaseKey {
     }
 
     fn signature(&self, domain: &[u8], data: &[u8], encoded: &str) -> Result<(), String> {
+        self.verify_domain_signature(domain, data, encoded)
+    }
+
+    /// Verifies a domain-separated Ed25519 signature against this trusted release key.
+    pub fn verify_domain_signature(
+        &self,
+        domain: &[u8],
+        data: &[u8],
+        encoded: &str,
+    ) -> Result<(), String> {
         if encoded.len() > 128 {
             return Err("升级签名无效。".into());
         }
@@ -457,7 +467,7 @@ pub struct ReleaseManifest {
     pub sha256_signature: String,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Archive {
     pub url: String,

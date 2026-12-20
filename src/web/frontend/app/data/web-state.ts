@@ -419,6 +419,7 @@ export function useSessionTree(id: string | undefined) {
 		let controller: AbortController | undefined;
 		const setError = (error: string) =>
 			setData((current) => ({ id, leafId: null, ...(current?.id === id ? current : undefined), error }));
+		let treeLoadFailed = false;
 		const refresh = async () => {
 			controller?.abort();
 			const request = new AbortController();
@@ -428,9 +429,15 @@ export function useSessionTree(id: string | undefined) {
 					`/api/sessions/${encodeURIComponent(id)}/tree`,
 					{ signal: request.signal },
 				);
-				if (!request.signal.aborted) setData({ ...result, id, error: "" });
+				if (!request.signal.aborted) {
+					treeLoadFailed = false;
+					setData({ ...result, id, error: "" });
+				}
 			} catch (cause) {
-				if (!request.signal.aborted) setError(cause instanceof Error ? cause.message : "无法读取分支树");
+				if (!request.signal.aborted) {
+					treeLoadFailed = true;
+					setError(cause instanceof Error ? cause.message : "无法读取分支树");
+				}
 			}
 		};
 		refreshRef.current = { id, run: refresh };
@@ -451,7 +458,7 @@ export function useSessionTree(id: string | undefined) {
 		});
 		const sub = subscribeSessionEvents(id, (name, data) => {
 			if (name === "open") {
-				setError("");
+				if (!treeLoadFailed) setError("");
 				if (sawStreamError) {
 					sawStreamError = false;
 					void refresh();
@@ -470,10 +477,12 @@ export function useSessionTree(id: string | undefined) {
 			}
 			if (name === "reset") {
 				sawStreamError = false;
+				treeLoadFailed = false;
 				void refresh();
 				return;
 			}
 			if (name === "not_found") {
+				treeLoadFailed = true;
 				setError(data || "会话不存在");
 				return;
 			}

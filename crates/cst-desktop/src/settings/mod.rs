@@ -6,6 +6,7 @@ pub mod providers_tab;
 pub mod shortcuts_tab;
 pub mod tools_tab;
 pub mod update_dialog;
+pub mod voice_tab;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -36,6 +37,7 @@ use crate::settings::shortcuts_tab::{
     ShortcutsCaptureProps, ShortcutsTarget, render_shortcuts_tab, shortcuts_targets,
 };
 use crate::settings::tools_tab::{ToolsTabEvent, ToolsTabView};
+use crate::settings::voice_tab::{VoiceTabEvent, VoiceTabView};
 use crate::theme::kbd_focus::{
     DialogNavStep, KbdDynamicBoundsTracker, pointer_moved_past_threshold, resolve_dialog_nav_key,
     scroll_dynamic_target_into_view, scroll_step_y,
@@ -153,16 +155,18 @@ pub enum SettingsCategory {
     Preferences,
     Tools,
     Capture,
+    Voice,
     Shortcuts,
 }
 
 impl SettingsCategory {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::General,
         Self::Providers,
         Self::Preferences,
         Self::Tools,
         Self::Capture,
+        Self::Voice,
         Self::Shortcuts,
     ];
 
@@ -173,7 +177,8 @@ impl SettingsCategory {
             Self::Preferences => 2,
             Self::Tools => 3,
             Self::Capture => 4,
-            Self::Shortcuts => 5,
+            Self::Voice => 5,
+            Self::Shortcuts => 6,
         }
     }
 
@@ -184,6 +189,7 @@ impl SettingsCategory {
             Self::Preferences => "模型偏好",
             Self::Tools => "工具配置",
             Self::Capture => "截图设置",
+            Self::Voice => "语音输入",
             Self::Shortcuts => "快捷键",
         }
     }
@@ -195,6 +201,7 @@ impl SettingsCategory {
             Self::Preferences => "settings-tab-preferences",
             Self::Tools => "settings-tab-tools",
             Self::Capture => "settings-tab-capture",
+            Self::Voice => "settings-tab-voice",
             Self::Shortcuts => "settings-tab-shortcuts",
         }
     }
@@ -293,7 +300,7 @@ pub struct SettingsView {
     page_slide: motion::PageSlide,
     body_scroll: ScrollHandle,
     body_smooth_scroll: SmoothWheelController,
-    tab_rects: Rc<[Cell<(f32, f32)>; 6]>,
+    tab_rects: Rc<[Cell<(f32, f32)>; 7]>,
     tab_bar_focus: FocusHandle,
     tab_kbd_active: bool,
     suppress_focus_kbd_for: Option<FocusHandle>,
@@ -316,6 +323,7 @@ pub struct SettingsView {
     preferences_tab: Entity<PreferencesTabView>,
     tools_tab: Entity<ToolsTabView>,
     capture_tab: Entity<CaptureTabView>,
+    voice_tab: Entity<VoiceTabView>,
     optimistic_theme: Option<ThemeModeDto>,
     optimistic_keyboard_style: Option<KeyboardFocusStyleDto>,
     keyboard_style_saving: bool,
@@ -342,6 +350,8 @@ impl SettingsView {
             cx.new(|cx| ToolsTabView::new(client.clone(), body_scroll.clone(), window, cx));
         let capture_tab =
             cx.new(|cx| CaptureTabView::new(client.clone(), body_scroll.clone(), window, cx));
+        let voice_tab =
+            cx.new(|cx| VoiceTabView::new(client.clone(), body_scroll.clone(), window, cx));
 
         let tab_bar_focus = cx.focus_handle().tab_stop(true);
         let general_focus = cx.focus_handle().tab_stop(true);
@@ -414,6 +424,22 @@ impl SettingsView {
             }),
         );
         subs.push(cx.observe(&capture_tab, |_, _, cx| {
+            cx.notify();
+        }));
+        subs.push(
+            cx.subscribe_in(&voice_tab, window, |this, _, ev, window, cx| match ev {
+                VoiceTabEvent::ReturnToTabBar => {
+                    this.focus_tab_bar_from_content(window, cx);
+                }
+                VoiceTabEvent::Notice(msg) => {
+                    cx.emit(SettingsViewEvent::Notice(msg.clone()));
+                }
+                VoiceTabEvent::ErrorMessage(msg) => {
+                    cx.emit(SettingsViewEvent::ErrorMessage(msg.clone()));
+                }
+            }),
+        );
+        subs.push(cx.observe(&voice_tab, |_, _, cx| {
             cx.notify();
         }));
         subs.push(cx.on_focus(&tab_bar_focus, window, |this, window, cx| {
@@ -504,6 +530,7 @@ impl SettingsView {
             preferences_tab,
             tools_tab,
             capture_tab,
+            voice_tab,
             optimistic_theme: None,
             optimistic_keyboard_style: None,
             keyboard_style_saving: false,
@@ -550,10 +577,30 @@ impl SettingsView {
         &self.tools_tab
     }
 
+    pub fn voice_tab(&self) -> &Entity<VoiceTabView> {
+        &self.voice_tab
+    }
+
     pub fn is_recording_hotkey(&self, cx: &gpui::App) -> bool {
         (self.category == SettingsCategory::Shortcuts && self.recording_hotkey.is_some())
             || (self.category == SettingsCategory::Capture
                 && self.capture_tab.read(cx).is_recording_hotkey())
+            || (self.category == SettingsCategory::Voice
+                && self.voice_tab.read(cx).is_recording_hotkey())
+    }
+
+    pub fn handle_modifiers_changed(
+        &mut self,
+        ev: &gpui::ModifiersChangedEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.category == SettingsCategory::Voice && self.voice_tab.read(cx).is_recording_hotkey()
+        {
+            return self
+                .voice_tab
+                .update(cx, |tab, cx| tab.handle_recorded_modifiers(ev, cx));
+        }
+        false
     }
 
     pub fn focus_on_enter(
@@ -581,8 +628,15 @@ impl SettingsView {
             SettingsCategory::Tools => {
                 self.tools_tab.update(cx, |tab, cx| tab.reload_settings(cx));
             }
-            SettingsCategory::Capture | SettingsCategory::Shortcuts => {
+            SettingsCategory::Capture => {
                 self.capture_tab.update(cx, CaptureTabView::sync_if_stale);
+            }
+            SettingsCategory::Shortcuts => {
+                self.capture_tab.update(cx, CaptureTabView::sync_if_stale);
+                self.voice_tab.update(cx, VoiceTabView::sync_if_stale);
+            }
+            SettingsCategory::Voice => {
+                self.voice_tab.update(cx, VoiceTabView::enter);
             }
             _ => {}
         }
@@ -604,6 +658,7 @@ impl SettingsView {
             cx.notify();
         });
         self.providers_tab.update(cx, |_, cx| cx.notify());
+        self.voice_tab.update(cx, VoiceTabView::sync_from_snapshot);
         cx.notify();
     }
 
@@ -645,9 +700,10 @@ impl SettingsView {
             SettingsCategory::Tools => self
                 .tools_tab
                 .update(cx, |tab, cx| tab.is_any_input_composing(window, cx)),
-            SettingsCategory::General | SettingsCategory::Capture | SettingsCategory::Shortcuts => {
-                false
-            }
+            SettingsCategory::General
+            | SettingsCategory::Capture
+            | SettingsCategory::Voice
+            | SettingsCategory::Shortcuts => false,
         }
     }
 
@@ -665,8 +721,10 @@ impl SettingsView {
                 self.tools_tab
                     .update(cx, |tab, cx| tab.consume_composing_escape(window, cx));
             }
-            SettingsCategory::General | SettingsCategory::Capture | SettingsCategory::Shortcuts => {
-            }
+            SettingsCategory::General
+            | SettingsCategory::Capture
+            | SettingsCategory::Voice
+            | SettingsCategory::Shortcuts => {}
         }
     }
 
@@ -840,6 +898,9 @@ impl SettingsView {
         crate::ux_probe::mark_input("settings_tab");
         // Only dismiss transient popovers when switching between settings tabs; preserve any
         // in-progress custom provider form so returning to `提供商` never discards unsaved edits.
+        if self.category == SettingsCategory::Voice {
+            self.voice_tab.update(cx, VoiceTabView::leave);
+        }
         self.dismiss_click_outside_dropdowns(cx);
         self.recording_hotkey = None;
         self.body_scroll.set_offset(point(px(0.0), px(0.0)));
@@ -872,6 +933,7 @@ impl SettingsView {
         self.preferences_tab.update(cx, PreferencesTabView::leave);
         self.tools_tab.update(cx, ToolsTabView::leave);
         self.capture_tab.update(cx, CaptureTabView::leave);
+        self.voice_tab.update(cx, VoiceTabView::leave);
     }
 
     pub fn dismiss_dropdowns_on_scroll(
@@ -891,7 +953,10 @@ impl SettingsView {
         let d = self
             .capture_tab
             .update(cx, |ct, cx| ct.dismiss_dropdowns_on_scroll(window, cx));
-        a || b || c || d
+        let e = self
+            .voice_tab
+            .update(cx, |vt, cx| vt.dismiss_dropdowns_on_scroll(window, cx));
+        a || b || c || d || e
     }
 
     pub fn has_dropdown(&self, cx: &gpui::App) -> bool {
@@ -900,6 +965,7 @@ impl SettingsView {
             SettingsCategory::Providers => self.providers_tab.read(cx).has_dropdown(),
             SettingsCategory::Tools => self.tools_tab.read(cx).has_dropdown(),
             SettingsCategory::Capture => self.capture_tab.read(cx).has_dropdown(),
+            SettingsCategory::Voice => self.voice_tab.read(cx).has_dropdown(),
             _ => false,
         }
     }
@@ -918,6 +984,9 @@ impl SettingsView {
             SettingsCategory::Capture => self
                 .capture_tab
                 .update(cx, |ct, cx| ct.dismiss_topmost(window, cx)),
+            SettingsCategory::Voice => self
+                .voice_tab
+                .update(cx, |vt, cx| vt.dismiss_topmost(window, cx)),
             SettingsCategory::Shortcuts if self.recording_hotkey.is_some() => {
                 self.recording_hotkey = None;
                 cx.notify();
@@ -952,6 +1021,10 @@ impl SettingsView {
             SettingsCategory::Capture => {
                 self.capture_tab
                     .update(cx, |ct, cx| ct.focus_from_tabbar(window, cx));
+            }
+            SettingsCategory::Voice => {
+                self.voice_tab
+                    .update(cx, |vt, cx| vt.focus_from_tabbar(window, cx));
             }
             SettingsCategory::Shortcuts => {
                 self.shortcuts_kbd_active = true;
@@ -1533,6 +1606,9 @@ impl SettingsView {
         closed |= self
             .capture_tab
             .update(cx, |ct, cx| ct.dismiss_click_outside_dropdowns(cx));
+        closed |= self
+            .voice_tab
+            .update(cx, |vt, cx| vt.dismiss_click_outside_dropdowns(cx));
         closed
     }
 
@@ -1588,6 +1664,7 @@ impl Render for SettingsView {
             self.tab_rects[3].get(),
             self.tab_rects[4].get(),
             self.tab_rects[5].get(),
+            self.tab_rects[6].get(),
         ];
         let tabs_measured = rects.iter().all(|&(_, w)| w > 0.0);
         let active_rect = rects[self.category.index()];
@@ -1595,14 +1672,15 @@ impl Render for SettingsView {
 
         let mut tab_bar = div()
             .on_children_prepainted(move |bounds, window, _| {
-                // Six in-flow tabs, optionally followed by the absolute indicator.
-                let [first, second, third, fourth, fifth, sixth, ..] = bounds.as_slice() else {
+                // Seven in-flow tabs, optionally followed by the absolute indicator.
+                let [first, second, third, fourth, fifth, sixth, seventh, ..] = bounds.as_slice()
+                else {
                     return;
                 };
                 let mut changed = false;
                 for (rect, tab) in rects_capture
                     .iter()
-                    .zip([first, second, third, fourth, fifth, sixth])
+                    .zip([first, second, third, fourth, fifth, sixth, seventh])
                 {
                     let next = (
                         f32::from(tab.origin.x - first.origin.x),
@@ -1844,6 +1922,7 @@ impl Render for SettingsView {
             SettingsCategory::Preferences => self.preferences_tab.clone().into_any_element(),
             SettingsCategory::Tools => self.tools_tab.clone().into_any_element(),
             SettingsCategory::Capture => self.capture_tab.clone().into_any_element(),
+            SettingsCategory::Voice => self.voice_tab.clone().into_any_element(),
             SettingsCategory::Shortcuts => {
                 // 跨端修改热键后停留在快捷键页也能即时同步最新配置（P1-26）
                 self.capture_tab.update(cx, |tab, cx| {
@@ -1860,6 +1939,9 @@ impl Render for SettingsView {
                 let active_target = targets
                     .get(self.shortcuts_idx.min(targets.len().saturating_sub(1)))
                     .copied();
+                let voice_hotkey_label = crate::voice::hotkey::format_voice_hotkey_label(
+                    &self.voice_tab.read(cx).settings().hotkey,
+                );
                 render_shortcuts_tab(
                     ShortcutsCaptureProps {
                         settings: &cap_settings,
@@ -1900,6 +1982,7 @@ impl Render for SettingsView {
                         tracker: self.shortcuts_tracker.clone(),
                         active_target,
                     },
+                    &voice_hotkey_label,
                     mono_family,
                     &palette,
                     &self.shortcuts_focus,
@@ -1942,6 +2025,18 @@ impl Render for SettingsView {
                 {
                     let handled = this
                         .capture_tab
+                        .update(cx, |tab, cx| tab.handle_recorded_hotkey(ev, window, cx));
+                    if handled {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        return;
+                    }
+                }
+                if this.category == SettingsCategory::Voice
+                    && this.voice_tab.read(cx).is_recording_hotkey()
+                {
+                    let handled = this
+                        .voice_tab
                         .update(cx, |tab, cx| tab.handle_recorded_hotkey(ev, window, cx));
                     if handled {
                         cx.stop_propagation();

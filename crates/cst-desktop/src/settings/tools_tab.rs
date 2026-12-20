@@ -77,6 +77,7 @@ pub struct ToolsTabView {
     settings: WebSearchSettingsDto,
     loaded: bool,
     loading: bool,
+    save_revision: u64,
     load_error: Option<SharedString>,
     saving: bool,
     testing: bool,
@@ -196,6 +197,7 @@ impl ToolsTabView {
             settings: WebSearchSettingsDto::default(),
             loaded: false,
             loading: false,
+            save_revision: 0,
             load_error: None,
             saving: false,
             testing: false,
@@ -235,10 +237,15 @@ impl ToolsTabView {
         self.observed_ws_rev = self.client.snapshot().web_search_revision;
         self.load_error = None;
         let client = self.client.clone();
+        let revision = self.save_revision;
         cx.spawn(async move |weak, cx| {
             let ws_res = client.get_web_search_settings().await;
             let _ = weak.update(cx, |this, cx| {
                 this.loading = false;
+                if revision != this.save_revision {
+                    cx.notify();
+                    return;
+                }
                 match ws_res {
                     Ok(dto) => {
                         this.settings = normalize_dto(dto);
@@ -456,6 +463,7 @@ impl ToolsTabView {
             return;
         }
         self.saving = true;
+        self.save_revision = self.save_revision.wrapping_add(1);
         cx.notify();
         let client = self.client.clone();
         let notice = notice.map(str::to_owned);
@@ -619,9 +627,7 @@ impl ToolsTabView {
                 )
                 .await;
             let _ = weak.update_in(cx, |this, _w, cx| {
-                this.testing = false;
-                if this.generation != generation {
-                    cx.notify();
+                if !this.finish_test(generation) {
                     return;
                 }
                 match res {
@@ -650,6 +656,14 @@ impl ToolsTabView {
             });
         })
         .detach();
+    }
+
+    fn finish_test(&mut self, generation: u64) -> bool {
+        if self.generation != generation {
+            return false;
+        }
+        self.testing = false;
+        true
     }
 
     fn save_subpage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -702,6 +716,7 @@ impl ToolsTabView {
 
         self.form_error = None;
         self.saving = true;
+        self.save_revision = self.save_revision.wrapping_add(1);
         cx.notify();
         let generation = self.generation;
         let client = self.client.clone();
@@ -710,6 +725,10 @@ impl ToolsTabView {
             let _ = weak.update_in(cx, |this, window, cx| {
                 this.saving = false;
                 if this.generation != generation {
+                    if let Ok(saved) = res {
+                        this.settings = normalize_dto(saved);
+                        this.loaded = true;
+                    }
                     cx.notify();
                     return;
                 }
@@ -2812,4 +2831,27 @@ fn is_official_deepseek_url(raw: &str) -> bool {
     };
     let host_part = rest.split('/').next().unwrap_or("");
     host_part.eq_ignore_ascii_case("api.deepseek.com")
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn old_probe_cannot_finish_a_new_test(cx: &mut gpui::TestAppContext) {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let client = ClientHandle::for_snapshot_test(rt.handle(), Default::default());
+    cx.update(gpui_kit::init);
+    let win = cx.open_window(gpui::size(px(900.0), px(720.0)), move |window, cx| {
+        ToolsTabView::new(client, ScrollHandle::new(), window, cx)
+    });
+    win.update(cx, |tab, _, _| {
+        tab.generation = 2;
+        tab.testing = true;
+        assert!(!tab.finish_test(1));
+        assert!(tab.testing);
+        assert!(tab.finish_test(2));
+        assert!(!tab.testing);
+    })
+    .unwrap();
 }

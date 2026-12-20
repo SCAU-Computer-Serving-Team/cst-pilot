@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { apiJson, runBackgroundRequest } from "./api.ts";
+import { apiJson, cancelOauthLogin, runBackgroundRequest } from "./api.ts";
+
+test("取消授权只针对已知的流程，不发送空取消请求", async (t) => {
+	const send = t.mock.method(globalThis, "fetch", async () => Response.json({ cancelled: true }));
+	assert.deepEqual(await cancelOauthLogin("test", undefined), { cancelled: false });
+	assert.deepEqual(await cancelOauthLogin("test", ""), { cancelled: false });
+	assert.equal(send.mock.callCount(), 0);
+	assert.deepEqual(await cancelOauthLogin("test", "flow-a"), { cancelled: true });
+	assert.equal(send.mock.callCount(), 1);
+});
 
 test("API writes carry the local request header and a deduplication key", async () => {
 	const original = globalThis.fetch;
@@ -37,6 +46,14 @@ test("API errors use the server message without exposing submitted credentials",
 	} finally {
 		globalThis.fetch = original;
 	}
+});
+
+test("页面离开后忽略迟到的账号和截图回包", async (t) => {
+	const controller = new AbortController();
+	t.mock.method(globalThis, "fetch", async () => Response.json({ providers: [] }));
+	const requests = ["/api/auth", "/api/capture/test"].map((path) => apiJson(path, { signal: controller.signal }));
+	controller.abort();
+	for (const request of requests) await assert.rejects(request, { name: "AbortError" });
 });
 
 test("network errors give an actionable local-service message", async () => {
@@ -83,4 +100,11 @@ test("设置和详情预载共用一个名额，并在前台读取之后执行",
 	} finally {
 		globalThis.fetch = previousFetch;
 	}
+});
+
+test("成功状态下的截断 JSON 仍为失败，允许明确的无内容响应", async (t) => {
+	t.mock.method(globalThis, "fetch", async () => new Response('{"settings":'));
+	await assert.rejects(apiJson("/api/settings"), { code: "invalid_json" });
+	t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 204 }));
+	assert.equal(await apiJson("/api/logs"), null);
 });

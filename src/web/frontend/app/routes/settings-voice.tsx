@@ -1,0 +1,822 @@
+import { Check, ChevronDown, TriangleAlert } from "lucide-react";
+import {
+	type FocusEvent as ReactFocusEvent,
+	type MouseEvent as ReactMouseEvent,
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
+import { apiJson } from "../data/api";
+import { cachedSetting, patchSetting, updateVoicePackage, voicePackageRevision } from "../data/settings-resource-cache";
+import { focusSettingsStop, SettingsLoadState, SettingsSection, useSettingsFeedback } from "../settings/settings-frame";
+import { SettingsSegment } from "../settings/settings-segment";
+import { useSettingsResource } from "../settings/use-settings-resource";
+import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
+import { usePresenceExit } from "../shell/use-presence-exit";
+import { useWorkspaceShell } from "../shell/workspace-shell-context";
+import {
+	type BrowserAudioInputDevice,
+	type BrowserVoiceCaptureHandle,
+	effectiveWebMicrophoneId,
+	listBrowserMicrophones,
+	startBrowserVoiceCapture,
+	type VoicePackageStatusDto,
+	type VoiceSettingsPayload,
+} from "../voice/voice-audio";
+import {
+	formatVoiceHotkeyLabel,
+	keyEventToVoiceHotkeySpec,
+	standaloneModifierFromKeyEvent,
+} from "../voice/voice-hotkey";
+
+const TRIGGER_MODE_ITEMS = [
+	{ id: "hold", label: "按住说话" },
+	{ id: "toggle", label: "点击切换" },
+] as const;
+
+const METER_BARS = [
+	{ id: "m0", height: 5 },
+	{ id: "m1", height: 8 },
+	{ id: "m2", height: 11 },
+	{ id: "m3", height: 14 },
+	{ id: "m4", height: 11 },
+	{ id: "m5", height: 8 },
+] as const;
+
+function VoiceSwitch({
+	label,
+	checked,
+	disabled,
+	busy,
+	buttonRef,
+	onFocus,
+	onBlur,
+	onChange,
+}: {
+	label: string;
+	checked: boolean;
+	disabled?: boolean;
+	busy?: boolean;
+	buttonRef?: (node: HTMLButtonElement | null) => void;
+	onFocus?: (event: ReactFocusEvent<HTMLButtonElement>) => void;
+	onBlur?: (event: ReactFocusEvent<HTMLButtonElement>) => void;
+	onChange: (next: boolean, event: ReactMouseEvent<HTMLButtonElement>) => void;
+}) {
+	return (
+		<button
+			ref={buttonRef}
+			type="button"
+			role="switch"
+			aria-label={label}
+			aria-checked={checked}
+			aria-disabled={disabled || busy || undefined}
+			disabled={disabled}
+			className="settings-switch"
+			onFocus={onFocus}
+			onBlur={onBlur}
+			onClick={(event) => {
+				if (disabled || busy) return;
+				onChange(!checked, event);
+			}}
+		>
+			<span className="settings-switch-thumb" aria-hidden="true" />
+		</button>
+	);
+}
+
+export default function VoiceSettings() {
+	const voiceState = useSettingsResource<VoiceSettingsPayload>("/api/settings/voice");
+	const feedback = useSettingsFeedback();
+	const kbdStyle = useKeyboardFocusStyle();
+	const [busy, setBusy] = useState(false);
+	const [pkgBusy, setPkgBusy] = useState(false);
+	const [removeArmed, setRemoveArmed] = useState(false);
+	const [recordingHotkey, setRecordingHotkey] = useState(false);
+	const [devices, setDevices] = useState<BrowserAudioInputDevice[]>([]);
+	const [micMenuOpen, setMicMenuOpen] = useState(false);
+	const [meterLevel, setMeterLevel] = useState(0);
+	const [monitorError, setMonitorError] = useState("");
+	const channelSuspended = useWorkspaceShell()?.appActive ?? false;
+	const [hidden, setHidden] = useState(() => typeof document !== "undefined" && document.hidden);
+	useEffect(() => {
+		const onVisibility = () => setHidden(document.hidden);
+		document.addEventListener("visibilitychange", onVisibility);
+		onVisibility();
+		return () => document.removeEventListener("visibilitychange", onVisibility);
+	}, []);
+	const micMenuPresence = usePresenceExit(micMenuOpen ? true : null, 150);
+
+	const stackRef = useRef<HTMLDivElement>(null);
+	const controlRefs = useRef<Map<string, HTMLElement>>(new Map());
+	const [focusedControlId, setFocusedControlId] = useState<string | null>(null);
+	const [kbdActive, setKbdActive] = useState(false);
+	const clearKbd = useCallback(() => setKbdActive(false), []);
+	usePointerMutex(kbdActive, clearKbd);
+
+	const hotkeyTriggerRef = useRef<HTMLButtonElement | null>(null);
+	const micMenuRef = useRef<HTMLDivElement>(null);
+	const micTriggerRef = useRef<HTMLButtonElement | null>(null);
+	const monitorRef = useRef<BrowserVoiceCaptureHandle | null>(null);
+	const lastMeterPaintRef = useRef(0);
+
+	const deviceRequest = useRef(0);
+
+	const registerControl = useCallback((id: string, extraRef?: (node: HTMLButtonElement | null) => void) => {
+		return (node: HTMLButtonElement | null) => {
+			if (node) controlRefs.current.set(id, node);
+			else controlRefs.current.delete(id);
+			extraRef?.(node);
+		};
+	}, []);
+
+	const controlFocusProps = useCallback(
+		(id: string) => ({
+			onFocus: (event: ReactFocusEvent<HTMLButtonElement>) => {
+				const fromKbdEntry = event.currentTarget.dataset.kbdFocusEntry === "true";
+				delete event.currentTarget.dataset.kbdFocusEntry;
+				setFocusedControlId(id);
+				if (fromKbdEntry || event.currentTarget.matches(":focus-visible")) {
+					setKbdActive(true);
+				}
+			},
+			onBlur: (event: ReactFocusEvent<HTMLButtonElement>) => {
+				setFocusedControlId((prev) => (prev === id ? null : prev));
+				if (!stackRef.current?.contains(event.relatedTarget as Node | null)) {
+					setKbdActive(false);
+				}
+			},
+		}),
+		[],
+	);
+
+	const syncClickPointerState = useCallback((detail: number) => {
+		if (detail > 0) setKbdActive(false);
+		else setKbdActive(true);
+	}, []);
+
+	const refreshDevices = useCallback(async () => {
+		const id = ++deviceRequest.current;
+		const list = await listBrowserMicrophones();
+		if (id === deviceRequest.current) setDevices(list);
+	}, []);
+
+	useEffect(() => {
+		void refreshDevices();
+	}, [refreshDevices]);
+
+	const packageState = voiceState.data?.package?.state;
+	useEffect(() => {
+		if (packageState !== "ready") setRemoveArmed(false);
+	}, [packageState]);
+
+	// Live 6-bar microphone level monitor while installed, enabled, valid, and Web channel active.
+	const installed = Boolean(voiceState.data?.package?.installed);
+	const voiceEnabled = Boolean(voiceState.data?.settings?.enabled);
+	const hasConfigError = Boolean(voiceState.data?.configError);
+	const microphoneId = effectiveWebMicrophoneId(voiceState.data?.settings);
+
+	const controlsDisabled = !installed || busy || hasConfigError || channelSuspended;
+	useEffect(() => {
+		if (controlsDisabled) {
+			setMicMenuOpen(false);
+			setRecordingHotkey(false);
+		}
+	}, [controlsDisabled]);
+
+	useEffect(() => {
+		const isStandby = () => channelSuspended || hidden || document.hidden;
+		if (!installed || !voiceEnabled || hasConfigError || voiceState.error || isStandby()) {
+			monitorRef.current?.cancel();
+			monitorRef.current = null;
+			setMeterLevel(0);
+			setMonitorError("");
+			return;
+		}
+		let cancelled = false;
+		const abort = new AbortController();
+		setMonitorError("");
+		void startBrowserVoiceCapture({
+			deviceId: microphoneId,
+			recordAudio: false,
+			signal: abort.signal,
+			onMeter: (level) => {
+				const now = performance.now();
+				if (!cancelled && now - lastMeterPaintRef.current >= 64) {
+					lastMeterPaintRef.current = now;
+					setMeterLevel(level);
+				}
+			},
+			onDeviceEnded: (msg) => {
+				if (!cancelled) {
+					monitorRef.current = null;
+					setMeterLevel(0);
+					setMonitorError(msg);
+				}
+			},
+		})
+			.then((handle) => {
+				if (cancelled || isStandby()) {
+					handle.cancel();
+				} else {
+					monitorRef.current = handle;
+					setMonitorError("");
+					void refreshDevices();
+				}
+			})
+			.catch((cause) => {
+				if (!cancelled && !abort.signal.aborted) {
+					setMeterLevel(0);
+					setMonitorError(cause instanceof Error ? cause.message : "麦克风监听不可用，请检查权限或设备连接。");
+				}
+			});
+
+		return () => {
+			cancelled = true;
+			abort.abort();
+
+			monitorRef.current?.cancel();
+			monitorRef.current = null;
+			setMeterLevel(0);
+		};
+	}, [
+		installed,
+		voiceEnabled,
+		hasConfigError,
+		voiceState.error,
+		hidden,
+		channelSuspended,
+		microphoneId,
+		refreshDevices,
+	]);
+
+	const patchVoice = useCallback(
+		async (patch: Record<string, unknown>, customMessage?: string) => {
+			if (busy) return;
+			setBusy(true);
+			try {
+				await patchSetting<VoiceSettingsPayload>("/api/settings/voice", patch);
+				feedback(customMessage);
+			} catch (cause) {
+				feedback(cause instanceof Error ? cause.message : "保存语音输入设置失败", "warning");
+			} finally {
+				setBusy(false);
+			}
+		},
+		[busy, feedback],
+	);
+
+	// Hotkey recorder: stages standalone modifiers until clean keyup so combos like Ctrl+Shift+V
+	// never prematurely commit LCtrl, cancels on Esc or window blur, and ignores AltGr.
+	useEffect(() => {
+		if (controlsDisabled || !recordingHotkey) return;
+		let stagedModifier: { spec: string; code: string } | null = null;
+		const restore = () => {
+			if (hotkeyTriggerRef.current) {
+				setKbdActive(true);
+				focusSettingsStop(hotkeyTriggerRef.current);
+			}
+		};
+		const commitSpec = (spec: string) => {
+			stagedModifier = null;
+			setRecordingHotkey(false);
+			restore();
+			void patchVoice({ hotkey: spec }, `语音快捷键已更新为 ${formatVoiceHotkeyLabel(spec)}`);
+		};
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.isComposing || event.keyCode === 229) return;
+			event.preventDefault();
+			event.stopPropagation();
+			if (event.repeat) return;
+			if (event.key === "Escape") {
+				stagedModifier = null;
+				setRecordingHotkey(false);
+				restore();
+				return;
+			}
+			const standalone = standaloneModifierFromKeyEvent(event);
+			if (standalone) {
+				stagedModifier = { spec: standalone, code: event.code };
+				return;
+			}
+			// Any other modifier combo or non-modifier key clears staged standalone modifier.
+			stagedModifier = null;
+			const spec = keyEventToVoiceHotkeySpec(event);
+			if (!spec) return;
+			commitSpec(spec);
+		};
+		const onKeyUp = (event: KeyboardEvent) => {
+			if (!stagedModifier) return;
+			if (event.code === stagedModifier.code) {
+				const spec = stagedModifier.spec;
+				commitSpec(spec);
+			} else {
+				stagedModifier = null;
+			}
+		};
+		const onBlur = () => {
+			stagedModifier = null;
+			setRecordingHotkey(false);
+		};
+		window.addEventListener("keydown", onKeyDown, true);
+		window.addEventListener("keyup", onKeyUp, true);
+		window.addEventListener("blur", onBlur);
+		return () => {
+			window.removeEventListener("keydown", onKeyDown, true);
+			window.removeEventListener("keyup", onKeyUp, true);
+			window.removeEventListener("blur", onBlur);
+		};
+	}, [controlsDisabled, recordingHotkey, patchVoice]);
+
+	useEffect(() => {
+		if (!micMenuOpen) return;
+		const focusSelectedOption = () => {
+			const menu = micMenuRef.current?.querySelector<HTMLElement>('[role="listbox"]');
+			if (!menu) return;
+			const selected =
+				menu.querySelector<HTMLButtonElement>('button[role="option"][aria-selected="true"]') ??
+				menu.querySelector<HTMLButtonElement>('button[role="option"]');
+			selected?.focus();
+		};
+		const frame = window.requestAnimationFrame(focusSelectedOption);
+		const onPointerDown = (event: PointerEvent) => {
+			if (micMenuRef.current && !micMenuRef.current.contains(event.target as Node)) {
+				setMicMenuOpen(false);
+			}
+		};
+		const onKeyDown = (event: KeyboardEvent) => {
+			const menu = micMenuRef.current?.querySelector<HTMLElement>('[role="listbox"]');
+			const options = menu ? [...menu.querySelectorAll<HTMLButtonElement>('button[role="option"]')] : [];
+			if (event.key === "Escape") {
+				event.preventDefault();
+				event.stopPropagation();
+				setMicMenuOpen(false);
+				setKbdActive(true);
+				focusSettingsStop(micTriggerRef.current);
+				return;
+			}
+			if (!options.length) return;
+			const curIdx = options.indexOf(document.activeElement as HTMLButtonElement);
+			if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Home" || event.key === "End") {
+				event.preventDefault();
+				event.stopPropagation();
+				let next = curIdx;
+				if (event.key === "Home") next = 0;
+				else if (event.key === "End") next = options.length - 1;
+				else if (event.key === "ArrowDown") next = curIdx < 0 ? 0 : (curIdx + 1) % options.length;
+				else if (event.key === "ArrowUp") next = curIdx <= 0 ? options.length - 1 : curIdx - 1;
+				options[next]?.focus();
+			}
+		};
+		window.addEventListener("pointerdown", onPointerDown, true);
+		window.addEventListener("keydown", onKeyDown, true);
+		return () => {
+			window.cancelAnimationFrame(frame);
+			window.removeEventListener("pointerdown", onPointerDown, true);
+			window.removeEventListener("keydown", onKeyDown, true);
+		};
+	}, [micMenuOpen]);
+
+	const runPackageAction = useCallback(
+		async (path: string, method: "POST" | "DELETE", onDone?: (pkg: VoicePackageStatusDto) => void) => {
+			if (pkgBusy) return;
+			setPkgBusy(true);
+			const genBefore = voicePackageRevision();
+			try {
+				const res = await apiJson<{ package?: VoicePackageStatusDto }>(path, { method });
+				if (res.package) {
+					updateVoicePackage(res.package, genBefore);
+					onDone?.(res.package);
+				}
+			} catch (cause) {
+				feedback(cause instanceof Error ? cause.message : "语音输入包操作失败", "warning");
+			} finally {
+				setPkgBusy(false);
+			}
+		},
+		[pkgBusy, feedback],
+	);
+
+	if (!voiceState.data) {
+		return <SettingsLoadState loading={voiceState.loading} error={voiceState.error} onRetry={voiceState.refresh} />;
+	}
+
+	const settings = voiceState.data.settings;
+	const pkg = voiceState.data.package;
+	const configError = voiceState.data.configError;
+	const pkgState = pkg.state;
+	const isCustomHotkey = settings.hotkey.trim().toLowerCase() !== "ralt";
+
+	let statusDesc = "未安装（约 140 MB），下载并安全校验通过后可在本地离线转写";
+	let isErrorState = false;
+	let progressRatio: number | null = null;
+	if (pkgState === "checking") {
+		statusDesc = "正在从官方发布源检查语音输入包…";
+	} else if (pkgState === "downloading") {
+		if (pkg.downloadedBytes && pkg.archiveBytes && pkg.archiveBytes > 0) {
+			const ratio = Math.min(1, Math.max(0.02, pkg.downloadedBytes / pkg.archiveBytes));
+			progressRatio = ratio;
+			statusDesc = `正在下载语音输入包… ${Math.round(ratio * 100)}%（${(pkg.downloadedBytes / 1_048_576).toFixed(1)} / ${(pkg.archiveBytes / 1_048_576).toFixed(1)} MB）`;
+		} else {
+			progressRatio = 0.18;
+			statusDesc = "正在下载语音输入包…";
+		}
+	} else if (pkgState === "verifying") {
+		progressRatio = 1;
+		statusDesc = "正在校验签名与文件完整性…";
+	} else if (pkgState === "ready") {
+		if (pkg.errorKind && pkg.message?.trim()) {
+			isErrorState = true;
+			statusDesc = pkg.message.trim();
+		} else {
+			const ver = pkg.installedVersion || "已安装";
+			const sizePart = pkg.installedBytes ? ` · ${Math.round(pkg.installedBytes / 1_048_576)} MB` : "";
+			const updPart = pkg.updateAvailable
+				? pkg.availableVersion
+					? ` · 发现新版本 ${pkg.availableVersion}`
+					: " · 发现新版本"
+				: "";
+			statusDesc = `已安装 ${ver}${sizePart}${updPart}`;
+		}
+	} else if (pkgState === "error") {
+		isErrorState = true;
+		statusDesc = pkg.message?.trim() || "语音输入包操作失败，请稍后重试。";
+	}
+
+	const currentMicId = effectiveWebMicrophoneId(settings);
+	const currentMicLabel = !currentMicId
+		? "系统默认麦克风"
+		: (devices.find((d) => d.id === currentMicId)?.name ?? "已保存的麦克风（未连接）");
+
+	const activeBars = installed && settings.enabled ? Math.min(6, Math.round(meterLevel * 6.5)) : 0;
+
+	return (
+		<div
+			ref={stackRef}
+			className="settings-stack settings-capture settings-voice"
+			data-kbd-active={kbdActive && focusedControlId !== null ? "true" : undefined}
+		>
+			{configError && (
+				<div className="settings-capture-alert" role="alert">
+					<div className="settings-capture-alert-copy">
+						<TriangleAlert size={14} aria-hidden="true" />
+						<span>{configError}</span>
+					</div>
+					<button
+						ref={registerControl("voice-reset-corrupt")}
+						disabled={busy}
+						type="button"
+						className="settings-btn-subtle"
+						{...controlFocusProps("voice-reset-corrupt")}
+						onClick={(event) => {
+							syncClickPointerState(event.detail);
+							void patchVoice({ reset: true }, "已恢复默认语音配置");
+						}}
+					>
+						恢复默认
+					</button>
+				</div>
+			)}
+
+			<SettingsSection title="离线语音包">
+				<div className="settings-flat-list">
+					<div className="settings-flat-row settings-voice-pkg-row">
+						<div className="settings-row-copy">
+							<span className="settings-voice-pkg-title">
+								<span className="settings-voice-dot" data-state={pkgState} aria-hidden="true" />
+								<span>离线语音输入包</span>
+							</span>
+							<span className={`settings-description${isErrorState ? " settings-description--warn" : ""}`}>
+								{statusDesc}
+							</span>
+							{progressRatio !== null && (
+								<div className="settings-voice-progress" aria-hidden="true">
+									<div
+										className="settings-voice-progress-fill"
+										style={{ width: `${Math.round(progressRatio * 100)}%` }}
+									/>
+								</div>
+							)}
+						</div>
+						<div className="settings-hotkey-group">
+							{(pkgState === "uninstalled" || pkgState === "error") && (
+								<button
+									ref={registerControl("voice-pkg-primary")}
+									type="button"
+									className="tier-1-btn-primary settings-voice-primary-btn"
+									disabled={pkgBusy}
+									{...controlFocusProps("voice-pkg-primary")}
+									onClick={(event) => {
+										syncClickPointerState(event.detail);
+										void runPackageAction("/api/voice/package/install", "POST");
+									}}
+								>
+									{pkgState === "error" ? "重试下载" : "下载语音包"}
+								</button>
+							)}
+							{(pkgState === "checking" || pkgState === "verifying") && (
+								<button type="button" className="settings-btn-subtle" disabled>
+									{pkgState === "checking" ? "检查中…" : "校验中…"}
+								</button>
+							)}
+							{pkgState === "downloading" && (
+								<button
+									ref={registerControl("voice-pkg-cancel")}
+									type="button"
+									className="settings-btn-subtle"
+									disabled={pkgBusy}
+									{...controlFocusProps("voice-pkg-cancel")}
+									onClick={(event) => {
+										syncClickPointerState(event.detail);
+										void runPackageAction("/api/voice/package/cancel", "POST", (next) => {
+											const latest = cachedSetting<VoiceSettingsPayload>("/api/settings/voice")?.package;
+											if (
+												next.state === "downloading" &&
+												latest?.state === "downloading" &&
+												latest.operationId === next.operationId
+											) {
+												feedback("正在取消语音包下载…");
+											}
+										});
+									}}
+								>
+									取消
+								</button>
+							)}
+							{pkgState === "ready" && (
+								<>
+									<button
+										ref={registerControl("voice-pkg-primary")}
+										type="button"
+										className={
+											pkg.updateAvailable
+												? "tier-1-btn-primary settings-voice-primary-btn"
+												: "settings-btn-subtle"
+										}
+										disabled={pkgBusy}
+										{...controlFocusProps("voice-pkg-primary")}
+										onClick={(event) => {
+											syncClickPointerState(event.detail);
+											if (pkg.updateAvailable) {
+												void runPackageAction("/api/voice/package/install", "POST");
+											} else {
+												void runPackageAction("/api/voice/package/check", "POST", (next) => {
+													if (next.state === "error" || next.errorKind) {
+														feedback(next.message || "检查语音包更新失败", "warning");
+													} else if (next.updateAvailable) {
+														feedback("发现新版语音输入包。");
+													} else {
+														feedback("当前语音输入包已是最新版本。");
+													}
+												});
+											}
+										}}
+									>
+										{pkg.updateAvailable ? "更新语音包" : "检查更新"}
+									</button>
+									<button
+										ref={registerControl("voice-pkg-remove")}
+										type="button"
+										className={`settings-btn-subtle${removeArmed ? " settings-voice-remove-armed" : ""}`}
+										disabled={pkgBusy}
+										{...controlFocusProps("voice-pkg-remove")}
+										onClick={(event) => {
+											syncClickPointerState(event.detail);
+											if (!removeArmed) {
+												setRemoveArmed(true);
+												return;
+											}
+											setRemoveArmed(false);
+											void runPackageAction("/api/voice/package", "DELETE", () => {
+												feedback("已移除离线语音输入包。");
+											});
+										}}
+									>
+										{removeArmed ? "确认移除" : "移除"}
+									</button>
+								</>
+							)}
+						</div>
+					</div>
+				</div>
+			</SettingsSection>
+
+			<SettingsSection title="使用方式">
+				{!installed && (
+					<p className="settings-description settings-voice-hint">安装离线语音输入包后即可配置以下选项</p>
+				)}
+				<div className="settings-flat-list" data-disabled-section={!installed || undefined}>
+					<div className="settings-flat-row">
+						<div className="settings-row-copy">
+							<span>启用语音输入</span>
+							<span className="settings-description">在输入框点击麦克风或使用快捷键启动本地语音识别</span>
+						</div>
+						<VoiceSwitch
+							label="启用语音输入"
+							checked={settings.enabled}
+							disabled={!installed || Boolean(configError)}
+							busy={busy}
+							buttonRef={registerControl("voice-enabled")}
+							{...controlFocusProps("voice-enabled")}
+							onChange={(next, event) => {
+								syncClickPointerState(event.detail);
+								void patchVoice({ enabled: next }, "已自动保存");
+							}}
+						/>
+					</div>
+
+					<div className="settings-flat-row">
+						<div className="settings-row-copy">
+							<span>麦克风</span>
+							{monitorError ? (
+								<span className="settings-description settings-description--warn">
+									<TriangleAlert size={12} aria-hidden="true" />
+									<span>{monitorError}</span>
+									{currentMicId && (
+										<button
+											type="button"
+											className="settings-inline-action"
+											disabled={controlsDisabled}
+											onClick={() => {
+												void patchVoice(
+													{ webMicrophoneId: "", microphoneId: "" },
+													"已切换为系统默认麦克风",
+												);
+											}}
+										>
+											切回默认
+										</button>
+									)}
+								</span>
+							) : (
+								<span className="settings-description">默认跟随系统录音设备，右侧显示当前实时输入音量</span>
+							)}
+						</div>
+						<div className="settings-voice-mic-control">
+							<div className="settings-voice-meter" aria-hidden="true">
+								{METER_BARS.map((bar, idx) => (
+									<span
+										key={bar.id}
+										className="settings-voice-meter-bar"
+										data-active={idx < activeBars || undefined}
+										style={{ height: `${bar.height}px` }}
+									/>
+								))}
+							</div>
+							<div className="settings-format-dropdown" ref={micMenuRef}>
+								<button
+									ref={registerControl("voice-mic", (node) => {
+										micTriggerRef.current = node;
+									})}
+									type="button"
+									className="settings-format-trigger settings-voice-mic-trigger"
+									aria-haspopup="listbox"
+									aria-expanded={micMenuOpen}
+									aria-label={`麦克风：${currentMicLabel}`}
+									disabled={controlsDisabled}
+									{...controlFocusProps("voice-mic")}
+									onKeyDown={(event) => {
+										if (event.altKey && event.key === "ArrowDown" && installed && !micMenuOpen) {
+											event.preventDefault();
+											void refreshDevices();
+											setMicMenuOpen(true);
+										}
+									}}
+									onClick={(event) => {
+										syncClickPointerState(event.detail);
+										if (!installed) return;
+										if (!micMenuOpen) void refreshDevices();
+										setMicMenuOpen(!micMenuOpen);
+									}}
+								>
+									<span className="settings-voice-mic-label">{currentMicLabel}</span>
+									<ChevronDown size={12} aria-hidden="true" />
+								</button>
+								{micMenuPresence.mounted && (
+									<div
+										className="settings-format-menu settings-voice-mic-menu"
+										role="listbox"
+										aria-label="选择麦克风"
+										data-state={micMenuPresence.state}
+										ref={micMenuPresence.surfaceRef}
+									>
+										<button
+											type="button"
+											role="option"
+											disabled={controlsDisabled || !micMenuOpen}
+											className="settings-format-option"
+											aria-selected={!currentMicId}
+											onClick={() => {
+												setMicMenuOpen(false);
+												focusSettingsStop(micTriggerRef.current);
+												if (currentMicId) {
+													void patchVoice(
+														{ webMicrophoneId: "", microphoneId: "" },
+														"已切换为系统默认麦克风",
+													);
+												}
+											}}
+										>
+											<span>系统默认麦克风</span>
+											{!currentMicId && <Check size={13} aria-hidden="true" />}
+										</button>
+										{devices.map((dev) => {
+											const selected = currentMicId === dev.id;
+											return (
+												<button
+													key={dev.id}
+													type="button"
+													role="option"
+													disabled={controlsDisabled || !micMenuOpen}
+													className="settings-format-option"
+													aria-selected={selected}
+													onClick={() => {
+														setMicMenuOpen(false);
+														focusSettingsStop(micTriggerRef.current);
+														if (!selected) {
+															void patchVoice({ webMicrophoneId: dev.id }, `已切换麦克风：${dev.name}`);
+														}
+													}}
+												>
+													<span className="settings-voice-mic-label">{dev.name}</span>
+													{selected && <Check size={13} aria-hidden="true" />}
+												</button>
+											);
+										})}
+									</div>
+								)}
+							</div>
+						</div>
+					</div>
+
+					<div className="settings-flat-row">
+						<div className="settings-row-copy">
+							<span>触发快捷键</span>
+							<span className="settings-description">仅在页面聚焦且当前存在输入框时触发</span>
+						</div>
+						<div className="settings-hotkey-control">
+							<button
+								ref={registerControl("voice-hotkey", (node) => {
+									hotkeyTriggerRef.current = node;
+								})}
+								type="button"
+								className={`settings-hotkey-trigger${recordingHotkey ? " is-recording" : ""}`}
+								data-recording={recordingHotkey || undefined}
+								disabled={controlsDisabled}
+								aria-label={recordingHotkey ? "取消快捷键录制" : "设置语音输入快捷键"}
+								{...controlFocusProps("voice-hotkey")}
+								onClick={(event) => {
+									syncClickPointerState(event.detail);
+									if (!installed) return;
+									setRecordingHotkey((prev) => !prev);
+								}}
+							>
+								{recordingHotkey ? "按下快捷键…（Esc 取消）" : formatVoiceHotkeyLabel(settings.hotkey)}
+							</button>
+							{isCustomHotkey && (
+								<button
+									ref={registerControl("voice-hotkey-reset")}
+									type="button"
+									className="settings-link-btn"
+									disabled={controlsDisabled}
+									{...controlFocusProps("voice-hotkey-reset")}
+									onClick={(event) => {
+										syncClickPointerState(event.detail);
+										setRecordingHotkey(false);
+										void patchVoice({ hotkey: "RAlt" }, "语音快捷键已恢复为右 Alt");
+									}}
+								>
+									恢复默认
+								</button>
+							)}
+						</div>
+					</div>
+
+					<div className="settings-flat-row">
+						<div className="settings-row-copy">
+							<span>触发方式</span>
+							<span className="settings-description">按住说话松手即识别；点击切换按一次开始、再按一次结束</span>
+						</div>
+						<SettingsSegment
+							label="语音输入触发方式"
+							items={TRIGGER_MODE_ITEMS}
+							value={settings.triggerMode}
+							disabled={!installed || busy || Boolean(configError)}
+							onChange={(next) => {
+								void patchVoice({ triggerMode: next }, "已自动保存");
+							}}
+						/>
+					</div>
+				</div>
+			</SettingsSection>
+
+			<KbdFocusOverlay
+				containerRef={stackRef}
+				itemRefs={controlRefs}
+				targetId={kbdActive && !micMenuOpen ? focusedControlId : null}
+				style={kbdStyle}
+				railPlacement="outside"
+			/>
+		</div>
+	);
+}

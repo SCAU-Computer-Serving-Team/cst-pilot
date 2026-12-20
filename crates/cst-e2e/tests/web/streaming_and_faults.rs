@@ -18,12 +18,18 @@ async fn web_streaming_queue_abort_ime_and_fault_recovery() {
         let mock = server.mock_llm();
 
         browser.step("submit from home; render reasoning and markdown with cache usage");
-        mock.enqueue(MockTurn::reasoned_text(vec!["检查模拟上下文"], vec!["**流式加粗回复**", "\n\n- 第一项"]));
+        mock.enqueue(MockTurn::reasoned_text(vec!["检查模拟上下文"], vec!["**流式加粗回复**", "\n\n- 第一项", "\n\n[文档](https://example.org) [无效](javascript:void) ![外图](https://example.org/x) <img src='/ignored'>"]));
         send(&page, "从首页开启新会话").await;
         page.wait_for_selector(".assistant-turn strong").await.unwrap();
         page.wait_for_text("流式加粗回复").await.unwrap();
         page.wait_for_text("第一项").await.unwrap();
         page.wait_for("first turn finished", "Boolean(document.querySelector('.assistant-turn:not([data-live])'))").await.unwrap();
+        page.wait_for("only safe links and no remote images in Markdown", r#"(() => {
+            const root = document.querySelector('.assistant-turn .markdown:has(a)');
+            const link = root?.querySelector('a[href^="https://example.org"]');
+            return !!link && link.target === '_blank' && link.relList.contains('noopener')
+                && link.relList.contains('noreferrer') && !root.querySelector('img, a[href^="javascript:" i]');
+        })()"#).await.unwrap();
         if page
             .eval_json::<bool>(
                 "Boolean(document.querySelector('.turn-process-head[aria-expanded=false]'))",
@@ -70,15 +76,29 @@ async fn web_streaming_queue_abort_ime_and_fault_recovery() {
         page.click("button[aria-label='删除排队消息']").await.unwrap();
         page.wait_for("queued entry canceled", NO_QUEUE).await.unwrap();
         assert_eq!(mock.request_count(), 2);
-        send(&page, "中止前尚未消费的插入消息").await;
+        // ADR-058: steering preempts the old stream; stop the new one only after
+        // the model has received the instruction and entered its own hold.
+        let steered_hold = Arc::new(Notify::new());
+        let steered_entered = Arc::new(Notify::new());
+        mock.enqueue(MockTurn::Stream(MockStreamSpec {
+            content_chunks: vec!["转向后等待手动停止".into()],
+            hold_before_finish: Some(steered_hold.clone()),
+            entered_hold: Some(steered_entered.clone()),
+            ..Default::default()
+        }));
+        send(&page, "插入新指令").await;
         page.click("button[aria-label='立即发送']").await.unwrap();
-        page.wait_for("steer entered the running turn", NO_QUEUE).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), steered_entered.notified()).await.expect("steered turn reaches the model");
+        hold.notify_one();
+        page.wait_for_text("转向后等待手动停止").await.unwrap();
+        page.wait_for_text("已转向新指令").await.unwrap();
+        page.wait_for("steer consumed", NO_QUEUE).await.unwrap();
+        assert_eq!(mock.request_count(), 3);
+        assert!(mock.recorded_requests()[2].body.to_string().contains("插入新指令"));
         page.click(STOP).await.unwrap();
         page.wait_for("stream stopped", "!document.querySelector('button[aria-label=\"停止生成\"], .assistant-turn[data-live]')").await.unwrap();
-        hold.notify_one();
-        page.wait_for_text("投递失败").await.unwrap();
-        page.wait_for_text("中止前尚未消费的插入消息").await.unwrap();
-        assert_eq!(mock.request_count(), 2);
+        steered_hold.notify_one();
+        assert_eq!(mock.request_count(), 3);
 
         browser.step("composing Enter does not submit; normal Enter sends once");
         mock.enqueue(MockTurn::text("输入法后续请求成功"));
@@ -92,12 +112,12 @@ async fn web_streaming_queue_abort_ime_and_fault_recovery() {
             return editor.innerText === '输入法组合消息' && !document.querySelector('.chat-outgoing');
         })()"#).await.unwrap();
         assert!(not_sent);
-        assert_eq!(mock.request_count(), 2);
+        assert_eq!(mock.request_count(), 3);
         let _: bool = page.eval_json("document.activeElement.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true, data:'输入法组合消息'}))").await.unwrap();
         page.press_key("Enter").await.unwrap();
         page.wait_for_text("输入法后续请求成功").await.unwrap();
-        assert_eq!(mock.request_count(), 3);
-        assert!(!mock.recorded_requests()[2].body.to_string().contains("中止前尚未消费的插入消息"));
+        assert_eq!(mock.request_count(), 4);
+        assert_eq!(mock.recorded_requests()[3].body.to_string().matches("插入新指令").count(), 1);
 
         for (status, reason, recovered) in [(429, "rate_limit_exceeded", "限流后恢复"), (500, "server_error", "模型服务故障后恢复")] {
             browser.step(format!("inject upstream HTTP {status}; then recover"));
@@ -110,7 +130,7 @@ async fn web_streaming_queue_abort_ime_and_fault_recovery() {
             send(&page, &format!("重试模型服务 {status}")).await;
             page.wait_for_text(recovered).await.unwrap();
         }
-        assert_eq!(mock.request_count(), 7);
+        assert_eq!(mock.request_count(), 8);
         assert_no_js_errors(&page);
     }).await;
 }

@@ -2287,42 +2287,46 @@ pub fn current_process_token_info() -> Result<ProcessTokenInfo, String> {
 /// under the exact same user SID while keeping the GUI window at Medium Integrity Level (avoiding UIPI).
 pub fn can_elevate_same_user() -> Result<bool, String> {
     #[cfg(windows)]
-    {
-        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-        use windows::Win32::{
-            Foundation::HANDLE,
-            Security::{
-                GetTokenInformation, TOKEN_ELEVATION_TYPE, TOKEN_QUERY, TokenElevationType,
-                TokenElevationTypeLimited,
-            },
-            System::Threading::{GetCurrentProcess, OpenProcessToken},
-        };
-
-        let mut raw_token = HANDLE::default();
-        // SAFETY: GetCurrentProcess provides a usable pseudo-handle and `raw_token` is writable.
-        unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw_token) }
-            .map_err(|_| "无法读取当前进程访问令牌。".to_owned())?;
-        // SAFETY: OpenProcessToken returned an owned, valid token handle.
-        let token = unsafe { OwnedHandle::from_raw_handle(raw_token.0) };
-        let mut elev_type = TOKEN_ELEVATION_TYPE::default();
-        let mut ret_len = 0u32;
-        // SAFETY: The token is live and the writable output has the exact TOKEN_ELEVATION_TYPE size.
-        unsafe {
-            GetTokenInformation(
-                HANDLE(token.as_raw_handle()),
-                TokenElevationType,
-                Some((&mut elev_type as *mut TOKEN_ELEVATION_TYPE).cast()),
-                std::mem::size_of::<TOKEN_ELEVATION_TYPE>() as u32,
-                &mut ret_len,
-            )
-        }
-        .map_err(|_| "无法读取当前进程提权令牌类型。".to_owned())?;
-        Ok(elev_type == TokenElevationTypeLimited)
-    }
+    return Ok(current_elevation_type()? == windows::Win32::Security::TokenElevationTypeLimited);
     #[cfg(not(windows))]
-    {
-        Ok(false)
+    Ok(false)
+}
+
+/// True only for the elevated half of a split administrator token.
+#[cfg(windows)]
+pub fn has_full_uac_token() -> Result<bool, String> {
+    Ok(current_elevation_type()? == windows::Win32::Security::TokenElevationTypeFull)
+}
+
+#[cfg(windows)]
+fn current_elevation_type() -> Result<windows::Win32::Security::TOKEN_ELEVATION_TYPE, String> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows::Win32::{
+        Foundation::HANDLE,
+        Security::{GetTokenInformation, TOKEN_ELEVATION_TYPE, TOKEN_QUERY, TokenElevationType},
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+    };
+
+    let mut raw_token = HANDLE::default();
+    // SAFETY: GetCurrentProcess provides a usable pseudo-handle and `raw_token` is writable.
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw_token) }
+        .map_err(|_| "无法读取当前进程访问令牌。".to_owned())?;
+    // SAFETY: OpenProcessToken returned an owned, valid token handle.
+    let token = unsafe { OwnedHandle::from_raw_handle(raw_token.0) };
+    let mut elev_type = TOKEN_ELEVATION_TYPE::default();
+    let mut ret_len = 0u32;
+    // SAFETY: The token is live and the writable output has the exact TOKEN_ELEVATION_TYPE size.
+    unsafe {
+        GetTokenInformation(
+            HANDLE(token.as_raw_handle()),
+            TokenElevationType,
+            Some((&mut elev_type as *mut TOKEN_ELEVATION_TYPE).cast()),
+            std::mem::size_of::<TOKEN_ELEVATION_TYPE>() as u32,
+            &mut ret_len,
+        )
     }
+    .map_err(|_| "无法读取当前进程提权令牌类型。".to_owned())?;
+    Ok(elev_type)
 }
 
 /// Public OS and privilege snapshot safe for unconditional local logging (`collect`),

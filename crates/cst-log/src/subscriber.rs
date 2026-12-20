@@ -247,7 +247,7 @@ impl LoggerCore {
             }
             BackendKind::Async(async_backend) => {
                 async_backend.accepting.store(false, Ordering::Release);
-                let deadline = Instant::now() + timeout;
+                let started = Instant::now();
                 let mut guard = match async_backend.state.lock() {
                     Ok(g) => g,
                     Err(p) => p.into_inner(),
@@ -257,13 +257,13 @@ impl LoggerCore {
                 async_backend.wake_worker.notify_one();
 
                 while guard.flushed_epoch < target_epoch {
-                    let now = Instant::now();
-                    if now >= deadline {
+                    let elapsed = started.elapsed();
+                    if elapsed >= timeout {
                         return FlushOutcome::TimedOut {
                             remaining_records: guard.items.len(),
                         };
                     }
-                    let wait_dur = deadline.saturating_duration_since(now);
+                    let wait_dur = timeout - elapsed;
                     let (next_guard, wait_res) =
                         match async_backend.wake_flusher.wait_timeout(guard, wait_dur) {
                             Ok(pair) => pair,

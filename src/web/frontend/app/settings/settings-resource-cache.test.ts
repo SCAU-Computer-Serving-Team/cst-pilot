@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { patchSetting } from "../data/settings-resource-cache.ts";
+import { patchSetting, updateVoicePackage, voicePackageRevision } from "../data/settings-resource-cache.ts";
 import {
 	cachedSetting,
 	cacheSetting,
@@ -102,4 +102,31 @@ test("收到跨标签页 settings_changed 并加载新截图设置后，迟到�
 	await saving;
 	assert.deepEqual(cachedSetting(path), newer);
 	assert.deepEqual(methods, ["PATCH", "GET"]);
+});
+
+test("包进度不覆盖 PATCH 设置，旧操作回包和刷新中的旧数据不能回退缓存", async (t) => {
+	const path = "/api/settings/voice";
+	let finish!: (response: Response) => void;
+	t.mock.method(
+		globalThis,
+		"fetch",
+		() =>
+			new Promise<Response>((resolve) => {
+				finish = resolve;
+			}),
+	);
+	cacheSetting(path, { settings: { enabled: false }, package: { state: "checking" } });
+	const before = voicePackageRevision();
+	const pending = patchSetting(path, { enabled: true });
+	updateVoicePackage({ state: "downloading" });
+	finish(json({ settings: { enabled: true }, package: { state: "checking" } }));
+	await pending;
+	updateVoicePackage({ state: "checking" }, before);
+	assert.deepEqual(cachedSetting(path), { settings: { enabled: true }, package: { state: "downloading" } });
+	invalidateSetting(path);
+	const refresh = loadSetting(path);
+	updateVoicePackage({ state: "ready" });
+	assert.equal(cachedSetting(path), undefined);
+	finish(json({ settings: { enabled: false }, package: { state: "verifying" } }));
+	assert.deepEqual(await refresh, { settings: { enabled: false }, package: { state: "ready" } });
 });

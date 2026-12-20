@@ -12,6 +12,7 @@ pub mod tools;
 pub mod tui;
 #[cfg(feature = "test-support")]
 mod ux_probe;
+pub mod voice;
 pub mod workbench;
 
 pub mod shaders {
@@ -264,6 +265,7 @@ pub fn run_desktop_health_check(
             "desktop.json",
             "web.json",
             "tui.json",
+            "voice.json",
         ] {
             if let Some(bytes) = data_storage.read_limited(
                 &data_storage.root.join(&cfg_rel).join(name),
@@ -736,10 +738,12 @@ pub fn run_desktop_app_with_options(
             handle.with_workspace_mut(|ws| ws.switch_view(startup_view, None));
             cx.set_global(OwnedClientGlobal(client));
 
-            let _shell = open_desktop_shell_window(handle, Some(font_report), cx)
-                .expect("failed to open CST Pilot desktop window");
-            #[cfg(feature = "test-support")]
-            ux_probe::mark_window_opened();
+            if record_window_result(open_desktop_shell_window(handle, Some(font_report), cx), &bootstrap_error_for_app) {
+                #[cfg(feature = "test-support")]
+                ux_probe::mark_window_opened();
+            } else {
+                cx.quit();
+            }
         });
 
     if let Some(msg) = bootstrap_error.lock().expect("bootstrap_error lock").take() {
@@ -829,6 +833,31 @@ pub(crate) fn normalize_pasted_image_bytes(
     )
     .map_err(|e| cst_client::ClientError::InvalidImage(format!("剪贴板图片压缩失败：{e}")))?;
     Ok(fallback.bytes)
+}
+
+fn record_window_result<T>(
+    result: anyhow::Result<T>,
+    error: &std::sync::Mutex<Option<String>>,
+) -> bool {
+    if let Err(err) = result {
+        *error.lock().expect("bootstrap_error lock") = Some(err.to_string());
+        return false;
+    }
+    true
+}
+
+#[test]
+fn window_creation_failure_reaches_bootstrap_error() {
+    let error = std::sync::Mutex::new(None);
+    assert!(record_window_result(Ok(()), &error));
+    assert!(!record_window_result::<()>(
+        Err(anyhow::anyhow!("window unavailable")),
+        &error
+    ));
+    assert_eq!(
+        error.into_inner().unwrap().as_deref(),
+        Some("window unavailable")
+    );
 }
 
 #[cfg(test)]

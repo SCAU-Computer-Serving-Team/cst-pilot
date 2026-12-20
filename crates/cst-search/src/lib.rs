@@ -623,7 +623,7 @@ pub fn build_snippet(
         (s, e)
     };
 
-    let mut snippet = String::with_capacity(prefix.len() + max_body * 4 + 8);
+    let mut snippet = String::with_capacity(prefix.len() + (win_end - win_start) * 4 + 8);
     snippet.push_str(prefix);
     let has_leading = win_start > 0;
     if has_leading {
@@ -685,6 +685,13 @@ mod tests {
         query: String,
         higher: String,
         lower: String,
+    }
+
+    #[test]
+    fn unlimited_snippet_budget_allocates_only_the_actual_window() {
+        let (snippet, spans) = build_snippet("甲🙂乙", "乙", "前：", usize::MAX);
+        assert_eq!(snippet, "前：甲🙂乙");
+        assert_eq!(spans, vec![MatchSpan { start: 4, end: 5 }]);
     }
 
     #[test]

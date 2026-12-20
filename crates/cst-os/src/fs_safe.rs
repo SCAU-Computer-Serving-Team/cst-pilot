@@ -291,7 +291,7 @@ impl Storage {
         }
         let mut bytes = Vec::new();
         opened
-            .take(limit as u64 + 1)
+            .take((limit as u64).saturating_add(1))
             .read_to_end(&mut bytes)
             .map_err(|e| io_error("读取交付文件", e))?;
         if bytes.len() > limit {
@@ -401,6 +401,7 @@ impl DirectoryLease {
         fallback_dir: &Path,
         file_name: &std::ffi::OsStr,
     ) -> Result<File, String> {
+        check_child_name(file_name).map_err(|e| e.to_string())?;
         #[cfg(target_os = "linux")]
         let target = if let Some(leaf) = self._handles.last() {
             use std::os::unix::io::AsRawFd;
@@ -710,11 +711,47 @@ fn nt_open_relative_no_reparse(
     Ok(unsafe { File::from_raw_handle(handle) })
 }
 
+fn check_child_name(name: &std::ffi::OsStr) -> io::Result<()> {
+    if Path::new(name).file_name() != Some(name)
+        || name.as_encoded_bytes().contains(&0)
+        || (cfg!(windows) && name.as_encoded_bytes().contains(&b':'))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid child name",
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn pinned_paths_require_one_child_name() {
+    for name in ["", ".", "..", "a/b", "/a", "a/.", "a/", "a\0b"] {
+        assert!(check_child_name(name.as_ref()).is_err());
+    }
+    #[cfg(windows)]
+    for name in [r"a\b", "a:b"] {
+        assert!(check_child_name(name.as_ref()).is_err());
+    }
+    assert!(check_child_name("文件.txt".as_ref()).is_ok());
+}
+
+#[test]
+fn read_limited_accepts_maximum_limit() {
+    let store = Storage::new(&std::env::temp_dir()).unwrap();
+    let path = store.root.join(Uuid::new_v4().to_string());
+    fs::write(&path, b"abc").unwrap();
+    let result = store.read_limited(&path, usize::MAX);
+    fs::remove_file(&path).unwrap();
+    assert_eq!(result.unwrap().unwrap(), b"abc");
+}
+
 pub fn try_pin_child_directory_handle(
     parent_dir: &File,
     fallback_child_path: &Path,
     child_name: &std::ffi::OsStr,
 ) -> Result<Option<(File, FileIdentity)>, String> {
+    check_child_name(child_name).map_err(|e| e.to_string())?;
     #[cfg(windows)]
     {
         let _ = fallback_child_path;
@@ -767,6 +804,7 @@ pub fn pin_child_directory_handle(
     child_name: &std::ffi::OsStr,
     create_missing: bool,
 ) -> Result<(File, FileIdentity), String> {
+    check_child_name(child_name).map_err(|e| e.to_string())?;
     if !create_missing {
         return try_pin_child_directory_handle(parent_dir, fallback_child_path, child_name)?
             .ok_or_else(|| "目标子目录不存在。".to_owned());
@@ -817,6 +855,7 @@ pub fn create_read_shared_file_in_pinned_dir(
     fallback_path: &Path,
     file_name: &std::ffi::OsStr,
 ) -> io::Result<File> {
+    check_child_name(file_name)?;
     #[cfg(windows)]
     {
         let _ = fallback_path;
@@ -916,6 +955,7 @@ pub fn try_open_read_in_pinned_dir(
     fallback_path: &Path,
     file_name: &std::ffi::OsStr,
 ) -> Result<Option<(File, FileIdentity, u64)>, String> {
+    check_child_name(file_name).map_err(|e| e.to_string())?;
     #[cfg(windows)]
     {
         let file = match nt_open_relative_no_reparse(parent_dir, file_name, RelativeOpen::Read) {
@@ -1022,6 +1062,7 @@ pub fn open_exclusive_temp_file_in_pinned_dir(
     fallback_parent: &Path,
     temp_name: &str,
 ) -> Result<(File, PathBuf), String> {
+    check_child_name(temp_name.as_ref()).map_err(|e| e.to_string())?;
     #[cfg(target_os = "linux")]
     let temp_path = {
         use std::os::unix::io::AsRawFd;
@@ -1063,6 +1104,7 @@ pub fn commit_open_temp_file_no_overwrite(
     target_path: &Path,
     target_name: &std::ffi::OsStr,
 ) -> Result<(), String> {
+    check_child_name(target_name).map_err(|e| e.to_string())?;
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;

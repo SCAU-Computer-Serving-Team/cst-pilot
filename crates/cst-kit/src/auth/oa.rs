@@ -262,7 +262,12 @@ impl OaClient {
             }
             Ok((status, body)) if (200..300).contains(&status) => {
                 match self.parse_credential(&body) {
-                    Ok(next) => Ok(next),
+                    Ok(mut next) => {
+                        if next.refresh.is_empty() {
+                            next.refresh = credential.refresh;
+                        }
+                        Ok(next)
+                    }
                     Err(_) if self.clock.now() < credential.expires => Ok(credential),
                     Err(_) => Err(login_required()),
                 }

@@ -74,6 +74,48 @@ fn sse_parser_handles_split_chunks_and_multibyte_utf8() {
 }
 
 #[test]
+fn sse_parser_accepts_bom_and_mixed_line_endings_byte_by_byte() {
+    let mut parser = SseParser::new();
+    let events: Vec<_> = "\u{feff}data: 一\r\ndata: 二\r\rdata: \u{feff}三\n\n"
+        .as_bytes()
+        .chunks(1)
+        .flat_map(|byte| parser.feed_bytes(byte))
+        .collect();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].data, "一\n二");
+    assert_eq!(events[1].data, "\u{feff}三");
+    assert!(parser.finish().is_empty());
+}
+
+#[test]
+fn extreme_token_counts_saturate_without_losing_the_terminal_event() {
+    let model = test_model("test", "test", "openai-completions", "http://localhost");
+    let chunk = json!({
+        "choices": [{"delta": {}, "finish_reason": "stop"}],
+        "usage": {
+            "prompt_tokens": u64::MAX,
+            "completion_tokens": 1,
+            "prompt_tokens_details": {"cached_tokens": u64::MAX, "cache_write_tokens": 1}
+        }
+    });
+    let events = SseParser::new().feed(&format!("data: {chunk}\n\n"));
+    let mut message = AssistantMessage::new_pending(&model);
+    openai_completions::process_completions_sse_events(
+        &events,
+        &mut message,
+        &create_assistant_message_event_stream(),
+        &model,
+    )
+    .unwrap();
+    assert_eq!(message.stop_reason, StopReason::Stop);
+    assert_eq!(message.usage.total_tokens, u64::MAX);
+    assert_eq!(message.usage.input, 0);
+    let (max, _) =
+        pi_ai::api::adjust_max_tokens_for_thinking(Some(u64::MAX), 4096, ThinkingLevel::High, None);
+    assert_eq!(max, 4096);
+}
+
+#[test]
 fn all_four_protocols_parse_sse_streams_and_preserve_signatures() {
     // 1. OpenAI Responses (DeepSeek UUID format + encrypted_content + tool_call)
     let ds_model = test_model(

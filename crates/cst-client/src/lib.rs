@@ -46,7 +46,9 @@ pub use state::{
     ModelScopeMatchDto, ModelScopeRuleDto, ModelsSnapshot, ProviderStatusDto, RecentExportFileDto,
     RecentExportSummary, RunbookExecutionDto, SessionSummary, ThemeModeDto, TuiSettingsDto,
     TuiSettingsPatchDto, UiHintsDto, UpdateChannelDto, UpdatePhaseDto, UpdateStateDto,
-    UpdateStatusDto, WebOpenDto, WebSearchProvidersDto, WebSearchSettingsDto, WebSearchSsrfDto,
+    UpdateStatusDto, VoicePackageStateDto, VoicePackageStatusDto, VoiceSettingsDto,
+    VoiceTranscribeResultDto, VoiceTriggerModeDto, WebOpenDto, WebSearchProvidersDto,
+    WebSearchSettingsDto, WebSearchSsrfDto,
 };
 pub use tool_presenter::{
     CardStatus, CodemodeNestedCallView, CommandItem, FieldRow, ListingItem, NoticeStatus,

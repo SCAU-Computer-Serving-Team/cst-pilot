@@ -52,11 +52,12 @@ export function useOAuth(
 		[providerId, method],
 	);
 	const sync = useCallback(async () => {
-		if (!activeFlow.current) return;
+		const flowId = activeFlow.current;
+		if (!mounted.current || !flowId || activeProvider.current !== providerId) return;
 		try {
 			accept(await getOauthStatus(providerId, method));
 		} catch (error) {
-			if (mounted.current)
+			if (mounted.current && activeFlow.current === flowId)
 				setConnectionError(error instanceof Error ? error.message : "无法读取登录进度，请检查连接。");
 		}
 	}, [providerId, method, accept]);
@@ -129,10 +130,17 @@ export function useOAuth(
 		acceptedStatus.current = { state: "idle" };
 		try {
 			await cancelOauthLogin(providerId, previousFlow || status.flowId, method);
+			if (!mounted.current || activeProvider.current !== providerId) return;
 			device.current = { key: "", expiresAt: 0 };
 			setExpiresAt(0);
 			setStatus({ state: "idle" });
 			const value = await startOauthLogin(providerId, method);
+			if (!mounted.current || activeProvider.current !== providerId) {
+				if (value.state === "pending" && value.flowId && value.started) {
+					void cancelOauthLogin(providerId, value.flowId, method).catch(() => {});
+				}
+				return;
+			}
 			activeFlow.current = value.flowId ?? "";
 			accept(value);
 		} catch (error) {

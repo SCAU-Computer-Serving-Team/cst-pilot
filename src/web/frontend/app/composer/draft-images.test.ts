@@ -83,6 +83,7 @@ test("启动扫描包含本标签页所有会话，重复 hash 合并，损坏�
 	session.setItem("cst-draft:s1:images", '["b"]');
 	session.setItem("unrelated:images", '["c"]');
 	assert.deepEqual(readDraftImageHashes(session), ["a", "b"]);
+	assert.deepEqual(parseImageHashes(session.getItem("cst-draft:new:images")), ["a", "a"]);
 	assert.deepEqual(parseImageHashes(null), []);
 	assert.throws(() => parseImageHashes("[1]"));
 	session.setItem("cst-draft:s2:images", "{");

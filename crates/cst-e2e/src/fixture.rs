@@ -28,6 +28,31 @@ pub const REQUIRED_FONT_FILES: &[&str] = &[
 
 pub const DEFAULT_MOCK_API_KEY: &str = "cst-e2e-mock-deepseek-key-00000000";
 
+/// Host inputs forbidden in offline E2E, including mixed-case Windows names.
+pub fn is_host_credential(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    matches!(
+        name.as_str(),
+        "HF_TOKEN"
+            | "COPILOT_GITHUB_TOKEN"
+            | "GH_TOKEN"
+            | "GITHUB_TOKEN"
+            | "CST_PILOT_DATA_DIR"
+            | "CST_PILOT_ROOT"
+            | "CST_E2E_LIVE_DS_CONSENT"
+            | "CST_E2E_LIVE_DS_SESSION_TOKEN"
+            | "CST_E2E_LIVE_DS_CONSENT_FILE"
+    ) || [
+        "_API_KEY",
+        "_AUTH_TOKEN",
+        "_OAUTH_TOKEN",
+        "_API_TOKEN",
+        "_BEARER_TOKEN",
+    ]
+    .iter()
+    .any(|suffix| name.ends_with(suffix))
+}
+
 /// Resolves the repository root from `CARGO_MANIFEST_DIR` (`<repo>/crates/cst-e2e`).
 pub fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -259,12 +284,15 @@ impl KitFixture {
         let mut out = Vec::new();
         let mut stack = vec![self.sessions_dir()];
         while let Some(dir) = stack.pop() {
-            let Ok(entries) = fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
+            let entries = fs::read_dir(&dir).expect("enumerate isolated sessions");
+            for entry in entries {
+                let path = entry.expect("read isolated session entry").path();
+                let meta = fs::symlink_metadata(&path).expect("inspect isolated session entry");
+                assert!(
+                    !cst_os::is_reparse_or_symlink(&meta),
+                    "unexpected session link"
+                );
+                if meta.is_dir() {
                     stack.push(path);
                 } else if path.extension().and_then(|s| s.to_str()) == Some("jsonl") {
                     out.push(path);
@@ -360,6 +388,14 @@ impl Drop for KitFixture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[should_panic(expected = "enumerate isolated sessions")]
+    fn inaccessible_journal_is_not_an_empty_session_set() {
+        let fixture = KitFixture::new("missing-sessions").unwrap();
+        fs::remove_dir(fixture.sessions_dir()).unwrap();
+        fixture.session_jsonl_files();
+    }
 
     #[test]
     fn kit_fixture_materializes_assets_and_isolates_writable_zones() {

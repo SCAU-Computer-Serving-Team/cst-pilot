@@ -6,6 +6,7 @@ export const settingsPaths = [
 	"/api/models",
 	"/api/settings/web-search",
 	"/api/settings/capture",
+	"/api/settings/voice",
 ] as const;
 
 type Listener = (value: unknown | undefined, error?: Error) => void;
@@ -24,6 +25,32 @@ function entry(path: string): Entry {
 		entries.set(path, current);
 	}
 	return current;
+}
+
+const voicePath = "/api/settings/voice";
+let voicePackage: unknown;
+let packageRevision = 0;
+
+export function voicePackageRevision(): number {
+	return packageRevision;
+}
+
+// 包进度独立于设置版本。仅合并已确认值，不能把待刷新的旧设置标为最新。
+export function updateVoicePackage(pkg: object, expectedRevision = packageRevision): void {
+	if (expectedRevision !== packageRevision) return;
+	packageRevision++;
+	voicePackage = pkg;
+	const current = entry(voicePath);
+	if (!settingReady(voicePath)) {
+		void loadSetting(voicePath, { background: true }).catch(() => {});
+		return;
+	}
+	current.value = { ...(current.value as object), package: pkg };
+	for (const listener of current.listeners) listener(current.value);
+}
+
+function mergeVoiceProgress<T>(path: string, value: T, revision: number): T {
+	return path === voicePath && revision !== packageRevision ? { ...value, package: voicePackage } : value;
 }
 
 export function cachedSetting<T>(path: string): T | undefined {
@@ -62,11 +89,13 @@ export function loadSetting<T>(path: string, options?: { background?: boolean })
 	if (settingReady(path)) return Promise.resolve(current.value as T);
 	if (current.pending) return current.pending as Promise<T>;
 	const generation = current.generation;
+	const revision = packageRevision;
 	const read = () => apiJson<T>(path, { background: options?.background, signal: AbortSignal.timeout(15_000) });
 	const request = (options?.background ? runBackgroundRequest(read) : read())
 		.then(
-			(value) => {
+			(response) => {
 				if (current.generation !== generation) return loadSetting<T>(path, options);
+				const value = mergeVoiceProgress(path, response, revision);
 				current.value = value;
 				current.fresh = true;
 				for (const listener of current.listeners) listener(value);
@@ -87,8 +116,9 @@ export function loadSetting<T>(path: string, options?: { background?: boolean })
 }
 export async function patchSetting<T>(path: string, patch: Record<string, unknown>): Promise<void> {
 	const generation = settingGeneration(path);
+	const revision = packageRevision;
 	const saved = await apiJson<T>(path, { method: "PATCH", body: patch });
-	if (!cacheSetting(path, saved, generation)) {
+	if (!cacheSetting(path, mergeVoiceProgress(path, saved, revision), generation)) {
 		// 复用设置变更触发的读取；读取错误由订阅者展示。
 		void loadSetting<T>(path).catch(() => {});
 	}

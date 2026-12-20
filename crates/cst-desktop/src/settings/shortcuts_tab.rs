@@ -79,6 +79,7 @@ fn format_hotkey_display(raw: &str) -> String {
 #[allow(clippy::too_many_arguments)]
 pub fn render_shortcuts_tab(
     capture: ShortcutsCaptureProps<'_>,
+    voice_hotkey_label: &str,
     mono_family: SharedString,
     palette: &DesktopPalette,
     focus_handle: &FocusHandle,
@@ -100,6 +101,10 @@ pub fn render_shortcuts_tab(
     let chat_shortcuts = [
         ("Enter", "发送当前消息（中文输入法候选态下仅选词）"),
         ("Shift + Enter", "在聊天输入框中换行"),
+        (
+            voice_hotkey_label,
+            "语音输入转写（仅窗口聚焦且当前页面存在输入框时触发）",
+        ),
         ("Alt + M", "打开模型与思考强度选择器"),
         ("行首 /", "唤出斜杠命令与诊断技能补全面板"),
         ("@", "检索当前会话工作目录文件并附加引用"),
@@ -372,7 +377,7 @@ fn render_capture_shortcuts_group(
 
 fn shortcut_group_list(
     group_title: &'static str,
-    rows: &[(&'static str, &'static str)],
+    rows: &[(&str, &'static str)],
     mono_family: SharedString,
     palette: &DesktopPalette,
 ) -> impl IntoElement {
@@ -395,7 +400,11 @@ fn shortcut_group_list(
                     .text_color(palette.text_primary)
                     .child(cjk_inline_label(*desc)),
             )
-            .child(render_kbd_zcgs3(*keys, mono_family.clone(), palette));
+            .child(render_kbd_zcgs3(
+                (*keys).to_owned(),
+                mono_family.clone(),
+                palette,
+            ));
         table = table.child(row);
     }
 
