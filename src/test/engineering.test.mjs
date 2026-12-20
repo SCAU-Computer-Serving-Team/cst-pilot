@@ -17,7 +17,7 @@ test('静态检查拒绝无效 MJS、重复 JSON 键和重复 CSS 属性', async
   await copyFile(join(root, 'biome.json'), join(cwd, 'biome.json'));
   for (const [file, source, valid, rule] of [
     ['src/check/invalid.mjs', 'const value = ;', 'export const value = 1;', /parse/],
-    ['src/check/template.mjs', 'console.log("prefix" + process.argv[0]);', 'console.log(`prefix${process.argv[0]}`);', /useTemplate/],
+    ['src/check/template.mjs', 'console.log("prefix" + process.argv[0]);', `console.log(\`prefix\${process.argv[0]}\`);`, /useTemplate/],
     ['src/web/frontend/invalid.json', '{"key": 1, "key": 2}', '{"key": 1}', /noDuplicateObjectKeys/],
     ['src/web/frontend/app/invalid.css', '.x { color: red; color: blue; }', '.x { color: red; }', /noDuplicateProperties/],
   ]) {

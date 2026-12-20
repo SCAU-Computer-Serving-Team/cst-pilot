@@ -49,7 +49,7 @@ if ($ProtocolUri) {
 
 # Start-Process joins ArgumentList with spaces. Windows paths cannot contain
 # quotes; double trailing backslashes before the closing quote (e.g. C:\).
-function Quote-NativePath([string]$Path) {
+function Format-QuotedNativePath([string]$Path) {
     return '"' + ($Path -replace '(\\+)$', '$1$1') + '"'
 }
 
@@ -193,7 +193,7 @@ try {
             $serverArgs = @(
                 '--standalone-web',
                 '--port', "$BackendPort",
-                '--kit-root', (Quote-NativePath $effectiveKitRoot)
+                '--kit-root', (Format-QuotedNativePath $effectiveKitRoot)
             )
             $serverProc = Start-Process `
                 -FilePath $serverExe `
@@ -229,7 +229,7 @@ try {
         $env:CST_PEN_DEV_STATE_FILE = $bridgeStateFile
         $viteProc = Start-Process `
             -FilePath $nodeExe `
-            -ArgumentList @((Quote-NativePath $rrBin), 'dev', '--host', '127.0.0.1', '--port', "$FrontendPort") `
+            -ArgumentList @((Format-QuotedNativePath $rrBin), 'dev', '--host', '127.0.0.1', '--port', "$FrontendPort") `
             -WorkingDirectory $frontendDir `
             -WindowStyle Hidden `
             -RedirectStandardOutput $viteLogFile `

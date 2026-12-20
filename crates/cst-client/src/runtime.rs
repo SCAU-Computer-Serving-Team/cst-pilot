@@ -592,7 +592,10 @@ impl CstClient {
 impl ClientHandle {
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_snapshot_test(rt_handle: &tokio::runtime::Handle, snapshot: ClientSnapshot) -> Self {
-        let app_identity = ProcessIdentity::current().expect("process identity");
+        let app_identity = ProcessIdentity::current().unwrap_or(ProcessIdentity {
+            pid: std::process::id(),
+            created: 0,
+        });
         let http = AppHttpClient::new(1, "test-token").expect("dummy loopback client");
         let (revision_tx, revision_rx) = watch::channel(snapshot.revision.max(1));
         let (_wakeup_tx, wakeup_rx) = watch::channel(0u64);
