@@ -673,8 +673,6 @@ pub struct VoiceSettingsDto {
     #[serde(default = "default_voice_true")]
     pub enabled: bool,
     #[serde(default)]
-    pub microphone_id: String,
-    #[serde(default)]
     pub desktop_microphone_id: String,
     #[serde(default)]
     pub web_microphone_id: String,
@@ -686,11 +684,7 @@ pub struct VoiceSettingsDto {
 
 impl VoiceSettingsDto {
     pub fn effective_desktop_microphone_id(&self) -> &str {
-        if !self.desktop_microphone_id.trim().is_empty() {
-            self.desktop_microphone_id.trim()
-        } else {
-            self.microphone_id.trim()
-        }
+        self.desktop_microphone_id.trim()
     }
 }
 
@@ -706,7 +700,6 @@ impl Default for VoiceSettingsDto {
     fn default() -> Self {
         Self {
             enabled: true,
-            microphone_id: String::new(),
             desktop_microphone_id: String::new(),
             web_microphone_id: String::new(),
             hotkey: "RAlt".to_owned(),

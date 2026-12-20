@@ -638,10 +638,7 @@ export default function VoiceSettings() {
 											className="settings-inline-action"
 											disabled={controlsDisabled}
 											onClick={() => {
-												void patchVoice(
-													{ webMicrophoneId: "", microphoneId: "" },
-													"已切换为系统默认麦克风",
-												);
+												void patchVoice({ webMicrophoneId: "" }, "已切换为系统默认麦克风");
 											}}
 										>
 											切回默认
@@ -710,10 +707,7 @@ export default function VoiceSettings() {
 												setMicMenuOpen(false);
 												focusSettingsStop(micTriggerRef.current);
 												if (currentMicId) {
-													void patchVoice(
-														{ webMicrophoneId: "", microphoneId: "" },
-														"已切换为系统默认麦克风",
-													);
+													void patchVoice({ webMicrophoneId: "" }, "已切换为系统默认麦克风");
 												}
 											}}
 										>

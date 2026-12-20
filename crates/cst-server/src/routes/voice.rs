@@ -137,51 +137,35 @@ pub async fn handle_voice_route(
                     "请求的语音输入配置格式无效",
                 )
             })?;
-            // Keep admission, receipt, file write and event together if HTTP disconnects.
-            let state = state.clone();
-            let headers = headers.clone();
-            let result = tokio::spawn(async move {
-                let service = state.clone();
-                state
-                    .write_once_keyed(
-                        caller,
-                        "PATCH",
-                        "/api/settings/voice",
-                        &body,
-                        &headers,
-                        "settings-voice",
-                        || async move {
-                            let state = service;
-                            let saved = state
-                                .voice
-                                .settings
-                                .patch(patch)
-                                .await
-                                .map_err(ApiError::from)?;
-                            state.pool.global_events.publish(
-                                "state",
-                                &json!({
-                                    "type": "settings_changed",
-                                    "scope": "voice",
-                                }),
-                            );
-                            Ok(json!({
-                                "settings": saved,
-                                "package": state.voice.package_status(),
-                            }))
-                        },
-                    )
-                    .await
-                    .map_err(ApiError::from)
-            })
-            .await
-            .map_err(|_| {
-                ApiError::new(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "internal_error",
-                    "保存语音输入设置任务异常结束",
+            let result = state
+                .write_once_keyed(
+                    caller,
+                    "PATCH",
+                    "/api/settings/voice",
+                    &body,
+                    headers,
+                    "settings-voice",
+                    || async {
+                        let saved = state
+                            .voice
+                            .settings
+                            .patch(patch)
+                            .await
+                            .map_err(ApiError::from)?;
+                        state.pool.global_events.publish(
+                            "state",
+                            &json!({
+                                "type": "settings_changed",
+                                "scope": "voice",
+                            }),
+                        );
+                        Ok(json!({
+                            "settings": saved,
+                            "package": state.voice.package_status(),
+                        }))
+                    },
                 )
-            })??;
+                .await?;
             return Ok(Some(json_response(StatusCode::OK, &result, method)));
         }
     }
@@ -243,20 +227,7 @@ pub async fn handle_voice_route(
             .admit_write(caller, Some(state.host.kit().activity_gate()))
             .await
             .map_err(ApiError::from)?;
-        let voice = state.voice.clone();
-        let status = tokio::spawn(async move {
-            let _lease = _admit;
-            voice.remove_package().await
-        })
-        .await
-        .map_err(|_| {
-            ApiError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                "移除语音包任务异常结束。",
-            )
-        })?
-        .map_err(map_voice_err)?;
+        let status = state.voice.remove_package().await.map_err(map_voice_err)?;
         return Ok(Some(json_response(
             StatusCode::OK,
             &json!({ "package": status }),

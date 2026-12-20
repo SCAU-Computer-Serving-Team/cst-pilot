@@ -5,20 +5,14 @@ type VoicePackageState = "uninstalled" | "checking" | "downloading" | "verifying
 
 type VoiceSettingsDto = {
 	enabled: boolean;
-	microphoneId: string;
 	desktopMicrophoneId?: string;
 	webMicrophoneId?: string;
 	hotkey: string;
 	triggerMode: VoiceTriggerMode;
 };
 
-export function effectiveWebMicrophoneId(
-	settings: Pick<VoiceSettingsDto, "microphoneId" | "webMicrophoneId"> | undefined,
-): string {
-	if (!settings) return "";
-	const webId = settings.webMicrophoneId?.trim();
-	if (webId) return webId;
-	return settings.microphoneId?.trim() ?? "";
+export function effectiveWebMicrophoneId(settings: Pick<VoiceSettingsDto, "webMicrophoneId"> | undefined): string {
+	return settings?.webMicrophoneId?.trim() ?? "";
 }
 
 export type VoicePackageStatusDto = {

@@ -580,20 +580,6 @@ pub async fn handle_http_request(
         && pathname == "/api/capture/submit-raw"
         && matches!(caller, crate::mode::CallerIdentity::App);
     let is_voice_transcribe = method == Method::POST && pathname == "/api/voice/transcribe";
-    // Hold through decoding and dispatch, including early errors and disconnects.
-    let _upload = if is_voice_transcribe {
-        match state.voice.try_reserve_upload() {
-            Ok(permit) => Some(permit),
-            Err(err) => {
-                return Ok(attach_request_id_header(
-                    error_response(&voice::map_voice_err(err)),
-                    &req_id,
-                ));
-            }
-        }
-    } else {
-        None
-    };
     let max_body_limit = if pathname == "/api/logs/web" {
         8 * 1024
     } else if is_capture_submit_raw {
