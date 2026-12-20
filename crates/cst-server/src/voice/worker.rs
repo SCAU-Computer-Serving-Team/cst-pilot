@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cst_kit::update::manifest::ReleaseKey;
@@ -63,8 +63,6 @@ struct WorkerLineResponse {
 struct WorkerReadyBanner {
     #[serde(rename = "type")]
     kind: String,
-    #[serde(default)]
-    error: Option<String>,
 }
 
 struct RunningWorker {
@@ -90,12 +88,25 @@ struct PinnedLaunchSpec {
     pinned: Option<VerifiedPinnedVoicePack>,
 }
 
+fn track_draining_child(draining: &Mutex<Vec<JoinHandle<()>>>, mut child: Child) {
+    let _ = child.start_kill();
+    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+        let handle = rt.spawn(async move {
+            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+        });
+        let mut list = draining.lock().unwrap_or_else(|e| e.into_inner());
+        list.retain(|h| !h.is_finished());
+        list.push(handle);
+    }
+}
+
 /// Drop guard that owns a temporarily checked-out `RunningWorker`. If the async transcribe future
 /// is cancelled or fails due to I/O/timeout, `Drop` immediately terminates the child process so
 /// partial stdin/stdout frames can never desynchronize a subsequent request.
 struct WorkerLoanGuard {
     worker: Option<RunningWorker>,
     running_flag: Arc<AtomicBool>,
+    draining: Arc<Mutex<Vec<JoinHandle<()>>>>,
     on_state_change: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
@@ -103,11 +114,13 @@ impl WorkerLoanGuard {
     fn new(
         worker: RunningWorker,
         running_flag: Arc<AtomicBool>,
+        draining: Arc<Mutex<Vec<JoinHandle<()>>>>,
         on_state_change: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Self {
         Self {
             worker: Some(worker),
             running_flag,
+            draining,
             on_state_change,
         }
     }
@@ -121,24 +134,21 @@ impl WorkerLoanGuard {
     }
 
     fn dispose_broken(mut self) {
-        if let Some(mut broken) = self.worker.take() {
-            let _ = broken.child.start_kill();
+        if let Some(broken) = self.worker.take() {
             self.running_flag.store(false, Ordering::Relaxed);
+            track_draining_child(&self.draining, broken.child);
             if let Some(ref cb) = self.on_state_change {
                 cb();
             }
-            tokio::spawn(async move {
-                let _ = tokio::time::timeout(Duration::from_secs(2), broken.child.wait()).await;
-            });
         }
     }
 }
 
 impl Drop for WorkerLoanGuard {
     fn drop(&mut self) {
-        if let Some(mut abandoned) = self.worker.take() {
-            let _ = abandoned.child.start_kill();
+        if let Some(abandoned) = self.worker.take() {
             self.running_flag.store(false, Ordering::Relaxed);
+            track_draining_child(&self.draining, abandoned.child);
             if let Some(ref cb) = self.on_state_change {
                 cb();
             }
@@ -159,6 +169,7 @@ pub struct VoiceWorkerManager {
     worker: Arc<AsyncMutex<Option<RunningWorker>>>,
     running_flag: Arc<AtomicBool>,
     package_gen: Arc<AtomicU64>,
+    draining: Arc<Mutex<Vec<JoinHandle<()>>>>,
     reaper_cancel: CancellationToken,
     reaper_handle: Arc<AsyncMutex<Option<JoinHandle<()>>>>,
     on_state_change: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -173,6 +184,7 @@ impl VoiceWorkerManager {
             worker: Arc::new(AsyncMutex::new(None)),
             running_flag: Arc::new(AtomicBool::new(false)),
             package_gen: Arc::new(AtomicU64::new(1)),
+            draining: Arc::new(Mutex::new(Vec::new())),
             reaper_cancel: CancellationToken::new(),
             reaper_handle: Arc::new(AsyncMutex::new(None)),
             on_state_change: None,
@@ -268,7 +280,8 @@ impl VoiceWorkerManager {
             .release_key
             .as_ref()
             .ok_or("当前构建未内置语音包验签公钥，无法启动识别服务。")?;
-        let pinned = verify_installed_voice_dir_pinned(key, &self.voice_current_dir)?;
+        let pinned = verify_installed_voice_dir_pinned(key, &self.voice_current_dir)
+            .map_err(|_| "离线语音包校验未通过，请在设置中重新下载安装。".to_owned())?;
         let exe = pinned.installed.worker_exe.clone();
         let model_dir = pinned.installed.root_dir.clone();
         Ok(PinnedLaunchSpec {
@@ -309,8 +322,7 @@ impl VoiceWorkerManager {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
-        let mut child = cmd
-            .spawn()
+        let mut child = cst_os::process::with_spawn_inheritance_lock(|| cmd.spawn())
             .map_err(|_| "无法启动本地语音识别进程，请尝试在设置中重新安装语音包。".to_owned())?;
         let stdin = child.stdin.take().ok_or("无法连接本地语音识别输入管道。")?;
         let stdout_raw = child
@@ -332,9 +344,7 @@ impl VoiceWorkerManager {
             .map_err(|_| "本地语音识别进程返回无效就绪信号。".to_owned())?;
         if banner.kind != "ready" {
             let _ = child.kill().await;
-            return Err(banner
-                .error
-                .unwrap_or_else(|| "本地语音识别模型加载失败。".to_owned()));
+            return Err("本地语音识别模型加载失败，请在设置中重新安装语音包。".to_owned());
         }
 
         // Keep `pinned` handles open across the entire spawn + model load until `ready` is received.
@@ -388,6 +398,7 @@ impl VoiceWorkerManager {
         let mut loan = WorkerLoanGuard::new(
             loaned_worker,
             Arc::clone(&self.running_flag),
+            Arc::clone(&self.draining),
             self.on_state_change.clone(),
         );
 
@@ -437,10 +448,15 @@ impl VoiceWorkerManager {
                     return Err((true, "语音识别响应序号不匹配。".to_owned()));
                 }
                 if !parsed.ok {
-                    let msg = parsed
-                        .error
-                        .unwrap_or_else(|| "语音转写失败，请重试。".to_owned());
                     let is_client_input = parsed.error_kind.as_deref() == Some("invalid_input");
+                    let msg = if is_client_input {
+                        parsed
+                            .error
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| "音频格式或时长无效，请重新录制。".to_owned())
+                    } else {
+                        "本地语音转写失败，请重试。".to_owned()
+                    };
                     return Err((!is_client_input, msg));
                 }
                 Ok(WorkerTranscribeResult {
@@ -491,6 +507,13 @@ impl VoiceWorkerManager {
             false
         };
         drop(guard);
+        let pending: Vec<JoinHandle<()>> = {
+            let mut list = self.draining.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *list)
+        };
+        for handle in pending {
+            let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
+        }
         if stopped {
             self.notify_state_change();
         }

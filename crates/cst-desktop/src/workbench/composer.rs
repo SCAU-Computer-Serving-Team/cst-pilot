@@ -46,7 +46,7 @@ use crate::theme::{
 };
 use crate::voice::audio::{CaptureEndReason, CapturedAudio, VoiceCaptureHandle};
 use crate::voice::hotkey::{
-    format_voice_hotkey_label, is_standalone_modifier_down, is_standalone_modifier_hotkey,
+    format_voice_hotkey_label, is_standalone_modifier_hotkey, modifier_down,
 };
 use crate::workbench::image_viewer::{
     LightboxImageTarget, gpui_image_from_handle, render_env_corner_badge,
@@ -2336,7 +2336,7 @@ impl ComposerView {
                 }
                 if started_by_hotkey_hold
                     && is_standalone_modifier_hotkey(&this.voice_settings.hotkey)
-                    && !is_standalone_modifier_down(&this.voice_settings.hotkey)
+                    && !modifier_down(&this.voice_settings.hotkey, false)
                 {
                     this.voice_state = VoiceInputState::Idle;
                     cx.notify();
@@ -2423,7 +2423,7 @@ impl ComposerView {
 
                 let hold_released = started_by_hotkey_hold
                     && is_standalone_modifier_hotkey(&this.voice_settings.hotkey)
-                    && !is_standalone_modifier_down(&this.voice_settings.hotkey);
+                    && !modifier_down(&this.voice_settings.hotkey, false);
 
                 match open_res {
                     Ok(handle) => {

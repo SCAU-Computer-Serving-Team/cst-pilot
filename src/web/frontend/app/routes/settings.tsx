@@ -428,6 +428,9 @@ export default function Settings() {
 
 	const sawStreamError = useRef(false);
 	useEffect(() => {
+		if (shell?.appActive) sawStreamError.current = true;
+	}, [shell?.appActive]);
+	useEffect(() => {
 		void preloadSettings();
 		return () => {
 			// TUI 可能在 Web 设置页关闭期间更改共享文件；下次进入重新读取。

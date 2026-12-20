@@ -138,22 +138,25 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 	// 选中一行：当前叶位置不变时只给消息弹窗，否则打开选择对话框。
 	const selectRow = useCallback(
 		(id: string) => {
-			if (preview) return;
+			if (preview || jumpingRef.current) return;
 			if (id === leafId) setToast("你已经在本消息处");
 			else setChoice(id);
 		},
 		[preview, leafId],
 	);
 	const jumpRevision = useRef(0);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: 路由或通道变化时废弃上次导航的回填。
+	const jumpingRef = useRef(false);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: 路由或通道变化时废弃上次导航的回填并解除单飞锁。
 	useLayoutEffect(() => {
 		return () => {
 			jumpRevision.current++;
+			jumpingRef.current = false;
 		};
 	}, [focusKey, shell?.appActive]);
 	const jump = useCallback(
 		async (entryId: string) => {
-			if (!sessionId || preview) return;
+			if (!sessionId || preview || jumpingRef.current) return;
+			jumpingRef.current = true;
 			const revision = ++jumpRevision.current;
 			setActionError("");
 			try {
@@ -178,6 +181,8 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 				if (revision !== jumpRevision.current) return;
 				setActionError(cause instanceof Error ? cause.message : "分支导航未完成");
 				await refresh();
+			} finally {
+				if (revision === jumpRevision.current) jumpingRef.current = false;
 			}
 		},
 		[sessionId, preview, navigate, refresh],
@@ -185,7 +190,7 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 	/** 三种选择：不总结在这里直接导航；总结与自定义提示词把目标条目交给聊天页，导航与总结必须同一次调用。 */
 	const choose = useCallback(
 		async (mode: "none" | "summarize" | "custom") => {
-			if (!sessionId || !choice) return;
+			if (!sessionId || !choice || jumpingRef.current) return;
 			const entryId = choice;
 			setChoice("");
 			if (mode === "none") await jump(entryId);
@@ -465,8 +470,18 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 				</button>
 			</header>
 			{(error || actionError) && (
-				<div className="connection-banner" role="alert">
-					{actionError || error}
+				<div className="connection-banner tree-error-banner" role="alert">
+					<span>{actionError || error}</span>
+					<button
+						type="button"
+						className="btn-ghost tree-retry-button"
+						onClick={() => {
+							setActionError("");
+							void refresh();
+						}}
+					>
+						重试
+					</button>
 				</div>
 			)}
 			<div className="tree-toolbar">
@@ -565,7 +580,7 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 				}}
 			>
 				{tree === undefined ? (
-					<li className="tree-empty">正在读取分支树…</li>
+					<li className="tree-empty">{error ? "分支树加载失败，请点击上方「重试」" : "正在读取分支树…"}</li>
 				) : rows.length === 0 ? (
 					<li className="tree-empty">{query ? "没有匹配的条目" : "此会话还没有条目"}</li>
 				) : (

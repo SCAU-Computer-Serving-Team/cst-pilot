@@ -35422,7 +35422,7 @@
                                   "fontSize": "$font-ui",
                                   "fontWeight": "normal",
                                   "lineHeight": 1.4286,
-                                  "content": "下载离线语音包（约 190 MB）后即可使用语音输入，当前草稿会保留。",
+                                  "content": "下载离线语音包（约 140 MB）后即可使用语音输入，当前草稿会保留。",
                                   "textGrowth": "fixed-width"
                                 },
                                 {
@@ -85201,7 +85201,7 @@
                                                           "fontSize": "$font-caption",
                                                           "fontWeight": "normal",
                                                           "lineHeight": 1.3333,
-                                                          "content": "约 190 MB，下载并校验后即可离线识别语音"
+                                                          "content": "约 140 MB，下载并校验后即可离线识别语音"
                                                         }
                                                       ]
                                                     },
@@ -85654,13 +85654,13 @@
                                                                 {
                                                                   "type": "text",
                                                                   "id": "mW7Br",
-                                                                  "name": "单击开关文字",
+                                                                  "name": "点击切换文字",
                                                                   "fill": "$text-muted",
                                                                   "fontFamily": "Source Han Sans CN",
                                                                   "fontSize": "$font-ui",
                                                                   "fontWeight": "normal",
                                                                   "lineHeight": 1.4286,
-                                                                  "content": "单击开关"
+                                                                  "content": "点击切换"
                                                                 }
                                                               ]
                                                             }
@@ -86554,13 +86554,13 @@
                                                                 {
                                                                   "type": "text",
                                                                   "id": "EfFa6",
-                                                                  "name": "单击开关文字",
+                                                                  "name": "点击切换文字",
                                                                   "fill": "$text-muted",
                                                                   "fontFamily": "Source Han Sans CN",
                                                                   "fontSize": "$font-ui",
                                                                   "fontWeight": "normal",
                                                                   "lineHeight": 1.4286,
-                                                                  "content": "单击开关"
+                                                                  "content": "点击切换"
                                                                 }
                                                               ]
                                                             }
@@ -87448,13 +87448,13 @@
                                                                 {
                                                                   "type": "text",
                                                                   "id": "PEI0E",
-                                                                  "name": "单击开关文字",
+                                                                  "name": "点击切换文字",
                                                                   "fill": "$text-secondary",
                                                                   "fontFamily": "Source Han Sans CN",
                                                                   "fontSize": "$font-ui",
                                                                   "fontWeight": "normal",
                                                                   "lineHeight": 1.4286,
-                                                                  "content": "单击开关"
+                                                                  "content": "点击切换"
                                                                 }
                                                               ]
                                                             }
@@ -88342,13 +88342,13 @@
                                                                 {
                                                                   "type": "text",
                                                                   "id": "tnhQ0",
-                                                                  "name": "单击开关文字",
+                                                                  "name": "点击切换文字",
                                                                   "fill": "$text-secondary",
                                                                   "fontFamily": "Source Han Sans CN",
                                                                   "fontSize": "$font-ui",
                                                                   "fontWeight": "normal",
                                                                   "lineHeight": 1.4286,
-                                                                  "content": "单击开关"
+                                                                  "content": "点击切换"
                                                                 }
                                                               ]
                                                             }

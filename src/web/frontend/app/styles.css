@@ -477,6 +477,8 @@ a.context-more[target="_blank"] { cursor: pointer; }
 .answer-actions a:hover { background: transparent; color: var(--text-primary); }
 .header-link { display: inline-flex; align-items: center; gap: var(--space-inline); margin-left: auto; color: var(--text-secondary); font-size: var(--font-ui); line-height: var(--line-ui); }
 .connection-banner { padding: var(--space-inline) 36px; color: var(--text-primary); background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle); }
+.tree-error-banner { display: flex; align-items: center; justify-content: space-between; gap: var(--space-inline); }
+.tree-retry-button { flex: none; min-height: 26px; padding: 0 10px; font-size: var(--font-meta); }
 .message-warning { color: var(--text-secondary); }
 .message-steered { margin: 0; color: var(--text-muted); font-size: var(--font-ui); line-height: var(--line-ui); }
 /* 轮次结构：用户消息 + 一轮助手回答（过程折叠 + 最后正文） */

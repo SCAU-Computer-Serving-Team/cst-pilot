@@ -89,7 +89,7 @@ impl ExclusiveTempDir {
             match std::fs::create_dir(&dir) {
                 Ok(()) => return Ok(Self(Some(dir))),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(format!("无法创建临时识别工作目录：{e}")),
+                Err(_) => return Err("无法准备本地临时识别工作目录。".into()),
             }
         }
         Err("无法分配独占临时识别工作目录。".into())
@@ -190,7 +190,7 @@ impl SherpaEngine {
             let gen_path = td.path().join("bpe.vocab");
             let vocab_content = crate::postprocess::generate_vocab_from_tokens(&tokens_text);
             std::fs::write(&gen_path, vocab_content)
-                .map_err(|e| format!("写入临时词表失败：{e}"))?;
+                .map_err(|_| "写入本地临时词表失败。".to_owned())?;
             temp_dir = Some(td);
             Some(gen_path)
         } else {
@@ -397,6 +397,6 @@ pub fn create_engine(
     #[cfg(not(feature = "sherpa"))]
     {
         let _ = (model_dir, threads);
-        Err("当前 cst-stt 未启用 sherpa 推理特性，请使用 --features sherpa 构建离线语音包。".into())
+        Err("当前离线语音识别组件不可用，请重新安装语音包。".into())
     }
 }

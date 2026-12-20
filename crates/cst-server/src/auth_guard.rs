@@ -221,7 +221,7 @@ pub async fn authenticate_api_request(
     }
 
     // Both event transports carry global capture/voice notifications; voice mutations/transcribe
-    // execute local binaries or cloud models and therefore require a valid Web session cookie.
+    // execute local binaries and therefore require a valid Web session cookie.
     let requires_strict_web_cookie = pathname == "/api/logs/web"
         || pathname == "/api/settings/capture"
         || pathname == "/api/settings/voice"

@@ -401,6 +401,16 @@ export function useVoiceInput({
 			if (active?.closest("[inert]")) return true;
 			const composer = document.querySelector(".composer-shell");
 			if (!composer || composer.closest("[inert]")) return true;
+			if (
+				active instanceof HTMLElement &&
+				!composer.contains(active) &&
+				(active.tagName === "INPUT" ||
+					active.tagName === "TEXTAREA" ||
+					active.tagName === "SELECT" ||
+					active.isContentEditable)
+			) {
+				return true;
+			}
 			return false;
 		};
 

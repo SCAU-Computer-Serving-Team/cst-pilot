@@ -1075,6 +1075,9 @@ impl VoiceService {
         self.shutting_down.store(true, Ordering::Release);
         self.cancel_install();
         let handle = self.active_install.lock().await.take();
+        // Re-cancel after acquiring `active_install` to close the race where `start_install`
+        // registered `active_cancel` right after `shutting_down` became visible.
+        self.cancel_install();
         if let Some(h) = handle {
             let _ = tokio::time::timeout(Duration::from_secs(5), h).await;
         }

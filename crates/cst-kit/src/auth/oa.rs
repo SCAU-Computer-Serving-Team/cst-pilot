@@ -263,7 +263,7 @@ impl OaClient {
             Ok((status, body)) if (200..300).contains(&status) => {
                 match self.parse_credential(&body) {
                     Ok(mut next) => {
-                        if body.get("refresh_token").is_none() {
+                        if next.refresh.is_empty() {
                             next.refresh = credential.refresh;
                         }
                         Ok(next)
