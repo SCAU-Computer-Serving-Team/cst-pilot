@@ -443,6 +443,57 @@ pub struct ClientHandle {
     core: Arc<SharedClientCore>,
 }
 
+/// Owns a server stream, including while the start response is in transit to the UI.
+pub struct VoiceStream {
+    client: ClientHandle,
+    id: String,
+}
+
+impl VoiceStream {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub async fn push(
+        &self,
+        pcm: Vec<u8>,
+        rate: u32,
+    ) -> Result<crate::state::VoiceStreamChunkDto, ClientError> {
+        let http = self.client.core.http.clone();
+        let id = self.id.clone();
+        self.client
+            .spawn_cancelable(async move { http.push_voice_stream_chunk(&id, pcm, rate).await })
+            .await
+    }
+
+    pub async fn finish(
+        mut self,
+        tail: Vec<u8>,
+        rate: u32,
+    ) -> Result<crate::state::VoiceTranscribeResultDto, ClientError> {
+        let http = self.client.core.http.clone();
+        let id = self.id.clone();
+        let result = self
+            .client
+            .spawn_cancelable(async move { http.finish_voice_stream(&id, tail, rate).await })
+            .await?;
+        self.id.clear();
+        Ok(result)
+    }
+}
+
+impl Drop for VoiceStream {
+    fn drop(&mut self) {
+        if !self.id.is_empty() {
+            let http = self.client.core.http.clone();
+            let id = std::mem::take(&mut self.id);
+            drop(self.client.core.rt_handle.spawn(async move {
+                let _ = http.cancel_voice_stream(&id).await;
+            }));
+        }
+    }
+}
+
 /// Owns the desktop single-instance lock and the dedicated 2-worker Tokio runtime.
 pub struct CstClient {
     handle: ClientHandle,
@@ -1956,6 +2007,49 @@ impl ClientHandle {
             async move { http.transcribe_voice_pcm16(&pcm16_le, sample_rate).await },
         )
         .await
+    }
+
+    pub async fn start_voice_stream(&self) -> Result<Option<VoiceStream>, ClientError> {
+        let client = self.clone();
+        // Let start obtain the ID even if the UI drops its task. Dropping the undelivered
+        // result then cancels exactly that stream instead of waiting for the orphan timeout.
+        self.spawn_tokio(async move {
+            let started = client.core.http.start_voice_stream().await?;
+            let stream = VoiceStream {
+                client,
+                id: started.stream_id,
+            };
+            Ok((started.streaming && !stream.id.is_empty()).then_some(stream))
+        })
+        .await
+    }
+
+    /// Invokes `/api/voice/polish` under a strict 4-second local deadline; dropping the returned
+    /// future cancels the underlying HTTP request immediately so the server aborts the LLM call.
+    pub async fn polish_voice(
+        &self,
+        req: crate::state::VoicePolishRequestDto,
+    ) -> Result<crate::state::VoicePolishResponseDto, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_cancelable(async move { http.polish_voice(&req).await })
+            .await
+    }
+
+    /// Best-effort client telemetry log for polish invalidation / local 4s timeout (never throws).
+    pub fn record_voice_polish_event(
+        &self,
+        kind: &'static str,
+        reason: &'static str,
+        op_id: Option<u64>,
+        duration_ms: u64,
+        raw_chars: usize,
+    ) {
+        let http = self.core.http.clone();
+        drop(self.core.rt_handle.spawn(async move {
+            let _ = http
+                .record_voice_polish_event(kind, reason, op_id, duration_ms, raw_chars)
+                .await;
+        }));
     }
 
     async fn spawn_cancelable<F, T>(&self, fut: F) -> Result<T, ClientError>

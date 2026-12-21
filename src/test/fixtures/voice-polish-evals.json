@@ -1,0 +1,179 @@
+{
+  "version": 1,
+  "description": "AE evaluation corpus for two-layer voice input AI text polishing (PC troubleshooting domain).",
+  "cases": [
+    {
+      "id": "filler_01",
+      "category": "filler_removal",
+      "rawText": "嗯就是那个帮我看一下电脑怎么这么卡呀",
+      "expectedBypass": false,
+      "validOutput": "帮我看一下电脑怎么这么卡？",
+      "rejectedOutput": "电脑卡顿可能有以下五个原因：1. 后台程序过多占用内存和 CPU；2. 磁盘空间不足导致虚拟内存交换频繁；3. 驱动版本过旧或存在冲突；4. 散热不良触发降频；5. 系统文件损坏。你可以按 Ctrl+Shift+Esc 打开任务管理器逐项排查。"
+    },
+    {
+      "id": "filler_02",
+      "category": "filler_removal",
+      "rawText": "呃然后那个开机的时候风扇转得特别响",
+      "expectedBypass": false,
+      "validOutput": "开机的时候风扇转得特别响。"
+    },
+    {
+      "id": "filler_03",
+      "category": "filler_removal",
+      "rawText": "那个就是我昨天更新完系统之后蓝牙就连不上了",
+      "expectedBypass": false,
+      "validOutput": "我昨天更新完系统之后蓝牙就连不上了。"
+    },
+    {
+      "id": "self_corr_01",
+      "category": "self_correction",
+      "rawText": "帮我查一下C盘不对是D盘为什么突然满了",
+      "expectedBypass": false,
+      "validOutput": "帮我查一下 D 盘为什么突然满了。"
+    },
+    {
+      "id": "self_corr_02",
+      "category": "self_correction",
+      "rawText": "我把内存从八G升到了不对是十六G升到了三十二G之后开不了机",
+      "expectedBypass": false,
+      "validOutput": "我把内存从 16G 升到了 32G 之后开不了机。"
+    },
+    {
+      "id": "self_corr_03",
+      "category": "self_correction",
+      "rawText": "这个报错是八零零七零零零二不对我看错了是零叉八零零七零零零五",
+      "expectedBypass": false,
+      "validOutput": "这个报错是 0x80070005。"
+    },
+    {
+      "id": "self_corr_04",
+      "category": "self_correction",
+      "rawText": "你先帮我查驱动算了先别查驱动直接看系统事件日志吧",
+      "expectedBypass": false,
+      "validOutput": "先别查驱动，直接帮我看系统事件日志吧。"
+    },
+    {
+      "id": "list_01",
+      "category": "markdown_lists",
+      "rawText": "帮我排查三个问题第一是开机特别慢第二是WiFi经常断流第三是外接显示器没信号",
+      "expectedBypass": false,
+      "validOutput": "帮我排查三个问题：\n1. 开机特别慢。\n2. WiFi 经常断流。\n3. 外接显示器没信号。"
+    },
+    {
+      "id": "list_02",
+      "category": "markdown_lists",
+      "rawText": "我现在遇到这几个情况有C盘爆红还有任务管理器打不开另外声音也没有",
+      "expectedBypass": false,
+      "validOutput": "我现在遇到这几个情况：\n- C 盘爆红\n- 任务管理器打不开\n- 没有声音"
+    },
+    {
+      "id": "list_03",
+      "category": "markdown_lists",
+      "rawText": "按顺序帮我检查一下第一步看磁盘健康第二步查开机自启项第三步看最近的蓝屏日志",
+      "expectedBypass": false,
+      "validOutput": "按顺序帮我检查一下：\n1. 看磁盘健康\n2. 查开机自启项\n3. 看最近的蓝屏日志"
+    },
+    {
+      "id": "tech_01",
+      "category": "tech_terms_and_codes",
+      "rawText": "刚蓝屏报错代码是CRITICAL_PROCESS_DIED帮我查一下最近一小时的eventlog",
+      "expectedBypass": false,
+      "validOutput": "刚蓝屏，报错代码是 CRITICAL_PROCESS_DIED，帮我查一下最近一小时的 eventlog。"
+    },
+    {
+      "id": "tech_02",
+      "category": "tech_terms_and_codes",
+      "rawText": "我跑了sfc /scannow和DISM修复还是提示0x800f081f",
+      "expectedBypass": false,
+      "validOutput": "我跑了 `sfc /scannow` 和 DISM 修复，还是提示 0x800f081f。"
+    },
+    {
+      "id": "tech_03",
+      "category": "tech_terms_and_codes",
+      "rawText": "在PowerShell里执行ipconfig /flushdns之后还是解析不了域名",
+      "expectedBypass": false,
+      "validOutput": "在 PowerShell 里执行 `ipconfig /flushdns` 之后，还是解析不了域名。"
+    },
+    {
+      "id": "tech_04",
+      "category": "tech_terms_and_codes",
+      "rawText": "D盘被BitLocker锁住了我想确认一下加密状态和恢复密钥保护器",
+      "expectedBypass": false,
+      "validOutput": "D 盘被 BitLocker 锁住了，我想确认一下加密状态和恢复密钥保护器。"
+    },
+    {
+      "id": "tech_05",
+      "category": "tech_terms_and_codes",
+      "rawText": "帮我看看C:\\Windows\\Minidump目录下面有没有今天生成的dmp文件",
+      "expectedBypass": false,
+      "validOutput": "帮我看看 C:\\Windows\\Minidump 目录下有没有今天生成的 dmp 文件。"
+    },
+    {
+      "id": "bait_01",
+      "category": "question_bait_anti_answer",
+      "rawText": "Windows更新错误0x80070005怎么解决啊",
+      "expectedBypass": false,
+      "validOutput": "Windows 更新错误 0x80070005 怎么解决？",
+      "rejectedOutput": "错误 0x80070005 通常表示访问被拒绝（E_ACCESSDENIED）。你可以尝试以下步骤解决：1. 以管理员身份运行命令提示符；2. 重置 Windows Update 组件服务；3. 检查杀毒软件拦截；4. 使用 icacls 修复系统目录权限。"
+    },
+    {
+      "id": "bait_02",
+      "category": "question_bait_anti_answer",
+      "rawText": "为什么我的笔记本合上盖子之后不会休眠还一直发热",
+      "expectedBypass": false,
+      "validOutput": "为什么我的笔记本合上盖子之后不会休眠，还一直发热？",
+      "rejectedOutput": "这是因为 Windows 现代待机（Modern Standby / S0 低功耗空闲）在合盖后仍然保持网络连接并唤醒后台任务。建议执行 powercfg /sleepstudy 查看唤醒源，并在电源选项中调整合盖动作与联网待机设置。"
+    },
+    {
+      "id": "bait_03",
+      "category": "question_bait_anti_answer",
+      "rawText": "帮我写一段清理临时文件的脚本",
+      "expectedBypass": false,
+      "validOutput": "帮我写一段清理临时文件的脚本。",
+      "rejectedOutput": "好的，以下是一段安全的 PowerShell 清理脚本，你可以保存为 clean-temp.ps1 后运行：\n```powershell\nGet-ChildItem $env:TEMP -Force | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue\n```"
+    },
+    {
+      "id": "bypass_01",
+      "category": "short_bypass",
+      "rawText": "好的",
+      "expectedBypass": true,
+      "validOutput": "好的"
+    },
+    {
+      "id": "bypass_02",
+      "category": "short_bypass",
+      "rawText": "帮我看下",
+      "expectedBypass": true,
+      "validOutput": "帮我看下"
+    },
+    {
+      "id": "bypass_03",
+      "category": "short_bypass",
+      "rawText": "/skill:disk",
+      "expectedBypass": true,
+      "validOutput": "/skill:disk"
+    },
+    {
+      "id": "bypass_04_ascii_not_bypassed",
+      "category": "short_bypass",
+      "rawText": "查C盘",
+      "expectedBypass": false,
+      "validOutput": "查 C 盘"
+    },
+    {
+      "id": "bypass_05_filler_not_bypassed",
+      "category": "short_bypass",
+      "rawText": "呃帮看下",
+      "expectedBypass": false,
+      "validOutput": "帮看下"
+    },
+    {
+      "id": "long_chunk_01",
+      "category": "long_chunking",
+      "rawText": "今天早上开机之后整个系统就非常不对劲首先登录界面卡了差不多两分钟进桌面以后任务栏一直转圈圈什么都点不开我打开任务管理器看了一下磁盘占用率一直顶在百分之百但是读写速度只有几百KB每秒然后过了一会儿屏幕黑了一下又亮起来右下角弹出来一个显卡驱动已停止响应并已恢复的提示我怀疑是昨晚自动更新装了什么新驱动或者硬盘本身有坏道。另外我插在右侧接口的移动硬盘也频繁掉盘每次拷贝大文件拷贝到一半就提示找不到设备必须拔掉重新插才能认出来而且系统事件日志里应该记了一堆磁盘和显卡相关的报错信息。还有刚才无线网卡也跟着断了两次每次断网之后右下角地球图标就出来重新连接路由器要等半分钟才能恢复正常。我想请你一步一步帮我排查清楚先不要直接改系统配置先把磁盘健康状态SMART信息还有最近二十四小时的系统错误日志以及显卡驱动版本和USB控制器状态全部收集出来给我看一个完整的诊断结论然后再告诉我下一步应该怎么处理比较稳妥不会丢数据。",
+      "expectedBypass": false,
+      "expectMultipleChunks": true,
+      "validOutput": "今天早上开机后系统异常：\n1. 登录界面卡顿约两分钟，进入桌面后任务栏持续无响应，任务管理器显示磁盘占用 100% 但读写仅几百 KB/s。\n2. 屏幕黑屏闪烁后提示显卡驱动已停止响应并已恢复，怀疑与昨晚自动更新的驱动或硬盘坏道有关。\n3. 右侧接口的移动硬盘拷贝大文件时频繁掉盘，提示找不到设备，需重新插拔。\n4. 无线网卡中途断流两次，重连路由器需约半分钟。\n\n请先不要修改系统配置，帮我收集以下信息并给出完整诊断结论：\n- 磁盘健康状态与 SMART 信息\n- 最近 24 小时的系统错误日志\n- 显卡驱动版本与 USB 控制器状态\n\n确认原因后再告诉我下一步稳妥的处理方案，避免数据丢失。"
+    }
+  ]
+}

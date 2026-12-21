@@ -67,6 +67,35 @@ pub fn decode_audio_to_16k_mono(
     })
 }
 
+/// Decodes a streaming base64-encoded little-endian PCM16 mono chunk into 16 kHz normalized `f32`
+/// samples (`-1.0..=1.0`). Empty input returns an empty sample buffer.
+pub fn decode_pcm16_chunk_to_16k_mono(
+    pcm16_b64: Option<&str>,
+    sample_rate: Option<u32>,
+) -> Result<Vec<f32>, String> {
+    let Some(raw) = pcm16_b64.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let rate = sample_rate.unwrap_or(TARGET_SAMPLE_RATE);
+    if !(8_000..=192_000).contains(&rate) {
+        return Err("不支持的音频采样率。".into());
+    }
+    let bytes = decode_bounded_b64(raw)?;
+    let (chunks, rem) = bytes.as_chunks::<2>();
+    if !rem.is_empty() {
+        return Err("PCM16 音频字节长度无效。".into());
+    }
+    let samples: Vec<f32> = chunks
+        .iter()
+        .map(|c| i16::from_le_bytes(*c) as f32 / 32768.0)
+        .collect();
+    if rate == TARGET_SAMPLE_RATE {
+        Ok(samples)
+    } else {
+        Ok(resample_linear(&samples, rate, TARGET_SAMPLE_RATE))
+    }
+}
+
 fn decode_bounded_b64(raw: &str) -> Result<Vec<u8>, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {

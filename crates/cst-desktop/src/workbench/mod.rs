@@ -6,6 +6,7 @@ pub mod model_picker;
 pub mod queue_bar;
 pub mod turn_segments;
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -15,10 +16,10 @@ use gpui_kit::base::{ElementExt as _, FocusTrapElement};
 use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, PathBuilder, Render, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, TestSupportExt, Window, canvas, div, linear_color_stop, linear_gradient,
-    point, px, rgba,
+    AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, ParentElement, PathBuilder, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, TestSupportExt, Window, canvas, div,
+    linear_color_stop, linear_gradient, point, px, rgba,
 };
 
 use crate::accessibility::A11yElementExt as _;
@@ -87,6 +88,8 @@ pub struct WorkbenchView {
     title_reveal: motion::SurfaceReveal,
     home_composer: Entity<ComposerView>,
     session_composer: Entity<ComposerView>,
+    home_composer_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    session_composer_slot_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     message_list: Entity<MessageListView>,
     header_menu_open: bool,
     header_more_focus: FocusHandle,
@@ -143,6 +146,8 @@ impl WorkbenchView {
             title_reveal: motion::SurfaceReveal::default(),
             home_composer,
             session_composer,
+            home_composer_bounds: Rc::new(Cell::new(None)),
+            session_composer_slot_bounds: Rc::new(Cell::new(None)),
             message_list,
             header_menu_open: false,
             header_more_focus,
@@ -178,12 +183,15 @@ impl WorkbenchView {
     pub fn sync_voice_settings(
         &mut self,
         settings: cst_client::VoiceSettingsDto,
+        config_error: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.home_composer
-            .update(cx, |c, cx| c.sync_voice_settings(settings.clone(), cx));
-        self.session_composer
-            .update(cx, |c, cx| c.sync_voice_settings(settings, cx));
+        self.home_composer.update(cx, |c, cx| {
+            c.sync_voice_settings(settings.clone(), config_error.clone(), cx)
+        });
+        self.session_composer.update(cx, |c, cx| {
+            c.sync_voice_settings(settings, config_error, cx)
+        });
     }
 
     pub fn cancel_voice_recording_all(&mut self, cx: &mut Context<Self>) -> bool {
@@ -280,13 +288,21 @@ impl WorkbenchView {
             self.header_menu_open = false;
             self.header_menu_prior_focus = None;
             self.pending_edit_confirm = None;
-            let _ = self.cancel_voice_recording_all(cx);
             self.message_list
                 .update(cx, |ml, cx| ml.set_session_id(session_id.clone(), cx));
             if let Some(sid) = session_id {
-                self.session_composer.update(cx, |comp, cx| {
-                    comp.set_draft_key(DraftKey::Session(sid), window, cx)
+                let next_key = DraftKey::Session(sid);
+                self.home_composer.update(cx, |comp, cx| {
+                    comp.handle_external_draft_switch(&next_key, window, cx)
                 });
+                self.session_composer
+                    .update(cx, |comp, cx| comp.set_draft_key(next_key, window, cx));
+            } else {
+                self.session_composer.update(cx, |comp, cx| {
+                    comp.handle_external_draft_switch(&DraftKey::NewSession, window, cx)
+                });
+                self.home_composer
+                    .update(cx, |comp, cx| comp.cancel_voice_all(cx));
             }
         }
     }
@@ -570,6 +586,11 @@ impl WorkbenchView {
                     return;
                 }
                 if self.active_session_id.as_deref() != Some(session_id.as_str()) {
+                    if self.active_session_id.is_none() {
+                        self.message_list.update(cx, |ml, _| {
+                            ml.mark_first_turn_session(session_id.clone());
+                        });
+                    }
                     self.sync_route_and_sky(Some(session_id.clone()), self.sky_time, window, cx);
                     cx.emit(WorkbenchEvent::ActivatedSession(session_id.clone()));
                 } else {
@@ -722,16 +743,57 @@ impl Render for WorkbenchView {
 
             let ent_more = entity.clone();
             let (title_op, title_dy) = self.title_reveal.sample(window, cx);
-            let (hdr_op, hdr_dy, msg_op, msg_dy, cmp_op, cmp_dy) = match self.chat_enter {
-                Some(sample) => (
-                    sample.header_opacity,
-                    sample.header_dy,
-                    sample.messages_opacity,
-                    sample.messages_dy,
-                    sample.composer_opacity,
-                    sample.composer_dy,
+            let (hdr_op, hdr_dy, msg_op, msg_dy, cmp_op, cmp_dy, cmp_max_w) = match self.chat_enter
+            {
+                Some(sample) => {
+                    let t = sample.composer_dock_progress.clamp(0.0, 1.0);
+                    let home_b = self.home_composer_bounds.get();
+                    let slot_b = self.session_composer_slot_bounds.get();
+                    let vp = window.viewport_size();
+                    let target_w = slot_b
+                        .map(|b| {
+                            (f32::from(b.size.width) - 2.0 * f32::from(space::GROUP))
+                                .min(f32::from(layout::CENTER_COLUMN_MAX_WIDTH))
+                        })
+                        .filter(|w| *w > 120.0)
+                        .unwrap_or_else(|| f32::from(layout::CENTER_COLUMN_MAX_WIDTH));
+                    let start_w = home_b
+                        .map(|b| f32::from(b.size.width))
+                        .filter(|w| *w > 120.0)
+                        .unwrap_or(600.0)
+                        .min(target_w);
+                    let est_slot_y = (f32::from(vp.height) - 104.0).max(120.0);
+                    let slot_y = slot_b
+                        .map(|b| f32::from(b.origin.y))
+                        .filter(|y| *y > 40.0)
+                        .unwrap_or(est_slot_y);
+                    let home_y = home_b
+                        .map(|b| f32::from(b.origin.y))
+                        .filter(|y| *y > 20.0)
+                        .unwrap_or_else(|| (f32::from(vp.height) * 0.5 + 12.0).min(slot_y - 48.0));
+                    let start_dy = (home_y - slot_y).min(-48.0);
+                    let cur_dy = motion::snap_device_px(start_dy * (1.0 - t), scale_factor);
+                    let cur_w =
+                        motion::snap_device_px(start_w + (target_w - start_w) * t, scale_factor);
+                    (
+                        sample.header_opacity,
+                        sample.header_dy,
+                        sample.messages_opacity,
+                        sample.messages_dy,
+                        sample.composer_opacity,
+                        px(cur_dy),
+                        px(cur_w),
+                    )
+                }
+                None => (
+                    1.0,
+                    px(0.0),
+                    1.0,
+                    px(0.0),
+                    1.0,
+                    px(0.0),
+                    layout::CENTER_COLUMN_MAX_WIDTH,
                 ),
-                None => (1.0, px(0.0), 1.0, px(0.0), 1.0, px(0.0)),
             };
 
             // `44px` (`height::HEADER`) session header bar (`HUkqs`)
@@ -840,23 +902,29 @@ impl Render for WorkbenchView {
                         .flex_col()
                         .child(self.message_list.clone()),
                 )
-                .child(
+                .child({
+                    let slot_bounds_cell = Rc::clone(&self.session_composer_slot_bounds);
                     div()
-                        .relative()
-                        .top(cmp_dy)
-                        .opacity(cmp_op)
                         .w_full()
                         .px(space::GROUP)
                         .pb(space::MD)
                         .flex()
                         .justify_center()
+                        .on_prepaint(move |bounds, _, _| {
+                            if bounds.size.width > px(1.0) {
+                                slot_bounds_cell.set(Some(bounds));
+                            }
+                        })
                         .child(
                             div()
+                                .relative()
+                                .top(cmp_dy)
+                                .opacity(cmp_op)
                                 .w_full()
-                                .max_w(layout::CENTER_COLUMN_MAX_WIDTH)
+                                .max_w(cmp_max_w)
                                 .child(self.session_composer.clone()),
-                        ),
-                );
+                        )
+                });
 
             let header_menu_open = self.header_menu_open && !self.sidebar_collapsed;
             let header_menu_p = motion::surface_presence(
@@ -1170,14 +1238,20 @@ impl Render for WorkbenchView {
                                                 .child("我该如何协助您？"),
                                         ),
                                 )
-                                .child(
+                                .child({
+                                    let home_bounds_cell = Rc::clone(&self.home_composer_bounds);
                                     div()
                                         .relative()
                                         .w_full()
                                         .opacity(comp_op)
                                         .top(px(comp_y))
-                                        .child(self.home_composer.clone()),
-                                )
+                                        .on_prepaint(move |bounds, _, _| {
+                                            if bounds.size.width > px(1.0) {
+                                                home_bounds_cell.set(Some(bounds));
+                                            }
+                                        })
+                                        .child(self.home_composer.clone())
+                                })
                                 .when_some(
                                     self.client
                                         .with_outbox(|ob| ob.home_item().cloned())

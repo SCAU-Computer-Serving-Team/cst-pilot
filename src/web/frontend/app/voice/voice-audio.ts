@@ -1,7 +1,19 @@
 import { apiJson } from "../data/api.ts";
+import { VOICE_POLISH_HARD_TIMEOUT_MS } from "./voice-fsm.ts";
 
 type VoiceTriggerMode = "hold" | "toggle";
 type VoicePackageState = "uninstalled" | "checking" | "downloading" | "verifying" | "ready" | "error";
+
+export type VoicePolishModel = "auto" | { provider: string; modelId: string };
+
+export type VoicePolishModelOption = {
+	provider: string;
+	modelId: string;
+	name: string;
+	providerName: string;
+	supportsNonThinking: boolean;
+	isCstoaDefault: boolean;
+};
 
 type VoiceSettingsDto = {
 	enabled: boolean;
@@ -9,6 +21,8 @@ type VoiceSettingsDto = {
 	webMicrophoneId?: string;
 	hotkey: string;
 	triggerMode: VoiceTriggerMode;
+	aiPolish?: boolean;
+	polishModel?: VoicePolishModel;
 };
 
 export function effectiveWebMicrophoneId(settings: Pick<VoiceSettingsDto, "webMicrophoneId"> | undefined): string {
@@ -34,6 +48,8 @@ export type VoicePackageStatusDto = {
 export type VoiceSettingsPayload = {
 	settings: VoiceSettingsDto;
 	package: VoicePackageStatusDto;
+	polishModels?: VoicePolishModelOption[];
+	resolvedAutoPolishModel?: VoicePolishModelOption | null;
 	configError?: string;
 };
 
@@ -43,6 +59,37 @@ export type VoiceTranscribeResult = {
 	speechDetected: boolean;
 	durationMs: number;
 	decodeMs: number;
+	segments?: string[];
+	speculativePolished?: string | null;
+};
+
+export type VoicePolishRequest = {
+	rawText: string;
+	segments?: string[];
+	streamId?: string;
+	contextPrefix?: string;
+	opId?: number;
+};
+
+export type VoicePolishResponse = {
+	polished: boolean;
+	text: string;
+	polishMs: number;
+	provider?: string | null;
+	modelId?: string | null;
+	speculativeHit: boolean;
+	fallbackReason?: string | null;
+};
+
+export type VoiceStreamStartResult = {
+	streamId: string;
+	streaming: boolean;
+};
+
+export type VoiceStreamChunkResult = {
+	text: string;
+	rawText: string;
+	isFinal: boolean;
 };
 
 export type BrowserAudioInputDevice = {
@@ -51,13 +98,14 @@ export type BrowserAudioInputDevice = {
 	isDefault: boolean;
 };
 
-export type CapturedBrowserAudio = {
+type CapturedBrowserAudio = {
 	pcm16Bytes: Uint8Array;
 	sampleRate: number;
 	durationMs: number;
 };
 
 export type BrowserVoiceCaptureHandle = {
+	takeLivePcm16: (minBytes?: number) => Uint8Array;
 	stop: () => Promise<CapturedBrowserAudio>;
 	cancel: () => void;
 };
@@ -126,7 +174,7 @@ export async function startBrowserVoiceCapture(options: {
 	deviceId?: string;
 	recordAudio: boolean;
 	signal?: AbortSignal;
-	onMeter?: (level: number, bars: [number, number, number, number, number]) => void;
+	onMeter?: (level: number) => void;
 	onMaxDuration?: () => void;
 	onDeviceEnded?: (message: string) => void;
 }): Promise<BrowserVoiceCaptureHandle> {
@@ -233,12 +281,14 @@ export async function startBrowserVoiceCapture(options: {
 		silentGain = ctx.createGain();
 		silentGain.gain.value = 0;
 
-		const chunks: Float32Array[] = [];
+		// Resample once on a continuous time axis. Flushing a chunk only moves the read cursor.
+		const pcm = new DataView(new ArrayBuffer(options.recordAudio ? MAX_CAPTURE_SAMPLES * 2 : 0));
+		let written = 0;
+		let sent = 0;
 		let totalSrcSamples = 0;
+		let previous = 0;
 		const srcRate = ctx.sampleRate;
-		const maxSrcSamples = Math.ceil((srcRate / TARGET_SAMPLE_RATE) * MAX_CAPTURE_SAMPLES);
 		let smoothedLevel = 0;
-		let tick = 0;
 		const finishAtLimit = () => {
 			if (closed) return;
 			cleanup();
@@ -260,7 +310,6 @@ export async function startBrowserVoiceCapture(options: {
 			if (closed) return;
 			const input = event.inputBuffer.getChannelData(0);
 			if (!input.length) return;
-			tick++;
 
 			let sumSq = 0;
 			for (let i = 0; i < input.length; i++) {
@@ -270,22 +319,24 @@ export async function startBrowserVoiceCapture(options: {
 			const rms = Math.sqrt(sumSq / input.length);
 			const norm = Math.min(1, Math.max(0, Math.sqrt(rms * 5.2)));
 			smoothedLevel = norm > smoothedLevel ? smoothedLevel * 0.35 + norm * 0.65 : smoothedLevel * 0.72 + norm * 0.28;
+			options.onMeter?.(smoothedLevel);
 
-			const weights = [0.65, 0.9, 1.0, 0.85, 0.6];
-			const bars = weights.map((w, i) => {
-				const phase = Math.sin(tick * 0.45 + i * 1.15) * 0.16 + 0.84;
-				return Math.min(1, Math.max(0.12, 0.14 + smoothedLevel * 0.86 * w * phase));
-			}) as [number, number, number, number, number];
-			options.onMeter?.(smoothedLevel, bars);
-
-			if (options.recordAudio && totalSrcSamples < maxSrcSamples) {
-				const remain = maxSrcSamples - totalSrcSamples;
-				const copyLen = Math.min(input.length, remain);
-				const copy = new Float32Array(copyLen);
-				copy.set(input.subarray(0, copyLen));
-				chunks.push(copy);
-				totalSrcSamples += copyLen;
-				if (totalSrcSamples >= maxSrcSamples) finishAtLimit();
+			if (options.recordAudio) {
+				for (const sample of input) {
+					const time = totalSrcSamples * TARGET_SAMPLE_RATE;
+					while (written < MAX_CAPTURE_SAMPLES && written * srcRate <= time) {
+						const fraction = (time - written * srcRate) / TARGET_SAMPLE_RATE;
+						const value = sample + (previous - sample) * fraction;
+						pcm.setInt16(written * 2, Math.round(Math.max(-1, Math.min(1, value)) * 32767), true);
+						written++;
+					}
+					previous = sample;
+					totalSrcSamples++;
+					if (written === MAX_CAPTURE_SAMPLES) {
+						finishAtLimit();
+						break;
+					}
+				}
 			}
 		};
 
@@ -295,18 +346,17 @@ export async function startBrowserVoiceCapture(options: {
 		if (options.recordAudio) deadline = window.setTimeout(finishAtLimit, MAX_CAPTURE_SECONDS * 1000);
 
 		return {
+			takeLivePcm16: (minBytes = 0) => {
+				if ((written - sent) * 2 < minBytes) return new Uint8Array(0);
+				const chunk = new Uint8Array(pcm.buffer, sent * 2, (written - sent) * 2);
+				sent = written;
+				return chunk;
+			},
 			cancel: cleanup,
 			stop: async () => {
 				cleanup();
-				const merged = new Float32Array(totalSrcSamples);
-				let offset = 0;
-				for (const c of chunks) {
-					merged.set(c, offset);
-					offset += c.length;
-				}
-				const resampled = resampleLinear(merged, srcRate, TARGET_SAMPLE_RATE);
-				const pcm16Bytes = encodePcm16Le(resampled);
-				const durationMs = Math.round((resampled.length / TARGET_SAMPLE_RATE) * 1000);
+				const pcm16Bytes = new Uint8Array(pcm.buffer, 0, written * 2);
+				const durationMs = Math.floor((written * 1000) / TARGET_SAMPLE_RATE);
 				return { pcm16Bytes, sampleRate: TARGET_SAMPLE_RATE, durationMs };
 			},
 		};
@@ -314,32 +364,6 @@ export async function startBrowserVoiceCapture(options: {
 		cleanup();
 		throw cause;
 	}
-}
-
-function resampleLinear(input: Float32Array, fromRate: number, toRate: number): Float32Array {
-	if (input.length === 0 || fromRate === toRate) return input;
-	const ratio = fromRate / toRate;
-	const outLen = Math.max(1, Math.floor(input.length / ratio));
-	const out = new Float32Array(outLen);
-	for (let i = 0; i < outLen; i++) {
-		const pos = i * ratio;
-		const idx = Math.floor(pos);
-		const frac = pos - idx;
-		const s0 = input[idx] ?? 0;
-		const s1 = input[Math.min(idx + 1, input.length - 1)] ?? s0;
-		out[i] = s0 + (s1 - s0) * frac;
-	}
-	return out;
-}
-
-function encodePcm16Le(samples: Float32Array): Uint8Array {
-	const buf = new ArrayBuffer(samples.length * 2);
-	const view = new DataView(buf);
-	for (let i = 0; i < samples.length; i++) {
-		const clamped = Math.max(-1, Math.min(1, samples[i]));
-		view.setInt16(i * 2, Math.round(clamped * 32767), true);
-	}
-	return new Uint8Array(buf);
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -358,10 +382,129 @@ export function transcribeVoicePcm16(
 ): Promise<VoiceTranscribeResult> {
 	return apiJson<VoiceTranscribeResult>("/api/voice/transcribe", {
 		method: "POST",
-		signal,
+		signal: voiceDeadline(60_000, signal),
 		body: {
 			pcm16Base64: bytesToBase64(pcm16Bytes),
 			sampleRate,
 		},
 	});
+}
+
+function voiceDeadline(ms: number, signal?: AbortSignal) {
+	const timeout = AbortSignal.timeout(ms);
+	return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+async function postVoiceStreamBinary<T>(
+	path: string,
+	pcm16Bytes: Uint8Array,
+	sampleRate = TARGET_SAMPLE_RATE,
+	signal?: AbortSignal,
+): Promise<T> {
+	const rawBuffer = pcm16Bytes.buffer.slice(
+		pcm16Bytes.byteOffset,
+		pcm16Bytes.byteOffset + pcm16Bytes.byteLength,
+	) as ArrayBuffer;
+	const response = await fetch(path, {
+		method: "POST",
+		cache: "no-store",
+		credentials: "same-origin",
+		signal: voiceDeadline(path.endsWith("/finish") ? 30_000 : 12_000, signal),
+		headers: {
+			"Content-Type": "application/octet-stream",
+			"X-CST-Web-Request": "1",
+			"X-CST-Sample-Rate": String(sampleRate),
+		},
+		body: rawBuffer,
+	});
+	const data = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
+	if (!response.ok) {
+		const msg =
+			typeof data?.error?.message === "string" ? data.error.message : `请求未完成（${response.status}），请重试。`;
+		throw new Error(msg);
+	}
+	return data as T;
+}
+
+export function startVoiceStream(signal?: AbortSignal): Promise<VoiceStreamStartResult> {
+	return apiJson<VoiceStreamStartResult>("/api/voice/stream/start", {
+		method: "POST",
+		signal: voiceDeadline(35_000, signal),
+		background: true,
+	});
+}
+
+export function pushVoiceStreamChunk(
+	streamId: string,
+	pcm16Bytes: Uint8Array,
+	sampleRate = TARGET_SAMPLE_RATE,
+	signal?: AbortSignal,
+): Promise<VoiceStreamChunkResult> {
+	return postVoiceStreamBinary<VoiceStreamChunkResult>(
+		`/api/voice/stream/${encodeURIComponent(streamId)}/chunk`,
+		pcm16Bytes,
+		sampleRate,
+		signal,
+	);
+}
+
+export function finishVoiceStream(
+	streamId: string,
+	tailPcm16Bytes: Uint8Array,
+	sampleRate = TARGET_SAMPLE_RATE,
+	signal?: AbortSignal,
+): Promise<VoiceTranscribeResult> {
+	return postVoiceStreamBinary<VoiceTranscribeResult>(
+		`/api/voice/stream/${encodeURIComponent(streamId)}/finish`,
+		tailPcm16Bytes,
+		sampleRate,
+		signal,
+	);
+}
+
+export function cancelVoiceStream(streamId: string): void {
+	void fetch(`/api/voice/stream/${encodeURIComponent(streamId)}/cancel`, {
+		method: "POST",
+		cache: "no-store",
+		credentials: "same-origin",
+		keepalive: true,
+		signal: AbortSignal.timeout(3000),
+		headers: { "X-CST-Web-Request": "1" },
+	}).catch(() => {});
+}
+
+export function polishVoiceText(request: VoicePolishRequest, signal?: AbortSignal): Promise<VoicePolishResponse> {
+	return apiJson<VoicePolishResponse>("/api/voice/polish", {
+		method: "POST",
+		background: true,
+		signal: voiceDeadline(VOICE_POLISH_HARD_TIMEOUT_MS, signal),
+		body: request,
+	});
+}
+
+export function recordVoicePolishEvent(
+	kind: "invalidated" | "timeout" | "fallback",
+	reason: string,
+	opId?: number,
+	durationMs = 0,
+	rawChars = 0,
+): void {
+	void fetch("/api/voice/polish/event", {
+		method: "POST",
+		cache: "no-store",
+		credentials: "same-origin",
+		keepalive: true,
+		signal: AbortSignal.timeout(2500),
+		headers: {
+			"Content-Type": "application/json",
+			"X-CST-Web-Request": "1",
+		},
+		body: JSON.stringify({
+			kind,
+			reason,
+			...(opId !== undefined ? { opId } : {}),
+			durationMs,
+			rawChars,
+		}),
+	}).catch(() => {});
 }

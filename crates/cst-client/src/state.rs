@@ -663,8 +663,80 @@ impl Default for WebSearchSettingsDto {
 #[serde(rename_all = "lowercase")]
 pub enum VoiceTriggerModeDto {
     #[default]
-    Hold,
     Toggle,
+    Hold,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum VoicePolishModelDto {
+    #[default]
+    Auto,
+    Explicit {
+        provider: String,
+        model_id: String,
+    },
+}
+
+impl Serialize for VoicePolishModelDto {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            Self::Auto => serializer.serialize_str("auto"),
+            Self::Explicit { provider, model_id } => serde_json::json!({
+                "provider": provider,
+                "modelId": model_id,
+            })
+            .serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for VoicePolishModelDto {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = Value::deserialize(deserializer)?;
+        if value
+            .as_str()
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("auto"))
+        {
+            return Ok(Self::Auto);
+        }
+        if let Some(obj) = value.as_object()
+            && let (Some(provider), Some(model_id)) = (
+                obj.get("provider").and_then(Value::as_str).map(str::trim),
+                obj.get("modelId").and_then(Value::as_str).map(str::trim),
+            )
+            && !provider.is_empty()
+            && !model_id.is_empty()
+        {
+            return Ok(Self::Explicit {
+                provider: provider.to_owned(),
+                model_id: model_id.to_owned(),
+            });
+        }
+        Ok(Self::Auto)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoicePolishModelOptionDto {
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub model_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub provider_name: String,
+    #[serde(default)]
+    pub supports_non_thinking: bool,
+    #[serde(default)]
+    pub is_cstoa_default: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -680,6 +752,10 @@ pub struct VoiceSettingsDto {
     pub hotkey: String,
     #[serde(default)]
     pub trigger_mode: VoiceTriggerModeDto,
+    #[serde(default = "default_voice_true")]
+    pub ai_polish: bool,
+    #[serde(default)]
+    pub polish_model: VoicePolishModelDto,
 }
 
 impl VoiceSettingsDto {
@@ -703,7 +779,9 @@ impl Default for VoiceSettingsDto {
             desktop_microphone_id: String::new(),
             web_microphone_id: String::new(),
             hotkey: "RAlt".to_owned(),
-            trigger_mode: VoiceTriggerModeDto::Hold,
+            trigger_mode: VoiceTriggerModeDto::Toggle,
+            ai_polish: true,
+            polish_model: VoicePolishModelDto::Auto,
         }
     }
 }
@@ -764,6 +842,63 @@ pub struct VoiceTranscribeResultDto {
     pub duration_ms: u64,
     #[serde(default)]
     pub decode_ms: u64,
+    #[serde(default)]
+    pub segments: Vec<String>,
+    #[serde(default)]
+    pub speculative_polished: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoicePolishRequestDto {
+    pub raw_text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub segments: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub op_id: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoicePolishResponseDto {
+    #[serde(default)]
+    pub polished: bool,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub polish_ms: u64,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub speculative_hit: bool,
+    #[serde(default)]
+    pub fallback_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceStreamStartDto {
+    #[serde(default)]
+    pub stream_id: String,
+    #[serde(default)]
+    pub streaming: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceStreamChunkDto {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub raw_text: String,
+    #[serde(default)]
+    pub is_final: bool,
 }
 
 /// Immutable, `Arc`-shared client state snapshot published by the background Tokio reducer.

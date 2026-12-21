@@ -1,24 +1,34 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use cst_client::{
     ClientError, ClientHandle, ComposerDraft, DraftKey, InlineToken as DraftToken,
-    KeyboardFocusStyleDto, VoicePackageStateDto, VoiceSettingsDto, VoiceTriggerModeDto,
+    KeyboardFocusStyleDto, VoicePackageStateDto, VoicePolishRequestDto, VoiceSettingsDto,
+    VoiceTriggerModeDto,
+    voice_fsm::{
+        self, PendingPolishSpan, VOICE_POLISH_HARD_TIMEOUT_MS, VoiceFsmEffect, VoiceFsmEvent,
+        VoiceFsmState, VoiceOpId, VoicePolishReason, should_bypass_polish, utf8_to_utf16_offset,
+        utf16_to_utf8_offset,
+    },
 };
 use gpui::{
-    ClipboardEntry, ClipboardItem, EntityInputHandler, ExternalPaths, ImageSource, KeyDownEvent,
-    MouseMoveEvent, ObjectFit, PathPromptOptions, Pixels, Point, StyledImage as _,
+    ClipboardEntry, ClipboardItem, EntityInputHandler, ExternalPaths, HighlightStyle, ImageSource,
+    KeyDownEvent, MouseMoveEvent, ObjectFit, PathPromptOptions, Pixels, Point, StyledImage as _,
+    Transformation, size,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::base::motion::{MotionStatus, Transition, TransitionState, transition_with_status};
 use gpui_kit::component::input::{
     Enter, IndentInline, InlineToken as UiInlineToken, InputContent, InputEvent, MoveDown, MoveUp,
-    OutdentInline, Textarea, TextareaState,
+    OutdentInline, TextDecoration, Textarea, TextareaState,
 };
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -44,7 +54,7 @@ use crate::theme::{
     DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, motion, radius,
     scale, space,
 };
-use crate::voice::audio::{CaptureEndReason, CapturedAudio, VoiceCaptureHandle};
+use crate::voice::audio::{CaptureEndReason, VoiceCaptureHandle};
 use crate::voice::hotkey::{
     format_voice_hotkey_label, is_standalone_modifier_hotkey, modifier_down,
 };
@@ -270,31 +280,55 @@ struct QueueContainerMotionCache {
     last_non_empty: Option<ParsedQueueSnapshot>,
 }
 
-enum VoiceInputState {
-    Idle,
-    Starting {
-        op_id: u64,
-        draft_key: DraftKey,
-        started_by_hotkey_hold: bool,
-    },
-    Recording {
-        op_id: u64,
-        draft_key: DraftKey,
-        handle: VoiceCaptureHandle,
-        bars: [f32; 5],
-        elapsed_secs: u64,
-        started_by_hotkey_hold: bool,
-    },
-    Transcribing {
-        op_id: u64,
-        draft_key: DraftKey,
-    },
-    FailedRetry {
-        op_id: u64,
-        draft_key: DraftKey,
-        audio: CapturedAudio,
-        message: String,
-    },
+const VOICE_WAVE_BAR_COUNT: usize = 24;
+const VOICE_REDUCE_MOTION_BARS: [f32; VOICE_WAVE_BAR_COUNT] = [
+    0.05, 0.05, 0.08, 0.25, 0.55, 0.82, 0.45, 0.20, 0.52, 0.90, 0.55, 0.22, 0.08, 0.05, 0.05, 0.20,
+    0.58, 0.88, 0.52, 0.25, 0.65, 0.80, 0.42, 0.22,
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LiveVoiceSpan {
+    // Only the preview receives partial revisions. The editor keeps its IME, undo history
+    // and workspace draft unchanged until we have a final transcript.
+    preview: Entity<TextareaState>,
+    start_byte: usize,
+    inserted: String,
+}
+
+fn composer_motion_allowed(window: &Window, cx: &App) -> bool {
+    let viewport = window.viewport_size();
+    window.is_window_active()
+        && window.is_visible()
+        && !cx.reduce_motion()
+        && viewport.width > px(1.0)
+        && viewport.height > px(1.0)
+}
+
+struct VoiceRecordingState {
+    op_id: VoiceOpId,
+    draft_key: DraftKey,
+    started_at: Instant,
+    handle: Option<VoiceCaptureHandle>,
+    bars: [f32; VOICE_WAVE_BAR_COUNT],
+    elapsed_secs: u64,
+    started_by_hotkey_hold: bool,
+    stream_stop: Arc<AtomicBool>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct VoiceSettleFade {
+    start_byte: usize,
+    end_byte: usize,
+    started_at: Instant,
+}
+
+#[derive(Debug, Clone)]
+struct PendingVoiceLocalCommit {
+    op_id: VoiceOpId,
+    raw_text: String,
+    segments: Vec<String>,
+    speculative_polished: Option<String>,
+    is_cutoff: bool,
 }
 
 pub struct ComposerView {
@@ -360,12 +394,28 @@ pub struct ComposerView {
     footer_last_pointer: Option<Point<Pixels>>,
     footer_tracker: KbdDynamicBoundsTracker,
     voice_settings: VoiceSettingsDto,
-    voice_state: VoiceInputState,
+    voice_config_error: Option<String>,
+    voice_fsm: VoiceFsmState,
+    voice_recording: Option<Box<VoiceRecordingState>>,
+    voice_editor_snapshot: Option<(String, usize, usize)>,
+    voice_pending_segments: Vec<String>,
+    voice_polish_started_at: Option<Instant>,
+    voice_polish_task: Option<Task<()>>,
+    voice_polish_timeout_task: Option<Task<()>>,
+    voice_settle_fade: Option<VoiceSettleFade>,
+    voice_applying_edit: bool,
+    voice_rail_presence: TransitionState<f32>,
+    voice_mic_loader_presence: TransitionState<f32>,
+    voice_rail_last_secs: u64,
+    voice_rail_last_bars: [f32; VOICE_WAVE_BAR_COUNT],
+    composer_card_width: Rc<Cell<f32>>,
     voice_op_seq: u64,
     voice_start_task: Option<Task<()>>,
     voice_poll_task: Option<Task<()>>,
+    voice_stream_task: Option<Task<Result<Option<cst_client::VoiceStream>, ClientError>>>,
+    voice_live_span: Option<LiveVoiceSpan>,
+    pending_voice_commit: Option<PendingVoiceLocalCommit>,
     voice_stop_task: Option<Task<()>>,
-    voice_transcribe_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -435,6 +485,20 @@ impl ComposerView {
                     EntityInputHandler::marked_text_range(st, window, cx)
                 })
                 .is_some();
+            if !this.voice_applying_edit {
+                let st = textarea.read(cx);
+                if this.voice_live_span.as_ref().is_some_and(|span| {
+                    marked || !st.selected_range().is_empty() || st.cursor() != span.start_byte
+                }) {
+                    this.clear_voice_preview(cx);
+                }
+                if this.is_voice_polishing() {
+                    this.reconcile_polishing_editor_change(window, cx);
+                }
+            }
+            if !marked {
+                this.finish_ime_mark_if_ended(window, cx);
+            }
             if marked {
                 this.had_active_ime_mark = true;
                 if this.clear_completion() {
@@ -515,12 +579,28 @@ impl ComposerView {
             footer_last_pointer: None,
             footer_tracker: KbdDynamicBoundsTracker::new(),
             voice_settings: VoiceSettingsDto::default(),
-            voice_state: VoiceInputState::Idle,
+            voice_config_error: None,
+            voice_fsm: VoiceFsmState::Idle,
+            voice_recording: None,
+            voice_editor_snapshot: None,
+            voice_pending_segments: Vec::new(),
+            voice_polish_started_at: None,
+            voice_polish_task: None,
+            voice_polish_timeout_task: None,
+            voice_settle_fade: None,
+            voice_applying_edit: false,
+            voice_rail_presence: TransitionState::default(),
+            voice_mic_loader_presence: TransitionState::default(),
+            voice_rail_last_secs: 0,
+            voice_rail_last_bars: [0.0; VOICE_WAVE_BAR_COUNT],
+            composer_card_width: Rc::new(Cell::new(0.0)),
             voice_op_seq: 0,
             voice_start_task: None,
             voice_poll_task: None,
+            voice_stream_task: None,
+            voice_live_span: None,
+            pending_voice_commit: None,
             voice_stop_task: None,
-            voice_transcribe_task: None,
             _subscriptions: vec![sub, obs],
         };
         view.pull_from_workspace(window, cx);
@@ -551,6 +631,32 @@ impl ComposerView {
             .with_workspace(|ws| ws.draft(&self.draft_key).is_some_and(|d| !d.is_empty()))
     }
 
+    /// Handles switching away from this composer to another draft (`next_key`), ensuring active
+    /// `Polishing` transitions through `DraftSwitched` before tearing down voice tasks.
+    pub fn handle_external_draft_switch(
+        &mut self,
+        next_key: &DraftKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.draft_key == *next_key {
+            return;
+        }
+        if self.is_voice_polishing() {
+            let next_str = Self::draft_key_label(next_key);
+            self.dispatch_voice_fsm(
+                VoiceFsmEvent::DraftSwitched {
+                    next_draft_key: next_str,
+                },
+                window,
+                cx,
+            );
+        }
+        self.revert_live_voice_span(cx);
+        let _ = self.cancel_voice_all_inner(cx);
+        cx.notify();
+    }
+
     /// Switches this composer between `DraftKey::NewSession` and `DraftKey::Session(id)` without losing drafts.
     pub fn set_draft_key(
         &mut self,
@@ -563,7 +669,18 @@ impl ComposerView {
             return;
         }
         // Change events already persist committed text; never save IME preedit on switch.
-        self.cancel_voice_all_inner();
+        if self.is_voice_polishing() {
+            let next_str = Self::draft_key_label(&next_key);
+            self.dispatch_voice_fsm(
+                VoiceFsmEvent::DraftSwitched {
+                    next_draft_key: next_str,
+                },
+                window,
+                cx,
+            );
+        }
+        self.revert_live_voice_span(cx);
+        self.cancel_voice_all_inner(cx);
         self.draft_key = next_key.clone();
         self.last_synced_edit_rev = 0;
         self.clear_completion();
@@ -707,8 +824,8 @@ impl ComposerView {
             cx.notify();
             return true;
         }
-        if self.cancel_voice_recording(cx) {
-            return true;
+        if self.is_voice_recording() {
+            return self.stop_voice_cutoff(window, cx);
         }
         false
     }
@@ -773,6 +890,7 @@ impl ComposerView {
         );
         let had_ime_mark = self.is_ime_composing(window, cx);
         if self.textarea.read(cx).content() != content || had_ime_mark {
+            self.cancel_voice_all_inner(cx);
             self.clear_completion();
             self.had_active_ime_mark = false;
             if had_ime_mark {
@@ -819,11 +937,20 @@ impl ComposerView {
     ) {
         match event {
             InputEvent::Change => {
+                if self.voice_applying_edit {
+                    return;
+                }
+                self.clear_voice_preview(cx);
+                if self.is_voice_polishing() {
+                    self.reconcile_polishing_editor_change(window, cx);
+                } else if self.voice_settle_fade.is_some() {
+                    self.clear_voice_textarea_decoration(cx);
+                }
                 if self.is_ime_composing(window, cx) {
                     self.had_active_ime_mark = true;
                     return;
                 }
-                self.had_active_ime_mark = false;
+                self.finish_ime_mark_if_ended(window, cx);
                 self.push_to_workspace(cx);
                 self.update_completion_from_caret(cx);
                 cx.notify();
@@ -1623,6 +1750,7 @@ impl ComposerView {
     pub fn trigger_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.submitting.is_some()
             || self.model_change_pending
+            || self.is_voice_blocking_input()
             || self.is_ime_composing(window, cx)
             || matches!(&self.draft_key, DraftKey::Session(id)
                 if self.client.with_workspace(|ws| ws.active_session_id() != Some(id.as_str())))
@@ -1630,6 +1758,9 @@ impl ComposerView {
             return;
         }
         self.clear_completion();
+        if self.is_voice_polishing() {
+            self.dispatch_voice_fsm(VoiceFsmEvent::Submitted, window, cx);
+        }
         self.push_to_workspace(cx);
 
         // Handle `/compact` command token (with optional custom instructions) inside an active session directly
@@ -1649,7 +1780,7 @@ impl ComposerView {
             && let DraftKey::Session(sid) = self.draft_key.clone()
         {
             let key = self.draft_key.clone();
-            self.cancel_voice_all_inner();
+            self.cancel_voice_all_inner(cx);
             self.submitting = Some(key.clone());
             let draft = self.client.with_workspace_mut(|ws| ws.take_draft(&key));
             self.pull_from_workspace(window, cx);
@@ -1701,7 +1832,7 @@ impl ComposerView {
                 }
             });
         }
-        self.cancel_voice_all_inner();
+        self.cancel_voice_all_inner(cx);
         self.submitting = Some(target_key.clone());
         let client = self.client.clone();
         let submission = client.begin_submit_draft(target_key.clone());
@@ -2114,59 +2245,634 @@ impl ComposerView {
         }
     }
 
-    pub fn sync_voice_settings(&mut self, settings: VoiceSettingsDto, cx: &mut Context<Self>) {
-        let was_enabled = self.voice_settings.enabled;
-        if self.voice_settings != settings {
+    pub fn sync_voice_settings(
+        &mut self,
+        settings: VoiceSettingsDto,
+        config_error: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.voice_settings != settings || self.voice_config_error != config_error {
             self.voice_settings = settings;
-            if was_enabled && !self.voice_settings.enabled {
-                self.cancel_voice_all_inner();
+            self.voice_config_error = config_error;
+            if !self.voice_settings.enabled || self.voice_config_error.is_some() {
+                self.cancel_voice_all(cx);
             }
             cx.notify();
         }
     }
 
-    pub fn is_voice_recording(&self) -> bool {
-        matches!(
-            self.voice_state,
-            VoiceInputState::Starting { .. } | VoiceInputState::Recording { .. }
-        )
-    }
-
-    /// Cancels all in-flight voice work (starting probe, active WASAPI recording, background stop,
-    /// transcription HTTP request, and failed retry buffer) and bumps `voice_op_seq` so late
-    /// callbacks from a previous draft or cancelled attempt can never open the mic or mutate text.
-    fn cancel_voice_all_inner(&mut self) -> bool {
-        self.voice_op_seq = self.voice_op_seq.wrapping_add(1);
-        self.voice_start_task = None;
-        self.voice_poll_task = None;
-        self.voice_stop_task = None;
-        self.voice_transcribe_task = None;
-        let old = std::mem::replace(&mut self.voice_state, VoiceInputState::Idle);
-        match old {
-            VoiceInputState::Idle => false,
-            VoiceInputState::Recording { handle, .. } => {
-                handle.cancel();
-                true
-            }
-            VoiceInputState::Starting { .. }
-            | VoiceInputState::Transcribing { .. }
-            | VoiceInputState::FailedRetry { .. } => true,
+    fn draft_key_label(key: &DraftKey) -> String {
+        match key {
+            DraftKey::NewSession => "new".to_owned(),
+            DraftKey::Session(sid) => format!("session:{sid}"),
         }
     }
 
-    fn cancel_voice_recording_inner(&mut self) -> bool {
-        if matches!(
-            self.voice_state,
-            VoiceInputState::Starting { .. } | VoiceInputState::Recording { .. }
-        ) {
-            self.cancel_voice_all_inner()
+    fn next_voice_op_id(&mut self) -> VoiceOpId {
+        self.voice_op_seq = self.voice_op_seq.wrapping_add(1).max(1);
+        VoiceOpId::new(self.voice_op_seq).expect("non-zero voice op id")
+    }
+
+    pub fn is_voice_recording(&self) -> bool {
+        matches!(self.voice_fsm, VoiceFsmState::Recording { .. })
+    }
+
+    pub fn is_voice_flushing(&self) -> bool {
+        matches!(self.voice_fsm, VoiceFsmState::FlushingLocal { .. })
+    }
+
+    pub fn is_voice_polishing(&self) -> bool {
+        matches!(self.voice_fsm, VoiceFsmState::Polishing { .. })
+    }
+
+    /// True while voice capture or local ASR flush is active: hides caret and locks Send.
+    /// During cloud `Polishing`, caret is restored and Send is unlocked.
+    pub fn is_voice_blocking_input(&self) -> bool {
+        self.voice_fsm.blocks_submit()
+    }
+
+    pub fn is_voice_busy(&self) -> bool {
+        !matches!(self.voice_fsm, VoiceFsmState::Idle)
+    }
+
+    fn snapshot_editor_utf16(&self, cx: &App) -> (String, usize, usize) {
+        let st = self.textarea.read(cx);
+        let text = st.content().text().to_string();
+        let sel = st.selected_range();
+        let start = utf8_to_utf16_offset(&text, sel.start);
+        let end = utf8_to_utf16_offset(&text, sel.end);
+        (text, start, end)
+    }
+
+    fn finish_ime_mark_if_ended(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_ime_composing(window, cx) {
+            return;
+        }
+        if let Some(pending) = self.pending_voice_commit.take() {
+            self.finish_local_voice_commit(pending, window, cx);
+        }
+        let has_deferred_polish = matches!(
+            &self.voice_fsm,
+            VoiceFsmState::Polishing {
+                deferred_result: Some(_),
+                ..
+            }
+        );
+        if self.had_active_ime_mark || has_deferred_polish {
+            self.had_active_ime_mark = false;
+            if self.is_voice_polishing() {
+                let (editor_text, sel_start, sel_end) = self.snapshot_editor_utf16(cx);
+                self.dispatch_voice_fsm(
+                    VoiceFsmEvent::ImeCompositionEnded {
+                        editor_text,
+                        sel_start,
+                        sel_end,
+                    },
+                    window,
+                    cx,
+                );
+            }
+        }
+    }
+
+    fn extract_context_prefix_before(&self, utf16_offset: usize, cx: &App) -> Option<String> {
+        let content = self.textarea.read(cx).content();
+        let raw = content.text().as_ref();
+        let byte_end = utf16_to_utf8_offset(raw, utf16_offset).unwrap_or(0);
+        if byte_end == 0 {
+            return None;
+        }
+        let prefix = raw[..byte_end].trim();
+        if prefix.is_empty() {
+            return None;
+        }
+        // Send up to 512 chars so `cst-server` redacts multi-char credentials/BitLocker keys
+        // across boundaries before truncating to the 120-char LLM context window.
+        let chars: Vec<char> = prefix.chars().collect();
+        let tail: String = if chars.len() > 512 {
+            chars[chars.len() - 512..].iter().collect()
+        } else {
+            prefix.to_owned()
+        };
+        Some(tail)
+    }
+
+    fn clear_voice_textarea_decoration(&mut self, cx: &mut Context<Self>) {
+        self.voice_settle_fade = None;
+        self.textarea.update(cx, |st, cx| {
+            if !st.decorations().is_empty() {
+                st.set_decorations(Vec::new(), cx);
+            }
+        });
+    }
+
+    fn apply_pending_span_decoration(&mut self, span: &PendingPolishSpan, cx: &mut Context<Self>) {
+        let secondary = DesktopThemeGlobal::current(cx).palette.text_secondary;
+        self.voice_settle_fade = None;
+        self.textarea.update(cx, |st, cx| {
+            let text = st.content().text().to_string();
+            let Some(start_b) = utf16_to_utf8_offset(&text, span.start) else {
+                st.set_decorations(Vec::new(), cx);
+                return;
+            };
+            let Some(end_b) = utf16_to_utf8_offset(&text, span.end) else {
+                st.set_decorations(Vec::new(), cx);
+                return;
+            };
+            if start_b < end_b {
+                st.set_decorations(
+                    vec![TextDecoration::new(
+                        start_b..end_b,
+                        HighlightStyle {
+                            color: Some(secondary),
+                            ..Default::default()
+                        },
+                    )],
+                    cx,
+                );
+            } else {
+                st.set_decorations(Vec::new(), cx);
+            }
+        });
+    }
+
+    fn start_voice_settle_fade(
+        &mut self,
+        start_byte: usize,
+        end_byte: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if start_byte >= end_byte || !composer_motion_allowed(window, cx) {
+            self.clear_voice_textarea_decoration(cx);
+            return;
+        }
+        let secondary = DesktopThemeGlobal::current(cx).palette.text_secondary;
+        self.voice_settle_fade = Some(VoiceSettleFade {
+            start_byte,
+            end_byte,
+            started_at: Instant::now(),
+        });
+        self.textarea.update(cx, |st, cx| {
+            st.set_decorations(
+                vec![TextDecoration::new(
+                    start_byte..end_byte,
+                    HighlightStyle {
+                        color: Some(secondary),
+                        ..Default::default()
+                    },
+                )],
+                cx,
+            );
+        });
+    }
+
+    fn record_voice_polish_telemetry(
+        &self,
+        event: &'static str,
+        reason: VoicePolishReason,
+        op_id: VoiceOpId,
+        duration_ms: u64,
+        raw_chars: usize,
+    ) {
+        self.client.record_voice_polish_event(
+            event,
+            reason.as_str(),
+            Some(op_id.get()),
+            duration_ms,
+            raw_chars,
+        );
+    }
+
+    fn reconcile_polishing_editor_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_voice_polishing() || self.voice_applying_edit {
+            return;
+        }
+        let (cur_text, cur_sel_start, cur_sel_end) = self.snapshot_editor_utf16(cx);
+        let Some((prev_text, prev_sel_start, prev_sel_end)) = self.voice_editor_snapshot.clone()
+        else {
+            self.voice_editor_snapshot = Some((cur_text, cur_sel_start, cur_sel_end));
+            return;
+        };
+        if prev_text == cur_text {
+            self.voice_editor_snapshot = Some((cur_text, cur_sel_start, cur_sel_end));
+            return;
+        }
+        self.voice_editor_snapshot = Some((cur_text.clone(), cur_sel_start, cur_sel_end));
+        self.dispatch_voice_fsm(
+            VoiceFsmEvent::EditorEdited {
+                prev_text,
+                next_text: cur_text,
+                prev_sel_start,
+                prev_sel_end,
+                next_sel_start: cur_sel_start,
+                next_sel_end: cur_sel_end,
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn dispatch_voice_fsm(
+        &mut self,
+        event: VoiceFsmEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let prev = std::mem::replace(&mut self.voice_fsm, VoiceFsmState::Idle);
+        let prev_span = prev.pending_span().cloned();
+        let polish_duration_ms = self
+            .voice_polish_started_at
+            .map_or(0, |started| started.elapsed().as_millis() as u64);
+        let (next, effects) = voice_fsm::transition(prev, event);
+        self.voice_fsm = next;
+        if !self.is_voice_recording() {
+            if let Some(rec) = self.voice_recording.take() {
+                rec.stream_stop.store(true, Ordering::Release);
+                if let Some(handle) = rec.handle {
+                    handle.cancel();
+                }
+            }
+            self.voice_poll_task = None;
+        }
+        for effect in effects {
+            self.execute_voice_fsm_effect(
+                effect,
+                prev_span.as_ref(),
+                polish_duration_ms,
+                window,
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    fn execute_voice_fsm_effect(
+        &mut self,
+        effect: VoiceFsmEffect,
+        prev_span: Option<&PendingPolishSpan>,
+        polish_duration_ms: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match effect {
+            VoiceFsmEffect::UpdateLivePreview { text } => {
+                self.render_live_voice_preview(&text, window, cx);
+            }
+            VoiceFsmEffect::ClearLivePreview => {
+                self.clear_voice_preview(cx);
+            }
+            VoiceFsmEffect::CancelStream { .. } => {
+                self.voice_start_task = None;
+                self.voice_poll_task = None;
+                self.voice_stream_task = None;
+                self.voice_stop_task = None;
+            }
+            VoiceFsmEffect::CommitFinalText { text, fade_settle } => {
+                self.voice_live_span = None;
+                self.voice_pending_segments.clear();
+                self.voice_polish_started_at = None;
+                self.voice_polish_task = None;
+                self.voice_polish_timeout_task = None;
+                self.voice_editor_snapshot = None;
+                let (start_b, end_b) = self.insert_transcribed_text(&text, window, cx);
+                if fade_settle {
+                    self.start_voice_settle_fade(start_b, end_b, window, cx);
+                } else {
+                    self.clear_voice_textarea_decoration(cx);
+                }
+            }
+            VoiceFsmEffect::CommitPendingSpanAndStartPolish {
+                op_id,
+                text,
+                span,
+                stream_id,
+            } => {
+                self.voice_live_span = None;
+                self.voice_polish_started_at = Some(Instant::now());
+                let context_prefix = self.extract_context_prefix_before(span.start, cx);
+                let _ = self.insert_transcribed_text(&text, window, cx);
+                let segments = std::mem::take(&mut self.voice_pending_segments);
+                self.voice_editor_snapshot = Some(self.snapshot_editor_utf16(cx));
+                self.apply_pending_span_decoration(&span, cx);
+                self.start_cloud_polish_task(
+                    op_id,
+                    Self::draft_key_label(&self.draft_key),
+                    text,
+                    segments,
+                    stream_id,
+                    context_prefix,
+                    window,
+                    cx,
+                );
+            }
+            VoiceFsmEffect::UpdatePendingSpan { span } => {
+                self.apply_pending_span_decoration(&span, cx);
+            }
+            VoiceFsmEffect::ReplacePendingSpan {
+                start,
+                end,
+                text,
+                next_sel_start,
+                next_sel_end,
+                fade_settle,
+            } => {
+                self.voice_polish_started_at = None;
+                self.voice_polish_task = None;
+                self.voice_polish_timeout_task = None;
+                self.voice_editor_snapshot = None;
+                let mut replaced_bytes = None;
+                self.voice_applying_edit = true;
+                self.textarea.update(cx, |st, cx| {
+                    let cur = st.content().text().to_string();
+                    if let (Some(sb), Some(eb)) = (
+                        utf16_to_utf8_offset(&cur, start),
+                        utf16_to_utf8_offset(&cur, end),
+                    ) && sb <= eb
+                        && eb <= cur.len()
+                    {
+                        st.set_selected_range(sb..eb, cx);
+                        st.replace(&text, window, cx);
+                        let after = st.content().text().to_string();
+                        let ns_b =
+                            utf16_to_utf8_offset(&after, next_sel_start).unwrap_or(after.len());
+                        let ne_b = utf16_to_utf8_offset(&after, next_sel_end).unwrap_or(ns_b);
+                        st.set_selected_range(ns_b..ne_b.max(ns_b), cx);
+                        replaced_bytes = Some((sb, sb + text.len()));
+                    }
+                });
+                self.voice_applying_edit = false;
+                self.push_to_workspace(cx);
+                if let Some((sb, eb)) = replaced_bytes
+                    && fade_settle
+                {
+                    self.start_voice_settle_fade(sb, eb, window, cx);
+                } else {
+                    self.clear_voice_textarea_decoration(cx);
+                }
+            }
+            VoiceFsmEffect::SettlePendingSpanToPrimary { fade_settle } => {
+                self.voice_polish_started_at = None;
+                self.voice_polish_task = None;
+                self.voice_polish_timeout_task = None;
+                self.voice_editor_snapshot = None;
+                if fade_settle
+                    && let Some(span) = prev_span
+                    && let Some((sb, eb)) = {
+                        let cur = self.textarea.read(cx).content().text().to_string();
+                        utf16_to_utf8_offset(&cur, span.start)
+                            .zip(utf16_to_utf8_offset(&cur, span.end))
+                    }
+                {
+                    self.start_voice_settle_fade(sb, eb, window, cx);
+                } else {
+                    self.clear_voice_textarea_decoration(cx);
+                }
+            }
+            VoiceFsmEffect::AbortPolish { op_id, reason } => {
+                self.voice_polish_started_at = None;
+                self.voice_polish_task = None;
+                self.voice_polish_timeout_task = None;
+                self.voice_editor_snapshot = None;
+                // `SettlePendingSpanToPrimary` always accompanies `AbortPolish` to settle styling
+                // once; `Timeout4s` telemetry is emitted once by `LogFallback` to avoid duplicates.
+                if reason != VoicePolishReason::Timeout4s {
+                    let raw_chars = prev_span.map_or(0, |s| s.expected_text.chars().count());
+                    self.record_voice_polish_telemetry(
+                        "invalidated",
+                        reason,
+                        op_id,
+                        polish_duration_ms,
+                        raw_chars,
+                    );
+                }
+            }
+            VoiceFsmEffect::LogFallback { op_id, reason } => {
+                // Server already logs server-side fallbacks (`no_provider`, `guard_rejected`,
+                // `provider_error`, `short_bypass`, `disabled`); record client-originated ones once.
+                if matches!(
+                    reason,
+                    VoicePolishReason::Timeout4s
+                        | VoicePolishReason::NetworkError
+                        | VoicePolishReason::FinalVerifyMismatch
+                ) {
+                    let ev_name = if reason == VoicePolishReason::Timeout4s {
+                        "timeout"
+                    } else {
+                        "fallback"
+                    };
+                    let raw_chars = prev_span.map_or(0, |s| s.expected_text.chars().count());
+                    self.record_voice_polish_telemetry(
+                        ev_name,
+                        reason,
+                        op_id,
+                        polish_duration_ms,
+                        raw_chars,
+                    );
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_cloud_polish_task(
+        &mut self,
+        op_id: VoiceOpId,
+        draft_key: String,
+        raw_text: String,
+        segments: Vec<String>,
+        stream_id: Option<String>,
+        context_prefix: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Strict local 4-second wall-clock hard deadline starting now.
+        self.voice_polish_timeout_task = Some(cx.spawn_in(window, async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(VOICE_POLISH_HARD_TIMEOUT_MS))
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.dispatch_voice_fsm(VoiceFsmEvent::PolishTimeout4s { op_id }, window, cx);
+            });
+        }));
+
+        let client = self.client.clone();
+        let req = VoicePolishRequestDto {
+            raw_text,
+            segments,
+            stream_id,
+            context_prefix,
+            op_id: Some(op_id.get()),
+        };
+        self.voice_polish_task = Some(cx.spawn_in(window, async move |weak, cx| {
+            let res = client.polish_voice(req).await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.voice_polish_task = None;
+                // Cancel the 4s local deadline once the cloud response has arrived so an
+                // IME-deferred result is never killed while the user finishes selecting text.
+                this.voice_polish_timeout_task = None;
+                let (editor_text, sel_start, sel_end) = this.snapshot_editor_utf16(cx);
+                let ime_composing = this.is_ime_composing(window, cx);
+                let (polished_text, fallback_reason) = match res {
+                    Ok(resp) if resp.polished && !resp.text.trim().is_empty() => {
+                        (Some(resp.text), None)
+                    }
+                    Ok(resp) => (
+                        None,
+                        Some(parse_polish_reason(resp.fallback_reason.as_deref())),
+                    ),
+                    Err(err) => {
+                        let msg = err.to_string();
+                        let reason = if msg.contains("超时")
+                            || msg.to_ascii_lowercase().contains("timeout")
+                        {
+                            VoicePolishReason::Timeout4s
+                        } else {
+                            VoicePolishReason::NetworkError
+                        };
+                        (None, Some(reason))
+                    }
+                };
+                this.dispatch_voice_fsm(
+                    VoiceFsmEvent::PolishResponse {
+                        op_id,
+                        draft_key,
+                        polished_text,
+                        fallback_reason,
+                        editor_text,
+                        sel_start,
+                        sel_end,
+                        ime_composing,
+                    },
+                    window,
+                    cx,
+                );
+            });
+        }));
+    }
+
+    fn finish_local_voice_commit(
+        &mut self,
+        pending: PendingVoiceLocalCommit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.voice_pending_segments = pending.segments;
+        let (_, anchor_u16, _) = self.snapshot_editor_utf16(cx);
+        let can_polish = self.voice_settings.ai_polish && !should_bypass_polish(&pending.raw_text);
+        if pending.is_cutoff {
+            self.dispatch_voice_fsm(
+                VoiceFsmEvent::StopCutoff {
+                    op_id: pending.op_id,
+                    anchor_offset: anchor_u16,
+                    can_polish,
+                },
+                window,
+                cx,
+            );
+        } else {
+            self.dispatch_voice_fsm(
+                VoiceFsmEvent::LocalFinished {
+                    op_id: pending.op_id,
+                    raw_text: pending.raw_text,
+                    speculative_polished: pending.speculative_polished,
+                    anchor_offset: anchor_u16,
+                    can_polish,
+                },
+                window,
+                cx,
+            );
+        }
+    }
+
+    /// Cancels all in-flight voice work (active WASAPI capture, pending open, background stop,
+    /// transcription, and cloud polish HTTP request) and bumps `voice_op_seq` so late callbacks
+    /// from a previous draft or cancelled attempt can never open the mic or mutate text.
+    fn cancel_voice_all_inner(&mut self, cx: &mut Context<Self>) -> bool {
+        self.voice_op_seq = self.voice_op_seq.wrapping_add(1);
+        self.voice_start_task = None;
+        self.voice_poll_task = None;
+        self.voice_stream_task = None;
+        self.voice_stop_task = None;
+        self.voice_polish_started_at = None;
+        self.voice_polish_task = None;
+        self.voice_polish_timeout_task = None;
+        self.voice_editor_snapshot = None;
+        self.voice_pending_segments.clear();
+        self.clear_voice_preview(cx);
+        self.clear_voice_textarea_decoration(cx);
+        self.pending_voice_commit = None;
+        if let Some(rec) = self.voice_recording.take() {
+            rec.stream_stop.store(true, Ordering::Release);
+            if let Some(handle) = rec.handle {
+                handle.cancel();
+            }
+        }
+        let old = std::mem::replace(&mut self.voice_fsm, VoiceFsmState::Idle);
+        !matches!(old, VoiceFsmState::Idle)
+    }
+
+    /// Stops incremental capture during `Recording` (triggered by `■` button or `Esc`):
+    /// preserves already-recognized text and enters `Polishing` if non-empty.
+    pub fn stop_voice_cutoff(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let VoiceFsmState::Recording {
+            op_id, live_text, ..
+        } = &self.voice_fsm
+        else {
+            return false;
+        };
+        let op_id = *op_id;
+        let live_text = live_text.clone();
+        self.voice_start_task = None;
+        self.voice_poll_task = None;
+        self.voice_stream_task = None;
+        self.voice_stop_task = None;
+        if let Some(rec) = self.voice_recording.take() {
+            rec.stream_stop.store(true, Ordering::Release);
+            if let Some(handle) = rec.handle {
+                handle.cancel();
+            }
+        }
+        if self.is_ime_composing(window, cx) && !live_text.trim().is_empty() {
+            self.clear_voice_preview(cx);
+            self.pending_voice_commit = Some(PendingVoiceLocalCommit {
+                op_id,
+                raw_text: live_text,
+                segments: Vec::new(),
+                speculative_polished: None,
+                is_cutoff: true,
+            });
+            return true;
+        }
+        let (_, anchor_u16, _) = self.snapshot_editor_utf16(cx);
+        let can_polish = self.voice_settings.ai_polish && !should_bypass_polish(&live_text);
+        self.dispatch_voice_fsm(
+            VoiceFsmEvent::StopCutoff {
+                op_id,
+                anchor_offset: anchor_u16,
+                can_polish,
+            },
+            window,
+            cx,
+        );
+        true
+    }
+
+    pub fn cancel_voice_recording(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.is_voice_recording() {
+            self.revert_live_voice_span(cx);
+            let _ = self.cancel_voice_all_inner(cx);
+            cx.notify();
+            true
         } else {
             false
         }
     }
 
-    pub fn cancel_voice_recording(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.cancel_voice_recording_inner() {
+    pub fn cancel_voice_active(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.is_voice_busy() {
+            self.revert_live_voice_span(cx);
+            let _ = self.cancel_voice_all_inner(cx);
             cx.notify();
             true
         } else {
@@ -2175,7 +2881,7 @@ impl ComposerView {
     }
 
     pub fn cancel_voice_all(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.cancel_voice_all_inner() {
+        if self.cancel_voice_all_inner(cx) {
             cx.notify();
             true
         } else {
@@ -2190,56 +2896,48 @@ impl ComposerView {
         }
         match self.voice_settings.trigger_mode {
             VoiceTriggerModeDto::Hold => {
-                if matches!(
-                    self.voice_state,
-                    VoiceInputState::Starting { .. } | VoiceInputState::Recording { .. }
-                ) {
+                if let Some(rec) = self.voice_recording.as_ref()
+                    && !rec.started_by_hotkey_hold
+                {
+                    self.stop_voice_and_transcribe(window, cx);
+                    return;
+                }
+                if self.is_voice_busy() {
                     return;
                 }
                 self.start_voice_or_prompt_missing(true, window, cx);
             }
             VoiceTriggerModeDto::Toggle => {
-                if matches!(self.voice_state, VoiceInputState::Recording { .. }) {
+                if self.is_voice_recording() {
                     self.stop_voice_and_transcribe(window, cx);
-                } else if matches!(self.voice_state, VoiceInputState::Starting { .. }) {
-                    let _ = self.cancel_voice_recording(cx);
-                } else {
+                } else if !self.is_voice_busy() {
                     self.start_voice_or_prompt_missing(false, window, cx);
                 }
             }
         }
     }
 
-    /// Invoked by focused window hotkey release (stops recording or aborts pending `Starting`
-    /// probe/open when initiated in hold mode).
+    /// Invoked by focused window hotkey release (stops recording or aborts pending open when
+    /// initiated in hold mode).
     pub fn handle_voice_hotkey_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match &self.voice_state {
-            VoiceInputState::Starting {
-                started_by_hotkey_hold: true,
-                ..
-            } => {
-                let _ = self.cancel_voice_recording(cx);
-            }
-            VoiceInputState::Recording {
-                started_by_hotkey_hold: true,
-                ..
-            } => {
-                self.stop_voice_and_transcribe(window, cx);
-            }
-            _ => {}
+        if self
+            .voice_recording
+            .as_ref()
+            .is_some_and(|rec| rec.started_by_hotkey_hold)
+        {
+            self.stop_voice_and_transcribe(window, cx);
         }
     }
 
     fn trigger_voice_button(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match &self.voice_state {
-            VoiceInputState::Recording { .. } => {
+        match &self.voice_fsm {
+            VoiceFsmState::Recording { .. } => {
                 self.stop_voice_and_transcribe(window, cx);
             }
-            VoiceInputState::Starting { .. } => {
-                let _ = self.cancel_voice_recording(cx);
+            VoiceFsmState::FlushingLocal { .. } | VoiceFsmState::Polishing { .. } => {
+                // Non-interruptible during local flush and cloud text polish.
             }
-            VoiceInputState::Transcribing { .. } => {}
-            VoiceInputState::Idle | VoiceInputState::FailedRetry { .. } => {
+            VoiceFsmState::Idle => {
                 if !self.voice_settings.enabled {
                     cx.emit(ComposerHostEvent::TopNotice(
                         "语音输入已在设置中关闭，可在「设置 · 语音输入」开启。".into(),
@@ -2267,14 +2965,16 @@ impl ComposerView {
 
     fn finish_voice_start_step(
         &mut self,
-        id: u64,
+        id: VoiceOpId,
         origin: &DraftKey,
         active: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.voice_op_seq != id
-            || !matches!(&self.voice_state,
-            VoiceInputState::Starting { op_id, draft_key, .. } if *op_id == id && draft_key == origin)
+        if self.voice_op_seq != id.get()
+            || !self.voice_recording.as_ref().is_some_and(|rec| {
+                rec.op_id == id && rec.draft_key == *origin && rec.handle.is_none()
+            })
+            || !matches!(&self.voice_fsm, VoiceFsmState::Recording { op_id, .. } if *op_id == id)
         {
             return false;
         }
@@ -2284,11 +2984,50 @@ impl ComposerView {
             || !self.voice_settings.enabled
             || self.client.snapshot().channel_mode == cst_client::ChannelModeDto::WebActive
         {
-            self.voice_state = VoiceInputState::Idle;
+            self.voice_recording = None;
+            self.voice_fsm = VoiceFsmState::Idle;
             cx.notify();
             return false;
         }
         true
+    }
+
+    fn enter_recording_shell(
+        &mut self,
+        started_by_hotkey_hold: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (VoiceOpId, DraftKey) {
+        self.cancel_voice_all_inner(cx);
+        let op_id = self.next_voice_op_id();
+        let origin_draft = self.draft_key.clone();
+        let initial_bars = if cx.reduce_motion() {
+            VOICE_REDUCE_MOTION_BARS
+        } else {
+            [0.0; VOICE_WAVE_BAR_COUNT]
+        };
+        self.voice_rail_last_secs = 0;
+        self.voice_rail_last_bars = initial_bars;
+        self.voice_recording = Some(Box::new(VoiceRecordingState {
+            op_id,
+            draft_key: origin_draft.clone(),
+            started_at: Instant::now(),
+            handle: None,
+            bars: initial_bars,
+            elapsed_secs: 0,
+            started_by_hotkey_hold,
+            stream_stop: Arc::new(AtomicBool::new(false)),
+        }));
+        self.dispatch_voice_fsm(
+            VoiceFsmEvent::StartRecording {
+                op_id,
+                draft_key: Self::draft_key_label(&origin_draft),
+                started_by_hold: started_by_hotkey_hold,
+            },
+            window,
+            cx,
+        );
+        (op_id, origin_draft)
     }
 
     fn start_voice_or_prompt_missing(
@@ -2297,31 +3036,29 @@ impl ComposerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(
-            self.voice_state,
-            VoiceInputState::Starting { .. } | VoiceInputState::Transcribing { .. }
-        ) {
+        if self.is_voice_busy() {
+            return;
+        }
+        if let Some(message) = &self.voice_config_error {
+            cx.emit(ComposerHostEvent::ErrorMessage(message.clone()));
             return;
         }
         let pkg_opt = self.client.snapshot().voice_package_status.clone();
+
         if let Some(pkg) = pkg_opt {
             if let Some(notice) = Self::voice_package_notice(&pkg) {
                 cx.emit(notice);
                 return;
             }
-            self.begin_voice_capture_async(started_by_hotkey_hold, window, cx);
+            let (op_id, origin_draft) =
+                self.enter_recording_shell(started_by_hotkey_hold, window, cx);
+            self.spawn_wasapi_open(op_id, origin_draft, started_by_hotkey_hold, window, cx);
+            cx.notify();
             return;
         }
 
-        // Fallback probe with cancellable `Starting` state and operation generation guard.
-        self.voice_op_seq = self.voice_op_seq.wrapping_add(1);
-        let op_id = self.voice_op_seq;
-        let origin_draft = self.draft_key.clone();
-        self.voice_state = VoiceInputState::Starting {
-            op_id,
-            draft_key: origin_draft.clone(),
-            started_by_hotkey_hold,
-        };
+        // Uncached package status: enter recording rail immediately and verify asynchronously.
+        let (op_id, origin_draft) = self.enter_recording_shell(started_by_hotkey_hold, window, cx);
         let client = self.client.clone();
         self.voice_start_task = Some(cx.spawn_in(window, async move |weak, cx| {
             let res = client.get_voice_settings().await;
@@ -2338,12 +3075,30 @@ impl ComposerView {
                     && is_standalone_modifier_hotkey(&this.voice_settings.hotkey)
                     && !modifier_down(&this.voice_settings.hotkey, false)
                 {
-                    this.voice_state = VoiceInputState::Idle;
+                    this.voice_recording = None;
+                    this.voice_fsm = VoiceFsmState::Idle;
                     cx.notify();
                     return;
                 }
                 match res {
-                    Ok(_) => {
+                    Ok(payload) => {
+                        if let Some(error) = payload.get("configError").and_then(Value::as_str) {
+                            this.voice_recording = None;
+                            this.voice_fsm = VoiceFsmState::Idle;
+                            cx.emit(ComposerHostEvent::ErrorMessage(error.to_owned()));
+                            cx.notify();
+                            return;
+                        }
+                        if payload
+                            .pointer("/settings/enabled")
+                            .and_then(Value::as_bool)
+                            == Some(false)
+                        {
+                            this.voice_recording = None;
+                            this.voice_fsm = VoiceFsmState::Idle;
+                            cx.notify();
+                            return;
+                        }
                         let snap = this.client.snapshot();
                         let pkg = snap
                             .voice_package_status
@@ -2351,7 +3106,8 @@ impl ComposerView {
                             .cloned()
                             .unwrap_or_default();
                         if let Some(notice) = Self::voice_package_notice(&pkg) {
-                            this.voice_state = VoiceInputState::Idle;
+                            this.voice_recording = None;
+                            this.voice_fsm = VoiceFsmState::Idle;
                             cx.emit(notice);
                         } else {
                             this.spawn_wasapi_open(
@@ -2363,9 +3119,10 @@ impl ComposerView {
                             );
                         }
                     }
-                    Err(err) => {
-                        this.voice_state = VoiceInputState::Idle;
-                        cx.emit(ComposerHostEvent::ErrorMessage(err.to_string()));
+                    Err(_) => {
+                        // Silent exit on probe error.
+                        this.voice_recording = None;
+                        this.voice_fsm = VoiceFsmState::Idle;
                     }
                 }
                 cx.notify();
@@ -2374,28 +3131,9 @@ impl ComposerView {
         cx.notify();
     }
 
-    fn begin_voice_capture_async(
-        &mut self,
-        started_by_hotkey_hold: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.cancel_voice_all_inner();
-        self.voice_op_seq = self.voice_op_seq.wrapping_add(1);
-        let op_id = self.voice_op_seq;
-        let origin_draft = self.draft_key.clone();
-        self.voice_state = VoiceInputState::Starting {
-            op_id,
-            draft_key: origin_draft.clone(),
-            started_by_hotkey_hold,
-        };
-        self.spawn_wasapi_open(op_id, origin_draft, started_by_hotkey_hold, window, cx);
-        cx.notify();
-    }
-
     fn spawn_wasapi_open(
         &mut self,
-        op_id: u64,
+        op_id: VoiceOpId,
         origin_draft: DraftKey,
         started_by_hotkey_hold: bool,
         window: &mut Window,
@@ -2418,6 +3156,9 @@ impl ComposerView {
                     window.is_window_active(),
                     cx,
                 ) {
+                    if let Ok(handle) = open_res {
+                        handle.cancel();
+                    }
                     return;
                 }
 
@@ -2429,61 +3170,157 @@ impl ComposerView {
                     Ok(handle) => {
                         if hold_released {
                             handle.cancel();
-                            this.voice_state = VoiceInputState::Idle;
+                            this.voice_recording = None;
+                            this.voice_fsm = VoiceFsmState::Idle;
                             cx.notify();
                             return;
                         }
                         let meter = handle.meter();
-                        this.voice_state = VoiceInputState::Recording {
+                        let live_pcm16 = handle.live_pcm16();
+                        let stream_stop = Arc::new(AtomicBool::new(false));
+                        let initial_bars = if cx.reduce_motion() {
+                            VOICE_REDUCE_MOTION_BARS
+                        } else {
+                            [0.0; VOICE_WAVE_BAR_COUNT]
+                        };
+                        this.voice_rail_last_secs = 0;
+                        this.voice_rail_last_bars = initial_bars;
+                        this.voice_recording = Some(Box::new(VoiceRecordingState {
                             op_id,
                             draft_key: origin_draft.clone(),
-                            handle,
-                            bars: [0.18; 5],
+                            started_at: Instant::now(),
+                            handle: Some(handle),
+                            bars: initial_bars,
                             elapsed_secs: 0,
                             started_by_hotkey_hold,
-                        };
+                            stream_stop: Arc::clone(&stream_stop),
+                        }));
+                        let stream_client = this.client.clone();
+                        this.voice_stream_task =
+                            Some(cx.spawn_in(window, async move |weak, cx| {
+                                let result = async {
+                                    let Some(stream) = stream_client.start_voice_stream().await?
+                                    else {
+                                        return Ok(None);
+                                    };
+                                    let sid = stream.id().to_owned();
+                                    let _ = weak.update_in(cx, |this, window, cx| {
+                                        if this.voice_op_seq == op_id.get() {
+                                            this.dispatch_voice_fsm(
+                                                VoiceFsmEvent::StreamReady {
+                                                    op_id,
+                                                    stream_id: sid,
+                                                },
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    });
+                                    while !stream_stop.load(Ordering::Acquire) {
+                                        cx.background_executor()
+                                            .timer(Duration::from_millis(180))
+                                            .await;
+                                        if stream_stop.load(Ordering::Acquire) {
+                                            break;
+                                        }
+                                        let chunk = drain_pcm16_buffer(&live_pcm16, 3200);
+                                        if chunk.is_empty() {
+                                            continue;
+                                        }
+                                        let resp = stream
+                                            .push(chunk, crate::voice::audio::TARGET_SAMPLE_RATE)
+                                            .await?;
+                                        // Stop can transfer this task to the finalizer during the RPC.
+                                        // The worker consumed this chunk; skip only its preview.
+                                        if stream_stop.load(Ordering::Acquire) {
+                                            break;
+                                        }
+                                        let _ = weak.update_in(cx, |this, window, cx| {
+                                            if this.voice_op_seq == op_id.get()
+                                                && this.is_voice_recording()
+                                            {
+                                                this.dispatch_voice_fsm(
+                                                    VoiceFsmEvent::PartialTranscript {
+                                                        op_id,
+                                                        text: resp.text,
+                                                    },
+                                                    window,
+                                                    cx,
+                                                );
+                                            }
+                                        });
+                                    }
+                                    Ok(Some(stream))
+                                }
+                                .await;
+                                if result.is_err() {
+                                    let _ = weak.update_in(cx, |this, window, cx| {
+                                        if this.voice_op_seq == op_id.get()
+                                            && this.is_voice_recording()
+                                        {
+                                            this.dispatch_voice_fsm(
+                                                VoiceFsmEvent::CaptureFailed { op_id },
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    });
+                                }
+                                result
+                            }));
                         this.voice_poll_task = Some(cx.spawn_in(window, async move |weak, cx| {
                             loop {
                                 cx.background_executor()
                                     .timer(Duration::from_millis(64))
                                     .await;
-                                let bars = meter.waveform_bars();
+                                let level = meter.level();
                                 let keep_going = weak.update_in(cx, |this, window, cx| {
-                                    let term = if let VoiceInputState::Recording {
-                                        op_id: cur_id,
-                                        ref handle,
-                                        bars: ref mut cur_bars,
-                                        elapsed_secs: ref mut secs,
-                                        ..
-                                    } = this.voice_state
+                                    let animate_wave = composer_motion_allowed(window, cx);
+                                    let (term, changed, snap_secs, snap_bars) = if let Some(rec) =
+                                        this.voice_recording.as_mut()
+                                        && rec.op_id == op_id
+                                        && let Some(ref handle) = rec.handle
                                     {
-                                        if cur_id != op_id {
-                                            return false;
+                                        let next_secs = handle.elapsed().as_secs();
+                                        let sec_changed = next_secs != rec.elapsed_secs;
+                                        rec.elapsed_secs = next_secs;
+                                        if animate_wave {
+                                            rec.bars.copy_within(1.., 0);
+                                            rec.bars[VOICE_WAVE_BAR_COUNT - 1] = level;
                                         }
-                                        *cur_bars = bars;
-                                        *secs = handle.elapsed().as_secs();
-                                        handle.terminal_reason()
+                                        (
+                                            handle.terminal_reason(),
+                                            animate_wave
+                                                || (sec_changed
+                                                    && window.is_window_active()
+                                                    && window.is_visible()),
+                                            rec.elapsed_secs,
+                                            rec.bars,
+                                        )
                                     } else {
                                         return false;
                                     };
+                                    this.voice_rail_last_secs = snap_secs;
+                                    this.voice_rail_last_bars = snap_bars;
                                     if let Some(reason) = term {
                                         match reason {
                                             CaptureEndReason::MaxDurationReached => {
-                                                cx.emit(ComposerHostEvent::TopNotice(
-                                                    "已达到单次 3 分钟录音上限，正在自动转写。"
-                                                        .into(),
-                                                ));
                                                 this.stop_voice_and_transcribe(window, cx);
                                             }
-                                            CaptureEndReason::DeviceError(msg) => {
-                                                this.cancel_voice_all_inner();
-                                                cx.emit(ComposerHostEvent::ErrorMessage(msg));
-                                                cx.notify();
+                                            CaptureEndReason::DeviceError(_) => {
+                                                // Silent exit on capture device error.
+                                                this.dispatch_voice_fsm(
+                                                    VoiceFsmEvent::CaptureFailed { op_id },
+                                                    window,
+                                                    cx,
+                                                );
                                             }
                                         }
                                         return false;
                                     }
-                                    cx.notify();
+                                    if changed {
+                                        cx.notify();
+                                    }
                                     true
                                 });
                                 if !matches!(keep_going, Ok(true)) {
@@ -2493,9 +3330,10 @@ impl ComposerView {
                         }));
                         cx.notify();
                     }
-                    Err(err) => {
-                        this.voice_state = VoiceInputState::Idle;
-                        cx.emit(ComposerHostEvent::ErrorMessage(err));
+                    Err(_) => {
+                        // Silent exit when microphone fails to open.
+                        this.voice_recording = None;
+                        this.voice_fsm = VoiceFsmState::Idle;
                         cx.notify();
                     }
                 }
@@ -2505,167 +3343,196 @@ impl ComposerView {
 
     fn stop_voice_and_transcribe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.voice_poll_task = None;
-        let old = std::mem::replace(&mut self.voice_state, VoiceInputState::Idle);
-        let VoiceInputState::Recording {
+        let Some(rec) = self.voice_recording.take() else {
+            return;
+        };
+        let VoiceRecordingState {
             op_id,
             draft_key,
             handle,
+            stream_stop,
             ..
-        } = old
-        else {
+        } = *rec;
+        stream_stop.store(true, Ordering::Release);
+        let Some(handle) = handle else {
+            // Stopped before WASAPI capture opened: silently cancel back to idle.
+            self.voice_op_seq = self.voice_op_seq.wrapping_add(1);
+            self.voice_start_task = None;
+            self.voice_fsm = VoiceFsmState::Idle;
+            self.revert_live_voice_span(cx);
+            cx.notify();
             return;
         };
+        let stream_task = self.voice_stream_task.take();
+        let live_pcm16 = handle.live_pcm16();
         let join = handle.signal_stop_and_take_join();
-        self.voice_state = VoiceInputState::Transcribing {
-            op_id,
-            draft_key: draft_key.clone(),
-        };
+        let client = self.client.clone();
+        self.dispatch_voice_fsm(VoiceFsmEvent::StopNormal { op_id }, window, cx);
         self.voice_stop_task = Some(cx.spawn_in(window, async move |weak, cx| {
-            let stop_res = cx
+            let audio = cx
                 .background_executor()
-                .spawn(async move {
-                    match join {
-                        Some(j) => j.join().map_err(|_| "录音线程异常中断。".to_owned())?,
-                        None => Err("录音已结束。".to_owned()),
-                    }
-                })
+                .spawn(async move { join?.join().ok()?.ok() })
                 .await;
+            let result = async {
+                let audio = audio.filter(|a| !a.pcm16_le.is_empty() && a.duration_ms >= 250)?;
+                match stream_task?.await.ok()? {
+                    Some(stream) => stream
+                        .finish(drain_pcm16_buffer(&live_pcm16, 0), audio.sample_rate)
+                        .await
+                        .ok(),
+                    None => client
+                        .transcribe_voice_pcm16(audio.pcm16_le, audio.sample_rate)
+                        .await
+                        .ok(),
+                }
+            }
+            .await;
             let _ = weak.update_in(cx, |this, window, cx| {
-                this.voice_stop_task = None;
-                if this.voice_op_seq != op_id
+                if this.voice_op_seq != op_id.get()
                     || this.draft_key != draft_key
-                    || !matches!(
-                        &this.voice_state,
-                        VoiceInputState::Transcribing {
-                            op_id: cur_id,
-                            draft_key: cur_draft,
-                        } if *cur_id == op_id && *cur_draft == draft_key
-                    )
+                    || !matches!(&this.voice_fsm, VoiceFsmState::FlushingLocal { op_id: id, .. } if *id == op_id)
                 {
                     return;
                 }
-                match stop_res {
-                    Ok(audio) => {
-                        if audio.pcm16_le.is_empty() || audio.duration_ms < 250 {
-                            this.voice_state = VoiceInputState::Idle;
-                            cx.emit(ComposerHostEvent::TopNotice(
-                                "录音时间过短，已忽略。".into(),
-                            ));
-                            cx.notify();
-                            return;
-                        }
-                        this.submit_captured_audio(op_id, draft_key, audio, window, cx);
+                this.voice_stop_task = None;
+                let (raw_text, segments, speculative_polished) = match result
+                    .filter(|out| out.speech_detected && !out.text.trim().is_empty())
+                {
+                    Some(out) => (
+                        out.text.trim().to_owned(),
+                        out.segments,
+                        out.speculative_polished,
+                    ),
+                    None => (String::new(), Vec::new(), None),
+                };
+                if this.is_ime_composing(window, cx) {
+                    this.clear_voice_preview(cx);
+                    if !raw_text.is_empty() {
+                        this.pending_voice_commit = Some(PendingVoiceLocalCommit {
+                            op_id,
+                            raw_text,
+                            segments,
+                            speculative_polished,
+                            is_cutoff: false,
+                        });
+                    } else {
+                        this.dispatch_voice_fsm(
+                            VoiceFsmEvent::LocalFinished {
+                                op_id,
+                                raw_text: String::new(),
+                                speculative_polished: None,
+                                anchor_offset: 0,
+                                can_polish: false,
+                            },
+                            window,
+                            cx,
+                        );
                     }
-                    Err(err) => {
-                        this.voice_state = VoiceInputState::Idle;
-                        cx.emit(ComposerHostEvent::ErrorMessage(err));
-                        cx.notify();
-                    }
+                    return;
                 }
+                this.finish_local_voice_commit(
+                    PendingVoiceLocalCommit {
+                        op_id,
+                        raw_text,
+                        segments,
+                        speculative_polished,
+                        is_cutoff: false,
+                    },
+                    window,
+                    cx,
+                );
             });
         }));
         cx.notify();
     }
 
-    fn retry_failed_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let old = std::mem::replace(&mut self.voice_state, VoiceInputState::Idle);
-        if let VoiceInputState::FailedRetry {
-            op_id,
-            draft_key,
-            audio,
-            ..
-        } = old
-        {
-            if op_id != self.voice_op_seq || draft_key != self.draft_key {
-                cx.notify();
-                return;
-            }
-            self.voice_op_seq = self.voice_op_seq.wrapping_add(1);
-            let op_id = self.voice_op_seq;
-            self.submit_captured_audio(op_id, draft_key, audio, window, cx);
-        }
-    }
-
-    fn dismiss_failed_voice(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.voice_state, VoiceInputState::FailedRetry { .. }) {
-            self.voice_state = VoiceInputState::Idle;
+    fn clear_voice_preview(&mut self, cx: &mut Context<Self>) {
+        if self.voice_live_span.take().is_some() {
             cx.notify();
         }
     }
 
-    fn submit_captured_audio(
+    fn render_live_voice_preview(
         &mut self,
-        op_id: u64,
-        origin_draft: DraftKey,
-        audio: CapturedAudio,
+        next_text: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.voice_state = VoiceInputState::Transcribing {
-            op_id,
-            draft_key: origin_draft.clone(),
+        if self.is_ime_composing(window, cx) {
+            self.clear_voice_preview(cx);
+            return;
+        }
+        let editor = self.textarea.read(cx);
+        if next_text.is_empty() || !editor.selected_range().is_empty() {
+            self.clear_voice_preview(cx);
+            return;
+        }
+        let anchor = editor.cursor();
+        let content = editor.content();
+        if self
+            .voice_live_span
+            .as_ref()
+            .is_some_and(|span| span.start_byte == anchor && span.inserted == next_text)
+        {
+            return;
+        }
+        let secondary = DesktopThemeGlobal::current(cx).palette.text_secondary;
+        let preview = match self.voice_live_span.take() {
+            Some(span) => span.preview,
+            None => cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8)),
         };
-        let client = self.client.clone();
-        let pcm = audio.pcm16_le.clone();
-        let rate = audio.sample_rate;
-        self.voice_transcribe_task = Some(cx.spawn_in(window, async move |weak, cx| {
-            let res = client.transcribe_voice_pcm16(pcm, rate).await;
-            let _ = weak.update_in(cx, |this, window, cx| {
-                this.voice_transcribe_task = None;
-                // Strictly verify ownership: if user switched sessions/drafts or cancelled, discard.
-                if this.voice_op_seq != op_id
-                    || this.draft_key != origin_draft
-                    || !matches!(
-                        &this.voice_state,
-                        VoiceInputState::Transcribing {
-                            op_id: cur_id,
-                            draft_key: cur_draft,
-                        } if *cur_id == op_id && *cur_draft == origin_draft
-                    )
-                {
-                    return;
-                }
-                match res {
-                    Ok(out) => {
-                        this.voice_state = VoiceInputState::Idle;
-                        let text = out.text.trim();
-                        if !out.speech_detected || text.is_empty() {
-                            cx.emit(ComposerHostEvent::TopNotice("未检测到有效语音。".into()));
-                        } else {
-                            this.insert_transcribed_text(text, window, cx);
-                        }
-                    }
-                    Err(err) => {
-                        let msg = err.to_string();
-                        this.voice_state = VoiceInputState::FailedRetry {
-                            op_id,
-                            draft_key: origin_draft,
-                            audio,
-                            message: msg,
-                        };
-                    }
-                }
-                cx.notify();
-            });
-        }));
+        // Use the editor's token-aware insert so chip offsets match the final edit,
+        // and render the live streaming segment in `$text-secondary`.
+        preview.update(cx, |st, cx| {
+            st.set_value(content, window, cx);
+            st.set_selected_range(anchor..anchor, cx);
+            st.insert(next_text, window, cx);
+            st.set_decorations(
+                vec![TextDecoration::new(
+                    anchor..anchor + next_text.len(),
+                    HighlightStyle {
+                        color: Some(secondary),
+                        ..Default::default()
+                    },
+                )],
+                cx,
+            );
+        });
+        self.voice_live_span = Some(LiveVoiceSpan {
+            preview,
+            start_byte: anchor,
+            inserted: next_text.to_owned(),
+        });
         cx.notify();
     }
 
-    fn insert_transcribed_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_ime_composing(window, cx) {
-            window.cancel_ime_composition();
-            self.had_active_ime_mark = false;
+    fn revert_live_voice_span(&mut self, cx: &mut Context<Self>) {
+        if self.voice_live_span.take().is_some() {
+            cx.notify();
         }
+    }
+
+    fn insert_transcribed_text(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (usize, usize) {
+        let focus_editor = self.voice_btn_focus.is_focused(window);
+        let mut inserted_span = (0usize, 0usize);
+        self.voice_applying_edit = true;
         self.textarea.update(cx, |st, cx| {
-            // Cancelling the platform IME need not remove gpui-base's marked range.
-            if let Some(mark) = EntityInputHandler::marked_text_range(st, window, cx) {
-                EntityInputHandler::replace_text_in_range(st, Some(mark), "", window, cx);
-            }
+            let start_b = st.selected_range().start;
             st.insert(text, window, cx);
-            st.focus(window, cx);
+            inserted_span = (start_b, start_b + text.len());
+            if focus_editor {
+                st.focus(window, cx);
+            }
         });
+        self.voice_applying_edit = false;
         self.push_to_workspace(cx);
         cx.notify();
+        inserted_span
     }
 
     fn trigger_region_capture(&mut self, cx: &mut Context<Self>) {
@@ -2720,38 +3587,48 @@ impl ComposerView {
         if self.picker_open || self.context_popover_open {
             return;
         }
-        let Some(cur) = self.footer_focused_slot(window) else {
+        let Some(cur_slot) = self.footer_focused_slot(window) else {
             return;
         };
-        let focuses = [
-            &self.attach_btn_focus,
-            &self.capture_btn_focus,
-            &self.voice_btn_focus,
-            &self.context_btn_focus,
-            &self.model_btn_focus,
-            &self.send_btn_focus,
-        ];
+        let mut active_slots: Vec<(usize, &FocusHandle)> = Vec::with_capacity(6);
+        if !self.is_voice_recording() {
+            active_slots.push((0, &self.attach_btn_focus));
+            active_slots.push((1, &self.capture_btn_focus));
+        }
+        active_slots.push((2, &self.voice_btn_focus));
+        active_slots.push((3, &self.context_btn_focus));
+        active_slots.push((4, &self.model_btn_focus));
+        if !self.is_voice_blocking_input() {
+            active_slots.push((5, &self.send_btn_focus));
+        }
+        let Some(cur) = active_slots.iter().position(|(slot, _)| *slot == cur_slot) else {
+            return;
+        };
         match resolve_dialog_nav_key(
             event.keystroke.key.as_str(),
             event.keystroke.modifiers,
             event.is_held,
             cur,
-            focuses.len(),
+            active_slots.len(),
         ) {
             DialogNavStep::Move(next) => {
-                focuses[next].focus(window, cx);
+                active_slots[next].1.focus(window, cx);
                 self.footer_kbd_active = true;
                 self.footer_last_pointer = Some(window.mouse_position());
                 cx.stop_propagation();
                 cx.notify();
             }
-            DialogNavStep::Activate(slot) => {
+            DialogNavStep::Activate(idx) => {
+                let slot = active_slots[idx].0;
                 self.footer_kbd_active = true;
                 self.footer_last_pointer = Some(window.mouse_position());
                 cx.stop_propagation();
                 match slot {
                     0 => self.open_attach_dialog(cx),
                     1 => self.trigger_region_capture(cx),
+                    2 if self.is_voice_recording() => {
+                        let _ = self.stop_voice_cutoff(window, cx);
+                    }
                     2 => self.trigger_voice_button(window, cx),
                     3 => self.toggle_context_popover(provider, window, cx),
                     4 => self.toggle_model_picker(true, window, cx),
@@ -2873,7 +3750,7 @@ impl ComposerView {
                                 }
                             }
                         } else if active {
-                            this.cancel_voice_all_inner();
+                            this.cancel_voice_all_inner(cx);
                             this.pull_from_workspace(window, cx);
                             this.focus_handle(cx).focus(window, cx);
                         }
@@ -3776,163 +4653,172 @@ impl Render for ComposerView {
 
         // 3. `Textarea` with `28px` `InlineToken` (`MkfFr`) renderer & clipboard image paste hook
         let has_inline_tokens = !self.textarea.read(cx).content().tokens().is_empty();
-        let ent_tok = entity.clone();
-        let ent_paste = entity.clone();
-        let textarea_element = Textarea::new(&self.textarea)
-            .accessibility_id("composer-input")
-            .aria_label("对话输入框")
-            .xsmall()
-            .appearance(false)
-            .bordered(false)
-            .text_size(scale::BODY.font_size)
-            // `gpui-base` clips custom inline tokens to `line_height`; raise to `32px` while tokens are
-            // present so the `28px` `MkfFr` chip keeps crisp top/bottom borders, corners, and shadow.
-            .line_height(if has_inline_tokens {
-                px(32.0)
-            } else {
-                scale::BODY.line_height
-            })
-            .token(move |tok_ctx, _window, _cx| {
-                let tok = tok_ctx.token();
-                let label = tok.label().clone();
-                let has_non_ascii = !label.is_ascii();
-                let token_icon = icon_for_token_key(tok.id().as_ref());
-                let span_range = tok_ctx.range();
-                let ent_click = ent_tok.clone();
-                let rm_id = SharedString::from(format!("inline-token-rm-{}", span_range.start));
-                let rm_label = SharedString::from(format!("移除标记：{label}"));
-                let chip_shadow = vec![gpui::BoxShadow {
-                    color: if palette.mode.is_dark() {
-                        rgba(0x0000_0038).into()
-                    } else {
-                        rgba(0x1A20_240D).into()
-                    },
-                    offset: gpui::point(px(0.0), px(1.0)),
-                    blur_radius: px(2.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                }];
+        let make_textarea = |state: &Entity<TextareaState>| {
+            let ent_tok = entity.clone();
+            let ent_paste = entity.clone();
+            Textarea::new(state)
+                .xsmall()
+                .appearance(false)
+                .bordered(false)
+                .text_size(scale::BODY.font_size)
+                // `gpui-base` clips custom inline tokens to `line_height`; raise to `32px` while tokens are
+                // present so the `28px` `MkfFr` chip keeps crisp top/bottom borders, corners, and shadow.
+                .line_height(if has_inline_tokens {
+                    px(32.0)
+                } else {
+                    scale::BODY.line_height
+                })
+                .token(move |tok_ctx, _window, _cx| {
+                    let tok = tok_ctx.token();
+                    let label = tok.label().clone();
+                    let has_non_ascii = !label.is_ascii();
+                    let token_icon = icon_for_token_key(tok.id().as_ref());
+                    let span_range = tok_ctx.range();
+                    let ent_click = ent_tok.clone();
+                    let rm_id = SharedString::from(format!("inline-token-rm-{}", span_range.start));
+                    let rm_label = SharedString::from(format!("移除标记：{label}"));
+                    let chip_shadow = vec![gpui::BoxShadow {
+                        color: if palette.mode.is_dark() {
+                            rgba(0x0000_0038).into()
+                        } else {
+                            rgba(0x1A20_240D).into()
+                        },
+                        offset: gpui::point(px(0.0), px(1.0)),
+                        blur_radius: px(2.0),
+                        spread_radius: px(0.0),
+                        inset: false,
+                    }];
 
-                div()
-                    .h(height::COMPACT)
-                    .pl(space::XS)
-                    .pr(space::SM)
-                    .rounded(radius::CONTROL)
-                    .border_1()
-                    .border_color(palette.border_hairline)
-                    .bg(palette.bg_special)
-                    .shadow(chip_shadow)
-                    .flex()
-                    .items_center()
-                    .gap(space::TIGHT)
-                    .child(
-                        div()
-                            .w(px(20.0))
-                            .h(px(20.0))
-                            .rounded(radius::CONTROL)
-                            .bg(palette.accent_subtle)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .flex_shrink_0()
-                            .child(
-                                Icon::new(token_icon)
-                                    .size(px(14.0))
-                                    .text_color(palette.accent_ink),
-                            ),
-                    )
-                    .child(if has_non_ascii {
-                        apply_scale(div(), scale::UI_MEDIUM)
-                            .text_color(palette.text_primary)
-                            .child(cjk_inline_label(label))
-                            .into_any_element()
-                    } else {
-                        apply_scale(div(), scale::UI_MEDIUM)
-                            .text_color(palette.text_primary)
-                            .child(label)
-                            .into_any_element()
-                    })
-                    .child(
-                        div()
-                            .id(rm_id.clone())
-                            .test_support()
-                            .a11y_button(rm_id, rm_label)
-                            .w(px(18.0))
-                            .h(px(18.0))
-                            .ml(px(-2.0))
-                            .mr(px(-4.0))
-                            .rounded(radius::CONTROL)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .hover(|s| s.bg(palette.bg_item_hover))
-                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .on_click(move |_, w, cx| {
-                                cx.stop_propagation();
-                                ent_click.update(cx, |this, cx| {
-                                    this.remove_inline_token_span(span_range.clone(), w, cx);
-                                });
-                            })
-                            .child(
-                                Icon::new(IconName::X)
-                                    .size(px(11.0))
-                                    .text_color(palette.text_muted),
-                            ),
-                    )
-            })
-            .on_paste(move |clip: &ClipboardItem, _window, cx| {
-                let mut consumed = false;
-                let mut pasted_images: Vec<(Vec<u8>, String)> = Vec::new();
-                let mut pasted_paths: Vec<PathBuf> = Vec::new();
-                for entry in clip.entries() {
-                    match entry {
-                        ClipboardEntry::Image(img) => {
-                            let name = crate::clipboard_image_default_name(img.format());
-                            pasted_images.push((img.bytes().to_vec(), name));
-                            consumed = true;
-                        }
-                        ClipboardEntry::ExternalPaths(ext) => {
-                            let img_paths: Vec<PathBuf> = ext
-                                .paths()
-                                .iter()
-                                .filter(|p| {
-                                    p.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
-                                        matches!(
-                                            ext.to_ascii_lowercase().as_str(),
-                                            "png" | "jpg" | "jpeg" | "gif" | "webp"
-                                        )
-                                    })
+                    div()
+                        .h(height::COMPACT)
+                        .pl(space::XS)
+                        .pr(space::SM)
+                        .rounded(radius::CONTROL)
+                        .border_1()
+                        .border_color(palette.border_hairline)
+                        .bg(palette.bg_special)
+                        .shadow(chip_shadow)
+                        .flex()
+                        .items_center()
+                        .gap(space::TIGHT)
+                        .child(
+                            div()
+                                .w(px(20.0))
+                                .h(px(20.0))
+                                .rounded(radius::CONTROL)
+                                .bg(palette.accent_subtle)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .flex_shrink_0()
+                                .child(
+                                    Icon::new(token_icon)
+                                        .size(px(14.0))
+                                        .text_color(palette.accent_ink),
+                                ),
+                        )
+                        .child(if has_non_ascii {
+                            apply_scale(div(), scale::UI_MEDIUM)
+                                .text_color(palette.text_primary)
+                                .child(cjk_inline_label(label))
+                                .into_any_element()
+                        } else {
+                            apply_scale(div(), scale::UI_MEDIUM)
+                                .text_color(palette.text_primary)
+                                .child(label)
+                                .into_any_element()
+                        })
+                        .child(
+                            div()
+                                .id(rm_id.clone())
+                                .test_support()
+                                .a11y_button(rm_id, rm_label)
+                                .w(px(18.0))
+                                .h(px(18.0))
+                                .ml(px(-2.0))
+                                .mr(px(-4.0))
+                                .rounded(radius::CONTROL)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .hover(|s| s.bg(palette.bg_item_hover))
+                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
                                 })
-                                .cloned()
-                                .collect();
-                            if !img_paths.is_empty() {
-                                pasted_paths.extend(img_paths);
+                                .on_click(move |_, w, cx| {
+                                    cx.stop_propagation();
+                                    ent_click.update(cx, |this, cx| {
+                                        this.remove_inline_token_span(span_range.clone(), w, cx);
+                                    });
+                                })
+                                .child(
+                                    Icon::new(IconName::X)
+                                        .size(px(11.0))
+                                        .text_color(palette.text_muted),
+                                ),
+                        )
+                })
+                .on_paste(move |clip: &ClipboardItem, _window, cx| {
+                    let mut consumed = false;
+                    let mut pasted_images: Vec<(Vec<u8>, String)> = Vec::new();
+                    let mut pasted_paths: Vec<PathBuf> = Vec::new();
+                    for entry in clip.entries() {
+                        match entry {
+                            ClipboardEntry::Image(img) => {
+                                let name = crate::clipboard_image_default_name(img.format());
+                                pasted_images.push((img.bytes().to_vec(), name));
                                 consumed = true;
                             }
+                            ClipboardEntry::ExternalPaths(ext) => {
+                                let img_paths: Vec<PathBuf> = ext
+                                    .paths()
+                                    .iter()
+                                    .filter(|p| {
+                                        p.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
+                                            matches!(
+                                                ext.to_ascii_lowercase().as_str(),
+                                                "png" | "jpg" | "jpeg" | "gif" | "webp"
+                                            )
+                                        })
+                                    })
+                                    .cloned()
+                                    .collect();
+                                if !img_paths.is_empty() {
+                                    pasted_paths.extend(img_paths);
+                                    consumed = true;
+                                }
+                            }
+                            _ => {}
                         }
-                        _ => {}
                     }
-                }
-                if consumed {
-                    ent_paste.update(cx, |this, cx| {
-                        for (bytes, name) in pasted_images {
-                            this.attach_image_bytes(bytes, Some(name), cx);
-                        }
-                        if !pasted_paths.is_empty() {
-                            this.attach_image_paths(pasted_paths, cx);
-                        }
-                    });
-                }
-                consumed
-            });
+                    if consumed {
+                        ent_paste.update(cx, |this, cx| {
+                            for (bytes, name) in pasted_images {
+                                this.attach_image_bytes(bytes, Some(name), cx);
+                            }
+                            if !pasted_paths.is_empty() {
+                                this.attach_image_paths(pasted_paths, cx);
+                            }
+                        });
+                    }
+                    consumed
+                })
+        };
+        let textarea_element = make_textarea(&self.textarea)
+            .readonly(self.is_voice_blocking_input())
+            .accessibility_id("composer-input")
+            .aria_label("对话输入框");
+        let preview = self
+            .voice_live_span
+            .as_ref()
+            .map(|span| span.preview.clone());
 
         // 4. Bottom `28px` action bar (`QG05v`), with compact `24×24` + `2px` gap left buttons
         self.footer_tracker.clear();
         let tr_attach = self.footer_tracker.clone();
         let tr_capture = self.footer_tracker.clone();
         let tr_voice = self.footer_tracker.clone();
+        let tr_cancel = self.footer_tracker.clone();
         let tr_ctx = self.footer_tracker.clone();
         let tr_model = self.footer_tracker.clone();
         let tr_send = self.footer_tracker.clone();
@@ -4065,18 +4951,28 @@ impl Render for ComposerView {
         let abort_session_id_for_key = abort_session_id.clone();
         let is_abort_mode = abort_session_id.is_some();
 
+        let is_voice_blocking = self.is_voice_blocking_input();
         let ent_send = entity.clone();
         let (send_pressed, send_press) =
             motion::icon_press_state("composer-send-btn-b0mrik", window, cx);
         let send_press_t =
             motion::animated_press_progress("composer-send-btn-b0mrik", send_pressed, window, cx);
-        let send_disabled = !is_abort_mode && !has_draft_content;
-        let send_bg = if send_disabled {
+        let send_disabled = is_voice_blocking || (!is_abort_mode && !has_draft_content);
+        let send_bg = if is_voice_blocking {
+            palette.bg_surface
+        } else if send_disabled {
             palette.accent_solid
         } else {
             motion::lerp_hsla(palette.accent_solid, palette.accent_hover, send_press_t)
         };
-        let send_label = if is_abort_mode {
+        let send_icon_color = if is_voice_blocking {
+            palette.text_muted
+        } else {
+            palette.text_on_accent
+        };
+        let send_label = if is_voice_blocking {
+            "语音输入进行中"
+        } else if is_abort_mode {
             "停止生成"
         } else {
             "发送消息"
@@ -4086,21 +4982,31 @@ impl Render for ComposerView {
             .test_support()
             .a11y_button("composer-send-btn-b0mrik", send_label)
             .desktop_tooltip("composer-send-btn-b0mrik", send_label)
-            .track_focus(&self.send_btn_focus)
-            .tab_index(0)
+            .when(!is_voice_blocking, |el| {
+                el.track_focus(&self.send_btn_focus).tab_index(0)
+            })
             .w(height::COMPACT)
             .h(height::COMPACT)
             .rounded(radius::CONTROL)
             .bg(send_bg)
+            .when(is_voice_blocking, |el| {
+                el.border_1().border_color(palette.border_subtle)
+            })
             .flex()
             .items_center()
             .justify_center()
-            .when(send_disabled, |el| el.opacity(0.42).cursor_default())
+            .when(send_disabled && !is_voice_blocking, |el| {
+                el.opacity(0.42).cursor_default()
+            })
+            .when(is_voice_blocking, |el| el.cursor_default())
             .when(!send_disabled, |el| {
                 el.hover(|s| s.bg(palette.accent_hover))
                     .on_icon_press(send_press)
             })
             .on_click(move |_, w, cx| {
+                if is_voice_blocking {
+                    return;
+                }
                 if let Some(ref sid_abort) = abort_session_id {
                     let s = sid_abort.clone();
                     ent_send.update(cx, |this, cx| {
@@ -4121,12 +5027,16 @@ impl Render for ComposerView {
             .on_prepaint(move |bounds, _, _| tr_send.set("footer-5", bounds))
             .child(motion::animated_icon_swap(
                 "composer-send-mode",
-                is_abort_mode,
+                is_abort_mode && !is_voice_blocking,
                 IconName::ArrowUp,
                 IconName::Square,
-                px(if is_abort_mode { 12.0 } else { 14.0 }),
-                palette.text_on_accent,
-                palette.text_on_accent,
+                px(if is_abort_mode && !is_voice_blocking {
+                    12.0
+                } else {
+                    14.0
+                }),
+                send_icon_color,
+                send_icon_color,
                 window,
                 cx,
             ));
@@ -4348,52 +5258,133 @@ impl Render for ComposerView {
                     .rotate(gpui::percentage(0.75)),
             );
 
-        let is_voice_recording = matches!(
-            self.voice_state,
-            VoiceInputState::Starting { .. } | VoiceInputState::Recording { .. }
-        );
-        let is_voice_transcribing =
-            matches!(self.voice_state, VoiceInputState::Transcribing { .. });
+        let is_recording = self.is_voice_recording();
+        let is_flushing = self.is_voice_flushing();
+        let is_polishing = self.is_voice_polishing();
+        let show_mic_loader = is_flushing || is_polishing;
+        let animate_voice = composer_motion_allowed(window, cx);
+        let voice_rail_t = self
+            .voice_rail_presence
+            .sample(
+                if is_recording { 1.0_f32 } else { 0.0 },
+                Transition::new(if !animate_voice {
+                    Duration::ZERO
+                } else if is_recording {
+                    Duration::from_millis(180)
+                } else {
+                    Duration::from_millis(140)
+                })
+                .ease(motion::ease_out()),
+                window,
+                cx,
+            )
+            .value
+            .clamp(0.0, 1.0);
+        let mic_loader_raw = self
+            .voice_mic_loader_presence
+            .sample(
+                if show_mic_loader { 1.0_f32 } else { 0.0 },
+                if !animate_voice {
+                    Transition::new(Duration::ZERO)
+                } else if show_mic_loader {
+                    Transition::new(Duration::from_millis(220)).ease(motion::ease_spring())
+                } else {
+                    Transition::new(Duration::from_millis(150)).ease(motion::ease_out())
+                },
+                window,
+                cx,
+            )
+            .value;
+        let mic_loader_op = mic_loader_raw.clamp(0.0, 1.0);
         let voice_hotkey_label = format_voice_hotkey_label(&self.voice_settings.hotkey);
-        let voice_tooltip = if is_voice_recording {
-            "停止录音（Esc 取消）".to_owned()
-        } else if is_voice_transcribing {
-            "正在转写语音…".to_owned()
+        let voice_tooltip = if is_polishing {
+            "正在整理文本".to_owned()
+        } else if is_flushing {
+            "正在识别".to_owned()
         } else {
             format!("语音输入（{voice_hotkey_label}）")
+        };
+        let voice_btn_icon: gpui::AnyElement = if mic_loader_op <= 0.005 {
+            Icon::new(IconName::Mic)
+                .size(px(14.0))
+                .text_color(palette.text_secondary)
+                .into_any_element()
+        } else if mic_loader_op >= 0.995 && (mic_loader_raw - 1.0).abs() < 0.005 {
+            motion::animated_accent_ring_spinner(
+                "composer-voice-mic-loader",
+                px(14.0),
+                palette.border_strong,
+                palette.accent_solid,
+                1.0,
+                0.0,
+                1.0,
+                animate_voice,
+                window,
+                cx,
+            )
+        } else {
+            let mic_s = (0.68 + 0.32 * (1.0 - mic_loader_op)).clamp(0.68, 1.0);
+            let loader_s = (0.68 + 0.32 * mic_loader_raw).clamp(0.68, 1.12);
+            let loader_angle = -28.0_f32.to_radians() * (1.0 - mic_loader_raw);
+            div()
+                .relative()
+                .size(px(14.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .opacity(1.0 - mic_loader_op)
+                        .child(
+                            Icon::new(IconName::Mic)
+                                .size(px(14.0))
+                                .text_color(palette.text_secondary)
+                                .transform(Transformation::scale(size(mic_s, mic_s))),
+                        ),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(motion::animated_accent_ring_spinner(
+                            "composer-voice-mic-loader",
+                            px(14.0),
+                            palette.border_strong,
+                            palette.accent_solid,
+                            loader_s,
+                            loader_angle,
+                            mic_loader_op,
+                            animate_voice,
+                            window,
+                            cx,
+                        )),
+                )
+                .into_any_element()
         };
         let ent_voice = entity.clone();
         let voice_btn = div()
             .id("composer-voice-btn")
             .test_support()
-            .a11y_toggle_button(
-                "composer-voice-btn",
-                voice_tooltip.clone(),
-                is_voice_recording,
-            )
+            .a11y_button("composer-voice-btn", voice_tooltip.clone())
             .desktop_tooltip("composer-voice-btn", voice_tooltip)
             .track_focus(&self.voice_btn_focus)
             .tab_index(0)
             .w(height::INLINE)
             .h(height::INLINE)
             .rounded(radius::CONTROL)
-            .bg(if is_voice_recording {
-                palette.accent_subtle
-            } else {
-                gpui::transparent_black()
-            })
             .flex()
             .items_center()
             .justify_center()
-            .when(is_voice_transcribing, |el| el.opacity(0.5))
-            .when(!self.footer_kbd_active && !is_voice_transcribing, |el| {
-                el.hover(|s| {
-                    s.bg(if is_voice_recording {
-                        palette.accent_subtle
-                    } else {
-                        palette.bg_item_hover
-                    })
-                })
+            .when(!self.footer_kbd_active, |el| {
+                el.hover(|s| s.bg(palette.bg_item_hover))
             })
             .on_click(move |_, w, cx| {
                 ent_voice.update(cx, |this, cx| {
@@ -4402,237 +5393,274 @@ impl Render for ComposerView {
                 });
             })
             .on_prepaint(move |bounds, _, _| tr_voice.set("footer-2", bounds))
-            .child(
-                Icon::new(IconName::Mic)
-                    .size(px(14.0))
-                    .text_color(if is_voice_recording {
-                        palette.status_danger
-                    } else {
-                        palette.text_secondary
-                    }),
-            );
+            .child(voice_btn_icon);
 
-        let voice_pill: Option<gpui::AnyElement> = match &self.voice_state {
-            VoiceInputState::Idle => None,
-            VoiceInputState::Starting { .. } => Some(
-                div()
-                    .id("composer-voice-starting-pill")
-                    .h(height::INLINE)
-                    .px(space::SM)
-                    .rounded(radius::FULL)
-                    .border_1()
-                    .border_color(palette.border_subtle)
-                    .bg(palette.bg_surface)
-                    .flex()
-                    .items_center()
-                    .gap(space::TIGHT)
-                    .child(
-                        div()
-                            .w(px(6.0))
-                            .h(px(6.0))
-                            .rounded(radius::FULL)
-                            .bg(palette.accent_solid),
-                    )
-                    .child(
-                        apply_scale(div(), scale::CAPTION)
-                            .text_color(palette.text_secondary)
-                            .child(cjk_inline_label("正在打开麦克风…")),
-                    )
-                    .into_any_element(),
-            ),
-            VoiceInputState::Recording {
-                bars,
-                elapsed_secs,
-                started_by_hotkey_hold,
-                ..
-            } => {
-                let mins = elapsed_secs / 60;
-                let secs = elapsed_secs % 60;
-                let time_str = format!("{mins:02}:{secs:02}");
-                let hint = if *started_by_hotkey_hold {
-                    "松开识别 · Esc 取消"
-                } else {
-                    "再次点击结束 · Esc 取消"
-                };
-                let ent_cancel = entity.clone();
-                let mut wave = div().flex().items_center().gap(px(2.0)).h(px(14.0));
-                for &b in bars {
-                    let h = (3.0 + b.clamp(0.0, 1.0) * 10.0).round();
-                    wave = wave.child(
-                        div()
-                            .w(px(2.0))
-                            .h(px(h))
-                            .rounded(radius::FULL)
-                            .bg(palette.accent_solid),
-                    );
-                }
-                Some(
-                    div()
-                        .id("composer-voice-recording-pill")
-                        .h(height::INLINE)
-                        .pl(space::SM)
-                        .pr(space::XS)
-                        .rounded(radius::FULL)
-                        .border_1()
-                        .border_color(palette.border_subtle)
-                        .bg(palette.bg_surface)
-                        .flex()
-                        .items_center()
-                        .gap(space::TIGHT)
-                        .child(
-                            div()
-                                .w(px(6.0))
-                                .h(px(6.0))
-                                .rounded(radius::FULL)
-                                .bg(palette.status_danger),
-                        )
-                        .child(wave)
-                        .child(
-                            apply_scale(div(), scale::CAPTION_MEDIUM)
-                                .text_color(palette.text_primary)
-                                .child(SharedString::from(time_str)),
-                        )
-                        .child(
-                            apply_scale(div(), scale::CAPTION)
-                                .text_color(palette.text_muted)
-                                .child(cjk_inline_label(hint)),
-                        )
-                        .child(
-                            div()
-                                .id("composer-voice-cancel-btn")
-                                .test_support()
-                                .a11y_button("composer-voice-cancel-btn", "取消录音")
-                                .w(px(18.0))
-                                .h(px(18.0))
-                                .rounded(radius::FULL)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .hover(|s| s.bg(palette.bg_item_hover))
-                                .on_click(move |_, _, cx| {
-                                    ent_cancel.update(cx, |this, cx| {
-                                        let _ = this.cancel_voice_recording(cx);
-                                    });
-                                })
-                                .child(
-                                    Icon::new(IconName::X)
-                                        .size(px(11.0))
-                                        .text_color(palette.text_muted),
-                                ),
-                        )
-                        .into_any_element(),
-                )
-            }
-            VoiceInputState::Transcribing { .. } => Some(
-                div()
-                    .id("composer-voice-transcribing-pill")
-                    .h(height::INLINE)
-                    .px(space::SM)
-                    .rounded(radius::FULL)
-                    .border_1()
-                    .border_color(palette.border_subtle)
-                    .bg(palette.bg_surface)
-                    .flex()
-                    .items_center()
-                    .gap(space::TIGHT)
-                    .child(
-                        div()
-                            .w(px(6.0))
-                            .h(px(6.0))
-                            .rounded(radius::FULL)
-                            .bg(palette.accent_solid),
-                    )
-                    .child(
-                        apply_scale(div(), scale::CAPTION)
-                            .text_color(palette.text_secondary)
-                            .child(cjk_inline_label("正在识别…")),
-                    )
-                    .into_any_element(),
-            ),
-            VoiceInputState::FailedRetry { message, .. } => {
-                let ent_retry = entity.clone();
-                let ent_dismiss = entity.clone();
-                let short_msg: String = message.chars().take(18).collect();
-                Some(
-                    div()
-                        .id("composer-voice-retry-pill")
-                        .h(height::INLINE)
-                        .pl(space::SM)
-                        .pr(space::XS)
-                        .rounded(radius::FULL)
-                        .border_1()
-                        .border_color(palette.status_warning)
-                        .bg(palette.bg_surface)
-                        .flex()
-                        .items_center()
-                        .gap(space::TIGHT)
-                        .child(
-                            apply_scale(div(), scale::CAPTION)
-                                .text_color(palette.status_danger)
-                                .child(SharedString::from(short_msg)),
-                        )
-                        .child(
-                            apply_scale(div(), scale::CAPTION_MEDIUM)
-                                .id("composer-voice-retry-btn")
-                                .test_support()
-                                .a11y_button("composer-voice-retry-btn", "重试语音识别")
-                                .px(space::TIGHT)
-                                .h(px(18.0))
-                                .rounded(radius::CONTROL)
-                                .bg(palette.accent_subtle)
-                                .text_color(palette.accent_ink)
-                                .flex()
-                                .items_center()
-                                .hover(|s| s.bg(palette.bg_item_hover))
-                                .on_click(move |_, w, cx| {
-                                    ent_retry.update(cx, |this, cx| {
-                                        this.retry_failed_voice(w, cx);
-                                    });
-                                })
-                                .child(cjk_inline_label("重试")),
-                        )
-                        .child(
-                            div()
-                                .id("composer-voice-retry-dismiss-btn")
-                                .test_support()
-                                .a11y_button("composer-voice-retry-dismiss-btn", "关闭重试提示")
-                                .w(px(18.0))
-                                .h(px(18.0))
-                                .rounded(radius::FULL)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .hover(|s| s.bg(palette.bg_item_hover))
-                                .on_click(move |_, _, cx| {
-                                    ent_dismiss.update(cx, |this, cx| {
-                                        this.dismiss_failed_voice(cx);
-                                    });
-                                })
-                                .child(
-                                    Icon::new(IconName::X)
-                                        .size(px(11.0))
-                                        .text_color(palette.text_muted),
-                                ),
-                        )
-                        .into_any_element(),
-                )
+        let eff_composer_w = {
+            let measured = self.composer_card_width.get();
+            if measured > 0.0 {
+                measured
+            } else {
+                f32::from(window.viewport_size().width)
             }
         };
 
-        let left_buttons = div()
-            .flex()
-            .items_center()
-            .gap(space::MICRO)
-            .child(attach_btn)
-            .child(capture_btn)
-            .child(voice_btn);
+        // Staggered 3-button exit/enter (`voiceRailSwap`: idx 2 -> 1 -> 0 out, 0 -> 1 -> 2 back).
+        let tool_p = |offset: f32| -> f32 { ((voice_rail_t - offset) / 0.72).clamp(0.0, 1.0) };
+        let p0 = tool_p(0.16);
+        let p1 = tool_p(0.09);
+        let p2 = tool_p(0.0);
+        let show_tools = !is_recording || voice_rail_t < 0.995;
+        let show_rail = is_recording || voice_rail_t > 0.005;
 
-        let left_cluster = div()
+        let mut left_morph = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h(height::COMPACT)
             .flex()
-            .items_center()
-            .gap(space::SM)
-            .child(left_buttons)
-            .children(voice_pill);
+            .items_center();
+
+        if show_tools {
+            // Outgoing tools are visual only. Only the cancel button owns slot 2.
+            let outgoing = |icon: Icon| {
+                div()
+                    .size(height::INLINE)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon.size(px(14.0)).text_color(palette.text_secondary))
+                    .into_any_element()
+            };
+            let attach_btn = if is_recording {
+                outgoing(Icon::new(IconName::Plus))
+            } else {
+                attach_btn.into_any_element()
+            };
+            let capture_btn = if is_recording {
+                outgoing(Icon::new(IconName::Scissors).rotate(gpui::percentage(0.75)))
+            } else {
+                capture_btn.into_any_element()
+            };
+            let voice_btn = if is_recording {
+                outgoing(Icon::new(IconName::Mic))
+            } else {
+                voice_btn.into_any_element()
+            };
+            left_morph = left_morph.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::MICRO)
+                    .child(
+                        div()
+                            .relative()
+                            .left(px(motion::snap_device_px(-2.0 * p0, scale_factor)))
+                            .opacity((1.0 - p0).clamp(0.0, 1.0))
+                            .child(attach_btn),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .left(px(motion::snap_device_px(-6.0 * p1, scale_factor)))
+                            .opacity((1.0 - p1).clamp(0.0, 1.0))
+                            .child(capture_btn),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .left(px(motion::snap_device_px(-10.0 * p2, scale_factor)))
+                            .opacity((1.0 - p2).clamp(0.0, 1.0))
+                            .child(voice_btn),
+                    ),
+            );
+        }
+
+        if show_rail {
+            let (elapsed_secs, bars_slice, pulse_elapsed_s) = match self.voice_recording.as_deref()
+            {
+                Some(rec) => {
+                    let pulse_s = rec.handle.as_ref().map_or_else(
+                        || rec.started_at.elapsed().as_secs_f32(),
+                        |h| h.elapsed().as_secs_f32(),
+                    );
+                    (rec.elapsed_secs, rec.bars, pulse_s)
+                }
+                None => (self.voice_rail_last_secs, self.voice_rail_last_bars, 0.0),
+            };
+            let mins = elapsed_secs / 60;
+            let secs = elapsed_secs % 60;
+            let time_str = format!("{mins:02}:{secs:02}");
+            let (halo_size, halo_alpha) = if is_recording && animate_voice {
+                let phase = (pulse_elapsed_s * std::f32::consts::TAU / 1.8).sin() * 0.5 + 0.5;
+                (14.0 + 3.92 * phase, 0.18 - 0.10 * phase)
+            } else {
+                (14.0, 0.18)
+            };
+            let compact_wave = eff_composer_w < 520.0;
+            let visible_bars = if compact_wave {
+                &bars_slice[VOICE_WAVE_BAR_COUNT - 10..]
+            } else {
+                &bars_slice[..]
+            };
+            let full_wave_w = (visible_bars.len() as f32) * 5.0 - 3.0;
+            let wave_reveal = ((voice_rail_t - 0.15) / 0.85).clamp(0.0, 1.0);
+            let wave_clip_w = (full_wave_w * wave_reveal).max(0.0);
+            let mid_bar_color = motion::lerp_hsla(palette.border_strong, palette.accent_ink, 0.54);
+            let mut wave = div()
+                .flex()
+                .items_center()
+                .gap(px(3.0))
+                .h(px(20.0))
+                .flex_shrink_0();
+            for &b in visible_bars {
+                let h = (3.0 + b.clamp(0.0, 1.0) * 15.0).round();
+                let bar_color = if h <= 4.0 {
+                    palette.border_strong
+                } else if h <= 9.0 {
+                    mid_bar_color
+                } else {
+                    palette.accent_ink
+                };
+                wave = wave.child(
+                    div()
+                        .w(px(2.0))
+                        .h(px(h))
+                        .rounded(radius::FULL)
+                        .bg(bar_color),
+                );
+            }
+            let rail_dx = motion::snap_device_px(-6.0 * (1.0 - voice_rail_t), scale_factor);
+            let close_t = ((voice_rail_t - 0.25) / 0.75).clamp(0.0, 1.0);
+            let close_dx = motion::snap_device_px(-4.0 * (1.0 - close_t), scale_factor);
+            let ent_cancel = entity.clone();
+            let mut recording_rail = div()
+                .id("composer-voice-recording-rail")
+                .absolute()
+                .left(px(rail_dx))
+                .top_0()
+                .h(height::COMPACT)
+                .max_w_full()
+                .flex()
+                .items_center()
+                .gap(space::MD)
+                .opacity(voice_rail_t.clamp(0.01, 1.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::SM)
+                        .flex_shrink_0()
+                        .child(
+                            div()
+                                .relative()
+                                .w(px(14.0))
+                                .h(px(14.0))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .w(px(halo_size))
+                                        .h(px(halo_size))
+                                        .rounded(radius::FULL)
+                                        .bg(palette.accent_solid.opacity(halo_alpha))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            div()
+                                                .w(px(6.0))
+                                                .h(px(6.0))
+                                                .rounded(radius::FULL)
+                                                .bg(palette.accent_solid),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            apply_scale(div(), scale::CAPTION_MEDIUM)
+                                .min_w(px(34.0))
+                                .flex_shrink_0()
+                                .font_features(motion::tabular_nums_features())
+                                .text_color(palette.text_primary)
+                                .child(SharedString::from(time_str)),
+                        ),
+                )
+                .child(
+                    div()
+                        .w(px(1.0))
+                        .h(px(12.0))
+                        .flex_shrink_0()
+                        .bg(palette.border_subtle),
+                )
+                .child(
+                    div()
+                        .w(px(wave_clip_w))
+                        .min_w_0()
+                        .h(px(20.0))
+                        .overflow_hidden()
+                        .flex()
+                        .items_center()
+                        .child(wave),
+                )
+                .child({
+                    let cancel_el = div()
+                        .id("composer-voice-cancel-btn")
+                        .test_support()
+                        .when(is_recording, |el| {
+                            el.a11y_button("composer-voice-cancel-btn", "停止录音")
+                                .desktop_tooltip("composer-voice-cancel-btn", "停止录音（Esc）")
+                                .track_focus(&self.voice_btn_focus)
+                                .tab_index(0)
+                                .on_prepaint(move |bounds, _, _| tr_cancel.set("footer-2", bounds))
+                        })
+                        .relative()
+                        .left(px(close_dx))
+                        .opacity(close_t.clamp(0.0, 1.0))
+                        .w(height::INLINE)
+                        .h(height::INLINE)
+                        .flex_shrink_0()
+                        .rounded(radius::CONTROL)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .w(px(9.0))
+                                .h(px(9.0))
+                                .rounded(px(2.0))
+                                .bg(palette.text_secondary),
+                        );
+                    if is_recording {
+                        cancel_el.hover(|s| s.bg(palette.bg_item_hover)).on_click(
+                            move |_, w, cx| {
+                                ent_cancel.update(cx, |this, cx| {
+                                    let _ = this.stop_voice_cutoff(w, cx);
+                                });
+                            },
+                        )
+                    } else {
+                        cancel_el
+                    }
+                });
+            if is_recording && animate_voice {
+                recording_rail = recording_rail.child(
+                    gpui::canvas(
+                        |bounds, window, _| {
+                            if bounds.intersects(&window.content_mask().bounds) {
+                                window.request_animation_frame();
+                            }
+                        },
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                );
+            }
+            left_morph = left_morph.child(recording_rail);
+        }
+
+        let left_cluster: gpui::AnyElement = left_morph.into_any_element();
 
         let action_bar = div()
             .relative()
@@ -4640,6 +5668,7 @@ impl Render for ComposerView {
             .flex()
             .items_center()
             .justify_between()
+            .gap(space::SM)
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, w, cx| {
                 this.handle_footer_key(
                     footer_prov.clone(),
@@ -4705,6 +5734,7 @@ impl Render for ComposerView {
         }
 
         let ent_drop = entity.clone();
+        let card_width_cell = self.composer_card_width.clone();
         let mut card = div()
             .id("composer-card-zwas1")
             .test_support()
@@ -4717,7 +5747,8 @@ impl Render for ComposerView {
             .border_color(card_border_color)
             .bg(palette.bg_workspace)
             .shadow(card_shadows)
-            .on_prepaint(|bounds, window, cx| {
+            .on_prepaint(move |bounds, window, cx| {
+                card_width_cell.set(f32::from(bounds.size.width));
                 let visible = bounds.intersect(&window.content_mask().bounds);
                 if visible.size.width > px(0.0)
                     && visible.size.height > px(0.0)
@@ -4805,7 +5836,7 @@ impl Render for ComposerView {
         } else {
             min_input_h
         };
-        let resize_policy = if cache_snap.snap_next || cx.reduce_motion() {
+        let resize_policy = if cache_snap.snap_next || !animate_voice {
             Transition::new(Duration::ZERO)
         } else {
             Transition::new(motion::RESIZE).ease(motion::ease_out())
@@ -4838,9 +5869,76 @@ impl Render for ComposerView {
         if let Some(th) = thumbs_element {
             lower_col = lower_col.child(th);
         }
+        // Advance 200ms `$text-secondary -> $text-primary` settle fade when active.
+        let mut voice_settle_tick: Option<gpui::AnyElement> = None;
+        if let Some(fade) = self.voice_settle_fade {
+            let raw_t = if animate_voice {
+                (fade.started_at.elapsed().as_secs_f32() / 0.2).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            if raw_t >= 1.0 {
+                self.voice_settle_fade = None;
+                self.textarea.update(cx, |st, cx| {
+                    if !st.decorations().is_empty() {
+                        st.set_decorations(Vec::new(), cx);
+                    }
+                });
+            } else {
+                let color = motion::lerp_hsla(
+                    palette.text_secondary,
+                    palette.text_primary,
+                    motion::ease_out()(raw_t),
+                );
+                let sb = fade.start_byte;
+                let eb = fade.end_byte;
+                self.textarea.update(cx, |st, cx| {
+                    let len = st.content().text().len();
+                    if sb < eb && eb <= len {
+                        st.set_decorations(
+                            vec![TextDecoration::new(
+                                sb..eb,
+                                HighlightStyle {
+                                    color: Some(color),
+                                    ..Default::default()
+                                },
+                            )],
+                            cx,
+                        );
+                    } else {
+                        st.set_decorations(Vec::new(), cx);
+                    }
+                });
+                voice_settle_tick = Some(
+                    gpui::canvas(
+                        |_, window, _| {
+                            window.request_animation_frame();
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size(px(0.0))
+                    .into_any_element(),
+                );
+            }
+        }
+        let voice_caret_guard = is_voice_blocking.then(|| {
+            let ta = self.textarea.clone();
+            gpui::canvas(
+                move |_, _, cx| {
+                    let hidden = voice_hidden_caret_editor_style(cx);
+                    ta.update(cx, |st, _| st.set_editor_style(hidden));
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size(px(0.0))
+            .into_any_element()
+        });
         lower_col = lower_col
             .child(
                 div()
+                    .relative()
                     .w_full()
                     .h(px(anim_input_h))
                     .min_h(px(min_input_h))
@@ -4877,16 +5975,42 @@ impl Render for ComposerView {
                                     }
                                 }
                             })
-                            .child(
-                                smooth_wheel_scroll(
-                                    &self.textarea_scroll_handle,
-                                    &self.textarea_smooth_scroll,
-                                    cx.reduce_motion(),
-                                    textarea_element,
+                            .relative()
+                            .when_some(preview.as_ref(), |el, state| {
+                                el.child(
+                                    make_textarea(state)
+                                        .readonly(true)
+                                        .tab_index(-1)
+                                        .aria_label("语音预览"),
                                 )
-                                .intercept_capture_lines(true),
+                            })
+                            .child(
+                                div()
+                                    .when(preview.is_some(), |el| {
+                                        el.absolute()
+                                            .inset_0()
+                                            .occlude()
+                                            .opacity(0.0)
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.clear_voice_preview(cx)
+                                                }),
+                                            )
+                                    })
+                                    .child(
+                                        smooth_wheel_scroll(
+                                            &self.textarea_scroll_handle,
+                                            &self.textarea_smooth_scroll,
+                                            cx.reduce_motion(),
+                                            textarea_element,
+                                        )
+                                        .intercept_capture_lines(true),
+                                    ),
                             ),
-                    ),
+                    )
+                    .when_some(voice_caret_guard, |el, guard| el.child(guard))
+                    .when_some(voice_settle_tick, |el, tick| el.child(tick)),
             )
             .child(action_bar);
         card = card.child(lower_col);
@@ -4913,6 +6037,33 @@ impl Render for ComposerView {
         }
 
         wrapper
+    }
+}
+
+fn voice_hidden_caret_editor_style(cx: &App) -> gpui_kit::base::input::InputEditorStyle {
+    let theme = gpui_kit::component::theme::Theme::global(cx);
+    gpui_kit::base::input::InputEditorStyle {
+        foreground: theme.foreground,
+        muted_foreground: theme.muted_foreground,
+        background: theme
+            .highlight_theme
+            .style
+            .editor_background
+            .unwrap_or(theme.background),
+        border: theme.border,
+        selection: theme.selection,
+        caret: gpui::transparent_black(),
+        diagnostics: gpui_kit::base::input::DiagnosticColors {
+            error: theme.highlight_theme.style.status.error(cx),
+            warning: theme.highlight_theme.style.status.warning(cx),
+            info: theme.highlight_theme.style.status.info(cx),
+            hint: theme.highlight_theme.style.status.hint(cx),
+        },
+        highlight_styles: theme.highlight_theme.clone(),
+        editor_invisible: theme.highlight_theme.style.editor_invisible,
+        editor_active_line: theme.highlight_theme.style.editor_active_line,
+        editor_gutter_background: theme.highlight_theme.style.editor_gutter_background,
+        fold_icon_renderer: None,
     }
 }
 
@@ -5044,6 +6195,34 @@ fn extract_draft_text_and_tokens(content: &InputContent) -> (String, Vec<DraftTo
     (plain, tokens)
 }
 
+fn parse_polish_reason(raw: Option<&str>) -> VoicePolishReason {
+    match raw {
+        Some("edited_inside") => VoicePolishReason::EditedInside,
+        Some("sent") => VoicePolishReason::Sent,
+        Some("draft_switched") => VoicePolishReason::DraftSwitched,
+        Some("timeout_4s") => VoicePolishReason::Timeout4s,
+        Some("no_provider") => VoicePolishReason::NoProvider,
+        Some("guard_rejected") | Some("empty_output") | Some("answer_bloat") => {
+            VoicePolishReason::GuardRejected
+        }
+        Some("provider_error") => VoicePolishReason::ProviderError,
+        Some("short_bypass") => VoicePolishReason::ShortBypass,
+        Some("final_verify_mismatch") => VoicePolishReason::FinalVerifyMismatch,
+        Some("disabled") | Some("settings_unavailable") => VoicePolishReason::Disabled,
+        _ => VoicePolishReason::NetworkError,
+    }
+}
+
+fn drain_pcm16_buffer(buf: &Arc<Mutex<Vec<u8>>>, min_bytes: usize) -> Vec<u8> {
+    let Ok(mut guard) = buf.lock() else {
+        return Vec::new();
+    };
+    if guard.len() < min_bytes || guard.is_empty() {
+        return Vec::new();
+    }
+    std::mem::take(&mut *guard)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5071,9 +6250,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn inactive_voice_start_and_ime_preedit_do_not_survive_completion(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn voice_respects_ime_and_only_commits_final_text(cx: &mut gpui::TestAppContext) {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -5084,16 +6261,48 @@ mod tests {
             ComposerView::new(client, DraftKey::NewSession, window, cx)
         });
         win.update(cx, |view, window, cx| {
+            let op1 = VoiceOpId::new(1).unwrap();
+            let op2 = VoiceOpId::new(2).unwrap();
             view.voice_op_seq = 2;
-            view.voice_state = VoiceInputState::Starting {
-                op_id: 2,
-                draft_key: DraftKey::NewSession,
-                started_by_hotkey_hold: false,
+            view.voice_fsm = VoiceFsmState::Recording {
+                op_id: op2,
+                draft_key: "new".to_owned(),
+                started_by_hold: false,
+                live_text: String::new(),
+                stream_id: None,
             };
-            assert!(!view.finish_voice_start_step(1, &DraftKey::NewSession, false, cx));
+            view.voice_recording = Some(Box::new(VoiceRecordingState {
+                op_id: op2,
+                draft_key: DraftKey::NewSession,
+                started_at: Instant::now(),
+                handle: None,
+                bars: [0.0; VOICE_WAVE_BAR_COUNT],
+                elapsed_secs: 0,
+                started_by_hotkey_hold: false,
+                stream_stop: Arc::new(AtomicBool::new(false)),
+            }));
+            assert!(!view.finish_voice_start_step(op1, &DraftKey::NewSession, false, cx));
             assert!(view.is_voice_recording());
-            assert!(!view.finish_voice_start_step(2, &DraftKey::NewSession, false, cx));
+            assert!(!view.finish_voice_start_step(op2, &DraftKey::NewSession, false, cx));
             assert!(!view.is_voice_recording());
+            assert_eq!(
+                view.voice_settings.trigger_mode,
+                VoiceTriggerModeDto::Toggle
+            );
+            view.voice_fsm = VoiceFsmState::FlushingLocal {
+                op_id: VoiceOpId::new(3).unwrap(),
+                draft_key: "new".to_owned(),
+                live_text: String::new(),
+                stream_id: None,
+            };
+            assert!(view.is_voice_busy());
+            assert!(view.is_voice_blocking_input());
+            assert!(!view.is_voice_recording());
+            assert!(view.cancel_voice_active(cx));
+            assert!(!view.is_voice_busy());
+
+            // Deferred local commit while IME is active (with AI polish off for direct commit).
+            view.voice_settings.ai_polish = false;
             view.textarea.update(cx, |st, cx| {
                 st.insert("甲😀乙", window, cx);
                 EntityInputHandler::replace_and_mark_text_in_range(
@@ -5106,7 +6315,27 @@ mod tests {
                 );
             });
             assert!(view.is_ime_composing(window, cx));
-            view.insert_transcribed_text("语音", window, cx);
+            let op4 = VoiceOpId::new(4).unwrap();
+            view.voice_fsm = VoiceFsmState::FlushingLocal {
+                op_id: op4,
+                draft_key: "new".to_owned(),
+                live_text: String::new(),
+                stream_id: None,
+            };
+            view.pending_voice_commit = Some(PendingVoiceLocalCommit {
+                op_id: op4,
+                raw_text: "语音".to_owned(),
+                segments: Vec::new(),
+                speculative_polished: None,
+                is_cutoff: false,
+            });
+            view.textarea.update(cx, |st, cx| {
+                EntityInputHandler::replace_text_in_range(st, None, "", window, cx);
+            });
+        })
+        .unwrap();
+        win.update(cx, |view, window, cx| {
+            assert!(view.pending_voice_commit.is_none());
             assert!(!view.is_ime_composing(window, cx));
             view.remove_inline_token_span(1..4, window, cx);
             assert_eq!(
@@ -5116,6 +6345,323 @@ mod tests {
             view.client.with_workspace(|ws| {
                 assert_eq!(ws.draft(&DraftKey::NewSession).unwrap().text, "甲😀语音乙")
             });
+            // Verify live streaming partial preview renders in secondary color and leaves draft untouched until commit.
+            view.render_live_voice_preview("正在", window, cx);
+            assert_eq!(
+                view.voice_live_span
+                    .as_ref()
+                    .unwrap()
+                    .preview
+                    .read(cx)
+                    .content()
+                    .text()
+                    .as_ref(),
+                "甲😀语音正在乙"
+            );
+            assert_eq!(
+                view.voice_live_span
+                    .as_ref()
+                    .unwrap()
+                    .preview
+                    .read(cx)
+                    .decorations()
+                    .len(),
+                1
+            );
+            view.render_live_voice_preview("正在流式识别", window, cx);
+            assert_eq!(
+                view.voice_live_span
+                    .as_ref()
+                    .unwrap()
+                    .preview
+                    .read(cx)
+                    .content()
+                    .text()
+                    .as_ref(),
+                "甲😀语音正在流式识别乙"
+            );
+            view.client.with_workspace(|ws| {
+                assert_eq!(ws.draft(&DraftKey::NewSession).unwrap().text, "甲😀语音乙");
+            });
+            view.revert_live_voice_span(cx);
+            assert_eq!(
+                view.textarea.read(cx).content().text().as_ref(),
+                "甲😀语音乙"
+            );
+            let _ = view.insert_transcribed_text("最终", window, cx);
+            assert_eq!(
+                view.textarea.read(cx).content().text().as_ref(),
+                "甲😀语音最终乙"
+            );
+            assert!(view.voice_live_span.is_none());
+            view.render_live_voice_preview("未确认", window, cx);
+            view.cancel_voice_all(cx);
+            assert!(view.voice_live_span.is_none());
+            view.client.with_workspace(|ws| {
+                assert_eq!(
+                    ws.draft(&DraftKey::NewSession).unwrap().text,
+                    "甲😀语音最终乙"
+                );
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
+    fn voice_two_layer_cutoff_tracked_span_and_4s_timeout(cx: &mut gpui::TestAppContext) {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let client = ClientHandle::for_snapshot_test(rt.handle(), Default::default());
+        cx.update(gpui_kit::init);
+        let win = cx.open_window(gpui::size(px(900.0), px(720.0)), move |window, cx| {
+            ComposerView::new(client, DraftKey::NewSession, window, cx)
+        });
+        win.update(cx, |view, window, cx| {
+            view.voice_settings.ai_polish = true;
+            view.textarea.update(cx, |st, cx| {
+                st.insert("前缀 后缀", window, cx);
+                let mid = "前缀 ".len();
+                st.set_selected_range(mid..mid, cx);
+            });
+
+            // 1. Recording + partial text -> stop_voice_cutoff (■ / Esc) keeps text & enters Polishing.
+            let op_id = view.next_voice_op_id();
+            view.dispatch_voice_fsm(
+                VoiceFsmEvent::StartRecording {
+                    op_id,
+                    draft_key: "new".to_owned(),
+                    started_by_hold: false,
+                },
+                window,
+                cx,
+            );
+            view.dispatch_voice_fsm(
+                VoiceFsmEvent::PartialTranscript {
+                    op_id,
+                    text: "嗯就是那个帮我看下".to_owned(),
+                },
+                window,
+                cx,
+            );
+            assert!(view.is_voice_recording());
+            assert!(view.is_voice_blocking_input());
+
+            assert!(view.stop_voice_cutoff(window, cx));
+            assert!(view.is_voice_polishing());
+            // Caret is restored and Send is unlocked during Polishing.
+            assert!(!view.is_voice_blocking_input());
+            // Esc during Polishing is non-interruptible.
+            assert!(!view.dismiss_topmost_popover(window, cx));
+            assert!(view.is_voice_polishing());
+            assert_eq!(
+                view.textarea.read(cx).content().text().as_ref(),
+                "前缀 嗯就是那个帮我看下后缀"
+            );
+            assert_eq!(view.textarea.read(cx).decorations().len(), 1);
+
+            // 2. Edit strictly before the pending span -> span shifts, remains Polishing.
+            view.textarea.update(cx, |st, cx| {
+                st.set_selected_range(0..0, cx);
+            });
+            view.reconcile_polishing_editor_change(window, cx);
+            view.textarea.update(cx, |st, cx| {
+                st.insert("新增", window, cx);
+            });
+            view.reconcile_polishing_editor_change(window, cx);
+            assert!(view.is_voice_polishing());
+            assert_eq!(
+                view.textarea.read(cx).content().text().as_ref(),
+                "新增前缀 嗯就是那个帮我看下后缀"
+            );
+
+            // 3. Cloud polish returns Markdown list -> replaces ONLY the shifted voice span!
+            let (editor_text, sel_start, sel_end) = view.snapshot_editor_utf16(cx);
+            view.dispatch_voice_fsm(
+                VoiceFsmEvent::PolishResponse {
+                    op_id,
+                    draft_key: "new".to_owned(),
+                    polished_text: Some("1. 检查磁盘\n2. 检查驱动".to_owned()),
+                    fallback_reason: None,
+                    editor_text,
+                    sel_start,
+                    sel_end,
+                    ime_composing: false,
+                },
+                window,
+                cx,
+            );
+            assert!(!view.is_voice_busy());
+            assert_eq!(
+                view.textarea.read(cx).content().text().as_ref(),
+                "新增前缀 1. 检查磁盘\n2. 检查驱动后缀"
+            );
+
+            // 4. Inside-span edit immediately invalidates Polishing.
+            let op2 = view.next_voice_op_id();
+            view.dispatch_voice_fsm(
+                VoiceFsmEvent::StartRecording {
+                    op_id: op2,
+                    draft_key: "new".to_owned(),
+                    started_by_hold: false,
+                },
+                window,
+                cx,
+            );
+            view.dispatch_voice_fsm(
+                VoiceFsmEvent::PartialTranscript {
+                    op_id: op2,
+                    text: "请帮我测试一下这段文本".to_owned(),
+                },
+                window,
+                cx,
+            );
+            assert!(view.stop_voice_cutoff(window, cx));
+            assert!(view.is_voice_polishing());
+            let inside_byte = view
+                .textarea
+                .read(cx)
+                .content()
+                .text()
+                .find("文本")
+                .unwrap();
+            view.textarea.update(cx, |st, cx| {
+                st.set_selected_range(inside_byte..inside_byte, cx);
+            });
+            view.reconcile_polishing_editor_change(window, cx);
+            view.textarea.update(cx, |st, cx| {
+                st.insert("改", window, cx);
+            });
+            view.reconcile_polishing_editor_change(window, cx);
+            assert!(!view.is_voice_busy());
+            assert!(view.textarea.read(cx).decorations().is_empty());
+
+            // 5. 4-second local timeout silently keeps local text and returns to Idle.
+            let op3 = view.next_voice_op_id();
+            view.dispatch_voice_fsm(
+                VoiceFsmEvent::StartRecording {
+                    op_id: op3,
+                    draft_key: "new".to_owned(),
+                    started_by_hold: false,
+                },
+                window,
+                cx,
+            );
+            view.dispatch_voice_fsm(
+                VoiceFsmEvent::PartialTranscript {
+                    op_id: op3,
+                    text: "请帮我测试四秒超时兜底".to_owned(),
+                },
+                window,
+                cx,
+            );
+            assert!(view.stop_voice_cutoff(window, cx));
+            assert!(view.is_voice_polishing());
+            let before_timeout = view.textarea.read(cx).content().text().to_string();
+            view.dispatch_voice_fsm(VoiceFsmEvent::PolishTimeout4s { op_id: op3 }, window, cx);
+            assert!(!view.is_voice_busy());
+            assert_eq!(
+                view.textarea.read(cx).content().text().as_ref(),
+                before_timeout.as_str()
+            );
+
+            // 6. Short pure-Chinese utterance (<= 5 chars) bypasses Polishing directly to Idle.
+            let op4 = view.next_voice_op_id();
+            view.dispatch_voice_fsm(
+                VoiceFsmEvent::StartRecording {
+                    op_id: op4,
+                    draft_key: "new".to_owned(),
+                    started_by_hold: false,
+                },
+                window,
+                cx,
+            );
+            view.dispatch_voice_fsm(
+                VoiceFsmEvent::PartialTranscript {
+                    op_id: op4,
+                    text: "排查蓝屏".to_owned(),
+                },
+                window,
+                cx,
+            );
+            assert!(view.stop_voice_cutoff(window, cx));
+            assert!(!view.is_voice_busy());
+            assert!(view.textarea.read(cx).content().text().contains("排查蓝屏"));
+
+            // 7. Polish response arriving during active IME composition is deferred and applied
+            //    immediately when IME finishes via `replace_text_in_range` (no lost `had_active_ime_mark`).
+            view.textarea.update(cx, |st, cx| {
+                st.set_value("", window, cx);
+            });
+            let op5 = view.next_voice_op_id();
+            view.dispatch_voice_fsm(
+                VoiceFsmEvent::StartRecording {
+                    op_id: op5,
+                    draft_key: "new".to_owned(),
+                    started_by_hold: false,
+                },
+                window,
+                cx,
+            );
+            view.dispatch_voice_fsm(
+                VoiceFsmEvent::PartialTranscript {
+                    op_id: op5,
+                    text: "呃查一下系统蓝屏".to_owned(),
+                },
+                window,
+                cx,
+            );
+            assert!(view.stop_voice_cutoff(window, cx));
+            assert!(view.is_voice_polishing());
+            // Start IME composition after the pending span, then flush GPUI events so
+            // `on_textarea_event` + `observe_in` observe the active mark across frames.
+            view.textarea.update(cx, |st, cx| {
+                let end_b = st.content().text().len();
+                st.set_selected_range(end_b..end_b, cx);
+                EntityInputHandler::replace_and_mark_text_in_range(
+                    st, None, "xiexie", None, window, cx,
+                );
+            });
+            assert!(view.is_ime_composing(window, cx));
+        })
+        .unwrap();
+        win.update(cx, |view, window, cx| {
+            let op5 = match &view.voice_fsm {
+                VoiceFsmState::Polishing { op_id, .. } => *op_id,
+                other => panic!("expected Polishing during IME, got {other:?}"),
+            };
+            let (ed_txt, ss, se) = view.snapshot_editor_utf16(cx);
+            view.dispatch_voice_fsm(
+                VoiceFsmEvent::PolishResponse {
+                    op_id: op5,
+                    draft_key: "new".to_owned(),
+                    polished_text: Some("查一下系统蓝屏。".to_owned()),
+                    fallback_reason: None,
+                    editor_text: ed_txt,
+                    sel_start: ss,
+                    sel_end: se,
+                    ime_composing: true,
+                },
+                window,
+                cx,
+            );
+            assert!(view.is_voice_polishing());
+            // Late 4s timeout must be ignored while `deferred_result` is held.
+            view.dispatch_voice_fsm(VoiceFsmEvent::PolishTimeout4s { op_id: op5 }, window, cx);
+            assert!(view.is_voice_polishing());
+            // Commit IME text: `on_textarea_event` / `observe_in` must apply deferred polish.
+            view.textarea.update(cx, |st, cx| {
+                EntityInputHandler::replace_text_in_range(st, None, "谢谢", window, cx);
+            });
+        })
+        .unwrap();
+        win.update(cx, |view, _window, cx| {
+            assert!(!view.is_voice_busy());
+            assert_eq!(
+                view.textarea.read(cx).content().text().as_ref(),
+                "查一下系统蓝屏。谢谢"
+            );
         })
         .unwrap();
     }

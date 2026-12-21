@@ -107,10 +107,16 @@ export function useMessageOutbox() {
 }
 
 /** 路由之外持续管理核对与首页接管；恢复连接不会重发写请求。 */
-export function MessageOutboxRecovery() {
+export function MessageOutboxRecovery({
+	onBeforeHomeNavigate,
+}: {
+	onBeforeHomeNavigate?: (sessionId: string) => boolean;
+}) {
 	const { outbox, records } = useMessageOutbox();
 	const location = useLocation();
 	const navigate = useNavigate();
+	const onBeforeHomeNavigateRef = useRef(onBeforeHomeNavigate);
+	onBeforeHomeNavigateRef.current = onBeforeHomeNavigate;
 	const navigated = useRef(new Set(records.filter((item) => item.sessionId).map((item) => item.id)));
 	useEffect(() => {
 		void outbox.checkAll();
@@ -139,7 +145,8 @@ export function MessageOutboxRecovery() {
 		)
 			return;
 		navigated.current.add(item.id);
-		navigate(`/s/${item.sessionId}`, { viewTransition: true });
+		const handoff = onBeforeHomeNavigateRef.current?.(item.sessionId) ?? false;
+		navigate(`/s/${item.sessionId}`, { viewTransition: !handoff });
 	}, [records, navigate, location.pathname]);
 	return outbox.recoveryError ? (
 		<p role="alert" className="connection-banner">

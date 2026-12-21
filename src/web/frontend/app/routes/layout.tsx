@@ -17,10 +17,11 @@ import {
 import { BlueHour } from "../shell/blue-hour";
 import { ConnectionStatus } from "../shell/connection-status";
 import { focusableElements, resolveDialogTabTarget } from "../shell/dialog-focus";
+import { captureFirstTurnHandoff, subscribeFirstTurnExit } from "../shell/first-turn-transition";
 import { hasActiveBlockingModal, hasActiveBlockingPopover, resolveGlobalShellShortcut } from "../shell/input-shortcuts";
 import { Notification, NotificationRegion } from "../shell/notification";
 import { SessionsProvider, useWorkspaceSessions } from "../shell/sessions-context";
-import { Sidebar } from "../shell/shell";
+import { BrandArcs, Sidebar } from "../shell/shell";
 import { useSidebarMotion } from "../shell/sidebar-motion";
 import { useDrawerGesture } from "../shell/use-drawer-gesture";
 import { type PresenceState, usePresenceExit } from "../shell/use-presence-exit";
@@ -722,6 +723,26 @@ function WorkspaceShell({
 	}, [collapsed]);
 
 	const standbyPresence = usePresenceExit(appActive ? true : null);
+	const [firstTurnExit, setFirstTurnExit] = useState<{ key: number; composerHeight: number } | null>(null);
+	useEffect(() => {
+		let timer: number | null = null;
+		const unsub = subscribeFirstTurnExit((composerHeight) => {
+			if (timer !== null) window.clearTimeout(timer);
+			setFirstTurnExit((prev) => ({ key: (prev?.key ?? 0) + 1, composerHeight }));
+			timer = window.setTimeout(() => {
+				timer = null;
+				setFirstTurnExit(null);
+			}, 260);
+		});
+		return () => {
+			unsub();
+			if (timer !== null) window.clearTimeout(timer);
+		};
+	}, []);
+	useEffect(() => {
+		if (home) setFirstTurnExit(null);
+	}, [home]);
+	const showFirstTurnExit = !home && firstTurnExit !== null;
 	const memoizedOutlet = useMemo(() => <Outlet />, []);
 
 	return (
@@ -833,14 +854,46 @@ function WorkspaceShell({
 									<PanelLeft size={18} aria-hidden="true" />
 								</button>
 							)}
-							<div className="workspace-content" inert={overlay || undefined} aria-hidden={overlay || undefined}>
-								{home && (
-									<div className="home-backdrop" aria-hidden="true">
-										<BlueHour kind="home" paused={appActive} />
+							<div
+								className="workspace-content"
+								data-first-turn-exit={showFirstTurnExit ? "true" : undefined}
+								inert={overlay || undefined}
+								aria-hidden={overlay || undefined}
+							>
+								{(home || showFirstTurnExit) && (
+									<div
+										className="home-backdrop"
+										data-first-turn-exiting={showFirstTurnExit ? "true" : undefined}
+										aria-hidden="true"
+									>
+										<BlueHour kind="home" paused={appActive || showFirstTurnExit} />
+									</div>
+								)}
+								{showFirstTurnExit && (
+									<div key={firstTurnExit.key} className="home-first-turn-exit" aria-hidden="true">
+										<div className="home-first-turn-overlay">
+											<div className="home-center">
+												<div className="home-greeting">
+													<BrandArcs />
+													<h1>我该如何协助您？</h1>
+												</div>
+												<div
+													style={{
+														height: `${Math.max(88, Math.round(firstTurnExit.composerHeight))}px`,
+														width: "100%",
+													}}
+												/>
+											</div>
+											<span className="home-footnote">@cst-pilot</span>
+										</div>
 									</div>
 								)}
 								<ConnectionStatus enabled={activeChannel} />
-								{activeChannel && <MessageOutboxRecovery />}
+								{activeChannel && (
+									<MessageOutboxRecovery
+										onBeforeHomeNavigate={(sessionId) => Boolean(captureFirstTurnHandoff(sessionId))}
+									/>
+								)}
 								{memoizedOutlet}
 							</div>
 						</div>

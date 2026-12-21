@@ -18,6 +18,7 @@ export function readEditorContent(root: HTMLElement | null, withChips: boolean):
 		}
 		if (node.nodeType !== Node.ELEMENT_NODE) return;
 		const el = node as HTMLElement;
+		if (withChips && el.hasAttribute("data-voice-preview")) return;
 		if (el.classList.contains("composer-chip")) {
 			if (withChips) out += `${el.dataset.token ?? ""} `;
 			return;

@@ -35,10 +35,10 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<BuildVoicePackAr
     let mut model_dir: Option<PathBuf> = None;
     let mut vad_file: Option<PathBuf> = None;
     let mut out_dir: Option<PathBuf> = None;
-    let mut ver = "1.0.0".to_owned();
-    let mut model_id = "x-asr-zh-en-int8".to_owned();
-    let mut model_name = "X-ASR 中英离线语音模型".to_owned();
-    let mut release_notes = "内置 Silero VAD 与 X-ASR 中英离线识别模型。".to_owned();
+    let mut ver = "1.1.0".to_owned();
+    let mut model_id = "x-asr-480ms-streaming-zh-en-int8".to_owned();
+    let mut model_name = "X-ASR 中英流式语音模型".to_owned();
+    let mut release_notes = "内置 Silero VAD 与 X-ASR 480ms 中英实时流式识别模型。".to_owned();
     let mut archive_url: Option<String> = None;
     let mut private_key_file: Option<PathBuf> = None;
 
@@ -398,7 +398,7 @@ mod tests {
         .unwrap();
         assert!(
             out_dir
-                .join("cst-pilot-voice-1.0.0-windows-x86_64.zip")
+                .join("cst-pilot-voice-1.1.0-windows-x86_64.zip")
                 .is_file()
         );
         assert!(out_dir.join("voice-manifest.signed.json").is_file());

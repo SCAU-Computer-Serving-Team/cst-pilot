@@ -1,0 +1,725 @@
+{
+  "cases": [
+    {
+      "name": "normal-two-layer-with-markdown-list",
+      "steps": [
+        {
+          "event": { "type": "startRecording", "opId": 1, "draftKey": "new", "startedByHold": false },
+          "expectedState": { "kind": "recording", "opId": 1, "draftKey": "new", "startedByHold": false, "liveText": "", "streamId": null },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "streamReady", "opId": 1, "streamId": "st-1" },
+          "expectedState": { "kind": "recording", "opId": 1, "draftKey": "new", "startedByHold": false, "liveText": "", "streamId": "st-1" },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "partialTranscript", "opId": 1, "text": "呃排查两个问题" },
+          "expectedState": { "kind": "recording", "opId": 1, "draftKey": "new", "startedByHold": false, "liveText": "呃排查两个问题", "streamId": "st-1" },
+          "expectedEffects": [{ "type": "updateLivePreview", "text": "呃排查两个问题" }]
+        },
+        {
+          "event": { "type": "stopNormal", "opId": 1 },
+          "expectedState": { "kind": "flushingLocal", "opId": 1, "draftKey": "new", "liveText": "呃排查两个问题", "streamId": "st-1" },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "localFinished", "opId": 1, "rawText": "呃排查两个问题第一西盘满了第二网卡断流", "speculativePolished": null, "anchorOffset": 0, "canPolish": true },
+          "expectedState": {
+            "kind": "polishing",
+            "opId": 1,
+            "draftKey": "new",
+            "span": { "start": 0, "end": 19, "expectedText": "呃排查两个问题第一西盘满了第二网卡断流" },
+            "deferredResult": null
+          },
+          "expectedEffects": [
+            {
+              "type": "commitPendingSpanAndStartPolish",
+              "opId": 1,
+              "text": "呃排查两个问题第一西盘满了第二网卡断流",
+              "span": { "start": 0, "end": 19, "expectedText": "呃排查两个问题第一西盘满了第二网卡断流" },
+              "streamId": "st-1"
+            }
+          ]
+        },
+        {
+          "event": {
+            "type": "polishResponse",
+            "opId": 1,
+            "draftKey": "new",
+            "polishedText": "排查两个问题：\n1. C 盘满了。\n2. 网卡断流。",
+            "fallbackReason": null,
+            "editorText": "呃排查两个问题第一西盘满了第二网卡断流",
+            "selStart": 19,
+            "selEnd": 19,
+            "imeComposing": false
+          },
+          "expectedState": { "kind": "idle" },
+          "expectedEffects": [
+            {
+              "type": "replacePendingSpan",
+              "start": 0,
+              "end": 19,
+              "text": "排查两个问题：\n1. C 盘满了。\n2. 网卡断流。",
+              "nextSelStart": 26,
+              "nextSelEnd": 26,
+              "fadeSettle": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "cutoff-square-or-esc-preserves-recognized-text-into-polishing",
+      "steps": [
+        {
+          "event": { "type": "startRecording", "opId": 2, "draftKey": "s1", "startedByHold": false },
+          "expectedState": { "kind": "recording", "opId": 2, "draftKey": "s1", "startedByHold": false, "liveText": "", "streamId": null },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "streamReady", "opId": 2, "streamId": "st-2" },
+          "expectedState": { "kind": "recording", "opId": 2, "draftKey": "s1", "startedByHold": false, "liveText": "", "streamId": "st-2" },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "partialTranscript", "opId": 2, "text": "查一下蓝屏日志" },
+          "expectedState": { "kind": "recording", "opId": 2, "draftKey": "s1", "startedByHold": false, "liveText": "查一下蓝屏日志", "streamId": "st-2" },
+          "expectedEffects": [{ "type": "updateLivePreview", "text": "查一下蓝屏日志" }]
+        },
+        {
+          "event": { "type": "stopCutoff", "opId": 2, "anchorOffset": 3, "canPolish": true },
+          "expectedState": {
+            "kind": "polishing",
+            "opId": 2,
+            "draftKey": "s1",
+            "span": { "start": 3, "end": 10, "expectedText": "查一下蓝屏日志" },
+            "deferredResult": null
+          },
+          "expectedEffects": [
+            { "type": "cancelStream", "streamId": "st-2" },
+            {
+              "type": "commitPendingSpanAndStartPolish",
+              "opId": 2,
+              "text": "查一下蓝屏日志",
+              "span": { "start": 3, "end": 10, "expectedText": "查一下蓝屏日志" },
+              "streamId": "st-2"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "cutoff-with-empty-text-returns-idle",
+      "steps": [
+        {
+          "event": { "type": "startRecording", "opId": 3, "draftKey": "s1", "startedByHold": false },
+          "expectedState": { "kind": "recording", "opId": 3, "draftKey": "s1", "startedByHold": false, "liveText": "", "streamId": null },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "stopCutoff", "opId": 3, "anchorOffset": 0, "canPolish": true },
+          "expectedState": { "kind": "idle" },
+          "expectedEffects": [
+            { "type": "cancelStream", "streamId": null },
+            { "type": "clearLivePreview" }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "polishing-ignores-esc-and-mic-button",
+      "steps": [
+        {
+          "event": { "type": "startRecording", "opId": 4, "draftKey": "new", "startedByHold": false },
+          "expectedState": { "kind": "recording", "opId": 4, "draftKey": "new", "startedByHold": false, "liveText": "", "streamId": null },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "stopNormal", "opId": 4 },
+          "expectedState": { "kind": "flushingLocal", "opId": 4, "draftKey": "new", "liveText": "", "streamId": null },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "localFinished", "opId": 4, "rawText": "排查开机慢", "speculativePolished": null, "anchorOffset": 0, "canPolish": true },
+          "expectedState": {
+            "kind": "polishing",
+            "opId": 4,
+            "draftKey": "new",
+            "span": { "start": 0, "end": 5, "expectedText": "排查开机慢" },
+            "deferredResult": null
+          },
+          "expectedEffects": [
+            {
+              "type": "commitPendingSpanAndStartPolish",
+              "opId": 4,
+              "text": "排查开机慢",
+              "span": { "start": 0, "end": 5, "expectedText": "排查开机慢" },
+              "streamId": null
+            }
+          ]
+        },
+        {
+          "event": { "type": "escapePressed" },
+          "expectedState": {
+            "kind": "polishing",
+            "opId": 4,
+            "draftKey": "new",
+            "span": { "start": 0, "end": 5, "expectedText": "排查开机慢" },
+            "deferredResult": null
+          },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "micButtonPressed" },
+          "expectedState": {
+            "kind": "polishing",
+            "opId": 4,
+            "draftKey": "new",
+            "span": { "start": 0, "end": 5, "expectedText": "排查开机慢" },
+            "deferredResult": null
+          },
+          "expectedEffects": []
+        }
+      ]
+    },
+    {
+      "name": "out-of-span-edits-before-and-after-shift-anchor-and-replace-accurately",
+      "steps": [
+        {
+          "event": { "type": "startRecording", "opId": 5, "draftKey": "new", "startedByHold": false },
+          "expectedState": { "kind": "recording", "opId": 5, "draftKey": "new", "startedByHold": false, "liveText": "", "streamId": null },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "stopNormal", "opId": 5 },
+          "expectedState": { "kind": "flushingLocal", "opId": 5, "draftKey": "new", "liveText": "", "streamId": null },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "localFinished", "opId": 5, "rawText": "呃查西盘", "speculativePolished": null, "anchorOffset": 2, "canPolish": true },
+          "expectedState": {
+            "kind": "polishing",
+            "opId": 5,
+            "draftKey": "new",
+            "span": { "start": 2, "end": 6, "expectedText": "呃查西盘" },
+            "deferredResult": null
+          },
+          "expectedEffects": [
+            {
+              "type": "commitPendingSpanAndStartPolish",
+              "opId": 5,
+              "text": "呃查西盘",
+              "span": { "start": 2, "end": 6, "expectedText": "呃查西盘" },
+              "streamId": null
+            }
+          ]
+        },
+        {
+          "event": {
+            "type": "editorEdited",
+            "prevText": "😀呃查西盘。",
+            "nextText": "😀请呃查西盘。",
+            "prevSelStart": 2,
+            "prevSelEnd": 2,
+            "nextSelStart": 3,
+            "nextSelEnd": 3
+          },
+          "expectedState": {
+            "kind": "polishing",
+            "opId": 5,
+            "draftKey": "new",
+            "span": { "start": 3, "end": 7, "expectedText": "呃查西盘" },
+            "deferredResult": null
+          },
+          "expectedEffects": [
+            {
+              "type": "updatePendingSpan",
+              "span": { "start": 3, "end": 7, "expectedText": "呃查西盘" }
+            }
+          ]
+        },
+        {
+          "event": {
+            "type": "editorEdited",
+            "prevText": "😀请呃查西盘。",
+            "nextText": "😀请呃查西盘。谢谢",
+            "prevSelStart": 8,
+            "prevSelEnd": 8,
+            "nextSelStart": 10,
+            "nextSelEnd": 10
+          },
+          "expectedState": {
+            "kind": "polishing",
+            "opId": 5,
+            "draftKey": "new",
+            "span": { "start": 3, "end": 7, "expectedText": "呃查西盘" },
+            "deferredResult": null
+          },
+          "expectedEffects": []
+        },
+        {
+          "event": {
+            "type": "polishResponse",
+            "opId": 5,
+            "draftKey": "new",
+            "polishedText": "查 C 盘",
+            "fallbackReason": null,
+            "editorText": "😀请呃查西盘。谢谢",
+            "selStart": 10,
+            "selEnd": 10,
+            "imeComposing": false
+          },
+          "expectedState": { "kind": "idle" },
+          "expectedEffects": [
+            {
+              "type": "replacePendingSpan",
+              "start": 3,
+              "end": 7,
+              "text": "查 C 盘",
+              "nextSelStart": 11,
+              "nextSelEnd": 11,
+              "fadeSettle": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "boundary-backspace-at-end-invalidates-polishing",
+      "steps": [
+        {
+          "event": { "type": "startRecording", "opId": 6, "draftKey": "new", "startedByHold": false },
+          "expectedState": { "kind": "recording", "opId": 6, "draftKey": "new", "startedByHold": false, "liveText": "", "streamId": null },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "stopNormal", "opId": 6 },
+          "expectedState": { "kind": "flushingLocal", "opId": 6, "draftKey": "new", "liveText": "", "streamId": null },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "localFinished", "opId": 6, "rawText": "AB", "speculativePolished": null, "anchorOffset": 2, "canPolish": true },
+          "expectedState": {
+            "kind": "polishing",
+            "opId": 6,
+            "draftKey": "new",
+            "span": { "start": 2, "end": 4, "expectedText": "AB" },
+            "deferredResult": null
+          },
+          "expectedEffects": [
+            {
+              "type": "commitPendingSpanAndStartPolish",
+              "opId": 6,
+              "text": "AB",
+              "span": { "start": 2, "end": 4, "expectedText": "AB" },
+              "streamId": null
+            }
+          ]
+        },
+        {
+          "event": {
+            "type": "editorEdited",
+            "prevText": "AAABBB",
+            "nextText": "AAABB",
+            "prevSelStart": 4,
+            "prevSelEnd": 4,
+            "nextSelStart": 3,
+            "nextSelEnd": 3
+          },
+          "expectedState": { "kind": "idle" },
+          "expectedEffects": [
+            { "type": "abortPolish", "opId": 6, "reason": "edited_inside" },
+            { "type": "settlePendingSpanToPrimary", "fadeSettle": false }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "direct-submit-during-polishing-invalidates-and-aborts",
+      "steps": [
+        {
+          "event": { "type": "startRecording", "opId": 7, "draftKey": "s1", "startedByHold": false },
+          "expectedState": { "kind": "recording", "opId": 7, "draftKey": "s1", "startedByHold": false, "liveText": "", "streamId": null },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "stopNormal", "opId": 7 },
+          "expectedState": { "kind": "flushingLocal", "opId": 7, "draftKey": "s1", "liveText": "", "streamId": null },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "localFinished", "opId": 7, "rawText": "帮我查网卡", "speculativePolished": null, "anchorOffset": 0, "canPolish": true },
+          "expectedState": {
+            "kind": "polishing",
+            "opId": 7,
+            "draftKey": "s1",
+            "span": { "start": 0, "end": 5, "expectedText": "帮我查网卡" },
+            "deferredResult": null
+          },
+          "expectedEffects": [
+            {
+              "type": "commitPendingSpanAndStartPolish",
+              "opId": 7,
+              "text": "帮我查网卡",
+              "span": { "start": 0, "end": 5, "expectedText": "帮我查网卡" },
+              "streamId": null
+            }
+          ]
+        },
+        {
+          "event": { "type": "submitted" },
+          "expectedState": { "kind": "idle" },
+          "expectedEffects": [
+            { "type": "abortPolish", "opId": 7, "reason": "sent" },
+            { "type": "settlePendingSpanToPrimary", "fadeSettle": false }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "local-4s-timeout-silently-discards-and-logs",
+      "steps": [
+        {
+          "event": { "type": "startRecording", "opId": 8, "draftKey": "new", "startedByHold": false },
+          "expectedState": { "kind": "recording", "opId": 8, "draftKey": "new", "startedByHold": false, "liveText": "", "streamId": null },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "stopNormal", "opId": 8 },
+          "expectedState": { "kind": "flushingLocal", "opId": 8, "draftKey": "new", "liveText": "", "streamId": null },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "localFinished", "opId": 8, "rawText": "查事件日志", "speculativePolished": null, "anchorOffset": 0, "canPolish": true },
+          "expectedState": {
+            "kind": "polishing",
+            "opId": 8,
+            "draftKey": "new",
+            "span": { "start": 0, "end": 5, "expectedText": "查事件日志" },
+            "deferredResult": null
+          },
+          "expectedEffects": [
+            {
+              "type": "commitPendingSpanAndStartPolish",
+              "opId": 8,
+              "text": "查事件日志",
+              "span": { "start": 0, "end": 5, "expectedText": "查事件日志" },
+              "streamId": null
+            }
+          ]
+        },
+        {
+          "event": { "type": "polishTimeout4s", "opId": 8 },
+          "expectedState": { "kind": "idle" },
+          "expectedEffects": [
+            { "type": "abortPolish", "opId": 8, "reason": "timeout_4s" },
+            { "type": "settlePendingSpanToPrimary", "fadeSettle": true },
+            { "type": "logFallback", "opId": 8, "reason": "timeout_4s" }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "ime-defers-replacement-until-compositionend",
+      "steps": [
+        {
+          "event": { "type": "startRecording", "opId": 9, "draftKey": "new", "startedByHold": false },
+          "expectedState": { "kind": "recording", "opId": 9, "draftKey": "new", "startedByHold": false, "liveText": "", "streamId": null },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "stopNormal", "opId": 9 },
+          "expectedState": { "kind": "flushingLocal", "opId": 9, "draftKey": "new", "liveText": "", "streamId": null },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "localFinished", "opId": 9, "rawText": "查西盘", "speculativePolished": null, "anchorOffset": 0, "canPolish": true },
+          "expectedState": {
+            "kind": "polishing",
+            "opId": 9,
+            "draftKey": "new",
+            "span": { "start": 0, "end": 3, "expectedText": "查西盘" },
+            "deferredResult": null
+          },
+          "expectedEffects": [
+            {
+              "type": "commitPendingSpanAndStartPolish",
+              "opId": 9,
+              "text": "查西盘",
+              "span": { "start": 0, "end": 3, "expectedText": "查西盘" },
+              "streamId": null
+            }
+          ]
+        },
+        {
+          "event": {
+            "type": "polishResponse",
+            "opId": 9,
+            "draftKey": "new",
+            "polishedText": "查 C 盘",
+            "fallbackReason": null,
+            "editorText": "查西盘",
+            "selStart": 3,
+            "selEnd": 3,
+            "imeComposing": true
+          },
+          "expectedState": {
+            "kind": "polishing",
+            "opId": 9,
+            "draftKey": "new",
+            "span": { "start": 0, "end": 3, "expectedText": "查西盘" },
+            "deferredResult": "查 C 盘"
+          },
+          "expectedEffects": []
+        },
+        {
+          "event": {
+            "type": "imeCompositionEnded",
+            "editorText": "查西盘吧",
+            "selStart": 4,
+            "selEnd": 4
+          },
+          "expectedState": { "kind": "idle" },
+          "expectedEffects": [
+            {
+              "type": "replacePendingSpan",
+              "start": 0,
+              "end": 3,
+              "text": "查 C 盘",
+              "nextSelStart": 6,
+              "nextSelEnd": 6,
+              "fadeSettle": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "speculative-hit-commits-immediately-at-0ms",
+      "steps": [
+        {
+          "event": { "type": "startRecording", "opId": 10, "draftKey": "new", "startedByHold": false },
+          "expectedState": { "kind": "recording", "opId": 10, "draftKey": "new", "startedByHold": false, "liveText": "", "streamId": null },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "stopNormal", "opId": 10 },
+          "expectedState": { "kind": "flushingLocal", "opId": 10, "draftKey": "new", "liveText": "", "streamId": null },
+          "expectedEffects": []
+        },
+        {
+          "event": {
+            "type": "localFinished",
+            "opId": 10,
+            "rawText": "呃查一下西盘",
+            "speculativePolished": "查一下 C 盘。",
+            "anchorOffset": 0,
+            "canPolish": true
+          },
+          "expectedState": { "kind": "idle" },
+          "expectedEffects": [
+            { "type": "commitFinalText", "text": "查一下 C 盘。", "fadeSettle": true }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "draft-switch-aborts-polishing-and-no-provider-silently-falls-back",
+      "steps": [
+        {
+          "event": { "type": "startRecording", "opId": 11, "draftKey": "s1", "startedByHold": false },
+          "expectedState": { "kind": "recording", "opId": 11, "draftKey": "s1", "startedByHold": false, "liveText": "", "streamId": null },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "stopNormal", "opId": 11 },
+          "expectedState": { "kind": "flushingLocal", "opId": 11, "draftKey": "s1", "liveText": "", "streamId": null },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "localFinished", "opId": 11, "rawText": "检查驱动", "speculativePolished": null, "anchorOffset": 0, "canPolish": true },
+          "expectedState": {
+            "kind": "polishing",
+            "opId": 11,
+            "draftKey": "s1",
+            "span": { "start": 0, "end": 4, "expectedText": "检查驱动" },
+            "deferredResult": null
+          },
+          "expectedEffects": [
+            {
+              "type": "commitPendingSpanAndStartPolish",
+              "opId": 11,
+              "text": "检查驱动",
+              "span": { "start": 0, "end": 4, "expectedText": "检查驱动" },
+              "streamId": null
+            }
+          ]
+        },
+        {
+          "event": { "type": "draftSwitched", "nextDraftKey": "s2" },
+          "expectedState": { "kind": "idle" },
+          "expectedEffects": [
+            { "type": "abortPolish", "opId": 11, "reason": "draft_switched" },
+            { "type": "settlePendingSpanToPrimary", "fadeSettle": false }
+          ]
+        },
+        {
+          "event": { "type": "startRecording", "opId": 12, "draftKey": "s2", "startedByHold": false },
+          "expectedState": { "kind": "recording", "opId": 12, "draftKey": "s2", "startedByHold": false, "liveText": "", "streamId": null },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "stopNormal", "opId": 12 },
+          "expectedState": { "kind": "flushingLocal", "opId": 12, "draftKey": "s2", "liveText": "", "streamId": null },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "localFinished", "opId": 12, "rawText": "查蓝屏", "speculativePolished": null, "anchorOffset": 0, "canPolish": true },
+          "expectedState": {
+            "kind": "polishing",
+            "opId": 12,
+            "draftKey": "s2",
+            "span": { "start": 0, "end": 3, "expectedText": "查蓝屏" },
+            "deferredResult": null
+          },
+          "expectedEffects": [
+            {
+              "type": "commitPendingSpanAndStartPolish",
+              "opId": 12,
+              "text": "查蓝屏",
+              "span": { "start": 0, "end": 3, "expectedText": "查蓝屏" },
+              "streamId": null
+            }
+          ]
+        },
+        {
+          "event": {
+            "type": "polishResponse",
+            "opId": 12,
+            "draftKey": "s2",
+            "polishedText": null,
+            "fallbackReason": "no_provider",
+            "editorText": "查蓝屏",
+            "selStart": 3,
+            "selEnd": 3,
+            "imeComposing": false
+          },
+          "expectedState": { "kind": "idle" },
+          "expectedEffects": [
+            { "type": "settlePendingSpanToPrimary", "fadeSettle": true },
+            { "type": "logFallback", "opId": 12, "reason": "no_provider" }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "can-polish-false-ignores-speculative-polished",
+      "steps": [
+        {
+          "event": { "type": "startRecording", "opId": 13, "draftKey": "s3", "startedByHold": false },
+          "expectedState": { "kind": "recording", "opId": 13, "draftKey": "s3", "startedByHold": false, "liveText": "", "streamId": null },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "stopNormal", "opId": 13 },
+          "expectedState": { "kind": "flushingLocal", "opId": 13, "draftKey": "s3", "liveText": "", "streamId": null },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "localFinished", "opId": 13, "rawText": "查一下蓝屏原因", "speculativePolished": "查一下蓝屏原因。", "anchorOffset": 0, "canPolish": false },
+          "expectedState": { "kind": "idle" },
+          "expectedEffects": [
+            { "type": "commitFinalText", "text": "查一下蓝屏原因", "fadeSettle": false }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "deferred-ime-result-ignores-late-4s-timeout",
+      "steps": [
+        {
+          "event": { "type": "startRecording", "opId": 14, "draftKey": "s4", "startedByHold": false },
+          "expectedState": { "kind": "recording", "opId": 14, "draftKey": "s4", "startedByHold": false, "liveText": "", "streamId": null },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "stopNormal", "opId": 14 },
+          "expectedState": { "kind": "flushingLocal", "opId": 14, "draftKey": "s4", "liveText": "", "streamId": null },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "localFinished", "opId": 14, "rawText": "呃查一下蓝屏原因", "speculativePolished": null, "anchorOffset": 0, "canPolish": true },
+          "expectedState": {
+            "kind": "polishing",
+            "opId": 14,
+            "draftKey": "s4",
+            "span": { "start": 0, "end": 8, "expectedText": "呃查一下蓝屏原因" },
+            "deferredResult": null
+          },
+          "expectedEffects": [
+            {
+              "type": "commitPendingSpanAndStartPolish",
+              "opId": 14,
+              "text": "呃查一下蓝屏原因",
+              "span": { "start": 0, "end": 8, "expectedText": "呃查一下蓝屏原因" },
+              "streamId": null
+            }
+          ]
+        },
+        {
+          "event": {
+            "type": "polishResponse",
+            "opId": 14,
+            "draftKey": "s4",
+            "polishedText": "查一下蓝屏原因。",
+            "fallbackReason": null,
+            "editorText": "呃查一下蓝屏原因",
+            "selStart": 8,
+            "selEnd": 8,
+            "imeComposing": true
+          },
+          "expectedState": {
+            "kind": "polishing",
+            "opId": 14,
+            "draftKey": "s4",
+            "span": { "start": 0, "end": 8, "expectedText": "呃查一下蓝屏原因" },
+            "deferredResult": "查一下蓝屏原因。"
+          },
+          "expectedEffects": []
+        },
+        {
+          "event": { "type": "polishTimeout4s", "opId": 14 },
+          "expectedState": {
+            "kind": "polishing",
+            "opId": 14,
+            "draftKey": "s4",
+            "span": { "start": 0, "end": 8, "expectedText": "呃查一下蓝屏原因" },
+            "deferredResult": "查一下蓝屏原因。"
+          },
+          "expectedEffects": []
+        },
+        {
+          "event": {
+            "type": "imeCompositionEnded",
+            "editorText": "呃查一下蓝屏原因谢谢",
+            "selStart": 10,
+            "selEnd": 10
+          },
+          "expectedState": { "kind": "idle" },
+          "expectedEffects": [
+            {
+              "type": "replacePendingSpan",
+              "start": 0,
+              "end": 8,
+              "text": "查一下蓝屏原因。",
+              "nextSelStart": 10,
+              "nextSelEnd": 10,
+              "fadeSettle": true
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

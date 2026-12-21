@@ -16,8 +16,8 @@ pub const DEFAULT_VOICE_HOTKEY: &str = "RAlt";
 #[serde(rename_all = "lowercase")]
 pub enum VoiceTriggerMode {
     #[default]
-    Hold,
     Toggle,
+    Hold,
 }
 
 impl VoiceTriggerMode {
@@ -37,6 +37,81 @@ impl VoiceTriggerMode {
     }
 }
 
+/// Cloud AI text polish model selection: `"auto"` (CSTOA DeepSeek non-thinking preferred) or
+/// an explicit configured `{ provider, modelId }`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum VoicePolishModel {
+    #[default]
+    Auto,
+    Explicit {
+        provider: String,
+        model_id: String,
+    },
+}
+
+impl VoicePolishModel {
+    pub fn from_json_value(value: &Value) -> Result<Self, SettingsError> {
+        if let Some(s) = value.as_str() {
+            if s.trim().eq_ignore_ascii_case("auto") {
+                return Ok(Self::Auto);
+            }
+            return Err(SettingsError::InvalidInput(
+                "语音整理模型配置无效，应为 auto 或指定提供商与模型标识。".to_owned(),
+            ));
+        }
+        if let Some(obj) = value.as_object() {
+            let provider = obj
+                .get("provider")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control));
+            let model_id = obj
+                .get("modelId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control));
+            if let (Some(provider), Some(model_id)) = (provider, model_id) {
+                return Ok(Self::Explicit {
+                    provider: provider.to_owned(),
+                    model_id: model_id.to_owned(),
+                });
+            }
+        }
+        Err(SettingsError::InvalidInput(
+            "语音整理模型配置无效，应为 auto 或指定提供商与模型标识。".to_owned(),
+        ))
+    }
+
+    pub fn to_json_value(&self) -> Value {
+        match self {
+            Self::Auto => Value::String("auto".to_owned()),
+            Self::Explicit { provider, model_id } => serde_json::json!({
+                "provider": provider,
+                "modelId": model_id,
+            }),
+        }
+    }
+}
+
+impl Serialize for VoicePolishModel {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        self.to_json_value().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for VoicePolishModel {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = Value::deserialize(deserializer)?;
+        Self::from_json_value(&value).map_err(serde::de::Error::custom)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceSettings {
@@ -52,6 +127,12 @@ pub struct VoiceSettings {
     pub hotkey: String,
     #[serde(default)]
     pub trigger_mode: VoiceTriggerMode,
+    /// Whether cloud AI text polishing runs after local streaming recognition.
+    #[serde(default = "default_true")]
+    pub ai_polish: bool,
+    /// Model selection for cloud AI text polishing (`"auto"` or `{ provider, modelId }`).
+    #[serde(default)]
+    pub polish_model: VoicePolishModel,
 }
 
 fn default_true() -> bool {
@@ -69,7 +150,9 @@ impl Default for VoiceSettings {
             desktop_microphone_id: String::new(),
             web_microphone_id: String::new(),
             hotkey: DEFAULT_VOICE_HOTKEY.to_owned(),
-            trigger_mode: VoiceTriggerMode::Hold,
+            trigger_mode: VoiceTriggerMode::Toggle,
+            ai_polish: true,
+            polish_model: VoicePolishModel::Auto,
         }
     }
 }
@@ -82,6 +165,8 @@ pub struct VoiceSettingsPatch {
     pub web_microphone_id: Option<String>,
     pub hotkey: Option<String>,
     pub trigger_mode: Option<VoiceTriggerMode>,
+    pub ai_polish: Option<bool>,
+    pub polish_model: Option<VoicePolishModel>,
     pub reset: Option<bool>,
 }
 
@@ -180,12 +265,30 @@ fn decode_voice_map(map: &serde_json::Map<String, Value>) -> Result<VoiceSetting
         .and_then(Value::as_str)
         .and_then(VoiceTriggerMode::parse)
         .unwrap_or_default();
+    let ai_polish = match map.get("aiPolish") {
+        None => true,
+        Some(v) => v.as_bool().ok_or_else(|| {
+            SettingsError::ConfigurationUnavailable(
+                "语音输入配置 voice.json 中的 aiPolish 字段类型无效。".to_owned(),
+            )
+        })?,
+    };
+    let polish_model = match map.get("polishModel") {
+        None => VoicePolishModel::Auto,
+        Some(v) => VoicePolishModel::from_json_value(v).map_err(|_| {
+            SettingsError::ConfigurationUnavailable(
+                "语音输入配置 voice.json 中的 polishModel 字段格式无效。".to_owned(),
+            )
+        })?,
+    };
     Ok(VoiceSettings {
         enabled,
         desktop_microphone_id,
         web_microphone_id,
         hotkey,
         trigger_mode,
+        ai_polish,
+        polish_model,
     })
 }
 
@@ -278,6 +381,12 @@ impl VoiceSettingsStore {
         if let Some(mode) = patch.trigger_mode {
             next.trigger_mode = mode;
         }
+        if let Some(ai_polish) = patch.ai_polish {
+            next.ai_polish = ai_polish;
+        }
+        if let Some(polish_model) = patch.polish_model {
+            next.polish_model = polish_model;
+        }
 
         map.insert("enabled".to_owned(), Value::Bool(next.enabled));
         map.insert(
@@ -293,6 +402,8 @@ impl VoiceSettingsStore {
             "triggerMode".to_owned(),
             Value::String(next.trigger_mode.as_str().to_owned()),
         );
+        map.insert("aiPolish".to_owned(), Value::Bool(next.ai_polish));
+        map.insert("polishModel".to_owned(), next.polish_model.to_json_value());
         map.remove("microphoneId");
         map.remove("smartPolish");
 
@@ -333,6 +444,7 @@ mod tests {
     fn enabled_defaults_true_and_invalid_type_fails_closed() {
         let def = VoiceSettings::default();
         assert!(def.enabled);
+        assert_eq!(def.trigger_mode, VoiceTriggerMode::Toggle);
         let mut bad = serde_json::Map::new();
         bad.insert("enabled".into(), Value::String("true".into()));
         assert!(decode_voice_map(&bad).is_err());

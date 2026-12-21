@@ -19,6 +19,7 @@ pub mod session_store;
 pub(crate) mod sse;
 pub mod state;
 pub mod tool_presenter;
+pub mod voice_fsm;
 pub mod workspace;
 
 pub use bootstrap::{
@@ -35,7 +36,7 @@ pub use http::AppHttpClient;
 pub use outbox::{ExitCheckReport, OutboxItem, OutboxItemState, SessionOutbox, WebSwitchCheck};
 pub use runtime::{
     ClientBootstrapResult, ClientHandle, ClientRuntimeOptions, CstClient, OpReceipt,
-    PendingClientBootstrap, PreparedBootstrap, ReconcileReport, SendSubmissionOutcome,
+    PendingClientBootstrap, PreparedBootstrap, ReconcileReport, SendSubmissionOutcome, VoiceStream,
 };
 pub use session_store::{FinishLoadingOutcome, SessionStore, SessionViewSnapshot};
 pub use state::{
@@ -46,9 +47,10 @@ pub use state::{
     ModelScopeMatchDto, ModelScopeRuleDto, ModelsSnapshot, ProviderStatusDto, RecentExportFileDto,
     RecentExportSummary, RunbookExecutionDto, SessionSummary, ThemeModeDto, TuiSettingsDto,
     TuiSettingsPatchDto, UiHintsDto, UpdateChannelDto, UpdatePhaseDto, UpdateStateDto,
-    UpdateStatusDto, VoicePackageStateDto, VoicePackageStatusDto, VoiceSettingsDto,
-    VoiceTranscribeResultDto, VoiceTriggerModeDto, WebOpenDto, WebSearchProvidersDto,
-    WebSearchSettingsDto, WebSearchSsrfDto,
+    UpdateStatusDto, VoicePackageStateDto, VoicePackageStatusDto, VoicePolishModelDto,
+    VoicePolishModelOptionDto, VoicePolishRequestDto, VoicePolishResponseDto, VoiceSettingsDto,
+    VoiceStreamChunkDto, VoiceStreamStartDto, VoiceTranscribeResultDto, VoiceTriggerModeDto,
+    WebOpenDto, WebSearchProvidersDto, WebSearchSettingsDto, WebSearchSsrfDto,
 };
 pub use tool_presenter::{
     CardStatus, CodemodeNestedCallView, CommandItem, FieldRow, ListingItem, NoticeStatus,

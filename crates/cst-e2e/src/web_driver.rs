@@ -341,13 +341,20 @@ pub struct WebPage {
 
 impl WebPage {
     async fn configure(page: Page) -> Result<Self> {
-        page.emulate_media_features(vec![emulation::MediaFeature {
-            name: "prefers-reduced-motion".into(),
-            value: "reduce".into(),
-        }])
-        .await?;
         let diagnostics = Arc::new(PageDiagnostics::attach(&page).await?);
-        Ok(Self { page, diagnostics })
+        let page = Self { page, diagnostics };
+        page.set_reduced_motion(true).await?;
+        Ok(page)
+    }
+
+    pub async fn set_reduced_motion(&self, reduced: bool) -> Result<()> {
+        self.page
+            .emulate_media_features(vec![emulation::MediaFeature {
+                name: "prefers-reduced-motion".into(),
+                value: if reduced { "reduce" } else { "no-preference" }.into(),
+            }])
+            .await?;
+        Ok(())
     }
 
     /// Install page-local device doubles before the SPA can request hardware access.
@@ -550,15 +557,18 @@ impl WebPage {
     /// Dispatch a real Chromium key event, including modifier state for global shortcuts.
     pub async fn press_key(&self, key: &str) -> Result<()> {
         let (modifiers, key) = key.strip_prefix("Ctrl+").map_or((0, key), |key| (2, key));
-        let (code, vk) = match key {
-            "Enter" => ("Enter".into(), 13),
-            "Escape" => ("Escape".into(), 27),
-            "Backspace" => ("Backspace".into(), 8),
-            "Tab" => ("Tab".into(), 9),
-            "ArrowDown" => ("ArrowDown".into(), 40),
+        let (dom_key, code, vk) = match key {
+            "Enter" => ("Enter", "Enter".into(), 13),
+            "Escape" => ("Escape", "Escape".into(), 27),
+            "Backspace" => ("Backspace", "Backspace".into(), 8),
+            "Tab" => ("Tab", "Tab".into(), 9),
+            "ArrowLeft" => ("ArrowLeft", "ArrowLeft".into(), 37),
+            "ArrowRight" => ("ArrowRight", "ArrowRight".into(), 39),
+            "ArrowDown" => ("ArrowDown", "ArrowDown".into(), 40),
+            "AltRight" => ("Alt", "AltRight".into(), 165),
             letter if letter.len() == 1 && letter.as_bytes()[0].is_ascii_alphabetic() => {
                 let upper = letter.to_ascii_uppercase();
-                (format!("Key{upper}"), i64::from(upper.as_bytes()[0]))
+                (key, format!("Key{upper}"), i64::from(upper.as_bytes()[0]))
             }
             _ => return Err(format!("Unsupported E2E key: {key}").into()),
         };
@@ -570,10 +580,16 @@ impl WebPage {
         for kind in [down, input::DispatchKeyEventType::KeyUp] {
             let mut event = input::DispatchKeyEventParams::builder()
                 .r#type(kind.clone())
-                .key(key)
+                .key(dom_key)
                 .code(&code)
                 .windows_virtual_key_code(vk)
-                .modifiers(modifiers);
+                .modifiers(
+                    if key == "AltRight" && kind != input::DispatchKeyEventType::KeyUp {
+                        modifiers | 1
+                    } else {
+                        modifiers
+                    },
+                );
             if kind == input::DispatchKeyEventType::KeyDown {
                 event = event.text("\r");
             }

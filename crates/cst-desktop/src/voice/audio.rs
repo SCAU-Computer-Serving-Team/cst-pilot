@@ -37,9 +37,6 @@ pub enum CaptureEndReason {
 pub struct LiveAudioMeter {
     /// Smoothed RMS level scaled to `0..=1000`.
     level_permille: AtomicU32,
-    /// Packed 5-band visual bar levels (each byte `0..=100`).
-    bars_lo: AtomicU32,
-    bars_hi: AtomicU32,
 }
 
 impl LiveAudioMeter {
@@ -51,18 +48,7 @@ impl LiveAudioMeter {
         (self.level_permille.load(Ordering::Relaxed).min(1000)) as f32 / 1000.0
     }
 
-    pub fn waveform_bars(&self) -> [f32; 5] {
-        let lo = self.bars_lo.load(Ordering::Relaxed);
-        let hi = self.bars_hi.load(Ordering::Relaxed);
-        let b0 = (lo & 0xff) as f32 / 100.0;
-        let b1 = ((lo >> 8) & 0xff) as f32 / 100.0;
-        let b2 = ((lo >> 16) & 0xff) as f32 / 100.0;
-        let b3 = ((lo >> 24) & 0xff) as f32 / 100.0;
-        let b4 = (hi & 0xff) as f32 / 100.0;
-        [b0, b1, b2, b3, b4]
-    }
-
-    fn update_from_samples(&self, samples: &[f32], tick: u64) {
+    fn update_from_samples(&self, samples: &[f32]) {
         if samples.is_empty() {
             return;
         }
@@ -78,29 +64,17 @@ impl LiveAudioMeter {
         };
         self.level_permille
             .store((smoothed * 1000.0).round() as u32, Ordering::Relaxed);
-
-        let weights = [0.65_f32, 0.90, 1.00, 0.85, 0.60];
-        let mut vals = [0u32; 5];
-        for (i, w) in weights.iter().enumerate() {
-            let phase = ((tick as f32 * 0.45) + (i as f32 * 1.15)).sin() * 0.16 + 0.84;
-            let bar = (0.14 + smoothed * 0.86 * w * phase).clamp(0.12, 1.0);
-            vals[i] = (bar * 100.0).round() as u32;
-        }
-        let lo = vals[0] | (vals[1] << 8) | (vals[2] << 16) | (vals[3] << 24);
-        self.bars_lo.store(lo, Ordering::Relaxed);
-        self.bars_hi.store(vals[4], Ordering::Relaxed);
     }
 
     fn reset(&self) {
         self.level_permille.store(0, Ordering::Relaxed);
-        self.bars_lo.store(0, Ordering::Relaxed);
-        self.bars_hi.store(0, Ordering::Relaxed);
     }
 }
 
 pub struct VoiceCaptureHandle {
     stop_flag: Arc<AtomicBool>,
     meter: Arc<LiveAudioMeter>,
+    live_pcm16: Arc<Mutex<Vec<u8>>>,
     end_reason: Arc<Mutex<Option<CaptureEndReason>>>,
     started_at: Instant,
     thread: Option<JoinHandle<Result<CapturedAudio, String>>>,
@@ -109,6 +83,11 @@ pub struct VoiceCaptureHandle {
 impl VoiceCaptureHandle {
     pub fn meter(&self) -> Arc<LiveAudioMeter> {
         Arc::clone(&self.meter)
+    }
+
+    /// Shared FIFO byte buffer of freshly captured 16 kHz mono PCM16 LE chunks for streaming ASR.
+    pub fn live_pcm16(&self) -> Arc<Mutex<Vec<u8>>> {
+        Arc::clone(&self.live_pcm16)
     }
 
     pub fn elapsed(&self) -> Duration {
@@ -187,9 +166,11 @@ pub fn start_capture(
 ) -> Result<VoiceCaptureHandle, String> {
     let stop_flag = Arc::new(AtomicBool::new(false));
     let meter = LiveAudioMeter::new();
+    let live_pcm16 = Arc::new(Mutex::new(Vec::<u8>::new()));
     let end_reason = Arc::new(Mutex::new(None));
     let stop_bg = Arc::clone(&stop_flag);
     let meter_bg = Arc::clone(&meter);
+    let live_bg = Arc::clone(&live_pcm16);
     let end_bg = Arc::clone(&end_reason);
     let target_id = device_id
         .map(str::trim)
@@ -207,13 +188,14 @@ pub fn start_capture(
                     record_audio,
                     stop_bg,
                     meter_bg,
+                    live_bg,
                     end_bg,
                     ready_tx,
                 )
             }
             #[cfg(not(windows))]
             {
-                let _ = (target_id, record_audio, stop_bg, meter_bg, end_bg);
+                let _ = (target_id, record_audio, stop_bg, meter_bg, live_bg, end_bg);
                 let err = "当前平台不支持原生麦克风采集。".to_owned();
                 let _ = ready_tx.send(Err(err.clone()));
                 Err(err)
@@ -225,6 +207,7 @@ pub fn start_capture(
         Ok(Ok(())) => Ok(VoiceCaptureHandle {
             stop_flag,
             meter,
+            live_pcm16,
             end_reason,
             started_at: Instant::now(),
             thread: Some(thread),
@@ -443,6 +426,7 @@ mod win_wasapi {
         record_audio: bool,
         stop_flag: Arc<AtomicBool>,
         meter: Arc<LiveAudioMeter>,
+        live_pcm16: Arc<Mutex<Vec<u8>>>,
         end_reason: Arc<Mutex<Option<CaptureEndReason>>>,
         ready_tx: std::sync::mpsc::SyncSender<Result<(), String>>,
     ) -> Result<CapturedAudio, String> {
@@ -564,12 +548,10 @@ mod win_wasapi {
         });
         let ratio = src_rate as f64 / TARGET_SAMPLE_RATE as f64;
         let mut resample_pos = 0.0f64;
-        let mut tick = 0u64;
         let mut fatal_device_err: Option<String> = None;
 
         while !stop_flag.load(Ordering::Acquire) {
             std::thread::sleep(Duration::from_millis(16));
-            tick = tick.wrapping_add(1);
 
             while !stop_flag.load(Ordering::Acquire) {
                 if record_audio && recording_limit(started.elapsed(), mono_16k.len()) {
@@ -663,9 +645,10 @@ mod win_wasapi {
                 // SAFETY: Releases buffer acquired by GetBuffer.
                 let _ = unsafe { capture_client.ReleaseBuffer(num_frames) };
 
-                meter.update_from_samples(&chunk_mono, tick);
+                meter.update_from_samples(&chunk_mono);
 
                 if record_audio {
+                    let prev_len = mono_16k.len();
                     if src_rate == TARGET_SAMPLE_RATE {
                         let remain = MAX_CAPTURE_SAMPLES_16K.saturating_sub(mono_16k.len());
                         let take = chunk_mono.len().min(remain);
@@ -679,6 +662,15 @@ mod win_wasapi {
                             &mut mono_16k,
                             MAX_CAPTURE_SAMPLES_16K,
                         );
+                    }
+                    if mono_16k.len() > prev_len
+                        && let Ok(mut guard) = live_pcm16.lock()
+                    {
+                        guard.reserve((mono_16k.len() - prev_len) * 2);
+                        for &s in &mono_16k[prev_len..] {
+                            let v = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+                            guard.extend_from_slice(&v.to_le_bytes());
+                        }
                     }
                 }
             }

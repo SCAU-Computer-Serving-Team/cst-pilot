@@ -202,7 +202,13 @@ a:focus-visible, button:focus-visible, summary:focus-visible, .markdown-table:fo
 .composer .composer-input-slot { width: 100%; height: var(--composer-input-h, auto); min-height: 24px; overflow: clip; transition: height var(--duration-resize) var(--ease-out); }
 .composer .composer-input-slot[data-sizing="instant"] { transition: none !important; }
 @media (prefers-reduced-motion: reduce) { .composer .composer-input-slot { transition: none; } }
-.composer .composer-input { appearance: none; resize: none; border: 0; box-shadow: none; outline: none; background: transparent; color: var(--text-primary); width: 100%; min-height: 24px; max-height: none; padding: 0; opacity: 1; font-size: var(--font-body); line-height: var(--line-body); white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; overflow: clip; cursor: text; }
+.composer .composer-input { appearance: none; resize: none; border: 0; box-shadow: none; outline: none; background: transparent; color: var(--text-primary); caret-color: var(--text-primary); -webkit-font-smoothing: antialiased; width: 100%; min-height: 24px; max-height: none; padding: 0; opacity: 1; font-size: var(--font-body); line-height: var(--line-body); white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; overflow: clip; cursor: text; }
+.composer[data-voice-active="true"] .composer-input { caret-color: transparent; }
+.composer .composer-input [data-voice-preview],
+.composer .composer-input [data-voice-pending] { color: var(--text-secondary); }
+@keyframes voice-polish-settle { from { color: var(--text-secondary); } to { color: var(--text-primary); } }
+.composer .composer-input [data-voice-settling] { color: var(--text-primary); animation: voice-polish-settle calc(200ms * var(--motion-scale)) var(--ease-out); }
+@media (prefers-reduced-motion: reduce) { .composer .composer-input [data-voice-settling] { animation: none; } }
 .composer .composer-input[data-overflow="true"] { max-height: 192px; overflow-y: auto; overscroll-behavior-y: contain; }
 .composer .composer-input:empty::before { content: attr(data-placeholder); color: var(--text-secondary); opacity: 1; padding-top: 0; }
 /* 行内技能与文件标记胶囊（对齐 MkfFr：高 28px、圆角 4px、左侧 20×20 主题浅底图标槽、右侧 20×20 移除钮） */
@@ -217,29 +223,84 @@ a:focus-visible, button:focus-visible, summary:focus-visible, .markdown-table:fo
 .composer-chip .chip-remove:hover { background: var(--bg-hover); color: var(--text-primary); }
 .composer-chip .chip-remove:focus-visible { box-shadow: var(--focus-shadow); outline: none; }
 .composer .composer-input::placeholder { color: var(--text-secondary); opacity: 1; padding-top: 0; }
-/* 输入框操作栏 QG05v：高 28px，左紧凑三钮（24×24，gap 2px）+ 语音状态胶囊 + 右上下文/模型/发送 */
-.composer-actions { display: flex; align-items: center; gap: var(--space-inline); height: var(--h-compact); min-height: var(--h-compact); }
-.composer-left-tools { display: inline-flex; align-items: center; gap: var(--space-micro); flex: none; }
-.composer-spacer { flex: 1; }
+/* 输入框操作栏 QG05v / g8Rym / KPlaB：高 28px，左紧凑三钮常驻双层原位过渡无框主题蓝采音轨，识别态恢复三钮并原位切 14px 加载圆，失败静默退出 */
+.composer-actions { display: flex; align-items: center; justify-content: space-between; gap: var(--space-inline); height: var(--h-compact); min-height: var(--h-compact); }
+.composer-left-morph { position: relative; flex: 1 1 160px; min-width: 88px; container-type: inline-size; height: var(--h-compact); display: flex; align-items: center; justify-content: flex-start; }
+.composer-left-tools { display: inline-flex; align-items: center; gap: var(--space-micro); height: var(--h-compact); position: relative; z-index: 2; flex: none; }
+.composer-left-tools > .composer-tool-item { display: inline-flex; align-items: center; opacity: 1; transform: translateX(0) scale(1); transition: opacity calc(162ms * var(--motion-scale)) var(--ease-out), transform calc(180ms * var(--motion-scale)) var(--ease-out); }
+.composer-actions:not([data-voice-state="recording"]) .composer-left-tools > .composer-tool-item[data-idx="0"] { transition-delay: calc(20ms * var(--motion-scale)); }
+.composer-actions:not([data-voice-state="recording"]) .composer-left-tools > .composer-tool-item[data-idx="1"] { transition-delay: calc(36ms * var(--motion-scale)); }
+.composer-actions:not([data-voice-state="recording"]) .composer-left-tools > .composer-tool-item[data-idx="2"] { transition-delay: calc(52ms * var(--motion-scale)); }
+.composer-actions[data-voice-state="recording"] .composer-left-tools { pointer-events: none; }
+.composer-actions[data-voice-state="recording"] .composer-left-tools > .composer-tool-item { opacity: 0; transition: opacity calc(130ms * var(--motion-scale)) var(--ease-out), transform calc(140ms * var(--motion-scale)) var(--ease-out); }
+.composer-actions[data-voice-state="recording"] .composer-left-tools > .composer-tool-item[data-idx="2"] { transform: translateX(-10px) scale(0.82); transition-delay: 0ms; }
+.composer-actions[data-voice-state="recording"] .composer-left-tools > .composer-tool-item[data-idx="1"] { transform: translateX(-6px) scale(0.84); transition-delay: calc(16ms * var(--motion-scale)); }
+.composer-actions[data-voice-state="recording"] .composer-left-tools > .composer-tool-item[data-idx="0"] { transform: translateX(-2px) scale(0.86); transition-delay: calc(28ms * var(--motion-scale)); }
+.composer-mic-swap { position: relative; width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; }
+.composer-mic-swap > span { position: absolute; inset: 0; display: inline-flex; align-items: center; justify-content: center; transition: opacity calc(150ms * var(--motion-scale)) var(--ease-out), transform calc(220ms * var(--motion-scale)) var(--ease-spring); }
+.composer-mic-ico { opacity: 1; transform: scale(1); }
+.composer-mic-loader { opacity: 0; transform: scale(0.68) rotate(-28deg); }
+.composer-actions:is([data-voice-state="flushing"], [data-voice-state="polishing"]) .composer-mic-ico { opacity: 0; transform: scale(0.68); transition: opacity calc(130ms * var(--motion-scale)) var(--ease-out), transform calc(150ms * var(--motion-scale)) var(--ease-out); }
+.composer-actions:is([data-voice-state="flushing"], [data-voice-state="polishing"]) .composer-mic-loader { opacity: 1; transform: scale(1) rotate(0deg); }
+.composer-mic-ring-spin { display: block; animation: tool-spin 850ms linear infinite; }
+.composer-actions:not([data-voice-state="flushing"]):not([data-voice-state="polishing"]) .composer-mic-ring-spin { animation-play-state: paused; }
 .composer-actions > * { display: inline-flex; align-items: center; justify-content: center; }
+.composer-actions > .composer-left-morph { justify-content: flex-start; }
 .composer-actions .composer-icon { color: var(--text-secondary); opacity: 1; }
 .composer-actions .composer-icon.xs-24 { width: var(--h-inline); height: var(--h-inline); min-width: var(--h-inline); min-height: var(--h-inline); padding: 0; }
 .composer-actions .composer-icon > svg { width: 14px; height: 14px; margin: 0; }
-.composer-actions .composer-voice-btn.is-recording { background: var(--accent-tint); color: var(--status-danger); }
-.composer-voice-pill { display: inline-flex; align-items: center; gap: var(--space-detail); height: var(--h-inline); padding: 0 var(--space-tight) 0 var(--space-inline); border: 1px solid var(--border-subtle); border-radius: var(--radius-full); background: var(--bg-surface); font-size: var(--font-caption); line-height: var(--line-caption); color: var(--text-secondary); white-space: nowrap; max-width: 300px; }
-.composer-voice-pill.is-error { border-color: var(--status-warning); }
-.composer-voice-dot { width: 6px; height: 6px; border-radius: var(--radius-full); flex: none; }
-.composer-voice-dot.is-recording { background: var(--status-danger); }
-.composer-voice-dot.is-transcribing { background: var(--accent-solid); }
-.composer-voice-wave { display: inline-flex; align-items: center; gap: 2px; height: 14px; }
-.composer-voice-bar { width: 2px; border-radius: var(--radius-full); background: var(--accent-solid); transition: height 60ms var(--ease-out); }
-.composer-voice-time { color: var(--text-primary); font-weight: 500; font-variant-numeric: tabular-nums; }
-.composer-voice-hint { color: var(--text-muted); }
-.composer-voice-err { color: var(--status-danger); overflow: hidden; text-overflow: ellipsis; }
-.composer-voice-retry { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border: 0; border-radius: var(--radius-control); background: var(--accent-tint); color: var(--accent-ink); font-size: var(--font-caption); font-weight: 500; cursor: default; }
-.composer-voice-retry:hover { background: var(--bg-hover); }
-.composer-voice-pill-close { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: var(--radius-full); background: transparent; color: var(--text-muted); cursor: default; }
-.composer-voice-pill-close:hover { background: var(--bg-hover); color: var(--text-primary); }
+@keyframes voice-halo-pulse { 0%, 100% { transform: scale(1); opacity: 0.18; } 50% { transform: scale(1.28); opacity: 0.08; } }
+.composer-voice-rail { position: absolute; left: 0; top: 0; height: var(--h-compact); max-width: 100%; display: inline-flex; align-items: center; gap: var(--space-component); min-width: 0; z-index: 3; font-size: var(--font-caption); line-height: var(--line-caption); white-space: nowrap; opacity: 0; transform: translateX(-6px); pointer-events: none; transition: opacity calc(140ms * var(--motion-scale)) var(--ease-out), transform calc(140ms * var(--motion-scale)) var(--ease-out); }
+.composer-actions[data-voice-state="recording"] .composer-voice-rail { opacity: 1; transform: translateX(0); pointer-events: auto; transition: opacity calc(180ms * var(--motion-scale)) var(--ease-out) calc(28ms * var(--motion-scale)), transform calc(180ms * var(--motion-scale)) var(--ease-out) calc(28ms * var(--motion-scale)); }
+.composer-voice-clock { display: inline-flex; align-items: center; gap: var(--space-inline); flex: none; }
+.composer-voice-dot { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; flex: none; opacity: 0; transform: scale(0.74); transition: opacity calc(130ms * var(--motion-scale)) var(--ease-out), transform calc(140ms * var(--motion-scale)) var(--ease-out); }
+.composer-actions[data-voice-state="recording"] .composer-voice-dot { opacity: 1; transform: scale(1); transition: opacity calc(170ms * var(--motion-scale)) var(--ease-out) calc(24ms * var(--motion-scale)), transform calc(200ms * var(--motion-scale)) var(--ease-spring) calc(24ms * var(--motion-scale)); }
+.composer-voice-dot-halo { position: absolute; inset: 0; border-radius: var(--radius-full); background: var(--accent-solid); opacity: 0.18; animation: voice-halo-pulse 1800ms var(--ease-in-out) infinite; }
+.composer-actions:not([data-voice-state="recording"]) .composer-voice-dot-halo { animation-play-state: paused; }
+.composer-voice-dot-core { position: relative; width: 6px; height: 6px; border-radius: var(--radius-full); background: var(--accent-solid); }
+.composer-voice-time { color: var(--text-primary); font-weight: 500; font-variant-numeric: tabular-nums; min-width: 34px; flex: none; }
+.composer-voice-divider { width: 1px; height: 12px; background: var(--border-subtle); flex: none; }
+.composer-voice-wave { display: inline-flex; align-items: center; gap: 3px; height: 20px; flex: 0 1 auto; min-width: 0; overflow: hidden; justify-content: flex-end; clip-path: inset(0 100% 0 0); transition: clip-path calc(140ms * var(--motion-scale)) var(--ease-out); }
+.composer-actions[data-voice-state="recording"] .composer-voice-wave { clip-path: inset(0 0 0 0); transition: clip-path calc(190ms * var(--motion-scale)) var(--ease-out) calc(40ms * var(--motion-scale)); }
+.composer-voice-bar { flex: none; width: 2px; height: 18px; border-radius: var(--radius-full); background: var(--border-strong); transform-origin: center center; will-change: transform; transition: transform calc(60ms * var(--motion-scale)) var(--ease-out), background-color calc(120ms * var(--motion-scale)) var(--ease-out); }
+.composer-voice-bar[data-lvl="mid"] { background: color-mix(in srgb, var(--accent-ink) 54%, var(--border-strong)); }
+.composer-voice-bar[data-lvl="high"] { background: var(--accent-ink); }
+.composer-voice-close { display: inline-flex; align-items: center; justify-content: center; width: var(--h-inline); height: var(--h-inline); padding: 0; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-secondary); flex: none; cursor: default; opacity: 0; transform: translateX(-4px) scale(0.88); transition: opacity calc(130ms * var(--motion-scale)) var(--ease-out), transform calc(140ms * var(--motion-scale)) var(--ease-out), background-color var(--fast) var(--ease-out), color var(--fast) var(--ease-out); }
+.composer-actions[data-voice-state="recording"] .composer-voice-close { opacity: 1; transform: translateX(0) scale(1); transition: opacity calc(180ms * var(--motion-scale)) var(--ease-out) calc(55ms * var(--motion-scale)), transform calc(180ms * var(--motion-scale)) var(--ease-out) calc(55ms * var(--motion-scale)), background-color var(--fast) var(--ease-out), color var(--fast) var(--ease-out); }
+.composer-voice-close:hover { background: var(--bg-hover); color: var(--text-primary); }
+.composer-voice-close:active { transform: scale(var(--scale-press)); }
+.composer-voice-close:focus-visible { outline: none; box-shadow: var(--focus-shadow); }
+.composer-voice-stop-square { display: block; width: 9px; height: 9px; border-radius: 2px; background: currentColor; }
+.composer-actions[data-voice-paused="true"] .composer-mic-ring-spin,
+.composer-actions[data-voice-paused="true"] .composer-voice-dot-halo { animation-play-state: paused; }
+@container (max-width: 236px) {
+  .composer-voice-rail { gap: var(--space-inline); }
+  .composer-voice-clock { gap: var(--space-detail); }
+}
+@container (max-width: 168px) {
+  .composer-voice-rail { gap: var(--space-detail); }
+  .composer-voice-clock { gap: var(--space-tight); }
+  .composer-voice-wave { gap: 2px; }
+  .composer-voice-close { margin-left: 2px; }
+}
+@container (max-width: 112px) {
+  .composer-voice-divider, .composer-voice-wave { display: none; }
+  .composer-voice-rail { gap: var(--space-inline); }
+  .composer-voice-clock { gap: var(--space-tight); }
+}
+@container (max-width: 92px) { .composer-voice-time { font-size: 11px; min-width: 0; } }
+.composer-actions[data-voice-paused="true"] .composer-left-morph * { transition: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  .composer-left-tools > .composer-tool-item,
+  .composer-mic-swap > span,
+  .composer-mic-ring-spin,
+  .composer-voice-rail,
+  .composer-voice-dot,
+  .composer-voice-dot-halo,
+  .composer-voice-wave,
+  .composer-voice-bar,
+  .composer-voice-close { animation: none !important; transition: none !important; }
+}
 .context-meter-wrap { position: relative; display: inline-flex; align-items: center; min-inline-size: 0; margin: 0; padding: 0; border: 0; }
 .context-meter { padding: 0; }
 .btn-icon.sm-28.context-meter > .context-ring { display: block; width: 14px; height: 14px; flex-shrink: 0; margin: 0; }
@@ -276,6 +337,7 @@ a.context-more[target="_blank"] { cursor: pointer; }
 .model-chevron { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 12px; height: 12px; color: var(--text-secondary); }
 .model-chevron > svg { width: 12px; height: 12px; margin: 0; }
 .composer-actions .composer-send { width: var(--h-compact); height: var(--h-compact); min-width: var(--h-compact); min-height: var(--h-compact); padding: 0; border-radius: var(--radius-control); opacity: 1; }
+.composer-actions .composer-send[data-voice-disabled="true"] { background: var(--bg-surface); border: 1px solid var(--border-subtle); color: var(--text-muted); opacity: 1; box-shadow: none; }
 .composer-actions .composer-send > svg { width: 14px; height: 14px; margin: 0; flex-shrink: 0; }
 .composer-actions .composer-send[data-stopping] > svg { width: 12px; height: 12px; }
 .chat-layout .sidebar { --app-sidebar: var(--chat-sidebar); --app-sidebar-border: var(--chat-border); --app-ink: var(--chat-ink); --app-muted: var(--chat-muted); }
@@ -291,6 +353,23 @@ a.context-more[target="_blank"] { cursor: pointer; }
   .sidebar-backdrop[data-open="true"] { opacity: 1; visibility: visible; pointer-events: auto; transition: opacity var(--normal) var(--ease-out), visibility 0s; }
 }
 .chat-main { --chat-column-max-width: 816px; --chat-column-gutter: 24px; position: relative; flex: 1; min-width: 0; min-height: 0; height: 100%; overflow: hidden; background: var(--bg-workspace); color: var(--text-primary); font-size: var(--font-body); line-height: var(--line-body); }
+/* 首轮主页 -> 对话过场（对齐 storybook.html motion-first-turn：背景 240ms 淡出、欢迎标 150ms 上收、输入框 250ms FLIP 落底、气泡 240ms 微缩上浮、工作中 +60ms 错位） */
+.workspace-content[data-first-turn-exit="true"] { background: var(--bg-workspace); }
+.workspace-content[data-first-turn-exit="true"] > .chat-main { z-index: 2; background: transparent; }
+.workspace-content[data-first-turn-exit="true"] > .chat-main > .chat-header { background: transparent; }
+.chat-main[data-first-turn-enter="true"] > .chat-header { animation: first-turn-header-in var(--duration-open) var(--ease-out) calc(40ms * var(--motion-scale)) backwards; }
+.chat-main[data-first-turn-enter="true"] .chat-loaded { animation: none; }
+.chat-main[data-first-turn-enter="true"] .chat-composer-area { animation: none; }
+.home-backdrop[data-first-turn-exiting="true"] { z-index: 1; animation: first-turn-bg-out var(--normal) var(--ease-out) forwards; }
+.home-first-turn-exit { position: absolute; inset: 0; z-index: 1; pointer-events: none; overflow: hidden; }
+.home-first-turn-overlay { position: relative; z-index: 2; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; padding: 0 var(--space-section); animation: first-turn-welcome-out var(--fast) var(--ease-out) forwards; }
+@keyframes first-turn-bg-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes first-turn-welcome-out { from { opacity: 1; transform: translateY(0); } to { opacity: 0; transform: translateY(-10px); } }
+@keyframes first-turn-header-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: translateY(0); } }
+@media (prefers-reduced-motion: reduce) {
+  .home-backdrop[data-first-turn-exiting="true"], .home-first-turn-exit { display: none; }
+  .chat-main[data-first-turn-enter="true"] > .chat-header { animation: none; }
+}
 /* 统一 44px 页头（对齐 HUkqs / MKlBE / xWJOf / r70102 / r30114） */
 .chat-header { display: flex; align-items: center; gap: var(--space-component); width: 100%; height: var(--h-header); flex: 0 0 var(--h-header); padding: 0 var(--space-section) 0 var(--space-group); background: var(--bg-workspace); border-bottom: 1px solid var(--border-subtle); color: var(--text-secondary); }
 .app-layout.sidebar-collapsed .chat-header { padding-left: var(--space-component); gap: var(--space-inline); }

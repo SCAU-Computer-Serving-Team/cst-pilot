@@ -29,6 +29,10 @@ struct WorkerResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pong: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    streaming: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_final: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     raw_text: Option<String>,
@@ -39,22 +43,45 @@ struct WorkerResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     decode_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    segments: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     error_kind: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
 
 impl WorkerResponse {
-    fn err(id: String, error_kind: &'static str, msg: impl Into<String>) -> Self {
+    fn ok(id: String) -> Self {
         Self {
             id,
-            ok: false,
+            ok: true,
             pong: None,
+            streaming: None,
+            is_final: None,
             text: None,
             raw_text: None,
             speech_detected: None,
             duration_ms: None,
             decode_ms: None,
+            segments: None,
+            error_kind: None,
+            error: None,
+        }
+    }
+
+    fn err(id: String, error_kind: &'static str, msg: impl Into<String>) -> Self {
+        Self {
+            id,
+            ok: false,
+            pong: None,
+            streaming: None,
+            is_final: None,
+            text: None,
+            raw_text: None,
+            speech_detected: None,
+            duration_ms: None,
+            decode_ms: None,
+            segments: None,
             error_kind: Some(error_kind),
             error: Some(msg.into()),
         }
@@ -123,36 +150,72 @@ fn write_json_line(out: &mut impl Write, value: &impl Serialize) -> io::Result<(
 
 fn handle_request(eng: &mut dyn engine::SttEngine, req: WorkerRequest) -> (WorkerResponse, bool) {
     match req.cmd.as_str() {
-        "ping" => (
-            WorkerResponse {
-                id: req.id,
-                ok: true,
-                pong: Some(true),
-                text: None,
-                raw_text: None,
-                speech_detected: None,
-                duration_ms: None,
-                decode_ms: None,
-                error_kind: None,
-                error: None,
-            },
-            false,
-        ),
-        "shutdown" => (
-            WorkerResponse {
-                id: req.id,
-                ok: true,
-                pong: None,
-                text: None,
-                raw_text: None,
-                speech_detected: None,
-                duration_ms: None,
-                decode_ms: None,
-                error_kind: None,
-                error: None,
-            },
-            true,
-        ),
+        "ping" => {
+            let mut resp = WorkerResponse::ok(req.id);
+            resp.pong = Some(true);
+            resp.streaming = Some(eng.supports_streaming());
+            (resp, false)
+        }
+        "shutdown" => (WorkerResponse::ok(req.id), true),
+        "stream_start" => match eng.stream_start() {
+            Ok(()) => {
+                let mut resp = WorkerResponse::ok(req.id);
+                resp.streaming = Some(eng.supports_streaming());
+                (resp, false)
+            }
+            Err(msg) => (WorkerResponse::err(req.id, "engine_error", msg), false),
+        },
+        "stream_chunk" => {
+            let samples = match audio::decode_pcm16_chunk_to_16k_mono(
+                req.pcm16_base64.as_deref(),
+                req.sample_rate,
+            ) {
+                Ok(s) => s,
+                Err(msg) => return (WorkerResponse::err(req.id, "invalid_input", msg), false),
+            };
+            match eng.stream_chunk(&samples) {
+                Ok(res) => {
+                    let mut resp = WorkerResponse::ok(req.id);
+                    resp.is_final = Some(false);
+                    resp.text = Some(res.text);
+                    resp.raw_text = Some(res.raw_text);
+                    (resp, false)
+                }
+                Err(msg) => (WorkerResponse::err(req.id, "invalid_input", msg), false),
+            }
+        }
+        "stream_finish" => {
+            let tail = match audio::decode_pcm16_chunk_to_16k_mono(
+                req.pcm16_base64.as_deref(),
+                req.sample_rate,
+            ) {
+                Ok(s) => s,
+                Err(msg) => {
+                    eng.stream_cancel();
+                    return (WorkerResponse::err(req.id, "invalid_input", msg), false);
+                }
+            };
+            match eng.stream_finish(&tail) {
+                Ok(res) => {
+                    let mut resp = WorkerResponse::ok(req.id);
+                    resp.is_final = Some(true);
+                    resp.text = Some(res.text);
+                    resp.raw_text = Some(res.raw_text);
+                    resp.speech_detected = Some(res.speech_detected);
+                    resp.duration_ms = Some(res.duration_ms);
+                    resp.decode_ms = Some(res.decode_ms);
+                    if !res.segments.is_empty() {
+                        resp.segments = Some(res.segments);
+                    }
+                    (resp, false)
+                }
+                Err(msg) => (WorkerResponse::err(req.id, "invalid_input", msg), false),
+            }
+        }
+        "stream_cancel" => {
+            eng.stream_cancel();
+            (WorkerResponse::ok(req.id), false)
+        }
         "transcribe" => {
             let decoded = match audio::decode_audio_to_16k_mono(
                 req.pcm16_base64.as_deref(),
@@ -163,21 +226,19 @@ fn handle_request(eng: &mut dyn engine::SttEngine, req: WorkerRequest) -> (Worke
                 Err(msg) => return (WorkerResponse::err(req.id, "invalid_input", msg), false),
             };
             match eng.transcribe(&decoded) {
-                Ok(res) => (
-                    WorkerResponse {
-                        id: req.id,
-                        ok: true,
-                        pong: None,
-                        text: Some(res.text),
-                        raw_text: Some(res.raw_text),
-                        speech_detected: Some(res.speech_detected),
-                        duration_ms: Some(res.duration_ms),
-                        decode_ms: Some(res.decode_ms),
-                        error_kind: None,
-                        error: None,
-                    },
-                    false,
-                ),
+                Ok(res) => {
+                    let mut resp = WorkerResponse::ok(req.id);
+                    resp.is_final = Some(true);
+                    resp.text = Some(res.text);
+                    resp.raw_text = Some(res.raw_text);
+                    resp.speech_detected = Some(res.speech_detected);
+                    resp.duration_ms = Some(res.duration_ms);
+                    resp.decode_ms = Some(res.decode_ms);
+                    if !res.segments.is_empty() {
+                        resp.segments = Some(res.segments);
+                    }
+                    (resp, false)
+                }
                 Err(msg) => (WorkerResponse::err(req.id, "engine_error", msg), false),
             }
         }
@@ -219,6 +280,7 @@ fn main() {
         "type": "ready",
         "engine": eng.engine_name(),
         "model": eng.model_name(),
+        "streaming": eng.supports_streaming(),
         "loadMs": load_ms,
     });
     if write_json_line(&mut stdout, &ready_payload).is_err() {
@@ -338,5 +400,88 @@ mod tests {
             },
         );
         assert!(sd_resp.ok && exit);
+    }
+
+    #[test]
+    fn invalid_finish_releases_the_stream() {
+        let mut eng = engine::MockEngine::new("test-stream");
+        let request = |cmd: &str| WorkerRequest {
+            id: "test".into(),
+            cmd: cmd.into(),
+            sample_rate: Some(16_000),
+            pcm16_base64: Some(STANDARD.encode([0])),
+            wav_base64: None,
+        };
+        assert!(handle_request(&mut eng, request("stream_start")).0.ok);
+        assert!(!handle_request(&mut eng, request("stream_finish")).0.ok);
+        assert!(engine::SttEngine::stream_chunk(&mut eng, &[1.0]).is_err());
+    }
+
+    #[test]
+    fn mock_worker_handles_streaming_lifecycle_and_cancel() {
+        let mut eng = engine::MockEngine::new("test-stream");
+        let (st, _) = handle_request(
+            &mut eng,
+            WorkerRequest {
+                id: "s1".into(),
+                cmd: "stream_start".into(),
+                sample_rate: None,
+                pcm16_base64: None,
+                wav_base64: None,
+            },
+        );
+        assert!(st.ok && st.streaming == Some(true));
+
+        let loud_pcm: Vec<u8> = (0..3200)
+            .flat_map(|i| (((i % 32) as i16) * 500).to_le_bytes())
+            .collect();
+        let (ch, _) = handle_request(
+            &mut eng,
+            WorkerRequest {
+                id: "s2".into(),
+                cmd: "stream_chunk".into(),
+                sample_rate: Some(16_000),
+                pcm16_base64: Some(STANDARD.encode(&loud_pcm)),
+                wav_base64: None,
+            },
+        );
+        assert!(ch.ok && ch.is_final == Some(false));
+        assert!(ch.text.as_deref().unwrap_or("").contains("200ms"));
+
+        let (fin, _) = handle_request(
+            &mut eng,
+            WorkerRequest {
+                id: "s3".into(),
+                cmd: "stream_finish".into(),
+                sample_rate: Some(16_000),
+                pcm16_base64: Some(STANDARD.encode(&loud_pcm)),
+                wav_base64: None,
+            },
+        );
+        assert!(fin.ok && fin.is_final == Some(true) && fin.speech_detected == Some(true));
+        assert_eq!(fin.duration_ms, Some(400));
+
+        let (st2, _) = handle_request(
+            &mut eng,
+            WorkerRequest {
+                id: "s4".into(),
+                cmd: "stream_start".into(),
+                sample_rate: None,
+                pcm16_base64: None,
+                wav_base64: None,
+            },
+        );
+        assert!(st2.ok);
+        let (can, _) = handle_request(
+            &mut eng,
+            WorkerRequest {
+                id: "s5".into(),
+                cmd: "stream_cancel".into(),
+                sample_rate: None,
+                pcm16_base64: None,
+                wav_base64: None,
+            },
+        );
+        assert!(can.ok);
     }
 }

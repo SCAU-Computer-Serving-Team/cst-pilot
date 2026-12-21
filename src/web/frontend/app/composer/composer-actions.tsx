@@ -1,25 +1,70 @@
 import { Button } from "@heroui/react";
-import { ArrowUp, Mic, Plus, Scissors, Square, X } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, useCallback, useRef, useState } from "react";
+import { ArrowUp, Mic, Plus, Scissors, Square } from "lucide-react";
+import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { IconSwap } from "../shell/icon-swap";
 import { KbdFocusOverlay, type KeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
 import { resolveToolbarNavKey } from "../shell/keyboard-navigation";
-import { ActionTooltip } from "../shell/tooltip-group";
 import type { VoiceUiPhase } from "../voice/use-voice-input";
+
+const VOICE_WAVE_KEYS = [
+	"v00",
+	"v01",
+	"v02",
+	"v03",
+	"v04",
+	"v05",
+	"v06",
+	"v07",
+	"v08",
+	"v09",
+	"v10",
+	"v11",
+	"v12",
+	"v13",
+	"v14",
+	"v15",
+	"v16",
+	"v17",
+	"v18",
+	"v19",
+	"v20",
+	"v21",
+	"v22",
+	"v23",
+] as const;
+
+function formatVoiceDuration(secs: number): string {
+	const safe = Math.max(0, Math.floor(secs));
+	return `${String(Math.floor(safe / 60)).padStart(2, "0")}:${String(safe % 60).padStart(2, "0")}`;
+}
 
 export type ComposerVoiceActionProps = {
 	phase: VoiceUiPhase;
-	bars: [number, number, number, number, number];
+	bars: readonly number[];
 	elapsedSecs: number;
-	startedByHold: boolean;
-	failedMessage: string;
 	hotkeyLabel: string;
 	disabled?: boolean;
 	onToggle: () => void;
-	onCancel: () => void;
-	onRetry: () => void;
-	onDismissRetry: () => void;
+	onStopCutoff: () => void;
 };
+
+function useWindowMotionActive(): boolean {
+	const [active, setActive] = useState(() =>
+		typeof document === "undefined" ? true : document.visibilityState === "visible" && document.hasFocus(),
+	);
+	useEffect(() => {
+		const sync = () => setActive(document.visibilityState === "visible" && document.hasFocus());
+		window.addEventListener("focus", sync);
+		window.addEventListener("blur", sync);
+		document.addEventListener("visibilitychange", sync);
+		return () => {
+			window.removeEventListener("focus", sync);
+			window.removeEventListener("blur", sync);
+			document.removeEventListener("visibilitychange", sync);
+		};
+	}, []);
+	return active;
+}
 
 export function ComposerActions({
 	attachmentDisabled,
@@ -53,6 +98,13 @@ export function ComposerActions({
 	const [footerActiveId, setFooterActiveId] = useState<string | null>(null);
 	const clearFooterKbd = useCallback(() => setFooterKbdActive(false), []);
 	usePointerMutex(footerKbdActive, clearFooterKbd);
+	const windowActive = useWindowMotionActive();
+
+	function activeToolbarButtons(container: HTMLDivElement): HTMLButtonElement[] {
+		return Array.from(container.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")).filter(
+			(btn) => !btn.closest('[inert], [aria-hidden="true"], [aria-disabled="true"]'),
+		);
+	}
 
 	function handleFooterKeyDown(event: KeyboardEvent<HTMLDivElement>) {
 		if (event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -62,7 +114,7 @@ export function ComposerActions({
 		}
 		const container = footerRef.current;
 		if (!container) return;
-		const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
+		const buttons = activeToolbarButtons(container);
 		if (!buttons.length) return;
 		const curIdx = buttons.indexOf(document.activeElement as HTMLButtonElement);
 		if (curIdx < 0) return;
@@ -91,19 +143,38 @@ export function ComposerActions({
 		target.focus({ preventScroll: true });
 	}
 
+	const voicePhase: VoiceUiPhase = voice?.phase ?? "idle";
+	const isRecording = voicePhase === "recording";
+	const isFlushing = voicePhase === "flushing";
+	const isPolishing = voicePhase === "polishing";
+	const showMicLoader = isFlushing || isPolishing;
+	const voiceBlocksSubmit = isRecording || isFlushing;
+
+	useLayoutEffect(() => {
+		const footer = footerRef.current;
+		const active = document.activeElement;
+		if (footer && active && footer.contains(active) && active.closest("[inert]")) {
+			footer
+				.querySelector<HTMLButtonElement>(isRecording ? ".composer-voice-close" : ".composer-voice-btn")
+				?.focus({ preventScroll: true });
+		}
+	}, [isRecording]);
+
 	return (
 		<div
 			ref={footerRef}
 			role="toolbar"
 			aria-label="输入框操作栏"
 			className="composer-actions"
+			data-voice-state={voicePhase}
+			data-voice-paused={!windowActive || undefined}
 			data-kbd-active={footerKbdActive && footerActiveId !== null ? "true" : undefined}
 			style={{ position: "relative" }}
 			onKeyDown={handleFooterKeyDown}
 			onFocus={(event) => {
 				const container = footerRef.current;
 				if (!container || !(event.target instanceof HTMLButtonElement)) return;
-				const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
+				const buttons = activeToolbarButtons(container);
 				const idx = buttons.indexOf(event.target);
 				if (idx >= 0) {
 					const key = `footer-${idx}`;
@@ -132,133 +203,135 @@ export function ComposerActions({
 					event.target.value = "";
 				}}
 			/>
-			<div className="composer-left-tools">
-				<Button
-					variant="ghost"
-					isIconOnly
-					className="btn-icon xs-24 composer-icon"
-					aria-label="添加图片"
-					isDisabled={attachmentDisabled}
-					onPress={() => fileInput.current?.click()}
+			<div className="composer-left-morph">
+				<div
+					className="composer-left-tools"
+					aria-hidden={isRecording || undefined}
+					inert={isRecording || undefined}
 				>
-					<Plus size={15} aria-hidden="true" />
-				</Button>
-				{onCapture && (
-					<Button
-						variant="ghost"
-						isIconOnly
-						className="btn-icon xs-24 composer-icon"
-						aria-label="框选截图"
-						isDisabled={attachmentDisabled || captureDisabled}
-						onPress={onCapture}
-					>
-						<Scissors size={14} className="capture-scissors-icon" aria-hidden="true" />
-					</Button>
-				)}
+					<span className="composer-tool-item" data-idx="0">
+						<Button
+							variant="ghost"
+							isIconOnly
+							className="btn-icon xs-24 composer-icon"
+							aria-label="添加图片"
+							isDisabled={attachmentDisabled}
+							onPress={() => fileInput.current?.click()}
+						>
+							<Plus size={15} aria-hidden="true" />
+						</Button>
+					</span>
+					{onCapture && (
+						<span className="composer-tool-item" data-idx="1">
+							<Button
+								variant="ghost"
+								isIconOnly
+								className="btn-icon xs-24 composer-icon"
+								aria-label="框选截图"
+								isDisabled={attachmentDisabled || captureDisabled}
+								onPress={onCapture}
+							>
+								<Scissors size={14} className="capture-scissors-icon" aria-hidden="true" />
+							</Button>
+						</span>
+					)}
+					{voice && (
+						<span className="composer-tool-item" data-idx="2">
+							<Button
+								variant="ghost"
+								isIconOnly
+								className="btn-icon xs-24 composer-icon composer-voice-btn"
+								aria-label={
+									isPolishing ? "正在整理文本" : isFlushing ? "正在识别" : `语音输入（${voice.hotkeyLabel}）`
+								}
+								isDisabled={voice.disabled && !showMicLoader}
+								onPress={voice.onToggle}
+							>
+								<span className="composer-mic-swap">
+									<span className="composer-mic-ico" aria-hidden="true">
+										<Mic size={14} />
+									</span>
+									<span className="composer-mic-loader" aria-hidden="true">
+										<svg
+											className="composer-mic-ring-spin"
+											width="14"
+											height="14"
+											viewBox="0 0 14 14"
+											aria-hidden="true"
+										>
+											<circle
+												cx="7"
+												cy="7"
+												r="5.5"
+												fill="none"
+												stroke="var(--border-strong)"
+												strokeWidth="2"
+											/>
+											<circle
+												cx="7"
+												cy="7"
+												r="5.5"
+												fill="none"
+												stroke="var(--accent-solid)"
+												strokeWidth="2"
+												strokeDasharray="10.4 24.2"
+												strokeLinecap="round"
+												transform="rotate(-90 7 7)"
+											/>
+										</svg>
+									</span>
+								</span>
+							</Button>
+						</span>
+					)}
+				</div>
 				{voice && (
-					<Button
-						variant="ghost"
-						isIconOnly
-						className={`btn-icon xs-24 composer-icon composer-voice-btn${voice.phase === "recording" || voice.phase === "starting" ? " is-recording" : ""}`}
-						aria-label={
-							voice.phase === "recording"
-								? "停止录音（Esc 取消）"
-								: voice.phase === "starting"
-									? "正在打开麦克风（点击取消）"
-									: voice.phase === "transcribing"
-										? "正在转写语音…"
-										: `语音输入（${voice.hotkeyLabel}）`
-						}
-						aria-pressed={voice.phase === "recording" || voice.phase === "starting"}
-						isDisabled={
-							voice.phase === "transcribing" ||
-							(voice.disabled && voice.phase !== "recording" && voice.phase !== "starting")
-						}
-						onPress={voice.onToggle}
+					<output
+						className="composer-voice-rail"
+						aria-live="polite"
+						aria-hidden={!isRecording || undefined}
+						inert={!isRecording || undefined}
 					>
-						<Mic size={14} aria-hidden="true" />
-					</Button>
-				)}
-			</div>
-			{voice?.phase === "starting" && (
-				<output className="composer-voice-pill" aria-live="polite">
-					<span className="composer-voice-dot is-transcribing" aria-hidden="true" />
-					<span className="composer-voice-hint">正在打开麦克风…</span>
-					<button
-						type="button"
-						className="composer-voice-pill-close"
-						aria-label="取消录音"
-						onClick={voice.onCancel}
-					>
-						<X size={11} aria-hidden="true" />
-					</button>
-				</output>
-			)}
-			{voice?.phase === "recording" && (
-				<output className="composer-voice-pill" aria-live="polite">
-					<span className="composer-voice-dot is-recording" aria-hidden="true" />
-					<span className="composer-voice-wave" aria-hidden="true">
-						{(["b0", "b1", "b2", "b3", "b4"] as const).map((barKey, idx) => (
-							<span
-								key={barKey}
-								className="composer-voice-bar"
-								style={{ height: `${Math.round(3 + Math.min(1, Math.max(0, voice.bars[idx] ?? 0)) * 10)}px` }}
-							/>
-						))}
-					</span>
-					<span className="composer-voice-time">
-						{String(Math.floor(voice.elapsedSecs / 60)).padStart(2, "0")}:
-						{String(voice.elapsedSecs % 60).padStart(2, "0")}
-					</span>
-					<span className="composer-voice-hint">
-						{voice.startedByHold ? "松开识别 · Esc 取消" : "再次点击结束 · Esc 取消"}
-					</span>
-					<button
-						type="button"
-						className="composer-voice-pill-close"
-						aria-label="取消录音"
-						onClick={voice.onCancel}
-					>
-						<X size={11} aria-hidden="true" />
-					</button>
-				</output>
-			)}
-			{voice?.phase === "transcribing" && (
-				<output className="composer-voice-pill" aria-live="polite">
-					<span className="composer-voice-dot is-transcribing" aria-hidden="true" />
-					<span className="composer-voice-hint">正在识别…</span>
-				</output>
-			)}
-			{voice?.phase === "failed_retry" && (
-				<output className="composer-voice-pill is-error" aria-live="polite">
-					<span className="composer-voice-err">{voice.failedMessage}</span>
-					<ActionTooltip label={voice.failedMessage}>
+						<span className="composer-voice-clock">
+							<span className="composer-voice-dot" aria-hidden="true">
+								<span className="composer-voice-dot-halo" />
+								<span className="composer-voice-dot-core" />
+							</span>
+							<span className="composer-voice-time">{formatVoiceDuration(voice.elapsedSecs)}</span>
+						</span>
+						<span className="composer-voice-divider" aria-hidden="true" />
+						<span className="composer-voice-wave" aria-hidden="true">
+							{VOICE_WAVE_KEYS.map((barKey, idx) => {
+								const h = Math.round(3 + Math.min(1, Math.max(0, voice.bars[idx] ?? 0)) * 15);
+								const lvl = h <= 4 ? "low" : h <= 9 ? "mid" : "high";
+								return (
+									<span
+										key={barKey}
+										className="composer-voice-bar"
+										data-lvl={lvl}
+										style={{ transform: `scaleY(${(h / 18).toFixed(3)})` }}
+									/>
+								);
+							})}
+						</span>
 						<button
 							type="button"
-							className="composer-voice-retry"
-							disabled={voice.disabled}
-							onClick={voice.onRetry}
+							className="btn-icon xs-24 composer-voice-close"
+							aria-label="停止录音（Esc）"
+							onClick={voice.onStopCutoff}
 						>
-							重试
+							<span className="composer-voice-stop-square" aria-hidden="true" />
 						</button>
-					</ActionTooltip>
-					<button
-						type="button"
-						className="composer-voice-pill-close"
-						aria-label="关闭重试提示"
-						onClick={voice.onDismissRetry}
-					>
-						<X size={11} aria-hidden="true" />
-					</button>
-				</output>
-			)}
-			<span className="composer-spacer" />
+					</output>
+				)}
+			</div>
 			{children}
 			<Button
 				isIconOnly
 				isDisabled={submitDisabled}
 				className="tier-1-btn-primary composer-send"
 				data-stopping={stopping || undefined}
+				data-voice-disabled={voiceBlocksSubmit || undefined}
 				aria-label={submitLabel}
 				onPress={onSubmit}
 			>

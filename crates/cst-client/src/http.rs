@@ -1829,18 +1829,174 @@ impl AppHttpClient {
         pcm16_le: &[u8],
         sample_rate: u32,
     ) -> Result<crate::state::VoiceTranscribeResultDto, ClientError> {
-        let body = json!({
-            "pcm16Base64": base64::engine::general_purpose::STANDARD.encode(pcm16_le),
-            "sampleRate": sample_rate,
-        });
-        self.request_json(
-            Method::POST,
+        self.post_voice_pcm_raw(
             "/api/voice/transcribe",
-            Some(&body),
-            None,
-            Some(Duration::from_secs(60)),
+            pcm16_le.to_vec(),
+            sample_rate,
+            Duration::from_secs(60),
         )
         .await
+    }
+
+    pub async fn start_voice_stream(
+        &self,
+    ) -> Result<crate::state::VoiceStreamStartDto, ClientError> {
+        self.request_json(
+            Method::POST,
+            "/api/voice/stream/start",
+            None,
+            None,
+            Some(Duration::from_secs(35)),
+        )
+        .await
+    }
+
+    pub async fn push_voice_stream_chunk(
+        &self,
+        stream_id: &str,
+        pcm16_le: Vec<u8>,
+        sample_rate: u32,
+    ) -> Result<crate::state::VoiceStreamChunkDto, ClientError> {
+        let path = format!("/api/voice/stream/{}/chunk", encode_segment(stream_id));
+        self.post_voice_pcm_raw(&path, pcm16_le, sample_rate, Duration::from_secs(12))
+            .await
+    }
+
+    pub async fn finish_voice_stream(
+        &self,
+        stream_id: &str,
+        tail_pcm16_le: Vec<u8>,
+        sample_rate: u32,
+    ) -> Result<crate::state::VoiceTranscribeResultDto, ClientError> {
+        let path = format!("/api/voice/stream/{}/finish", encode_segment(stream_id));
+        self.post_voice_pcm_raw(&path, tail_pcm16_le, sample_rate, Duration::from_secs(30))
+            .await
+    }
+
+    pub async fn cancel_voice_stream(&self, stream_id: &str) -> Result<Value, ClientError> {
+        let path = format!("/api/voice/stream/{}/cancel", encode_segment(stream_id));
+        self.request_value(
+            Method::POST,
+            &path,
+            None,
+            None,
+            Some(Duration::from_secs(3)),
+        )
+        .await
+    }
+
+    pub async fn polish_voice(
+        &self,
+        req: &crate::state::VoicePolishRequestDto,
+    ) -> Result<crate::state::VoicePolishResponseDto, ClientError> {
+        let body = serde_json::to_value(req).map_err(|e| ClientError::BadRequest {
+            code: "invalid_request".to_owned(),
+            message: format!("序列化语音整理请求失败：{e}"),
+        })?;
+        self.request_json(
+            Method::POST,
+            "/api/voice/polish",
+            Some(&body),
+            None,
+            Some(Duration::from_millis(
+                crate::voice_fsm::VOICE_POLISH_HARD_TIMEOUT_MS,
+            )),
+        )
+        .await
+    }
+
+    pub async fn record_voice_polish_event(
+        &self,
+        kind: &str,
+        reason: &str,
+        op_id: Option<u64>,
+        duration_ms: u64,
+        raw_chars: usize,
+    ) -> Result<Value, ClientError> {
+        let body = json!({
+            "kind": kind,
+            "reason": reason,
+            "opId": op_id,
+            "durationMs": duration_ms,
+            "rawChars": raw_chars,
+        });
+        self.request_value(
+            Method::POST,
+            "/api/voice/polish/event",
+            Some(&body),
+            None,
+            Some(Duration::from_secs(2)),
+        )
+        .await
+    }
+
+    async fn post_voice_pcm_raw<T: DeserializeOwned>(
+        &self,
+        path_and_query: &str,
+        pcm16_le: Vec<u8>,
+        sample_rate: u32,
+        timeout: Duration,
+    ) -> Result<T, ClientError> {
+        let started = std::time::Instant::now();
+        let req_id = Self::next_http_request_id();
+        let url = self.loopback_url(path_and_query)?;
+        let req = self
+            .client
+            .post(url)
+            .header("Host", &self.host_header)
+            .header("X-CST-Client", "app")
+            .header("X-CST-Request-Id", &req_id)
+            .header("Authorization", self.auth_header_value())
+            .header("Content-Type", "application/octet-stream")
+            .header("X-CST-Sample-Rate", sample_rate.to_string())
+            .timeout(timeout)
+            .body(pcm16_le);
+        let resp = req.send().await.map_err(|e| {
+            let msg = format!("无法连接本机后台服务：{e}");
+            self.emit_http_roundtrip(
+                "POST",
+                path_and_query,
+                &req_id,
+                None,
+                started.elapsed().as_millis() as u64,
+                Some(&msg),
+            );
+            ClientError::Disconnected(msg)
+        })?;
+        let status = resp.status().as_u16();
+        let bytes = resp.bytes().await.map_err(|e| {
+            let msg = format!("读取本机后台服务响应中断：{e}");
+            self.emit_http_roundtrip(
+                "POST",
+                path_and_query,
+                &req_id,
+                Some(status),
+                started.elapsed().as_millis() as u64,
+                Some(&msg),
+            );
+            ClientError::Disconnected(msg)
+        })?;
+        let dur_ms = started.elapsed().as_millis() as u64;
+        if !(200..300).contains(&status) {
+            let parsed: Option<Value> = serde_json::from_slice(&bytes).ok();
+            let err = ClientError::from_http_response(status, parsed.as_ref());
+            self.emit_http_roundtrip(
+                "POST",
+                path_and_query,
+                &req_id,
+                Some(status),
+                dur_ms,
+                Some(&err.to_string()),
+            );
+            return Err(err);
+        }
+        let parsed = serde_json::from_slice::<T>(&bytes).map_err(|e| ClientError::Server {
+            status,
+            code: "invalid_response".into(),
+            message: format!("解析语音识别响应失败：{e}"),
+        })?;
+        self.emit_http_roundtrip("POST", path_and_query, &req_id, Some(status), dur_ms, None);
+        Ok(parsed)
     }
 
     pub async fn trigger_capture(
