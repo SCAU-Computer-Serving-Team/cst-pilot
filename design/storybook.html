@@ -28,7 +28,7 @@ SECTION GREP ANCHORS:
   - @section:shell-css:start       Storybook shell, canvas stage, shader-fill & material stage CSS
   - @section:components-css:start  47 master component styles, states & transitions
   - @section:agent-spec:start      Canonical JSON specification manifest (single source of truth)
-  - @section:stories:start         38 static .pen stories + 11 interactive motion specs (grep "@story:<id>")
+  - @section:stories:start         38 static .pen stories + 12 interactive motion specs (grep "@story:<id>")
   - @section:runtime:start         Auto-zoom, blueprint/ruler/grid, spec panel, navigation engine
 
 SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
@@ -55,6 +55,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     motion-first-turn     | 首轮与工作中入场 | (interactive spec) | motion-stage  | composer FLIP + bubble 240ms + working +60ms
     motion-stream-reveal  | 流式文字动效     | (interactive spec) | motion-stage  | Kubai 030 pace buffer + 3 units + 5 effects
     motion-scroll-physics | 滚动加速与模糊   | (interactive spec) | motion-stage  | wheel accel + omega 22 + velocity-gated blurY
+    motion-voice-input    | 语音双层识别过渡 | (interactive spec) | motion-stage  | voiceRailSwap + two-layer polish FSM
   [feedback · 浮层与反馈]
     toast             | 顶部通知         | h1BufF             | auto × 40     | toast
     error-banner      | 顶部报错提示     | X2gAh              | auto × 40     | toast
@@ -68,7 +69,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     chat-header       | 对话标题栏       | HUkqs              | 1040 × 44     | popover
     subpage-header    | 子页标题栏       | xWJOf              | 1040 × 44     | dirtyGuard
     settings-tabs     | 设置分类栏       | VPWAF              | 816 × 40      | tabIndicator
-    composer          | 消息输入框       | ZWAs1              | 600 × 88      | focus, flip, popover, pageSlide, ime
+    composer          | 消息输入框       | ZWAs1, G3s2US, DY3zB               | 600 × 88      | focus, flip, popover, pageSlide, ime, voiceRailSwap
     user-message      | 用户消息气泡     | CpxAu, sZwTX       | 816 × auto    | focus, hover, iconSwap
     message-actions   | 消息操作栏       | b0aK5, VS7mw       | auto × 24     | runningLight, iconSwap, hover
     compaction-summary| 上下文压缩消息   | ln9GA, l6foNm      | 816 × auto    | collapse, chevron, iconSwap, runningLight
@@ -4323,9 +4324,10 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     .cmp-input-slot { transition: none; }
   }
   .cmp-input-ta {
-    display: block;
     flex: 1 1 180px;
     min-width: 180px;
+    display: block;
+    width: 100%;
     min-height: 24px;
     max-height: 192px;
     margin: 0;
@@ -4336,7 +4338,10 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     font-family: var(--font-sans);
     font-size: 16px;
     line-height: 24px;
+    font-weight: 400;
     color: var(--text-primary);
+    caret-color: var(--text-primary);
+    -webkit-font-smoothing: antialiased;
     resize: none;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
@@ -4344,6 +4349,58 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     overflow: hidden;
     scrollbar-width: none;
     cursor: text;
+  }
+  .composer-card[data-voice-active="true"] .cmp-input-ta,
+  .composer-card[data-voice-caret-hidden="true"] .cmp-input-ta,
+  .composer-card[data-voice-caret-hidden="true"] .cmp-input-ce {
+    caret-color: transparent;
+  }
+  .cmp-input-ce {
+    flex: 1 1 180px;
+    min-width: 180px;
+    display: block;
+    width: 100%;
+    min-height: 24px;
+    max-height: 192px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    outline: none;
+    background: transparent;
+    font-family: var(--font-sans);
+    font-size: 16px;
+    line-height: 24px;
+    font-weight: 400;
+    color: var(--text-primary);
+    caret-color: var(--text-primary);
+    -webkit-font-smoothing: antialiased;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    overflow: hidden;
+    scrollbar-width: none;
+    cursor: text;
+  }
+  .cmp-input-ce::-webkit-scrollbar {
+    width: 0;
+    height: 0;
+    display: none;
+  }
+  .cmp-input-ce[data-overflow="true"] {
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+  .cmp-input-ce[data-empty="true"]::before {
+    content: attr(data-placeholder);
+    color: var(--text-secondary);
+    pointer-events: none;
+  }
+  .cmp-voice-pending {
+    color: var(--text-secondary);
+    transition: color calc(200ms * var(--motion-scale)) var(--ease-out);
+  }
+  .cmp-voice-pending[data-settled="true"] {
+    color: var(--text-primary);
   }
   .cmp-input-ta::-webkit-scrollbar {
     width: 0;
@@ -4353,6 +4410,307 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .cmp-input-ta[data-overflow="true"] {
     overflow-y: auto;
     overscroll-behavior-y: contain;
+  }
+
+  /* 语音输入无框采音轨（对齐 00B 母版 G3s2US：按下即直入录音态、识别态恢复三钮且麦克风原位切 14px 加载圆、失败静默退出、零 blur、可中断折返） */
+  .cmp-action-bar {
+    height: 28px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-inline);
+    position: relative;
+  }
+  .cmp-left-morph {
+    position: relative;
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 28px;
+    display: flex;
+    align-items: center;
+  }
+  .cmp-left-tools {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    height: 28px;
+    position: relative;
+    z-index: 2;
+  }
+  .cmp-left-tools > .cmp-tool-item {
+    display: inline-flex;
+    align-items: center;
+    opacity: 1;
+    transform: translateX(0) scale(1);
+    transition:
+      opacity calc(var(--voice-rail-ms, 180ms) * 0.9 * var(--motion-scale)) var(--ease-out),
+      transform calc(var(--voice-rail-ms, 180ms) * var(--motion-scale)) var(--ease-out);
+  }
+  .cmp-action-bar:not([data-voice-state="recording"]) .cmp-left-tools > .cmp-tool-item[data-idx="0"] {
+    transition-delay: calc(20ms * var(--motion-scale));
+  }
+  .cmp-action-bar:not([data-voice-state="recording"]) .cmp-left-tools > .cmp-tool-item[data-idx="1"] {
+    transition-delay: calc(36ms * var(--motion-scale));
+  }
+  .cmp-action-bar:not([data-voice-state="recording"]) .cmp-left-tools > .cmp-tool-item[data-idx="2"] {
+    transition-delay: calc(52ms * var(--motion-scale));
+  }
+  .cmp-action-bar[data-voice-state="recording"] .cmp-left-tools {
+    pointer-events: none;
+  }
+  .cmp-action-bar[data-voice-state="recording"] .cmp-left-tools > .cmp-tool-item {
+    opacity: 0;
+    transition:
+      opacity calc(130ms * var(--motion-scale)) var(--ease-out),
+      transform calc(140ms * var(--motion-scale)) var(--ease-out);
+  }
+  .cmp-action-bar[data-voice-state="recording"] .cmp-left-tools > .cmp-tool-item[data-idx="2"] {
+    transform: translateX(-10px) scale(0.82);
+    transition-delay: 0ms;
+  }
+  .cmp-action-bar[data-voice-state="recording"] .cmp-left-tools > .cmp-tool-item[data-idx="1"] {
+    transform: translateX(-6px) scale(0.84);
+    transition-delay: calc(16ms * var(--motion-scale));
+  }
+  .cmp-action-bar[data-voice-state="recording"] .cmp-left-tools > .cmp-tool-item[data-idx="0"] {
+    transform: translateX(-2px) scale(0.86);
+    transition-delay: calc(28ms * var(--motion-scale));
+  }
+
+  /* 麦克风按钮内 14px 原位切换槽（常态 mic <-> 识别态 14px 主题色加载圆，零文案零计时） */
+  .cmp-mic-swap {
+    position: relative;
+    width: 14px;
+    height: 14px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .cmp-mic-swap > span {
+    position: absolute;
+    inset: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition:
+      opacity calc(150ms * var(--motion-scale)) var(--ease-out),
+      transform calc(220ms * var(--motion-scale)) var(--ease-spring);
+  }
+  .cmp-mic-ico {
+    opacity: 1;
+    transform: scale(1);
+  }
+  .cmp-mic-loader {
+    opacity: 0;
+    transform: scale(0.68) rotate(-28deg);
+  }
+  .cmp-action-bar[data-voice-state="transcribing"] .cmp-mic-ico,
+  .cmp-action-bar[data-voice-state="flushing"] .cmp-mic-ico,
+  .cmp-action-bar[data-voice-state="polishing"] .cmp-mic-ico {
+    opacity: 0;
+    transform: scale(0.68);
+    transition:
+      opacity calc(130ms * var(--motion-scale)) var(--ease-out),
+      transform calc(150ms * var(--motion-scale)) var(--ease-out);
+  }
+  .cmp-action-bar[data-voice-state="transcribing"] .cmp-mic-loader,
+  .cmp-action-bar[data-voice-state="flushing"] .cmp-mic-loader,
+  .cmp-action-bar[data-voice-state="polishing"] .cmp-mic-loader {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+
+  .cmp-voice-rail {
+    position: absolute;
+    left: 0;
+    top: 0;
+    height: 28px;
+    max-width: 100%;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-component);
+    min-width: 0;
+    z-index: 3;
+    opacity: 0;
+    transform: translateX(-6px);
+    pointer-events: none;
+    transition:
+      opacity calc(140ms * var(--motion-scale)) var(--ease-out),
+      transform calc(140ms * var(--motion-scale)) var(--ease-out);
+  }
+  .cmp-action-bar[data-voice-state="recording"] .cmp-voice-rail {
+    opacity: 1;
+    transform: translateX(0);
+    pointer-events: auto;
+    transition:
+      opacity calc(var(--voice-rail-ms, 180ms) * var(--motion-scale)) var(--ease-out) calc(28ms * var(--motion-scale)),
+      transform calc(var(--voice-rail-ms, 180ms) * var(--motion-scale)) var(--ease-out) calc(28ms * var(--motion-scale));
+  }
+  .cmp-voice-clock {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-inline);
+    flex-shrink: 0;
+  }
+  .cmp-voice-dot {
+    position: relative;
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .cmp-action-bar .cmp-voice-dot {
+    opacity: 0;
+    transform: scale(0.74);
+    transition:
+      opacity calc(130ms * var(--motion-scale)) var(--ease-out),
+      transform calc(140ms * var(--motion-scale)) var(--ease-out);
+  }
+  .cmp-action-bar[data-voice-state="recording"] .cmp-voice-dot {
+    opacity: 1;
+    transform: scale(1);
+    transition:
+      opacity calc(170ms * var(--motion-scale)) var(--ease-out) calc(24ms * var(--motion-scale)),
+      transform calc(var(--voice-rail-ms, 200ms) * 1.1 * var(--motion-scale)) var(--ease-spring) calc(24ms * var(--motion-scale));
+  }
+  .cmp-action-bar:not([data-voice-state="recording"]) .cmp-voice-dot-halo,
+  .cmp-action-bar:not([data-voice-state="transcribing"]):not([data-voice-state="flushing"]):not([data-voice-state="polishing"]) .cmp-mic-loader .q-steer-ring-spin,
+  .cmp-action-bar[data-voice-paused="true"] .cmp-voice-dot-halo,
+  .cmp-action-bar[data-voice-paused="true"] .cmp-mic-loader .q-steer-ring-spin {
+    animation-play-state: paused;
+  }
+  .cmp-action-bar[data-voice-paused="true"] .cmp-left-morph * { transition: none !important; }
+  .cmp-voice-dot-halo {
+    position: absolute;
+    inset: 0;
+    border-radius: var(--radius-full);
+    background: var(--accent-solid);
+    opacity: 0.18;
+    animation: cmp-voice-halo-pulse calc(1800ms * var(--motion-scale)) var(--ease-in-out) infinite;
+  }
+  .cmp-voice-dot-core {
+    position: relative;
+    width: 6px;
+    height: 6px;
+    border-radius: var(--radius-full);
+    background: var(--accent-solid);
+  }
+  @keyframes cmp-voice-halo-pulse {
+    0%, 100% { transform: scale(1); opacity: 0.18; }
+    50% { transform: scale(1.28); opacity: 0.08; }
+  }
+  .cmp-voice-time {
+    font-size: var(--font-caption);
+    line-height: 16px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-primary);
+  }
+  .cmp-voice-sep {
+    width: 1px;
+    height: 12px;
+    background: var(--border-subtle);
+    flex-shrink: 0;
+  }
+  .cmp-voice-wave {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    height: 20px;
+    flex-shrink: 0;
+  }
+  .cmp-action-bar .cmp-voice-wave {
+    clip-path: inset(0 100% 0 0);
+    transition: clip-path calc(140ms * var(--motion-scale)) var(--ease-out);
+  }
+  .cmp-action-bar[data-voice-state="recording"] .cmp-voice-wave {
+    clip-path: inset(0 0 0 0);
+    transition: clip-path calc(var(--voice-rail-ms, 220ms) * 1.05 * var(--motion-scale)) var(--ease-out) calc(40ms * var(--motion-scale));
+  }
+  .cmp-voice-bar {
+    width: 2px;
+    border-radius: var(--radius-full);
+    background: var(--border-strong);
+  }
+  .cmp-action-bar .cmp-voice-bar {
+    height: 18px;
+    transform-origin: center center;
+    transform: scaleY(0.22);
+    will-change: transform;
+    transition:
+      transform calc(60ms * var(--motion-scale)) var(--ease-out),
+      background-color calc(120ms * var(--motion-scale)) var(--ease-out);
+  }
+  .cmp-voice-bar[data-lvl="mid"] { background: color-mix(in srgb, var(--accent-ink) 54%, var(--border-strong)); }
+  .cmp-voice-bar[data-lvl="high"] { background: var(--accent-ink); }
+  .cmp-voice-cancel-btn {
+    opacity: 0;
+    transform: translateX(-4px) scale(0.88);
+    transition:
+      opacity calc(130ms * var(--motion-scale)) var(--ease-out),
+      transform calc(140ms * var(--motion-scale)) var(--ease-out),
+      background-color var(--fast) var(--ease-out),
+      color var(--fast) var(--ease-out);
+  }
+  .cmp-action-bar[data-voice-state="recording"] .cmp-voice-cancel-btn {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+    transition:
+      opacity calc(var(--voice-rail-ms, 180ms) * var(--motion-scale)) var(--ease-out) calc(55ms * var(--motion-scale)),
+      transform calc(var(--voice-rail-ms, 180ms) * var(--motion-scale)) var(--ease-out) calc(55ms * var(--motion-scale)),
+      background-color var(--fast) var(--ease-out),
+      color var(--fast) var(--ease-out);
+  }
+  .cmp-voice-cancel-btn:active {
+    transform: scale(var(--scale-press)) !important;
+  }
+  .cmp-action-bar .tier-1-btn-primary {
+    transition:
+      background-color var(--fast) var(--ease-out),
+      color var(--fast) var(--ease-out),
+      border-color var(--fast) var(--ease-out),
+      transform var(--duration-press) var(--ease-out);
+  }
+  .tier-1-btn-primary[data-voice-disabled="true"] {
+    background: var(--bg-surface);
+    color: var(--text-muted);
+    border: 1px solid var(--border-subtle);
+    box-shadow: none;
+    pointer-events: none;
+  }
+  [data-reduced-motion="true"] .cmp-left-tools > .cmp-tool-item,
+  [data-reduced-motion="true"] .cmp-mic-swap > span,
+  [data-reduced-motion="true"] .cmp-voice-rail,
+  [data-reduced-motion="true"] .cmp-voice-dot,
+  [data-reduced-motion="true"] .cmp-voice-cancel-btn,
+  [data-reduced-motion="true"] .cmp-voice-wave,
+  [data-reduced-motion="true"] .cmp-voice-dot-halo,
+  [data-reduced-motion="true"] .cmp-voice-bar,
+  [data-reduced-motion="true"] .cmp-voice-pending {
+    animation: none !important;
+    transition: none !important;
+  }
+  [data-reduced-motion="true"] .cmp-action-bar[data-voice-state="recording"] .cmp-voice-wave {
+    clip-path: none;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .cmp-left-tools > .cmp-tool-item,
+    .cmp-mic-swap > span,
+    .cmp-voice-rail,
+    .cmp-voice-dot,
+    .cmp-voice-cancel-btn,
+    .cmp-voice-wave,
+    .cmp-voice-dot-halo,
+    .cmp-voice-bar,
+    .cmp-voice-pending {
+      animation: none !important;
+      transition: none !important;
+    }
+    .cmp-action-bar[data-voice-state="recording"] .cmp-voice-wave {
+      clip-path: none;
+    }
   }
 
   /* 用户消息气泡 CpxAu / 编辑态 sZwTX（对齐模型选择器 .t-resize 机制：CSS 变量驱动宽高，300ms ease-out 连续重算，overflow: clip 防止聚焦滚动跳变，保持 12×16px 内边距） */
@@ -6021,6 +6379,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
       "specialCardEnter": { "duration": "240ms", "easing": "--ease-out", "props": ["transform", "opacity"], "from": "translateY(14px)", "oneShotPerCard": true, "reducedMotion": "0ms" },
       "runningLight": { "cycleMs": 2000, "easing": "linear", "props": ["--running-glyph-strength"], "window": "5 glyphs", "pauseOnHidden": true, "digitOnlyRoll": "仅变更十进制位垂直滚动(180ms ease-out ±6px)，静态前缀与未变位保持静止", "reducedMotion": "freeze static" },
       "runbookOrbit": { "cycleMs": 1450, "curve": "Fluent indeterminate dual-phase (cubic-bezier(0.4, 0.0, 0.2, 1.0) head-lead / tail-lag stretch 14%->26% with continuous corner drift)", "trailStyle": "uniform 1.25px perimeter stroke + multi-stop alpha trailing tail + subtle neutral leading-tip glow (no wedge/triangle cutoff)", "activeFps": "vsync 60-240Hz", "blurredFps": "~12 FPS (80ms step, identical visual rendering)", "freezeFps": 0, "freezeTriggers": ["minimized", "hidden", "reduced-motion"] },
+      "voiceRailSwap": { "enterMs": 180, "exitMs": 140, "easing": "--ease-out", "micSwapEasing": "--ease-spring", "micSwapMs": 220, "micSwapFrom": "scale(0.68) rotate(-28deg)", "buttonsExitMs": 140, "buttonsExitStaggerMs": [0, 16, 28], "buttonsExitShiftPx": [-10, -6, -2], "buttonsExitScale": [0.82, 0.84, 0.86], "buttonsEnterStaggerMs": [20, 36, 52], "waveClipRevealMs": 220, "waveBarGpuScaleY": true, "sendLockTransitionMs": 150, "directToRecording": true, "explicitStates": ["idle", "recording", "flushing", "polishing"], "transcribingRestoresThreeIconsWithMicLoader": true, "stopIcon": "9x9 solid rounded square (rx=2, $text-secondary)", "recordingRailAction": "stop-square-cutoff-to-polish (■ or Esc keeps recognized text and enters polishing)", "twoLayerTextColor": { "pending": "$text-secondary", "settled": "$text-primary", "settleMs": 200, "easing": "--ease-out" }, "hideCaretPhases": ["recording", "flushing"], "polishingRestoresCaretAndSend": true, "polishingAllowsOutOfSpanEditAndSend": true, "polishingNonInterruptibleByEsc": true, "speculativePauseMs": 600, "markdownListFormatting": true, "noPostPolishUndoShortcut": true, "silentOnFailure": true, "silentFailureLogOnly": true, "nativeTextInputZeroMotion": true, "zeroLayoutShift": true, "replacesLeftToolsOnly": true, "preservesRightModelPicker": true, "noRightTextHints": true, "defaultTriggerMode": "toggle", "dotColor": "$accent-solid", "dotPulseMs": 1800, "dotPulseEasing": "--ease-in-out", "waveBarsWide": 24, "waveBarsNarrow": 10, "narrowBreakpointPx": 520, "barStepMs": 60, "barToneScale": "h<=4px:$border-strong | 5-9px:mix($accent-ink 54%, $border-strong) | >=10px:$accent-ink", "spinnerRing": "14px ($border-strong track + $accent-solid 108deg arc, 850ms linear, in-place inside mic button)", "usage": ["G3s2US", "DY3zB"], "windowBlurFreeze": true, "noBlur": true, "interruptible": true, "reducedMotion": "instant-swap-static-bars" },
       "shaderFreeze": { "activeFps": "vsync 60-240Hz", "freezeFps": 0, "freezeTriggers": ["leave-page", "window-blur", "reduced-motion", "sys(gpu)/sys(sensor) sampling"] }
     },
     "primitiveToStory": {
@@ -6053,6 +6412,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
       "streamAppend": "motion-stream-reveal",
       "runningLight": "motion-rhythm",
       "runbookOrbit": "runbook-card",
+      "voiceRailSwap": "motion-voice-input",
       "shaderFreeze": "motion-rhythm"
     },
     "gpuiMapping": {
@@ -6086,6 +6446,8 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "xWJOf":  "1040 × 44 px",
     "VPWAF":  "816 × 40 px",
     "ZWAs1":  "600 × 88 px",
+    "G3s2US": "792 × 28 px",
+    "DY3zB":  "792 × 28 px",
     "xRNmP":  "自适应 × 32 px",
     "s2CZVU": "自适应 × 32 px",
     "U6mIVP": "自适应 × 32 px",
@@ -6157,6 +6519,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "motion-first-turn":    { "category": "motion",   "order": 9, "kind": "motion", "zh": "首轮与工作中入场", "en": "First Turn & Working", "keywords": "首条消息 首轮 入场 工作中 欢迎页 气泡 错位 发送" },
     "motion-stream-reveal": { "category": "motion",   "order": 10, "kind": "motion", "zh": "流式文字动效", "en": "Streaming Text (030)", "keywords": "流式 打字 文字 缓冲 blur-in soft-edge decode pixel-trail rise kubai 030" },
     "motion-scroll-physics":{ "category": "motion",   "order": 11, "kind": "motion", "zh": "滚动加速与模糊", "en": "Scroll Physics & Blur", "keywords": "滚动 加速度 惯性 动态模糊 弹簧 输入框 模型列表 滚轮" },
+    "motion-voice-input":   { "category": "motion",   "order": 12, "kind": "motion", "zh": "语音双层识别过渡", "en": "Two-Layer Voice Motion", "keywords": "语音 麦克风 采音轨 波形 双层识别 云端整理 状态机 次级色 过渡 流式 输入 IME" },
     "toast":                { "category": "feedback", "order": 1 },
     "error-banner":         { "category": "feedback", "order": 2 },
     "alert-dialog":         { "category": "feedback", "order": 3 },
@@ -6209,6 +6572,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "motion-first-turn":    ["firstTurnEnter", "workingRowEnter", "runningLight"],
     "motion-stream-reveal": ["streamAppend", "runningLight"],
     "motion-scroll-physics":["scrollSpring"],
+    "motion-voice-input":   ["voiceRailSwap"],
     "sidebar":              ["flip", "sidebarShift", "drawer", "gestureDismiss", "popover", "modal", "kbdNav"],
     "topbar":               ["segPill", "modal"],
     "caption-buttons":      ["hover", "modal"],
@@ -6220,7 +6584,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "alert-dialog":         ["modal"],
     "context-menu":         ["popover", "hover", "kbdNav"],
     "menu-item":            ["hover", "kbdNav"],
-    "composer":             ["focus", "flip", "popover", "pageSlide", "progressSmooth", "iconSwap", "queueSteerMorph", "runningLight", "tooltipGroup"],
+    "composer":             ["focus", "flip", "popover", "pageSlide", "progressSmooth", "iconSwap", "queueSteerMorph", "runningLight", "tooltipGroup", "voiceRailSwap"],
     "user-message":         ["focus", "hover", "iconSwap", "tooltipGroup"],
     "message-actions":      ["runningLight", "iconSwap", "streamAppend", "hover", "tooltipGroup"],
     "compaction-summary":   ["collapse", "chevron", "iconSwap", "runningLight"],
@@ -6454,6 +6818,11 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
       ["连滚加速", "160ms 同向窗累加 1.0× → 3.2×，反向或点击即刻刹停"],
       ["临界阻尼", "omega=22.0 零过冲，统一覆盖对话、超 192px 输入框与模型列表"],
       ["纵向模糊", "|vy| <= 1400 px/s 为 0px；高速按二次曲线平滑叠加 <= 0.85px 纯纵向模糊，停稳即撤"]
+    ],
+    "motion-voice-input": [
+      ["麦克风直入录音与 ■ 截停保留", "按下麦克风或右 Alt 直接进入录音态，左三钮按 0/16/28ms 左移微缩淡出（140ms），主题主色脉动圆点、声波与 ■ 停止钮展开；录音与尾音收口期隐藏原生输入光标；点击 ■ 或按 Esc 仅截停继续收音，保留已识别文本并进入整理态"],
+      ["双层识别与待整理区段追踪", "流式初稿与待整理锚定区段以 $text-secondary 呈现，与 $text-primary 既有草稿区分；进入 Polishing 后立刻恢复原生光标并解锁发送钮，区段外键入保留锚点并自动替换（含 Markdown 列表格式化），区段内改动或直接发送立即取消云端请求；定稿后 200ms ease-out 转深且无回退快捷键"],
+      ["停顿投机与全链路无感降级", "停顿 >= 0.6s 触发后台投机整理并按 diff 复用；本地起算超过 4s 硬截止、无提供商或异常均静默丢弃并保留本地原稿，零 UI 提醒仅留日志"]
     ]
   }
 }
@@ -6501,6 +6870,7 @@ const LUCIDE_PATHS = {
   "copy": '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
   "pencil": '<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>',
   "rotate-ccw": '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
+  "rotate-cw": '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',
   "git-fork": '<circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/>',
   "git-branch": '<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
   "circle-check": '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
@@ -6546,7 +6916,9 @@ const LUCIDE_PATHS = {
   "circle-x": '<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/>',
   "circle-question-mark": '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
   "shield-alert": '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="M12 8v4"/><path d="M12 16h.01"/>',
-  "image": '<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>'
+  "image": '<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
+  "keyboard": '<path d="M10 8h.01"/><path d="M12 12h.01"/><path d="M14 8h.01"/><path d="M16 12h.01"/><path d="M18 8h.01"/><path d="M6 8h.01"/><path d="M7 16h10"/><path d="M8 12h.01"/><rect width="20" height="16" x="2" y="4" rx="2"/>',
+  "wifi-off": '<path d="M12 20h.01"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/><path d="M5 12.859a10 10 0 0 1 5.17-2.69"/><path d="M19 12.859a10 10 0 0 0-2.007-1.523"/><path d="M2 8.82a15 15 0 0 1 4.177-2.643"/><path d="M22 8.82a15 15 0 0 0-11.288-3.764"/><path d="m2 2 20 20"/>'
 };
 
 /* cst-pilot-desktop.pen 43 个可复用母版原始参考尺寸 (单一数据源：AGENT_SPEC.penMasters) */
@@ -7280,7 +7652,7 @@ function mountBlueHourShader(canvas, getVariant, onStatus) {
   if (!gl) {
     canvas.style.background = "linear-gradient(180deg, #6699E6, #B3D9FF, #E6F2FF)";
     if (onStatus) onStatus("CSS Fallback (WebGL 不可用)");
-    return () => {};
+    return { setPaused() {}, redraw() {}, destroy() {} };
   }
   const vsSrc = "attribute vec2 a_pos; void main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }";
   function compileProg(variant) {
@@ -7302,10 +7674,13 @@ function mountBlueHourShader(canvas, getVariant, onStatus) {
   let simTime = 0;
   let lastTs = performance.now();
 
-  function drawFrame(now, forceSingle = false) {
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const frozen = () => paused || AppState.reducedMotion || reduced.matches || document.hidden || !document.hasFocus();
+
+  function drawFrame(now) {
     const dt = Math.min(0.05, (now - lastTs) / 1000);
     lastTs = now;
-    if (!paused && !AppState.reducedMotion && !document.hidden) {
+    if (!frozen()) {
       simTime += dt * (AppState.slowMotion ? 0.25 : 1);
     }
     const v = getVariant();
@@ -7332,9 +7707,9 @@ function mountBlueHourShader(canvas, getVariant, onStatus) {
     }
     gl.drawArrays(gl.TRIANGLES, 0, 6);
 
-    const shouldFreeze = paused || AppState.reducedMotion || document.hidden;
+    const shouldFreeze = frozen();
     if (onStatus) onStatus(shouldFreeze ? "0 FPS · 已停帧省电" : "实时渲染中 (60 FPS)");
-    if (!shouldFreeze && !forceSingle) {
+    if (!shouldFreeze) {
       rafId = requestAnimationFrame(drawFrame);
     }
   }
@@ -7342,14 +7717,15 @@ function mountBlueHourShader(canvas, getVariant, onStatus) {
   function syncLoop() {
     cancelAnimationFrame(rafId);
     lastTs = performance.now();
-    drawFrame(lastTs, paused || AppState.reducedMotion || document.hidden);
+    drawFrame(lastTs);
   }
 
+  const unwatch = watchStageMotion(syncLoop);
   syncLoop();
   return {
     setPaused(p) { paused = p; syncLoop(); },
     redraw: syncLoop,
-    destroy() { cancelAnimationFrame(rafId); }
+    destroy() { unwatch(); cancelAnimationFrame(rafId); }
   };
 }
 
@@ -7376,6 +7752,199 @@ document.addEventListener("pointerdown", (e) => {
 }, true);
 
 /* (@section:stories:start) */
+/* 共享动效引擎 1：输入框 Office 风格流畅光标 + 光标扫掠显影（临界阻尼弹簧光标 + 基线锁定零纵向跳动；覆盖键盘、退格、移标、IME 与流式语音，零 blur） */
+function watchStageMotion(sync) {
+  const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const observer = new MutationObserver(sync);
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-reduced-motion"] });
+  media.addEventListener("change", sync);
+  window.addEventListener("blur", sync);
+  window.addEventListener("focus", sync);
+  document.addEventListener("visibilitychange", sync);
+  return () => {
+    observer.disconnect();
+    media.removeEventListener("change", sync);
+    window.removeEventListener("blur", sync);
+    window.removeEventListener("focus", sync);
+    document.removeEventListener("visibilitychange", sync);
+  };
+}
+
+/* 共享动效引擎：语音双层识别左侧采音轨与麦克风原位加载切换（按下直入录音态、■ 截停保留进入整理、整理态恢复三钮并原位切 14px 加载圆且开放区间外编辑与发送、失败无感回退） */
+const VOICE_STATIC_WAVE = [3,3,4,6,11,15,10,7,13,17,12,6,4,3,5,9,14,18,13,8,12,16,11,7];
+const VOICE_STOP_SQUARE_SVG = `<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><rect x="0.5" y="0.5" width="9" height="9" rx="2" fill="currentColor"/></svg>`;
+
+function renderVoiceLeftMorphHtml(prefix, barCount = 24) {
+  const accentRingSvg = `<svg class="q-steer-ring-spin" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--border-strong)" stroke-width="2"/><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--accent-solid)" stroke-width="2" stroke-dasharray="10.4 24.2" stroke-linecap="round" transform="rotate(-90 7 7)"/></svg>`;
+  const initSlice = VOICE_STATIC_WAVE.slice(VOICE_STATIC_WAVE.length - barCount);
+  const barLvl = (h) => (h <= 4 ? "low" : h <= 9 ? "mid" : "high");
+  return `
+    <div class="cmp-left-morph">
+      <div class="cmp-left-tools" id="${prefix}-left-tools">
+        <span class="sb-tip-wrap cmp-tool-item" data-idx="0"><button type="button" class="btn-icon xs-24" id="${prefix}-attach-btn" aria-label="添加图片附件">${icon("plus", 15)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">添加图片附件</span></span>
+        <span class="sb-tip-wrap cmp-tool-item" data-idx="1"><button type="button" class="btn-icon xs-24" id="${prefix}-capture-btn" aria-label="框选截图">${icon("scissors", 14)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">框选截图</span></span>
+        <span class="sb-tip-wrap cmp-tool-item" data-idx="2"><button type="button" class="btn-icon xs-24" id="${prefix}-voice-btn" aria-label="语音输入（右 Alt）"><span class="cmp-mic-swap"><span class="cmp-mic-ico">${icon("mic", 14)}</span><span class="cmp-mic-loader">${accentRingSvg}</span></span></button><span class="sb-tip-bubble" data-voice-tip data-open="false" data-instant="false">语音输入（右 Alt）</span></span>
+      </div>
+      <div class="cmp-voice-rail" id="${prefix}-voice-rail" data-pen-id="G3s2US" aria-hidden="true">
+        <span class="cmp-voice-clock">
+          <span class="cmp-voice-dot" aria-hidden="true"><span class="cmp-voice-dot-halo"></span><span class="cmp-voice-dot-core"></span></span>
+          <span class="cmp-voice-time" data-voice-time>00:08</span>
+        </span>
+        <span class="cmp-voice-sep" aria-hidden="true"></span>
+        <span class="cmp-voice-wave" data-voice-wave aria-hidden="true">${initSlice.map((h) => `<span class="cmp-voice-bar" data-lvl="${barLvl(h)}" style="transform:scaleY(${(h / 18).toFixed(3)});"></span>`).join("")}</span>
+        <button type="button" class="btn-icon xs-24 cmp-voice-cancel-btn" id="${prefix}-v-cancel" aria-label="停止增量录音并整理（Esc）">${VOICE_STOP_SQUARE_SVG}</button>
+      </div>
+    </div>`;
+}
+
+function createVoiceRailController(actionBarEl, { sendBtnEl, onCancel, initialSecs = 8 } = {}) {
+  const toolsEl = actionBarEl.querySelector(".cmp-left-tools");
+  const railEl = actionBarEl.querySelector(".cmp-voice-rail");
+  const waveEl = actionBarEl.querySelector("[data-voice-wave]");
+  const timeEl = actionBarEl.querySelector("[data-voice-time]");
+  const cancelBtn = actionBarEl.querySelector(".cmp-voice-cancel-btn");
+  const voiceBtn = actionBarEl.querySelector(".cmp-tool-item[data-idx='2'] button");
+  const voiceTip = actionBarEl.querySelector("[data-voice-tip]");
+
+  let mode = "idle";
+  let secs = initialSecs;
+  let tickTimer = null;
+  let waveRaf = 0;
+  let lastBarAt = 0;
+  let waveBuf = [...VOICE_STATIC_WAVE];
+  let phaseT = 0;
+  let disposed = false;
+
+  const fmtSecs = (s) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+  const barLvl = (h) => (h <= 4 ? "low" : h <= 9 ? "mid" : "high");
+
+  function syncTimes() {
+    if (timeEl) timeEl.textContent = fmtSecs(secs);
+  }
+
+  function paintBars() {
+    if (!waveEl) return;
+    const bars = waveEl.querySelectorAll(".cmp-voice-bar");
+    const slice = waveBuf.slice(waveBuf.length - bars.length);
+    bars.forEach((el, i) => {
+      const h = slice[i] ?? 4;
+      el.style.transform = `scaleY(${(h / 18).toFixed(3)})`;
+      el.dataset.lvl = barLvl(h);
+    });
+  }
+
+  function setBarCount(count) {
+    if (!waveEl) return;
+    if (waveEl.children.length === count) return;
+    const slice = waveBuf.slice(waveBuf.length - count);
+    waveEl.innerHTML = slice
+      .map((h) => `<span class="cmp-voice-bar" data-lvl="${barLvl(h)}" style="transform:scaleY(${(h / 18).toFixed(3)});"></span>`)
+      .join("");
+  }
+
+  function stopLoops() {
+    if (tickTimer !== null) {
+      window.clearInterval(tickTimer);
+      tickTimer = null;
+    }
+    if (waveRaf) {
+      window.cancelAnimationFrame(waveRaf);
+      waveRaf = 0;
+    }
+  }
+
+  function stepWave(ts) {
+    waveRaf = 0;
+    if (disposed || mode !== "recording" || actionBarEl.dataset.voicePaused === "true") return;
+    if (ts - lastBarAt >= ms(60)) {
+      lastBarAt = ts;
+      phaseT += 0.38;
+      const env = Math.max(0, Math.sin(phaseT * 0.55) * 0.5 + 0.5);
+      const h = Math.round(3 + env * (6 + Math.abs(Math.sin(phaseT * 1.9)) * 9));
+      waveBuf.push(Math.min(18, Math.max(3, h)));
+      if (waveBuf.length > 24) waveBuf.shift();
+      paintBars();
+    }
+    waveRaf = window.requestAnimationFrame(stepWave);
+  }
+
+  function syncMotion() {
+    stopLoops();
+    const reduced = AppState.reducedMotion || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const visible = !document.hidden && document.hasFocus();
+    actionBarEl.dataset.voicePaused = String(!visible || reduced);
+    if (disposed || mode !== "recording" || !visible) return;
+    tickTimer = window.setInterval(() => { secs += 1; syncTimes(); }, 1000);
+    if (!reduced) {
+      lastBarAt = performance.now();
+      waveRaf = window.requestAnimationFrame(stepWave);
+    }
+  }
+  const unwatchMotion = watchStageMotion(syncMotion);
+
+  function setState(nextMode, { resetSecs = null } = {}) {
+    if (disposed) return;
+    const prevMode = mode;
+    stopLoops();
+    mode = nextMode;
+
+    if (resetSecs !== null) {
+      secs = resetSecs;
+    } else if (nextMode === "recording" && prevMode !== "recording") {
+      secs = initialSecs;
+    }
+    syncTimes();
+
+    actionBarEl.dataset.voiceState = nextMode;
+    const recording = nextMode === "recording";
+    const outgoing = recording ? toolsEl : railEl;
+    const incoming = recording ? railEl : toolsEl;
+    incoming.inert = false;
+    incoming.removeAttribute("aria-hidden");
+    if (outgoing.contains(document.activeElement)) (recording ? cancelBtn : voiceBtn)?.focus({ preventScroll: true });
+    outgoing.inert = true;
+    outgoing.setAttribute("aria-hidden", "true");
+
+    if (voiceBtn) {
+      const tipText = nextMode === "polishing"
+        ? "正在 AI 整理（区间外可继续输入或直接发送）"
+        : (nextMode === "flushing" || nextMode === "transcribing")
+          ? "正在收尾本地识别"
+          : "语音输入（右 Alt）";
+      voiceBtn.setAttribute("aria-label", tipText);
+      if (voiceTip) voiceTip.textContent = tipText;
+    }
+
+    const lockSend = nextMode === "recording" || nextMode === "flushing";
+    if (sendBtnEl) {
+      sendBtnEl.disabled = lockSend;
+      sendBtnEl.dataset.voiceDisabled = lockSend ? "true" : "false";
+    }
+
+    if (nextMode === "recording") {
+      if (prevMode !== "recording") waveBuf = [...VOICE_STATIC_WAVE];
+      paintBars();
+    }
+    syncMotion();
+  }
+
+  const handleCancel = () => { if (onCancel) onCancel(); };
+  cancelBtn?.addEventListener("click", handleCancel);
+
+  return {
+    getState: () => mode,
+    getSecs: () => secs,
+    setBarCount,
+    setState,
+    destroy() {
+      disposed = true;
+      stopLoops();
+      unwatchMotion();
+      cancelBtn?.removeEventListener("click", handleCancel);
+    }
+  };
+}
+
 function mountRunbookOrbitClock(stage, { paint, running = () => true, blurred, speed = () => 1 }) {
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
   let visible = false;
@@ -8237,9 +8806,9 @@ const STORIES = [
         </div>`,
         `<div class="settings-hairline-list">
           <div class="settings-hairline-row" style="min-height:52px;padding-block:0;">
-            <span style="display:flex;flex-direction:column;gap:2px;">
-              <span style="font-size:15px;color:var(--text-primary);">离线语音输入包</span>
-              <span style="font-size:12px;color:var(--text-secondary);">已安装 v1.0.0 · 167 MB · 本地离线转写</span>
+            <span style="display:flex;align-items:center;gap:8px;">
+              <span style="font-size:15px;color:var(--text-primary);">离线语音包</span>
+              <span style="font-size:12px;color:var(--text-secondary);">v1.1.0 · 182 MB</span>
             </span>
             <span style="font-size:13px;color:var(--accent-ink);">检查更新</span>
           </div>
@@ -8250,8 +8819,19 @@ const STORIES = [
           <div class="settings-hairline-row" style="min-height:52px;padding-block:0;">
             <span style="font-size:15px;color:var(--text-primary);">触发方式</span>
             <span style="display:inline-flex;align-items:center;height:32px;padding:0 3px;gap:2px;border-radius:6px;background:var(--bg-track-recess);">
-              <span style="display:inline-flex;align-items:center;height:26px;padding:0 10px;border-radius:4px;background:var(--bg-elevated);font-size:12px;font-weight:500;color:var(--text-primary);box-shadow:0 1px 3px var(--shadow-thumb);">按住说话</span>
-              <span style="display:inline-flex;align-items:center;height:26px;padding:0 10px;border-radius:4px;font-size:12px;color:var(--text-secondary);">点击切换</span>
+              <span style="display:inline-flex;align-items:center;height:26px;padding:0 10px;border-radius:4px;background:var(--bg-elevated);font-size:12px;font-weight:500;color:var(--text-primary);box-shadow:0 1px 3px var(--shadow-thumb);">点击切换</span>
+              <span style="display:inline-flex;align-items:center;height:26px;padding:0 10px;border-radius:4px;font-size:12px;color:var(--text-secondary);">按住说话</span>
+            </span>
+          </div>
+          <div class="settings-hairline-row" style="min-height:52px;padding-block:0;">
+            <span style="font-size:15px;color:var(--text-primary);">AI 智能整理</span>
+            <span style="display:inline-flex;align-items:center;justify-content:flex-end;width:36px;height:20px;padding:2px;border-radius:999px;background:var(--accent-solid);"><span style="width:16px;height:16px;border-radius:999px;background:var(--bg-elevated);"></span></span>
+          </div>
+          <div class="settings-hairline-row" style="min-height:52px;padding-block:0;">
+            <span style="font-size:15px;color:var(--text-primary);">整理模型</span>
+            <span style="display:inline-flex;align-items:center;gap:var(--space-inline);min-width:0;">
+              <span style="font-size:13px;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">自动（DeepSeek V4.1 Flash）</span>
+              <span style="display:inline-flex;align-items:center;height:28px;padding:0 10px;flex:none;border:1px solid var(--border-strong);border-radius:var(--radius-control);font-size:12px;">测试连接</span>
             </span>
           </div>
         </div>`,
@@ -8429,11 +9009,12 @@ const STORIES = [
     category: "00A",
     zh: "消息输入框",
     en: "Composer",
-    penIds: ["ZWAs1"],
+    penIds: ["ZWAs1", "G3s2US", "DY3zB"],
     meta: [
-      ["母版尺寸", "600 × 88px · 圆角 8px · 内边距 12px"],
+      ["母版尺寸", "600 × 88px（对话 816 × 88px）· 圆角 8px · 内边距 12px"],
       ["左下控件组", "附件 / 框选截图 / 语音输入 三钮 24×24px · gap 2px"],
-      ["右下控件组", "14px 容量进度环 + 模型/思考强度 (12px) + 28px 发送钮"]
+      ["右下控件组", "14px 容量进度环 + 模型/思考强度 (12px) + 28px 发送钮"],
+      ["语音采音轨", "G3s2US / DY3zB · 按下直入录音态，左侧原位覆盖且以 ■ 截停并保留已识别文本；整理态恢复原位 14px 加载圆且可编辑与发送，异常静默降级"]
     ],
     thumb: `
       <div style="width:190px;height:58px;padding:8px 10px;border-radius:6px;border:1px solid var(--border-strong);background:var(--bg-workspace);display:flex;flex-direction:column;justify-content:space-between;font-size:11px;">
@@ -8472,6 +9053,10 @@ const STORIES = [
         <button type="button" class="tier-1-btn-outline" id="cmp-add-q" style="height:28px;font-size:12px;">+ 排队消息 (m8vsf)</button>
         <button type="button" class="tier-1-btn-outline" id="cmp-toggle-q" style="height:28px;font-size:12px;">切换排队栏</button>
         <button type="button" class="tier-1-btn-outline" id="cmp-finish-tool" style="height:28px;font-size:12px;display:none;">模拟工具完成</button>
+        <span style="width:1px;height:16px;background:var(--border-subtle);margin:0 2px;"></span>
+        <button type="button" class="tier-1-btn-outline" data-cmp-voice="idle" style="height:28px;font-size:12px;">常态</button>
+        <button type="button" class="tier-1-btn-outline" data-cmp-voice="recording" style="height:28px;font-size:12px;">录音中 (右 Alt)</button>
+        <button type="button" class="tier-1-btn-outline" data-cmp-voice="polishing" style="height:28px;font-size:12px;">识别与整理中</button>
       `;
 
       /* 14x14 容量进度环 SVG 严格复刻 r7fqB ($border-strong 轨道 + $accent-solid 扇弧) */
@@ -8508,16 +9093,12 @@ const STORIES = [
               <div class="um-probe-host" aria-hidden="true"><div class="um-probe um-probe--wrap" id="cmp-wrap-probe"></div></div>
             </div>
 
-            <!-- QG05v 输入框操作栏 · 28px（左三钮 24×24px + 2px 间距） -->
-            <div style="height:28px;display:flex;align-items:center;justify-content:space-between;position:relative;">
-              <div style="display:inline-flex;align-items:center;gap:2px;">
-                <span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" id="cmp-attach-btn" aria-label="添加图片附件">${icon("plus", 15)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">添加图片附件</span></span>
-                <span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" id="cmp-capture-btn" aria-label="框选截图">${icon("scissors", 14)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">框选截图</span></span>
-                <span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" id="cmp-voice-btn" aria-label="语音输入（右 Alt）">${icon("mic", 14)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">语音输入（右 Alt）</span></span>
-              </div>
+            <!-- QG05v 输入框操作栏 · 28px（左侧三钮原位双层过渡为语音采音轨，右侧模型选择器全程保留） -->
+            <div class="cmp-action-bar" id="cmp-action-bar" data-voice-state="idle">
+              ${renderVoiceLeftMorphHtml("cmp", 24)}
 
-              <!-- Cl0vI 右侧控件组 · gap 8px -->
-              <div style="display:flex;align-items:center;gap:8px;position:relative;">
+              <!-- Cl0vI 右侧控件组 · gap 8px（录音与识别期间始终保持可见，不被文字或按钮遮挡） -->
+              <div style="display:flex;align-items:center;gap:8px;position:relative;flex-shrink:0;">
                 <!-- V3qVq 上下文与模型组 · gap 4px -->
                 <div style="display:flex;align-items:center;gap:4px;">
                   <span class="sb-tip-wrap"><button type="button" class="btn-icon sm-28" id="cmp-quota-btn" aria-label="上下文容量与剩余额度">${ringSvg}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">上下文容量与剩余额度</span></span>
@@ -9060,7 +9641,9 @@ const STORIES = [
             rowId: "composer-row",
             mutate: () => {
               chips.push({ id, name: s.short, icon: s.icon });
-              if (inputEl.value.startsWith("/")) inputEl.value = inputEl.value.replace(/^\/\S*\s*/, "");
+              if (inputEl.value.startsWith("/")) {
+                inputEl.value = inputEl.value.replace(/^\/\S*\s*/, "");
+              }
               renderInner();
             }
           });
@@ -9068,13 +9651,34 @@ const STORIES = [
         });
       });
 
+      let beforeVoiceEdit = null;
+      inputEl.addEventListener("beforeinput", () => {
+        beforeVoiceEdit = { start: inputEl.selectionStart, end: inputEl.selectionEnd };
+      });
       inputEl.addEventListener("input", () => {
+        if (voiceRail.getState() === "polishing" && voiceAnchor) {
+          const { prefix, raw, suffix } = voiceAnchor;
+          const value = inputEl.value;
+          const nextStart = value.length - raw.length - suffix.length;
+          const end = prefix.length + raw.length;
+          if (beforeVoiceEdit?.end <= prefix.length && inputEl.selectionEnd <= nextStart && value.endsWith(raw + suffix)) {
+            voiceAnchor.prefix = value.slice(0, nextStart);
+          } else if (beforeVoiceEdit?.start >= end && inputEl.selectionStart >= end && value.startsWith(prefix + raw)) {
+            voiceAnchor.suffix = value.slice(end);
+          } else {
+            setVoiceMode("idle");
+          }
+        }
+        beforeVoiceEdit = null;
         if (inputEl.value.startsWith("/")) openSlash();
         else if (slashOpen) closeSlash(false);
         syncInputHeight();
       });
 
       const submitDemo = () => {
+        const vst = voiceRail.getState();
+        if (vst === "recording" || vst === "flushing") return;
+        if (vst === "polishing") setVoiceMode("idle");
         if (!inputEl.value.trim() && !chips.length && !thumbs.length) return;
         showToast({ text: "已发送消息" });
         runFlipTransition(box, {
@@ -9086,6 +9690,7 @@ const STORIES = [
       stageEl.querySelector("#cmp-send-btn").addEventListener("click", submitDemo);
 
       inputEl.addEventListener("keydown", (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
         if (AppState.imeComposing) {
           if (["Enter", "Escape", "Tab"].includes(e.key)) {
             e.preventDefault();
@@ -9187,6 +9792,140 @@ const STORIES = [
         showToast({ text: "上下文容量占用 28% · 今日额度正常" });
       });
 
+      const actionBarEl = stageEl.querySelector("#cmp-action-bar");
+      const voiceBtnEl = stageEl.querySelector("#cmp-voice-btn");
+      const sendBtnEl = stageEl.querySelector("#cmp-send-btn");
+      let voiceStreamTimers = [];
+      let voiceTransTimer = null;
+      let voiceAnchor = null; // { prefix, raw, suffix }
+      const fullVoiceSample = "呃帮我查一下 C 盘大目录占用然后看看能不能直接清理休眠文件";
+
+      const clearVoiceSimTimers = () => {
+        voiceStreamTimers.forEach((tid) => window.clearTimeout(tid));
+        voiceStreamTimers = [];
+        if (voiceTransTimer !== null) {
+          window.clearTimeout(voiceTransTimer);
+          voiceTransTimer = null;
+        }
+      };
+      AppState.cleanups.push(clearVoiceSimTimers);
+
+      const voiceRail = createVoiceRailController(actionBarEl, {
+        sendBtnEl,
+        initialSecs: 8,
+        onCancel: () => stopVoiceCapture()
+      });
+      AppState.cleanups.push(() => voiceRail.destroy());
+
+      function syncVoiceControls(activeMode) {
+        controlsEl.querySelectorAll("[data-cmp-voice]").forEach((btn) => {
+          const active = btn.dataset.cmpVoice === activeMode;
+          btn.style.background = active ? "var(--bg-item-active)" : "";
+          btn.style.borderColor = active ? "var(--border-strong)" : "";
+          btn.style.color = active ? "var(--text-primary)" : "";
+        });
+      }
+
+      function stopVoiceCapture() {
+        clearVoiceSimTimers();
+        const hasVoiceText = Boolean(voiceAnchor && inputEl.value.length > voiceAnchor.prefix.length + voiceAnchor.suffix.length);
+        if (hasVoiceText) {
+          setVoiceMode("polishing", { autoFinish: true });
+        } else {
+          setVoiceMode("idle");
+        }
+      }
+
+      function runVoiceStreamSim() {
+        clearVoiceSimTimers();
+        const raw = inputEl.value;
+        const pos = typeof inputEl.selectionStart === "number" ? inputEl.selectionStart : raw.length;
+        voiceAnchor = { raw: "", prefix: raw.slice(0, pos), suffix: raw.slice(pos) };
+        const steps = [
+          { at: 240, text: "呃帮我查一下" },
+          { at: 520, text: "呃帮我查一下 C 盘大木录" },
+          { at: 840, text: "呃帮我查一下 C 盘大目录占用然后" },
+          { at: 1200, text: "呃帮我查一下 C 盘大目录占用然后看看能不能" },
+          { at: 1580, text: fullVoiceSample }
+        ];
+        steps.forEach((st) => {
+          const tid = window.setTimeout(() => {
+            if (voiceRail.getState() !== "recording" || !voiceAnchor) return;
+            voiceAnchor.raw = st.text;
+            const nextVal = `${voiceAnchor.prefix}${st.text}${voiceAnchor.suffix}`;
+            inputEl.value = nextVal;
+            const caret = voiceAnchor.prefix.length + st.text.length;
+            inputEl.setSelectionRange(caret, caret);
+            syncInputHeight({ instant: false });
+          }, ms(st.at));
+          voiceStreamTimers.push(tid);
+        });
+      }
+
+      function setVoiceMode(nextMode, { autoFinish = false, streamDemo = false, instant = false } = {}) {
+        clearVoiceSimTimers();
+        if (nextMode !== "idle") closeSlash(false);
+        box.dataset.voiceActive = String(nextMode === "recording" || nextMode === "flushing");
+        inputEl.readOnly = nextMode === "recording" || nextMode === "flushing";
+        inputEl.dataset.voiceCaretHidden = String(nextMode === "recording" || nextMode === "flushing");
+        voiceRail.setBarCount((box.clientWidth || 600) < 520 ? 10 : 24);
+        voiceRail.setState(nextMode, { instant });
+        syncVoiceControls(nextMode === "flushing" ? "polishing" : nextMode);
+
+        if (nextMode === "recording" && streamDemo) {
+          runVoiceStreamSim();
+        } else if (nextMode === "polishing" && autoFinish) {
+          voiceTransTimer = window.setTimeout(() => {
+            if (voiceRail.getState() !== "polishing") return;
+            if (voiceAnchor && voiceAnchor.raw === fullVoiceSample) {
+              const { prefix, raw, suffix } = voiceAnchor;
+              if (inputEl.value === prefix + raw + suffix) {
+                const polished = "帮我查一下 C 盘大目录占用，看看能不能直接清理休眠文件。";
+                inputEl.setRangeText(polished, prefix.length, prefix.length + raw.length, "preserve");
+              }
+            }
+            syncInputHeight({ instant: false });
+            voiceAnchor = null;
+            box.dataset.voiceActive = "false";
+            inputEl.dataset.voiceCaretHidden = "false";
+            voiceRail.setState("idle");
+            syncVoiceControls("idle");
+          }, ms(620));
+        } else if (nextMode === "idle") {
+          voiceAnchor = null;
+        }
+      }
+
+      voiceBtnEl.addEventListener("click", () => {
+        if (voiceRail.getState() === "idle") setVoiceMode("recording", { streamDemo: true });
+      });
+      const onVoiceKey = (e) => {
+        if (e.isComposing || e.keyCode === 229 || AppState.imeComposing || e.defaultPrevented) return;
+        if (e.code === "AltRight" && !e.repeat) {
+          e.preventDefault();
+          const cur = voiceRail.getState();
+          if (cur === "recording") stopVoiceCapture();
+          else if (cur === "idle") setVoiceMode("recording", { streamDemo: true });
+        } else if (e.key === "Escape") {
+          const cur = voiceRail.getState();
+          if (cur === "recording") {
+            e.preventDefault();
+            stopVoiceCapture();
+          }
+        }
+      };
+      window.addEventListener("keydown", onVoiceKey);
+      AppState.cleanups.push(() => window.removeEventListener("keydown", onVoiceKey));
+      controlsEl.querySelectorAll("[data-cmp-voice]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const target = btn.dataset.cmpVoice;
+          if (target === "idle") setVoiceMode("idle");
+          else if (target === "polishing") setVoiceMode("polishing", { autoFinish: true });
+          else setVoiceMode(target, { streamDemo: target === "recording" });
+        });
+      });
+      setVoiceMode("idle", { instant: true });
+
       registerOutsidePopover(slashPop, inputEl, () => slashOpen, () => closeSlash(false));
       registerOutsidePopover(pickerPop, modelBtn, () => pickerOpen, () => closePicker(false));
       renderInner();
@@ -9196,17 +9935,20 @@ const STORIES = [
       { name: "母版初始态", sub: "ZWAs1 (600×88)", html: `<div style="width:220px;padding:10px;border:1px solid var(--border-strong);border-radius:8px;font-size:13px;color:var(--text-secondary);">描述这台电脑遇到的问题…</div>` },
       { name: "聚焦柔和阴影", sub: "Focused", html: `<div class="composer-card" data-force="focus" style="width:220px;padding:10px;font-size:13px;">排查启动耗时</div>` },
       { name: "行内技能胶囊", sub: "MkfFr (28px)", html: `<span class="skill-chip-mkffr"><span class="skill-chip-icon-slot">${icon("hard-drive",13)}</span><span class="skill-chip-name">disk</span><span class="skill-chip-remove">${icon("x",11)}</span></span>` },
-      { name: "转向等待行", sub: "RlV6T (14px 环)", html: `<div style="width:236px;height:30px;padding:0 2px 0 4px;border-top:1px solid var(--border-subtle);border-bottom:1px solid var(--border-subtle);display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px;"><span style="display:inline-flex;align-items:center;gap:6px;min-width:0;"><span style="color:var(--accent-ink);display:inline-flex;">${icon("corner-down-right",13)}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">跳过 D 盘备份目录</span></span><span style="width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;"><svg class="q-steer-ring-spin" width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--border-strong)" stroke-width="2"/><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--accent-solid)" stroke-width="2" stroke-dasharray="10.4 24.2" stroke-linecap="round" transform="rotate(-90 7 7)"/></svg></span></div>` }
+      { name: "转向等待行", sub: "RlV6T (14px 环)", html: `<div style="width:236px;height:30px;padding:0 2px 0 4px;border-top:1px solid var(--border-subtle);border-bottom:1px solid var(--border-subtle);display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px;"><span style="display:inline-flex;align-items:center;gap:6px;min-width:0;"><span style="color:var(--accent-ink);display:inline-flex;">${icon("corner-down-right",13)}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">跳过 D 盘备份目录</span></span><span style="width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;"><svg class="q-steer-ring-spin" width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--border-strong)" stroke-width="2"/><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--accent-solid)" stroke-width="2" stroke-dasharray="10.4 24.2" stroke-linecap="round" transform="rotate(-90 7 7)"/></svg></span></div>` },
+      { name: "录音中", sub: "G3s2US (■ 截停保留)", html: `<div style="width:236px;height:28px;display:flex;align-items:center;justify-content:space-between;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="cmp-voice-dot"><span class="cmp-voice-dot-halo"></span><span class="cmp-voice-dot-core"></span></span><span class="cmp-voice-time">00:08</span><span class="cmp-voice-wave" style="gap:2px;">${[4,8,14,11,6,12,16,9].map((h)=>`<span class="cmp-voice-bar" data-lvl="${h<=4?"low":h<=9?"mid":"high"}" style="height:${h}px;"></span>`).join("")}</span><span style="color:var(--text-secondary);display:inline-flex;">${VOICE_STOP_SQUARE_SVG}</span></span><span style="font-size:11px;color:var(--text-muted);">Flash ⌄</span></div>` },
+      { name: "识别与整理中", sub: "DY3zB (14px 环 · 可发送)", html: `<div style="width:236px;height:28px;display:flex;align-items:center;justify-content:space-between;gap:8px;"><span style="display:inline-flex;align-items:center;gap:6px;color:var(--text-secondary);">${icon("plus",14)}${icon("scissors",13)}<svg class="q-steer-ring-spin" width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--border-strong)" stroke-width="2"/><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--accent-solid)" stroke-width="2" stroke-dasharray="10.4 24.2" stroke-linecap="round" transform="rotate(-90 7 7)"/></svg></span><span style="font-size:11px;color:var(--accent-ink);">Flash ⌄</span></div>` }
     ],
     hosts: {
-      gpui: { note: "600×88px 主页居中或 816px 对话流底部，支持剪贴板截图粘贴与文件拖放。", html: `<span class="mono" style="font-size:12px;">ZWAs1 · 14px 进度环 + 双级面板</span>` },
-      web: { note: "同构渲染，单张图片上限 12 MiB，排队区校验 outbox version。", html: `<span class="mono" style="font-size:12px;">Clipboard API + Outbox 乐观入队</span>` }
+      gpui: { note: "600×88px 主页居中或 816px 对话流底部，默认按右 Alt 直入录音态（左侧三钮原位切换主题主色采音轨与 ■ 停止钮），结束后次级色落字进入 AI 整理，区间外可编辑与发送，异常静默保底。", html: `<span class="mono" style="font-size:12px;">ZWAs1 + G3s2US / DY3zB</span>` },
+      web: { note: "同构渲染，单张图片上限 12 MiB，排队区校验 outbox version，窄屏 (<520px) 声波自动收束至 10 柱并保留精简模型名。", html: `<span class="mono" style="font-size:12px;">Clipboard API + WebAudio 24/10 柱采音轨</span>` }
     },
     contracts: [
       ["自适应自动换行", "输入多行文本或 Shift+Enter 换行时，对齐修改聊天气泡机制以 --duration-resize（300ms --ease-out）平滑伸缩高度，上限 192px（8 行）内使用 overflow: clip 防止光标跳变，超出上限默认隐藏滚动条并支持滚轮滚动", "窗口缩放与初始渲染瞬时吸附，发送清空后平滑回缩"],
       ["排队容器平滑伸缩 (m8vsf)", "队列首次出现与新增/删减排队行按 --duration-resize（300ms --ease-out）平滑伸缩容器高度，与下方文本输入框自适应换行同频；新增行 180ms 淡入上浮 6px；最后一条清空时保留末帧快照 220ms 收起并 150ms 淡出，中途有新排队消息进入即刻从当前高度反向展开", "会话切换与初始挂载瞬时吸附，不播伪展开动画"],
       ["增删元素平滑补位", "删除 MkfFr 胶囊、80×64 缩略图或排队项时，原位副本 150ms 淡出，剩余兄弟与容器高度平滑归位", "行首按 Backspace 整颗移除前序胶囊"],
       ["转向三钮收敛变形", "工具在途点击「立即发送」时，队列头右侧「消息队列」按 ±6px 垂直交叉淡入淡出切为「打断中」（复用 runningLight 2000ms 逐字流光）；转向行保留并 FLIP 升至队首，左侧拖拽符换为 corner-down-right（180ms ease-out），右侧三枚操作钮阶梯右移（20/12/0px + scale 0.74）并在 45ms 后由 14px 双环加载器（scale 0.78 rotate -32deg -> 1）平滑接替，悬停提示「待工具完成后切入」；减动效下静态停帧", "流式思考/输出期间转向则直接切断流，旧助手末尾标「已转向新指令」"],
+      ["语音双层识别与左侧采音轨 (G3s2US / DY3zB)", "按右 Alt 或点麦克风直入录音态，左侧三钮按 0/16/28ms 左移微缩淡出（140ms），展开主题色脉动圆点、24/10 柱 GPU scaleY 声波与 ■ 停止按钮；录音与本地冲刷期间隐藏光标且语音段呈 $text-secondary 次级色。点击 ■ 或按 Esc 仅停止继续增量识别，保留已识别文本并进入云端整理。整理期恢复三钮、麦克风原位切 14px 加载圆（不可由 Esc 打断），立即恢复原生光标并解锁发送与键盘编辑：改区间外同步偏移锚点并放行自动替换（支持 Markdown 列表，200ms 次级色转实色），改区间内或直接发送立即判定失效中止云端；任意云端失败或无提供商均静默保留本地原稿，零 UI 提示", "窗口失焦、隐藏或减弱动态下立即停帧，减弱动态下即时切换并零色变过渡"],
       ["输入法与双级面板", "拼音组合态内拦截 Enter/Esc/Tab；右下双级选择器按 300ms 连续伸缩宽高（224–320px，模型列表含提供商）并左右 8px 滑入", "外部点击关闭浮层且不穿透"]
     ]
   }
@@ -14362,7 +15104,9 @@ Next: 核对开机自启项与后台高负载进程。</div>
                   <div class="rw-ta-row"><textarea id="ft-input" class="cmp-input-ta" rows="1" placeholder="输入问题…">你知道我使用的是什么代理软件吗？规则是什么</textarea></div>
                   <div data-rw-bar style="height:28px;display:flex;align-items:center;justify-content:space-between;">
                     <span style="display:inline-flex;align-items:center;gap:2px;">
-                      <button type="button" class="btn-icon sm-28" data-rw-btn="attach" aria-label="添加附件">${icon("plus", 16)}</button>
+                      <button type="button" class="btn-icon xs-24" data-rw-btn="attach" aria-label="添加图片附件">${icon("plus", 15)}</button>
+                      <button type="button" class="btn-icon xs-24" data-rw-btn="capture" aria-label="框选截图">${icon("scissors", 14)}</button>
+                      <button type="button" class="btn-icon xs-24" data-rw-btn="voice" aria-label="语音输入（右 Alt）">${icon("mic", 14)}</button>
                     </span>
                     <div style="display:flex;align-items:center;gap:8px;">
                       <div style="display:flex;align-items:center;gap:4px;">
@@ -14792,7 +15536,11 @@ Next: 核对开机自启项与后台高负载进程。</div>
                 <div class="composer-card" id="sr-composer" data-pen-id="ZWAs1" style="min-height:88px;padding:11px 12px;gap:8px;justify-content:space-between;">
                   <div class="rw-ta-row"><textarea id="sr-input" class="cmp-input-ta" rows="1" placeholder="继续提问…"></textarea></div>
                   <div data-rw-bar style="height:28px;display:flex;align-items:center;justify-content:space-between;">
-                    <button type="button" class="btn-icon sm-28" data-rw-btn="attach" aria-label="添加附件">${icon("plus", 16)}</button>
+                    <span style="display:inline-flex;align-items:center;gap:2px;">
+                      <button type="button" class="btn-icon xs-24" data-rw-btn="attach" aria-label="添加图片附件">${icon("plus", 15)}</button>
+                      <button type="button" class="btn-icon xs-24" data-rw-btn="capture" aria-label="框选截图">${icon("scissors", 14)}</button>
+                      <button type="button" class="btn-icon xs-24" data-rw-btn="voice" aria-label="语音输入（右 Alt）">${icon("mic", 14)}</button>
+                    </span>
                     <div style="display:flex;align-items:center;gap:8px;">
                       <div style="display:flex;align-items:center;gap:4px;">
                         <button type="button" class="btn-icon sm-28" data-rw-btn="ctx" aria-label="上下文">${ringSvg}</button>
@@ -15518,7 +16266,11 @@ Next: 核对开机自启项与后台高负载进程。</div>
             <div class="composer-card" id="sp-composer-card" data-pen-id="ZWAs1" style="max-width:600px;padding:11px 12px;gap:8px;">
               <div class="rw-ta-row"><textarea id="sp-vp-composer" class="cmp-input-ta sp-scroll-content" data-overflow="true" style="height:192px;max-height:192px;overflow-y:auto;" spellcheck="false">${escapeHtml(composerText)}</textarea></div>
               <div data-rw-bar style="height:28px;display:flex;align-items:center;justify-content:space-between;">
-                <button type="button" class="btn-icon sm-28" data-rw-btn="attach" aria-label="添加附件">${icon("plus", 16)}</button>
+                <span style="display:inline-flex;align-items:center;gap:2px;">
+                  <button type="button" class="btn-icon xs-24" data-rw-btn="attach" aria-label="添加图片附件">${icon("plus", 15)}</button>
+                  <button type="button" class="btn-icon xs-24" data-rw-btn="capture" aria-label="框选截图">${icon("scissors", 14)}</button>
+                  <button type="button" class="btn-icon xs-24" data-rw-btn="voice" aria-label="语音输入（右 Alt）">${icon("mic", 14)}</button>
+                </span>
                 <div style="display:flex;align-items:center;gap:8px;">
                   <div style="display:flex;align-items:center;gap:4px;">
                     <button type="button" class="btn-icon sm-28" data-rw-btn="ctx" aria-label="上下文">${ringSvg}</button>
@@ -15540,7 +16292,11 @@ Next: 核对开机自启项与后台高负载进程。</div>
               <div class="composer-card" id="sp-models-card" data-pen-id="ZWAs1" style="position:relative;min-height:88px;padding:11px 12px;gap:8px;justify-content:space-between;">
                 <div class="rw-ta-row"><textarea class="cmp-input-ta" rows="1" placeholder="输入问题…"></textarea></div>
                 <div data-rw-bar style="height:28px;display:flex;align-items:center;justify-content:space-between;">
-                  <button type="button" class="btn-icon sm-28" data-rw-btn="attach" aria-label="添加附件">${icon("plus", 16)}</button>
+                  <span style="display:inline-flex;align-items:center;gap:2px;">
+                    <button type="button" class="btn-icon xs-24" data-rw-btn="attach" aria-label="添加图片附件">${icon("plus", 15)}</button>
+                    <button type="button" class="btn-icon xs-24" data-rw-btn="capture" aria-label="框选截图">${icon("scissors", 14)}</button>
+                    <button type="button" class="btn-icon xs-24" data-rw-btn="voice" aria-label="语音输入（右 Alt）">${icon("mic", 14)}</button>
+                  </span>
                   <div style="display:flex;align-items:center;gap:8px;">
                     <div style="display:flex;align-items:center;gap:4px;">
                       <button type="button" class="btn-icon sm-28" data-rw-btn="ctx" aria-label="上下文">${ringSvg}</button>
@@ -15803,6 +16559,633 @@ Next: 核对开机自启项与后台高负载进程。</div>
     contracts: [
       ["连滚加速", "单格 1.0×，160ms 连滚增至 3.2×，临界阻尼（omega=22）无过冲且反向即停", "覆盖对话、超 192px 输入框与模型列表"],
       ["速度门控模糊", "|vy| <= 1400 px/s 恒 0px；高速按二次曲线平滑施加 <= 0.85px 纯纵向模糊", "单格与停稳即撤 filter: none；减少动态 0px"]
+    ]
+  },
+
+  /* @story:motion-voice-input | kind:motion | cat:motion */
+  {
+    id: "motion-voice-input",
+    kind: "motion",
+    zh: "语音双层识别过渡",
+    en: "Two-Layer Voice Motion",
+    keywords: "语音 麦克风 采音轨 波形 双层识别 云端整理 状态机 次级色 过渡 流式 输入",
+    penIds: [],
+    thumb: `<svg width="156" height="68" viewBox="0 0 156 68" fill="none"><rect x="16" y="10" width="124" height="48" rx="6" fill="var(--bg-workspace)" stroke="var(--border-strong)"/><rect x="26" y="19" width="38" height="6" rx="3" fill="var(--text-primary)" opacity="0.86"/><rect x="67" y="19" width="46" height="6" rx="3" fill="var(--text-secondary)" opacity="0.72"/><circle cx="31" cy="45" r="5" fill="var(--accent-solid)" opacity="0.20"/><circle cx="31" cy="45" r="2.2" fill="var(--accent-solid)"/><rect x="43" y="42" width="2" height="6" rx="1" fill="var(--border-strong)"/><rect x="48" y="39" width="2" height="12" rx="1" fill="var(--accent-ink)"/><rect x="53" y="41" width="2" height="8" rx="1" fill="var(--accent-ink)" opacity="0.58"/><rect x="58" y="38" width="2" height="14" rx="1" fill="var(--accent-ink)"/><rect x="65" y="42" width="6" height="6" rx="1.4" fill="var(--text-secondary)"/><rect x="120" y="38" width="12" height="12" rx="3" fill="var(--accent-solid)"/></svg>`,
+    mount(stageEl, controlsEl) {
+      const cfg = {
+        railMs: 180,
+        polishMs: 1500
+      };
+      const ringSvg = `<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--border-strong)" stroke-width="2"/><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--accent-solid)" stroke-width="2" stroke-dasharray="34.5" stroke-dashoffset="24" stroke-linecap="round" transform="rotate(-90 7 7)"/></svg>`;
+
+      const PHASES = [
+        { id: "idle", label: "常态" },
+        { id: "recording", label: "录音" },
+        { id: "flushing", label: "冲刷" },
+        { id: "polishing", label: "整理" }
+      ];
+
+      controlsEl.innerHTML = `
+        <div class="seg-track" id="vi-phase-seg" role="tablist" style="height:28px;">
+          <span class="seg-pill"></span>
+          ${PHASES.map((p) => `<button type="button" class="seg-item" data-vi-phase="${p.id}" data-active="${p.id === "idle"}" style="height:24px;font-size:12px;padding:0 9px;">${p.label}</button>`).join("")}
+        </div>
+        <button type="button" class="tier-1-btn-outline" id="vi-play-voice" style="height:28px;font-size:12px;gap:6px;">${icon("mic", 13)}<span class="cjk">双层识别</span></button>
+        <button type="button" class="tier-1-btn-outline" id="vi-play-spec" style="height:28px;font-size:12px;gap:6px;">${icon("sparkles", 13)}<span class="cjk">停顿投机直出</span></button>
+        <button type="button" class="tier-1-btn-outline" id="vi-play-fallback" style="height:28px;font-size:12px;gap:6px;">${icon("wifi-off", 13)}<span class="cjk">无感降级</span></button>
+        <button type="button" class="tier-1-btn-outline" id="vi-clear-btn" style="height:28px;font-size:12px;gap:6px;">${icon("rotate-ccw", 13)}<span class="cjk">清空</span></button>
+        <div class="rw-tune-wrap">
+          <button type="button" class="tier-1-btn-outline" id="vi-tune-btn" style="height:28px;font-size:12px;gap:6px;">${icon("sliders-horizontal", 13)}<span class="cjk">调参</span></button>
+          <div class="tier-2-glass pop-surface rw-tune-pop" id="vi-tune-pop" data-dir="up" data-open="false">
+            <div class="rw-tune-row">
+              <div class="rw-tune-head"><span>采音轨切换</span><b id="vi-v-rail">180 ms</b></div>
+              <input type="range" class="sb-m-range" id="vi-in-rail" min="120" max="320" step="10" value="180" />
+            </div>
+            <div class="rw-tune-row">
+              <div class="rw-tune-head"><span>云端整理窗口</span><b id="vi-v-polish">1500 ms</b></div>
+              <input type="range" class="sb-m-range" id="vi-in-polish" min="400" max="3000" step="100" value="1500" />
+            </div>
+            <div style="display:flex;align-items:center;justify-content:flex-end;padding-top:6px;border-top:1px solid var(--border-subtle);">
+              <button type="button" class="btn-ghost" id="vi-reset-btn" style="height:24px;font-size:12px;padding:0 6px;">重置</button>
+            </div>
+          </div>
+        </div>
+      `;
+
+      stageEl.innerHTML = `
+        <div class="rw-stage">
+          <div class="sp-center-host" style="padding-bottom:180px;flex-direction:column;gap:12px;">
+            <div style="width:100%;max-width:600px;position:relative;">
+              <div class="composer-card" id="vi-composer" data-pen-id="ZWAs1" data-voice-active="false" data-voice-caret-hidden="false" style="min-height:88px;padding:11px 12px;gap:8px;justify-content:space-between;">
+                <div class="cmp-input-slot" id="vi-input-slot" data-instant="true">
+                  <div id="vi-input-row" style="display:flex;align-items:flex-start;min-height:24px;width:100%;">
+                    <div id="vi-input" class="cmp-input-ce" contenteditable="true" role="textbox" aria-multiline="true" data-empty="true" data-placeholder="点击「双层识别」或按右 Alt 体验：录音次级色预览 → 整理期区间外可打字/直接发送 → 原地实色替换…"></div>
+                  </div>
+                  <div class="um-probe-host" aria-hidden="true"><div class="um-probe um-probe--wrap" id="vi-wrap-probe"></div></div>
+                </div>
+
+                <div class="cmp-action-bar" id="vi-action-bar" data-voice-state="idle">
+                  ${renderVoiceLeftMorphHtml("vi", 24)}
+                  <div style="display:flex;align-items:center;gap:8px;position:relative;flex-shrink:0;">
+                    <div style="display:flex;align-items:center;gap:4px;">
+                      <span class="sb-tip-wrap"><button type="button" class="btn-icon sm-28" id="vi-quota-btn" aria-label="上下文容量与剩余额度">${ringSvg}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">上下文容量与剩余额度</span></span>
+                      <button type="button" class="btn-ghost" id="vi-model-btn" style="height:28px;padding:0 6px;gap:4px;">
+                        <span style="font-size:12px;color:var(--text-primary);">DeepSeek V4.1 Flash</span>
+                        <span style="font-size:12px;color:var(--text-secondary);">Max</span>
+                        <span style="color:var(--text-secondary);display:inline-flex;">${icon("chevron-down", 12)}</span>
+                      </button>
+                    </div>
+                    <span class="sb-tip-wrap"><button type="button" class="tier-1-btn-primary" id="vi-send-btn" style="width:28px;height:28px;padding:0;" aria-label="发送消息">${icon("arrow-up", 14)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">发送消息</span></span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div id="vi-fsm-readout" class="mono" style="width:100%;max-width:600px;font-size:12px;line-height:18px;color:var(--text-secondary);display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 2px;">
+              <span id="vi-fsm-state">FSM: Idle</span>
+              <span id="vi-fsm-detail">待机 · 按右 Alt 或点击「双层识别」</span>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const composerEl = stageEl.querySelector("#vi-composer");
+      const inputSlot = stageEl.querySelector("#vi-input-slot");
+      const inputRow = stageEl.querySelector("#vi-input-row");
+      const wrapProbe = stageEl.querySelector("#vi-wrap-probe");
+      const editorEl = stageEl.querySelector("#vi-input");
+      const actionBar = stageEl.querySelector("#vi-action-bar");
+      const voiceBtn = stageEl.querySelector("#vi-voice-btn");
+      const sendBtn = stageEl.querySelector("#vi-send-btn");
+      const phaseSeg = controlsEl.querySelector("#vi-phase-seg");
+      const tuneBtn = controlsEl.querySelector("#vi-tune-btn");
+      const tunePop = controlsEl.querySelector("#vi-tune-pop");
+      const fsmStateEl = stageEl.querySelector("#vi-fsm-state");
+      const fsmDetailEl = stageEl.querySelector("#vi-fsm-detail");
+      bindStoryTooltips(stageEl);
+
+      const DEMO_RAW_CHUNKS = [
+        { at: 180, text: "呃帮我看一下这台电脑" },
+        { at: 420, text: "呃帮我看一下这台电脑，有三个问题" },
+        { at: 680, text: "呃帮我看一下这台电脑，有三个问题，第一个西盘不对是 D 盘识别不出来" },
+        { at: 960, text: "呃帮我看一下这台电脑，有三个问题，第一个西盘不对是 D 盘识别不出来，事件日志报错零叉八零零七零零零五" },
+        { at: 1260, text: "呃帮我看一下这台电脑，有三个问题，第一个西盘不对是 D 盘识别不出来，事件日志报错零叉八零零七零零零五，第二个开机特别慢，第三个无线网卡经常断流" }
+      ];
+      const DEMO_POLISHED =
+        "帮我看一下这台电脑，目前有三个问题：\n" +
+        "1. D 盘识别不出来，事件日志报错 0x80070005。\n" +
+        "2. 开机特别慢。\n" +
+        "3. 无线网卡经常断流。";
+
+      let lastSlotH = 0;
+      let simTimers = [];
+      let opSeq = 0;
+      let prevPlainText = "";
+      let prevSelection = { start: 0, end: 0 };
+      let fsm = { kind: "idle" };
+
+      const clearSims = () => {
+        simTimers.forEach((tid) => window.clearTimeout(tid));
+        simTimers = [];
+      };
+      AppState.cleanups.push(clearSims);
+
+      function getPlainText() {
+        return (editorEl.textContent || "").replace(/\u200b/g, "");
+      }
+
+      function getCaretRange() {
+        const sel = window.getSelection();
+        if (!sel || sel.rangeCount === 0 || !editorEl.contains(sel.anchorNode)) {
+          const len = getPlainText().length;
+          return { start: len, end: len };
+        }
+        const range = sel.getRangeAt(0);
+        const measure = (container, offset) => {
+          const r = document.createRange();
+          r.selectNodeContents(editorEl);
+          r.setEnd(container, offset);
+          return r.toString().replace(/\u200b/g, "").length;
+        };
+        const a = measure(range.startContainer, range.startOffset);
+        const b = measure(range.endContainer, range.endOffset);
+        return { start: Math.min(a, b), end: Math.max(a, b) };
+      }
+
+      function setCaretOffset(targetOffset) {
+        const total = getPlainText().length;
+        const clamped = Math.max(0, Math.min(total, targetOffset));
+        const walker = document.createTreeWalker(editorEl, NodeFilter.SHOW_TEXT);
+        let acc = 0;
+        let node = walker.nextNode();
+        while (node) {
+          const len = node.nodeValue ? node.nodeValue.length : 0;
+          if (acc + len >= clamped) {
+            const sel = window.getSelection();
+            if (sel) {
+              const r = document.createRange();
+              r.setStart(node, clamped - acc);
+              r.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(r);
+            }
+            return;
+          }
+          acc += len;
+          node = walker.nextNode();
+        }
+        const sel = window.getSelection();
+        if (sel) {
+          const r = document.createRange();
+          r.selectNodeContents(editorEl);
+          r.collapse(false);
+          sel.removeAllRanges();
+          sel.addRange(r);
+        }
+      }
+
+      function syncHeight({ instant = false } = {}) {
+        const zoom = inputSlot.closest("#sb-zoom-plane") ? (AppState.zoom || 1) : 1;
+        const w = Math.max(180, Math.floor(editorEl.clientWidth || (inputRow.clientWidth || 576)));
+        const val = getPlainText();
+        editorEl.dataset.empty = String(val.length === 0);
+        wrapProbe.style.width = `${w}px`;
+        wrapProbe.textContent = val.length === 0 ? " " : (val.endsWith("\n") ? `${val}\u200b` : val);
+        const rawH = Math.max(24, Math.ceil(wrapProbe.getBoundingClientRect().height / zoom));
+        editorEl.style.height = `${Math.min(192, rawH)}px`;
+        editorEl.dataset.overflow = String(rawH > 192);
+        if (rawH <= 192) editorEl.scrollTop = 0;
+        const nextH = Math.max(24, Math.min(192, rawH));
+        if (nextH === lastSlotH && !instant) return;
+        lastSlotH = nextH;
+        if (instant || AppState.reducedMotion) {
+          inputSlot.dataset.instant = "true";
+          inputSlot.style.setProperty("--cmp-input-h", `${nextH}px`);
+          inputSlot.offsetHeight;
+          inputSlot.dataset.instant = "false";
+        } else {
+          inputSlot.dataset.instant = "false";
+          inputSlot.style.setProperty("--cmp-input-h", `${nextH}px`);
+        }
+      }
+
+      function renderEditorWithSpan(fullText, spanStart, spanEnd, { settled = false, caretOffset = null } = {}) {
+        const before = fullText.slice(0, spanStart);
+        const mid = fullText.slice(spanStart, spanEnd);
+        const after = fullText.slice(spanEnd);
+        editorEl.textContent = "";
+        if (before) editorEl.appendChild(document.createTextNode(before));
+        if (mid) {
+          const span = document.createElement("span");
+          span.className = "cmp-voice-pending";
+          span.dataset.settled = String(settled);
+          span.textContent = mid;
+          editorEl.appendChild(span);
+        }
+        if (after) editorEl.appendChild(document.createTextNode(after));
+        prevPlainText = fullText;
+        if (caretOffset !== null) {
+          setCaretOffset(caretOffset);
+          prevSelection = { start: caretOffset, end: caretOffset };
+        }
+        syncHeight({ instant: false });
+      }
+
+      function renderPlainEditor(fullText, caretOffset = null) {
+        editorEl.textContent = fullText;
+        prevPlainText = fullText;
+        if (caretOffset !== null) {
+          setCaretOffset(caretOffset);
+          prevSelection = { start: caretOffset, end: caretOffset };
+        }
+        syncHeight({ instant: false });
+      }
+
+      function updateReadout(stateLabel, detailText) {
+        if (fsmStateEl) fsmStateEl.textContent = `FSM: ${stateLabel}`;
+        if (fsmDetailEl) fsmDetailEl.textContent = detailText;
+      }
+
+      function syncPhaseSeg(activePhase) {
+        phaseSeg.querySelectorAll("[data-vi-phase]").forEach((b) => {
+          b.dataset.active = String(b.dataset.viPhase === activePhase);
+        });
+        updateSegPill(phaseSeg);
+      }
+
+      const voiceRail = createVoiceRailController(actionBar, {
+        sendBtnEl: sendBtn,
+        initialSecs: 0,
+        onCancel: () => stopRecordingCutoff("按钮 ■")
+      });
+      AppState.cleanups.push(() => voiceRail.destroy());
+
+      function applyUiState(kind, { instant = false, resetSecs = null } = {}) {
+        const hideCaret = kind === "recording" || kind === "flushing";
+        composerEl.dataset.voiceActive = String(hideCaret);
+        composerEl.dataset.voiceCaretHidden = String(hideCaret);
+        voiceRail.setBarCount((composerEl.clientWidth || 600) < 520 ? 10 : 24);
+        voiceRail.setState(kind, { instant, resetSecs });
+        syncPhaseSeg(kind);
+      }
+
+      function settleToPrimaryWithFade(fullText, spanStart, spanEnd, caretOffset, detailText) {
+        fsm = { kind: "idle" };
+        applyUiState("idle");
+        updateReadout("Idle", detailText);
+        if (AppState.reducedMotion || spanEnd <= spanStart) {
+          renderPlainEditor(fullText, caretOffset);
+          return;
+        }
+        renderEditorWithSpan(fullText, spanStart, spanEnd, { settled: false, caretOffset });
+        requestAnimationFrame(() => {
+          const sp = editorEl.querySelector(".cmp-voice-pending");
+          if (sp) sp.dataset.settled = "true";
+        });
+        simTimers.push(window.setTimeout(() => {
+          if (fsm.kind !== "idle") return;
+          const curCaret = getCaretRange().start;
+          const curText = getPlainText();
+          if (curText === fullText) renderPlainEditor(curText, curCaret);
+        }, ms(240)));
+      }
+
+      function enterPolishing(opId, prefix, rawText, suffix, { mode = "normal" } = {}) {
+        const trimmed = rawText.trim();
+        if (!trimmed) {
+          fsm = { kind: "idle" };
+          renderPlainEditor(`${prefix}${suffix}`, prefix.length);
+          applyUiState("idle");
+          updateReadout("Idle", "无有效语音，已回常态");
+          return;
+        }
+        const fullText = `${prefix}${trimmed}${suffix}`;
+        const start = prefix.length;
+        const end = start + trimmed.length;
+        const polished = trimmed === DEMO_RAW_CHUNKS.at(-1).text ? DEMO_POLISHED : trimmed;
+        const span = { start, end, expectedText: trimmed };
+        fsm = { kind: "polishing", opId, span };
+        editorEl.focus({ preventScroll: true });
+        renderEditorWithSpan(fullText, start, end, { settled: false, caretOffset: end });
+        applyUiState("polishing");
+        updateReadout("Polishing", `锚定区间 [${start}..${end}] 完整 · 此时可在灰字外打字或直接发送`);
+
+        if (mode === "speculative") {
+          simTimers.push(window.setTimeout(() => {
+            if (fsm.kind !== "polishing" || fsm.opId !== opId) return;
+            const cur = getPlainText();
+            const { start: s, end: e, expectedText } = fsm.span;
+            if (cur.slice(s, e) !== expectedText) {
+              fsm = { kind: "idle" };
+              renderPlainEditor(cur, getCaretRange().end);
+              applyUiState("idle");
+              updateReadout("Idle", "终检不匹配 · 已丢弃云端回包");
+              return;
+            }
+            const replaced = `${cur.slice(0, s)}${polished}${cur.slice(e)}`;
+            const sel = getCaretRange();
+            const delta = polished.length - expectedText.length;
+            const nextCaret = sel.end >= e ? sel.end + delta : (sel.start <= s ? sel.start : s + polished.length);
+            logAction("停顿投机命中", "0.6s 静音停顿已预跑整理，0ms 级原地替换为 Markdown 列表");
+            settleToPrimaryWithFade(replaced, s, s + polished.length, nextCaret, "0.6s 停顿投机命中 · 已原位定稿");
+          }, ms(90)));
+          return;
+        }
+
+        simTimers.push(window.setTimeout(() => {
+          if (fsm.kind !== "polishing" || fsm.opId !== opId) return;
+          const cur = getPlainText();
+          const { start: s, end: e, expectedText } = fsm.span;
+          if (cur.slice(s, e) !== expectedText) {
+            fsm = { kind: "idle" };
+            renderPlainEditor(cur, getCaretRange().end);
+            applyUiState("idle");
+            updateReadout("Idle", "终检不匹配 · 已丢弃云端回包");
+            return;
+          }
+          if (mode === "fallback") {
+            logAction("无感静默降级", "[log] voice.polish_fallback reason=timeout_4s_or_no_provider（超 4s 或无提供商，零 UI 提醒）");
+            settleToPrimaryWithFade(cur, s, e, getCaretRange().end, "云端超 4s 或不可用 · 已静默丢弃并保留原稿（仅记日志）");
+            return;
+          }
+          const replaced = `${cur.slice(0, s)}${polished}${cur.slice(e)}`;
+          const sel = getCaretRange();
+          const delta = polished.length - expectedText.length;
+          const nextCaret = sel.end >= e ? sel.end + delta : (sel.start <= s ? sel.start : s + polished.length);
+          logAction("云端整理完成", `锚定区间 [${s}..${e}] 完整放行 · 自动格式化为 Markdown 有序列表`);
+          settleToPrimaryWithFade(replaced, s, s + polished.length, nextCaret, "整理完成 · 已原子替换并转实色");
+        }, ms(cfg.polishMs)));
+      }
+
+      function stopRecordingCutoff(sourceLabel) {
+        if (fsm.kind !== "recording") return;
+        clearSims();
+        const { opId, prefix, liveText, suffix } = fsm;
+        if (!liveText.trim()) {
+          fsm = { kind: "idle" };
+          renderPlainEditor(`${prefix}${suffix}`, prefix.length);
+          applyUiState("idle");
+          updateReadout("Idle", `${sourceLabel} 截停且无已识别文本 · 回常态`);
+          logAction("语音截停", `${sourceLabel} 停止录音（尚未产出文本）`);
+          return;
+        }
+        logAction("语音截停保留", `${sourceLabel} 停止继续增量识别，保留已识别文本并进入自动整理`);
+        enterPolishing(opId, prefix, liveText, suffix, { mode: "normal" });
+      }
+
+      function finishRecordingNormal({ mode = "normal" } = {}) {
+        if (fsm.kind !== "recording") return;
+        clearSims();
+        const { opId, prefix, liveText, suffix } = fsm;
+        fsm = { kind: "flushing", opId, prefix, liveText, suffix };
+        applyUiState("flushing");
+        updateReadout("FlushingLocal", "本地冲刷 960ms 尾音…");
+        simTimers.push(window.setTimeout(() => {
+          if (fsm.kind !== "flushing" || fsm.opId !== opId) return;
+          enterPolishing(opId, prefix, liveText || DEMO_RAW_CHUNKS[DEMO_RAW_CHUNKS.length - 1].text, suffix, { mode });
+        }, ms(220)));
+      }
+
+      function playTwoLayerDemo({ mode = "normal", autoFinish = true } = {}) {
+        clearSims();
+        const opId = ++opSeq;
+        editorEl.focus({ preventScroll: true });
+        let raw = getPlainText();
+        if (!raw) {
+          raw = "现场排查：";
+          renderPlainEditor(raw, raw.length);
+        }
+        const pos = getCaretRange().start;
+        const prefix = raw.slice(0, pos);
+        const suffix = raw.slice(pos);
+        fsm = { kind: "recording", opId, prefix, liveText: "", suffix };
+        applyUiState("recording", { resetSecs: 0 });
+        updateReadout("Recording", mode === "speculative" ? "本地流式预览 · 停顿 0.6s 后台投机整理中" : "本地流式预览（次级色）· 按右 Alt 结束或点 ■ 截停");
+
+        DEMO_RAW_CHUNKS.forEach((ck) => {
+          simTimers.push(window.setTimeout(() => {
+            if (fsm.kind !== "recording" || fsm.opId !== opId) return;
+            fsm.liveText = ck.text;
+            const full = `${prefix}${ck.text}${suffix}`;
+            renderEditorWithSpan(full, prefix.length, prefix.length + ck.text.length, { settled: false });
+          }, ms(ck.at)));
+        });
+
+        if (autoFinish) {
+          simTimers.push(window.setTimeout(() => {
+            if (fsm.kind !== "recording" || fsm.opId !== opId) return;
+            finishRecordingNormal({ mode });
+          }, ms(mode === "speculative" ? 1860 : 1580)));
+        }
+      }
+
+      function trackSelectionBeforeEdit() {
+        prevSelection = getCaretRange();
+      }
+      editorEl.addEventListener("beforeinput", (event) => {
+        if (fsm.kind === "recording" || fsm.kind === "flushing") {
+          event.preventDefault();
+          return;
+        }
+        trackSelectionBeforeEdit();
+      });
+      editorEl.addEventListener("keyup", trackSelectionBeforeEdit);
+      editorEl.addEventListener("mouseup", trackSelectionBeforeEdit);
+
+      editorEl.addEventListener("input", () => {
+        const nextText = getPlainText();
+        if (fsm.kind === "polishing") {
+          const prev = prevPlainText;
+          const { start, end, expectedText } = fsm.span;
+          const delta = nextText.length - prev.length;
+          const prevBefore = prev.slice(0, start);
+          const prevAfter = prev.slice(end);
+          const { start: selStart, end: selEnd } = prevSelection;
+
+          const nextSelection = getCaretRange();
+          if (selEnd <= start && nextSelection.end <= start + delta && nextText.endsWith(expectedText + prevAfter)) {
+            const nextStart = nextText.length - prevAfter.length - expectedText.length;
+            fsm.span = { start: nextStart, end: nextStart + expectedText.length, expectedText };
+            const curCaret = getCaretRange().end;
+            renderEditorWithSpan(nextText, fsm.span.start, fsm.span.end, { settled: false, caretOffset: curCaret });
+            updateReadout("Polishing", `区间前编辑放行 · 锚点平移至 [${fsm.span.start}..${fsm.span.end}]`);
+            logAction("区间外编辑", `语音段前新增/修改，锚点平移至 [${fsm.span.start}..${fsm.span.end}]，继续放行整理`);
+            return;
+          }
+          if (selStart >= end && nextSelection.start >= end && nextText.startsWith(prevBefore + expectedText)) {
+            const curCaret = getCaretRange().end;
+            renderEditorWithSpan(nextText, start, end, { settled: false, caretOffset: curCaret });
+            updateReadout("Polishing", `区间后编辑放行 · 锚点保持 [${start}..${end}]`);
+            logAction("区间外编辑", `语音段后继续补充文本，锚点 [${start}..${end}] 完整，继续放行整理`);
+            return;
+          }
+
+          clearSims();
+          fsm = { kind: "idle" };
+          const curCaret = getCaretRange().end;
+          renderPlainEditor(nextText, curCaret);
+          applyUiState("idle");
+          updateReadout("Idle", "语音区间内被键盘修改 · 已判定失效并中止云端整理");
+          logAction("整理判定失效", "检测到语音区间内字符被改动，已中止云端请求并保留用户编辑");
+          return;
+        }
+        prevPlainText = nextText;
+        syncHeight({ instant: false });
+      });
+
+      function submitDraft() {
+        const text = getPlainText().trim();
+        if (!text) return;
+        const wasPolishing = fsm.kind === "polishing";
+        if (wasPolishing) {
+          clearSims();
+          fsm = { kind: "idle" };
+          applyUiState("idle");
+          updateReadout("Idle", "整理期直接发送 · 判定目标文本离场，已中止并丢弃云端回包");
+          logAction("整理期发送", "目标文本已不在输入框中，判定整理失效并中止云端请求");
+        }
+        renderPlainEditor("", 0);
+        showToast({ text: wasPolishing ? "已直接发送（自动中止云端整理）" : "已发送消息" });
+      }
+
+      editorEl.addEventListener("keydown", (e) => {
+        if (e.isComposing || e.keyCode === 229 || AppState.imeComposing) return;
+        if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          if (fsm.kind === "recording" || fsm.kind === "flushing") return;
+          submitDraft();
+        }
+      });
+      sendBtn.addEventListener("click", () => {
+        if (fsm.kind === "recording" || fsm.kind === "flushing") return;
+        submitDraft();
+      });
+      voiceBtn.addEventListener("click", () => {
+        if (fsm.kind === "polishing") {
+          updateReadout("Polishing", "整理期不可由按钮或 Esc 打断（仅修改区间内文本或发送可失效）");
+          return;
+        }
+        if (fsm.kind === "idle") playTwoLayerDemo({ mode: "normal", autoFinish: false });
+      });
+
+      const onKey = (e) => {
+        if (e.isComposing || e.keyCode === 229 || AppState.imeComposing || e.defaultPrevented) return;
+        if (e.code === "AltRight" && !e.repeat) {
+          e.preventDefault();
+          if (fsm.kind === "recording") finishRecordingNormal({ mode: "normal" });
+          else if (fsm.kind === "idle") playTwoLayerDemo({ mode: "normal", autoFinish: false });
+        } else if (e.key === "Escape") {
+          if (fsm.kind === "recording") {
+            e.preventDefault();
+            stopRecordingCutoff("按键 Esc");
+          } else if (fsm.kind === "polishing") {
+            e.preventDefault();
+            updateReadout("Polishing", "整理期不可由 Esc 打断 · 可继续在灰字外打字或直接发送");
+          }
+        }
+      };
+      window.addEventListener("keydown", onKey);
+      AppState.cleanups.push(() => window.removeEventListener("keydown", onKey));
+
+      phaseSeg.querySelectorAll("[data-vi-phase]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const target = btn.dataset.viPhase;
+          clearSims();
+          if (target === "idle") {
+            fsm = { kind: "idle" };
+            renderPlainEditor(getPlainText(), getPlainText().length);
+            applyUiState("idle");
+            updateReadout("Idle", "待机 · 原生光标与三钮常态");
+          } else if (target === "recording") {
+            playTwoLayerDemo({ mode: "normal", autoFinish: false });
+          } else if (target === "flushing") {
+            const sample = DEMO_RAW_CHUNKS[DEMO_RAW_CHUNKS.length - 1].text;
+            const opId = ++opSeq;
+            fsm = { kind: "flushing", opId, prefix: "现场排查：", liveText: sample, suffix: "" };
+            renderEditorWithSpan(`现场排查：${sample}`, 5, 5 + sample.length, { settled: false });
+            applyUiState("flushing");
+            updateReadout("FlushingLocal", "本地尾音冲刷态 · 隐藏光标并恢复三钮 + 14px 加载圆");
+          } else if (target === "polishing") {
+            const sample = DEMO_RAW_CHUNKS[DEMO_RAW_CHUNKS.length - 1].text;
+            const opId = ++opSeq;
+            const prefix = "现场排查：";
+            const start = prefix.length;
+            const end = start + sample.length;
+            fsm = { kind: "polishing", opId, span: { start, end, expectedText: sample } };
+            renderEditorWithSpan(`${prefix}${sample}`, start, end, { settled: false, caretOffset: end });
+            applyUiState("polishing");
+            updateReadout("Polishing", `锚定区间 [${start}..${end}]（静态演示）· 试试在灰字前/后/内打字或直接发送`);
+          }
+        });
+      });
+
+      controlsEl.querySelector("#vi-play-voice").addEventListener("click", () => playTwoLayerDemo({ mode: "normal", autoFinish: true }));
+      controlsEl.querySelector("#vi-play-spec").addEventListener("click", () => playTwoLayerDemo({ mode: "speculative", autoFinish: true }));
+      controlsEl.querySelector("#vi-play-fallback").addEventListener("click", () => playTwoLayerDemo({ mode: "fallback", autoFinish: true }));
+      controlsEl.querySelector("#vi-clear-btn").addEventListener("click", () => {
+        clearSims();
+        fsm = { kind: "idle" };
+        renderPlainEditor("", 0);
+        applyUiState("idle");
+        updateReadout("Idle", "已清空 · 回归常态");
+      });
+
+      let tuneOpen = false;
+      const setTuneOpen = (open, restore = false) => {
+        if (tuneOpen === open) return;
+        tuneOpen = open;
+        tuneBtn.dataset.open = String(open);
+        tunePop.dataset.open = String(open);
+        if (open) pushSurface("vi-tune", "语音双层识别过渡参数", tuneBtn, (r) => setTuneOpen(false, r));
+        else popSurfaceById("vi-tune", restore);
+      };
+      tuneBtn.addEventListener("click", (e) => { e.stopPropagation(); setTuneOpen(!tuneOpen, false); });
+      registerOutsidePopover(tunePop, tuneBtn, () => tuneOpen, () => setTuneOpen(false, false));
+
+      const applyCfg = () => {
+        actionBar.style.setProperty("--voice-rail-ms", `${cfg.railMs}ms`);
+        controlsEl.querySelector("#vi-v-rail").textContent = `${cfg.railMs} ms`;
+        controlsEl.querySelector("#vi-v-polish").textContent = `${cfg.polishMs} ms`;
+      };
+      const bindRange = (id, key) => {
+        const el = controlsEl.querySelector(id);
+        el.addEventListener("input", () => { cfg[key] = Number(el.value); applyCfg(); });
+      };
+      bindRange("#vi-in-rail", "railMs");
+      bindRange("#vi-in-polish", "polishMs");
+
+      controlsEl.querySelector("#vi-reset-btn").addEventListener("click", () => {
+        cfg.railMs = 180;
+        cfg.polishMs = 1500;
+        controlsEl.querySelector("#vi-in-rail").value = "180";
+        controlsEl.querySelector("#vi-in-polish").value = "1500";
+        applyCfg();
+      });
+
+      if (typeof ResizeObserver !== "undefined") {
+        let lastW = Math.floor(composerEl.clientWidth || 600);
+        const ro = new ResizeObserver(() => {
+          const nw = Math.floor(composerEl.clientWidth || 600);
+          if (nw === lastW) return;
+          lastW = nw;
+          voiceRail.setBarCount(nw < 520 ? 10 : 24);
+          syncHeight({ instant: true });
+        });
+        ro.observe(composerEl);
+        AppState.cleanups.push(() => ro.disconnect());
+      }
+
+      applyCfg();
+      applyUiState("idle", { instant: true });
+      syncHeight({ instant: true });
+      requestAnimationFrame(() => updateSegPill(phaseSeg));
+    },
+    hosts: {
+      gpui: { note: "GPUI 桌面端按纯函数显式状态机驱动 Idle / Recording / FlushingLocal / Polishing 四态：录音期左侧三钮 0/16/28ms 左移退出并展开主题色声波与 ■ 停止按钮，语音段以 $text-secondary 呈现并隐藏光标；■ 或 Esc 截停增量保留已识别内容并进入整理。整理期恢复三钮、麦克风位原位切 14px 加载圆（不可由 Esc 打断），立即恢复光标与发送权限；区间外编辑动态更新锚点并放行自动替换（支持 Markdown 列表，200ms 色值平滑落定），改区间内或直接发送判定失效；异常与无提供商全链路静默仅记日志。", html: "" },
+      web: { note: "Web 端以同构互斥联合状态机与 PendingPolishSpan 追踪区间偏移：Recording / FlushingLocal 隐藏光标并将流式语音标为 $text-secondary；Polishing 立即恢复原生光标并解锁发送与编辑，终检通过后原子替换区间并按 200ms --ease-out 由次级色过渡至 $text-primary（减动效 0ms）；任意云端异常或未配置提供商均无 UI 提示，仅写结构化日志。", html: "" }
+    },
+    contracts: [
+      ["第一层 · 本地流式采音轨与 ■ 截停", "按右 Alt 或点麦克风直入 Recording，左三钮按 0/16/28ms 左移退出（140ms），展开 $accent-solid 脉动圆点、24/10 柱 GPU scaleY 声波与 9×9 圆角实心 ■ 停止按钮；录音与本地冲刷期隐藏光标、锁定发送，流式语音呈 $text-secondary 次级色且 0ms 原生渲染；点击 ■ 或按 Esc 仅停止增量识别，保留已识别内容进入第二层整理", "失焦 / 隐藏 / 减少动态立即停帧或即时切换"],
+      ["第二层 · 云端整理锚定与无感降级", "本地收尾或 ■ 截停后将原文锚定为 PendingPolishSpan（次级色）并启动本地 4s 硬超时计时，左侧恢复三钮且麦克风原位切 14px 加载圆（--ease-spring 220ms，不可由 Esc 或按钮打断），同时恢复原生光标与发送权限：改区间外自动偏移锚点并放行原位替换（支持 Markdown 有序/无序列表，200ms --ease-out 转 $text-primary，不提供快捷键回退）；改区间内或直接发送立即判定失效中止云端；0.6s 静音停顿支持后台投机直出；本地起算超 4s、无可用提供商或任意云端异常均静默丢弃并保留本地原稿、零 UI 提示、仅记日志", "整理后 0ms 文本入场动效，容器高度随 Markdown 列表按 300ms --ease-out 自适应伸缩"]
     ]
   }
 

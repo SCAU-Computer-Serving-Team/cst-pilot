@@ -580,12 +580,20 @@ pub async fn handle_http_request(
         && pathname == "/api/capture/submit-raw"
         && matches!(caller, crate::mode::CallerIdentity::App);
     let is_voice_transcribe = method == Method::POST && pathname == "/api/voice/transcribe";
+    let is_voice_polish = method == Method::POST && pathname == "/api/voice/polish";
+    let is_voice_stream_data = method == Method::POST
+        && pathname.starts_with("/api/voice/stream/")
+        && (pathname.ends_with("/chunk") || pathname.ends_with("/finish"));
     let max_body_limit = if pathname == "/api/logs/web" {
         8 * 1024
     } else if is_capture_submit_raw {
         cst_capture::MAX_LOSSLESS_CAPTURE_BYTES
     } else if is_voice_transcribe {
         voice::MAX_VOICE_TRANSCRIBE_BODY_BYTES
+    } else if is_voice_polish {
+        voice::MAX_VOICE_POLISH_BODY_BYTES
+    } else if is_voice_stream_data {
+        voice::MAX_VOICE_STREAM_CHUNK_BYTES
     } else if is_messages_post || is_capture_submit {
         17 * 1024 * 1024
     } else {

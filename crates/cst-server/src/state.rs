@@ -165,13 +165,17 @@ impl ServerState {
             pool.global_events.clone(),
         )
         .with_collection_hub(host.collection_hub().clone());
-        let voice = Arc::new(VoiceService::new(
-            host.clone(),
-            config_dir.clone(),
-            voice_dir,
-            voice_staging_dir,
-            pool.global_events.clone(),
-        ));
+        let voice = Arc::new(
+            VoiceService::new(
+                host.clone(),
+                config_dir.clone(),
+                voice_dir,
+                voice_staging_dir,
+                pool.global_events.clone(),
+            )
+            .with_invalid_auth(pool.invalid_auth.clone()),
+        );
+        voice.spawn_background_warmup();
 
         let global_for_updates = pool.global_events.clone();
         host.updates().subscribe_status(Arc::new(move |status| {

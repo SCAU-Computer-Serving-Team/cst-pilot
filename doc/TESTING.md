@@ -84,7 +84,7 @@ $null = winapp ui inspect -w $hwnd --interactive; Start-Sleep -Milliseconds 150
 | 并发录屏与抽帧 | `pwsh -NoProfile -File scripts/dev/desktop-record.ps1 -WindowHandle $hwnd -OutputPath "$outDir/demo.mp4" -DurationSec 6 -Fps 15 -MaxEdge 1280 -Frames` |
 
 - **导航与视图**：`sidebar-collapse-btn`、`sidebar-new-session-btn`、`sidebar-search-box`、`sidebar-all-sessions-btn`、`sidebar-account-btn`、`sidebar-settings-btn`、`topbar-view-gui-btn`、`topbar-view-tui-btn`、`topbar-open-web-btn`、`tui-viewport`、`tui-editor-region`
-- **工作台与设置**：`composer-input`、`composer-model-picker-btn`、`composer-send-btn-b0mrik`、`settings-tab-general`、`settings-tab-providers`、`settings-tab-preferences`、`settings-tab-tools`、`settings-tab-shortcuts`
+- **工作台与设置**：`composer-input`、`composer-model-picker-btn`、`composer-send-btn-b0mrik`、`settings-tab-general`、`settings-tab-providers`、`settings-tab-preferences`、`settings-tab-tools`、`settings-tab-capture`、`settings-tab-voice`、`settings-tab-shortcuts`
 - **密码框（只走无回显脚本）**：`login-apikey-input`、`providers-apikey-input`、`bitlocker-pwd-input-<call_id>`
 
 ---
@@ -113,7 +113,7 @@ $null = winapp ui inspect -w $hwnd --interactive; Start-Sleep -Milliseconds 150
 | `C02` | 检查中文标题、正文与代码块 | 随包思源黑体与等宽字体正常加载，无豆腐块或裁切 |
 | `C03` | 登录页浅/深色切换与扫码刷新 | 背景平滑无 1px 竖线，二维码刷新正常，无 TLS 报错 |
 | `C04` | CSTOA 登录并完成一次对话 | 账号与额度展示正常，回复完整 |
-| `C05` | 设置页切换分类并搜索模型 | 5 个标签切换正常，仅展示已就绪服务商模型 |
+| `C05` | 设置页切换分类并搜索模型 | 7 个标签切换正常，仅展示已就绪提供商模型 |
 | `C06` | 中文输入法（微软拼音/搜狗/微信）组合输入 | 候选态 `Enter` 只上屏不发送，`Esc` 只取消候选不关弹窗 |
 | `C07` | 执行只读诊断（`sys`、`disk`、`ls`、`eventlog`、`driver`） | 返回结构化结果；权限或策略受限时返回清晰中文原因 |
 | `C08` | 受限账号或加密卷执行 BitLocker 核查 | 区分支持/不支持/权限不足，不把未枚举卷误报为未加密；测试卷核验解锁与错误码（`0x80310000` / `0x80310029`） |

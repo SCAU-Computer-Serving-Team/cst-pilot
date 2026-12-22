@@ -1676,3 +1676,322 @@ async fn codemode_settings_roundtrip_persists_and_rejects_invalid_payloads() {
     drop(slot);
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn voice_polish_revocation_and_two_auth_failures_do_not_reuse_old_models() {
+    use cst_server::session::events::SessionEvents;
+    use cst_server::voice::{VoiceService, polish::PolishChunkExecutor};
+    use tokio_util::sync::CancellationToken;
+
+    #[derive(Default)]
+    struct Probe {
+        calls: Mutex<Vec<String>>,
+        entered: tokio::sync::Notify,
+    }
+    impl PolishChunkExecutor for Probe {
+        fn polish_chunk<'a>(
+            &'a self,
+            model: &'a pi_ai::Model,
+            _: &'a str,
+            _: &'a str,
+            _: std::time::Instant,
+            _: CancellationToken,
+        ) -> BoxFuture<'a, Result<String, &'static str>> {
+            let mut calls = self.calls.lock().unwrap();
+            calls.push(model.provider.clone());
+            let wait = calls.len() == 1;
+            Box::pin(async move {
+                if wait {
+                    self.entered.notify_one();
+                    std::future::pending::<()>().await;
+                }
+                Err("auth_error")
+            })
+        }
+    }
+
+    let fixture = test_kit_dir();
+    let kit = Kit::new(&fixture.0).unwrap();
+    let auth = AuthRuntime::create(
+        &fixture.0,
+        Channel::Gui,
+        OaClient::new("https://oa.example").unwrap(),
+    )
+    .await
+    .unwrap();
+    for provider in ["openai", "deepseek"] {
+        auth.runtime()
+            .set_runtime_api_key(provider, "sk-test-offline")
+            .await
+            .unwrap();
+    }
+    let host = KitHost::new(
+        kit,
+        auth,
+        TelemetryOptions::default(),
+        UpdateOptions::Disabled,
+    )
+    .await
+    .unwrap();
+    let invalid = Arc::new(Mutex::new(std::collections::BTreeSet::new()));
+    let probe = Arc::new(Probe::default());
+    let service = VoiceService::new(
+        host,
+        fixture.0.join("config"),
+        fixture.0.join("voice"),
+        fixture.0.join("staging"),
+        SessionEvents::new(),
+    )
+    .with_invalid_auth(invalid.clone())
+    .with_polish_executor(probe.clone());
+    let raw = "帮我看一下蓝屏原因";
+    let polish = || service.polish_text(raw, &[], None, None, None, CancellationToken::new());
+    let (revoked, ()) = tokio::join!(polish(), async {
+        probe.entered.notified().await;
+        service.stream_cancel(None).await;
+    });
+    assert_eq!(revoked.fallback_reason.as_deref(), Some("disabled"));
+    let fallback = polish().await;
+    assert_eq!(fallback.text, raw);
+    assert!(!fallback.polished);
+    let calls = probe.calls.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert_ne!(calls[1], calls[2]);
+    assert_eq!(
+        *invalid.lock().unwrap(),
+        calls[1..].iter().cloned().collect()
+    );
+}
+
+#[tokio::test]
+async fn voice_settings_polish_models_and_silent_fallback_routes_work_end_to_end() {
+    let fixture = test_kit_dir();
+    let kit = Kit::new(&fixture.0).unwrap();
+    let oa = OaClient::new("https://oa.example").unwrap();
+    let auth = AuthRuntime::create(&fixture.0, Channel::Gui, oa)
+        .await
+        .unwrap();
+    let host = KitHost::new(
+        kit,
+        auth,
+        TelemetryOptions::default(),
+        UpdateOptions::Disabled,
+    )
+    .await
+    .unwrap();
+    let mut cfg = ServerConfig::new(&fixture.0);
+    cfg.port = Some(0);
+    cfg.acquire_instance_lock = false;
+    let server = RunningServer::start(host, cfg).await.unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // 1. Default GET /api/settings/voice exposes aiPolish=true, polishModel="auto", and coherent model options.
+    let initial: Value = client
+        .get(format!("{}/api/settings/voice", server.base_url()))
+        .header("X-CST-Client", "app")
+        .bearer_auth(server.app_token())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(initial["settings"]["aiPolish"], json!(true));
+    assert_eq!(initial["settings"]["polishModel"], json!("auto"));
+    let polish_models = initial["polishModels"]
+        .as_array()
+        .expect("polishModels must be an array");
+    assert_eq!(
+        initial["resolvedAutoPolishModel"].is_null(),
+        polish_models.is_empty()
+    );
+
+    // 2. Point polishModel to an unconfigured provider so host env keys (e.g. DEEPSEEK_API_KEY)
+    //    cannot flake the test, then verify POST /api/voice/polish silently falls back with 200 OK.
+    let _ = client
+        .patch(format!("{}/api/settings/voice", server.base_url()))
+        .header("X-CST-Client", "app")
+        .header("Idempotency-Key", "voice-polish-unconfigured-1")
+        .bearer_auth(server.app_token())
+        .json(&json!({
+            "polishModel": { "provider": "unconfigured-test-provider", "modelId": "missing-model" }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let no_provider_res: Value = client
+        .post(format!("{}/api/voice/polish", server.base_url()))
+        .header("X-CST-Client", "app")
+        .bearer_auth(server.app_token())
+        .json(&json!({
+            "rawText": "嗯就是帮我看一下磁盘空间怎么突然爆红了",
+            "opId": 7
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(no_provider_res["polished"], json!(false));
+    assert_eq!(
+        no_provider_res["text"],
+        json!("嗯就是帮我看一下磁盘空间怎么突然爆红了")
+    );
+    assert_eq!(no_provider_res["fallbackReason"], json!("no_provider"));
+
+    // 3. Short sentence bypasses cloud polish cleanly.
+    let short_res: Value = client
+        .post(format!("{}/api/voice/polish", server.base_url()))
+        .header("X-CST-Client", "app")
+        .bearer_auth(server.app_token())
+        .json(&json!({
+            "rawText": "帮我看下",
+            "opId": 8
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(short_res["polished"], json!(false));
+    assert_eq!(short_res["text"], json!("帮我看下"));
+    assert_eq!(short_res["fallbackReason"], json!("short_bypass"));
+
+    // 4. PATCH /api/settings/voice updates aiPolish and explicit polishModel and persists voice.json.
+    let patched: Value = client
+        .patch(format!("{}/api/settings/voice", server.base_url()))
+        .header("X-CST-Client", "app")
+        .header("Idempotency-Key", "voice-polish-patch-1")
+        .bearer_auth(server.app_token())
+        .json(&json!({
+            "aiPolish": false,
+            "polishModel": { "provider": "deepseek", "modelId": "deepseek-chat" }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(patched["settings"]["aiPolish"], json!(false));
+    assert_eq!(
+        patched["settings"]["polishModel"],
+        json!({ "provider": "deepseek", "modelId": "deepseek-chat" })
+    );
+
+    // 5. POST /api/voice/polish while aiPolish=false returns disabled fallback silently.
+    let disabled_res: Value = client
+        .post(format!("{}/api/voice/polish", server.base_url()))
+        .header("X-CST-Client", "app")
+        .bearer_auth(server.app_token())
+        .json(&json!({
+            "rawText": "帮我看一下系统日志里最近的报错",
+            "opId": 9
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(disabled_res["polished"], json!(false));
+    assert_eq!(disabled_res["fallbackReason"], json!("disabled"));
+
+    // 6. Reject invalid polishModel payload cleanly.
+    let bad_patch = client
+        .patch(format!("{}/api/settings/voice", server.base_url()))
+        .header("X-CST-Client", "app")
+        .header("Idempotency-Key", "voice-polish-bad-1")
+        .bearer_auth(server.app_token())
+        .json(&json!({ "polishModel": { "provider": "" } }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_patch.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    // 6b. POST /api/voice/polish/test reports unavailable model cleanly and rejects bad payloads.
+    let unauthenticated = client
+        .post(format!("{}/api/voice/polish/test", server.base_url()))
+        .header("X-CST-Client", "app")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauthenticated.status(), reqwest::StatusCode::UNAUTHORIZED);
+    let test_unavail: Value = client
+        .post(format!("{}/api/voice/polish/test", server.base_url()))
+        .header("X-CST-Client", "app")
+        .bearer_auth(server.app_token())
+        .json(&json!({
+            "polishModel": { "provider": "unconfigured-test-provider", "modelId": "missing-model" }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(test_unavail["ok"], json!(false));
+    assert!(
+        test_unavail["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("不可用") && !m.contains('！'))
+    );
+    let bad_test = client
+        .post(format!("{}/api/voice/polish/test", server.base_url()))
+        .header("X-CST-Client", "app")
+        .bearer_auth(server.app_token())
+        .json(&json!({ "unknownField": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_test.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    // 7. POST /api/voice/polish/event accepts valid client telemetry and rejects invalid reason.
+    let ok_ev = client
+        .post(format!("{}/api/voice/polish/event", server.base_url()))
+        .header("X-CST-Client", "app")
+        .bearer_auth(server.app_token())
+        .json(&json!({
+            "kind": "timeout",
+            "reason": "timeout_4s",
+            "opId": 10,
+            "durationMs": 4000,
+            "rawChars": 24
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_ev.status(), reqwest::StatusCode::OK);
+
+    let bad_ev = client
+        .post(format!("{}/api/voice/polish/event", server.base_url()))
+        .header("X-CST-Client", "app")
+        .bearer_auth(server.app_token())
+        .json(&json!({
+            "kind": "timeout",
+            "reason": "bogus_reason"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_ev.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    server.shutdown().await;
+}

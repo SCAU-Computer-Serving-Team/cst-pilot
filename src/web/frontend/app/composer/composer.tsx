@@ -17,7 +17,17 @@ import { hasOpenDismissiblePanel, usePanelDismiss } from "../shell/panel-dismiss
 import { useSmoothWheel } from "../shell/smooth-wheel";
 import { usePresenceExit } from "../shell/use-presence-exit";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
+import {
+	extractContextPrefixBefore,
+	type PlainEditorSnapshot,
+	promotePendingToSettling,
+	readPlainEditorSnapshot,
+	replacePlainRange,
+	unwrapVoiceSpans,
+	wrapPendingSpan,
+} from "../voice/editor-span";
 import { useVoiceInput } from "../voice/use-voice-input";
+import type { PendingPolishSpan } from "../voice/voice-fsm";
 import { ComposerActions } from "./composer-actions";
 import { useComposerDraftEditing, useComposerDraftImages } from "./composer-draft";
 import {
@@ -161,6 +171,11 @@ export function Composer({
 	const fileMatch = filesVisible ? /(?:^|\s)@([^\s@]*)$/.exec(text) : null;
 	const inputSlotRef = useRef<HTMLDivElement>(null);
 	const editorRef = useRef<HTMLDivElement>(null);
+	const composingRef = useRef(false);
+	const liveVoiceNodeRef = useRef<HTMLSpanElement | null>(null);
+	const prevVoiceSnapRef = useRef<PlainEditorSnapshot | null>(null);
+	const applyingVoiceEditRef = useRef(false);
+	const settleTimerRef = useRef<number | null>(null);
 	const lastInputHeightRef = useRef(0);
 	const lastInputDraftKeyRef = useRef(draftKey);
 	const syncInputSlotHeight = useCallback((instant: boolean) => {
@@ -188,7 +203,7 @@ export function Composer({
 		const isFirstMeasure = lastInputHeightRef.current <= 0;
 		if (!instant && !isFirstMeasure && Math.abs(lastInputHeightRef.current - targetH) <= 0.5) return;
 		lastInputHeightRef.current = targetH;
-		if (instant || isFirstMeasure || reduced) {
+		if (instant || isFirstMeasure || reduced || document.hidden || !document.hasFocus()) {
 			slotEl.dataset.sizing = "instant";
 			slotEl.style.setProperty("--composer-input-h", `${targetH}px`);
 			void slotEl.offsetHeight;
@@ -207,9 +222,10 @@ export function Composer({
 		const root = editorRef.current;
 		if (!root) return;
 		const chips = root.querySelectorAll(".composer-chip").length;
-		if (chips === 0 && !readEditor(false).trim() && root.innerHTML !== "") root.innerHTML = "";
+		const plain = readEditor(false);
+		if (chips === 0 && !plain && root.innerHTML === "<br>") root.innerHTML = "";
 		setChipCount(chips);
-		setText(readEditor(false));
+		setText(plain);
 		setMessageId(crypto.randomUUID());
 		setCommandIndex(0);
 		setFileIndex(0);
@@ -253,6 +269,13 @@ export function Composer({
 		selection?.addRange(range);
 	}
 	function renderEditor(serialized: string) {
+		voice.cancelAll();
+		if (settleTimerRef.current !== null) {
+			window.clearTimeout(settleTimerRef.current);
+			settleTimerRef.current = null;
+		}
+		prevVoiceSnapRef.current = null;
+		composingRef.current = false;
 		const root = editorRef.current;
 		if (!root) return;
 		root.innerHTML = editorHtml(parseEditor(serialized, knownCommands));
@@ -327,18 +350,18 @@ export function Composer({
 	const navigate = useNavigate();
 
 	useEffect(() => {
+		composingRef.current = false;
 		const stored = sessionStorage.getItem(draftKey) ?? "";
 		const root = editorRef.current;
 		if (root) {
 			root.innerHTML = editorHtml(parseEditor(stored, knownCommands));
 			setChipCount(root.querySelectorAll(".composer-chip").length);
 		}
-		setText(
-			parseEditor(stored, knownCommands)
-				.filter((segment) => segment.kind === "text")
-				.map((segment) => (segment.kind === "text" ? segment.text : ""))
-				.join(""),
-		);
+		const nextPlain = parseEditor(stored, knownCommands)
+			.filter((segment) => segment.kind === "text")
+			.map((segment) => (segment.kind === "text" ? segment.text : ""))
+			.join("");
+		setText(nextPlain);
 		setMessageId(sessionStorage.getItem(`${draftKey}:id`) ?? crypto.randomUUID());
 	}, [draftKey]);
 	useEffect(() => {
@@ -460,7 +483,7 @@ export function Composer({
 	const cacheHitRate = sessionUsage?.usage?.cacheHitRate ?? null;
 	async function submit() {
 		if (
-			voiceRecording ||
+			voiceBlocksInput ||
 			busyRef.current ||
 			submitLock.current ||
 			sending ||
@@ -469,6 +492,9 @@ export function Composer({
 			restoring.current
 		)
 			return;
+		if (voice.phase === "polishing") {
+			voice.notifySubmitted();
+		}
 		// 自定义总结提示词：回车不是发消息，而是带着这段提示词去发起导航与总结。
 		if (summaryTag) {
 			if (!text.trim() || !onSummary) return;
@@ -600,15 +626,20 @@ export function Composer({
 		submitLock,
 		editorRevision,
 		readEditor,
-		renderEditor: (serialized) => {
-			voice.cancelAll();
-			renderEditor(serialized);
-		},
+		renderEditor,
 		setSavedCount,
 		setError,
 	});
 	function keyDown(event: KeyboardEvent<HTMLDivElement>) {
 		if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+		if (voice.phase === "recording" || voice.phase === "flushing") {
+			if (event.key === "Enter" || event.key === "Backspace" || event.key === "Delete") {
+				event.preventDefault();
+			} else if (event.key === "Escape" && voice.phase === "flushing") {
+				event.preventDefault();
+			}
+			return;
+		}
 		if (event.key === "Enter" && event.target instanceof HTMLElement && event.target.closest(".chip-remove")) return;
 		if (fileSuggestions.length && ["ArrowUp", "ArrowDown", "Tab", "Enter", "Escape"].includes(event.key)) {
 			if (event.key === "Tab" && (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey)) return;
@@ -657,8 +688,7 @@ export function Composer({
 	}
 	// biome-ignore lint/correctness/useExhaustiveDependencies: 选项索引变化后滚动已渲染的高亮行。
 	useEffect(() => {
-		const panel = editorRef.current?.parentElement;
-		panel?.querySelector<HTMLElement>(".command-active")?.scrollIntoView({ block: "nearest" });
+		composerRef.current?.querySelector<HTMLElement>(".command-active")?.scrollIntoView({ block: "nearest" });
 	}, [commandIndex, fileIndex]);
 	// 通道切入软件端待机态时，同步收起补全浮层与原生确认/密钥弹窗，但完整保留输入草稿。
 	useEffect(() => {
@@ -696,48 +726,202 @@ export function Composer({
 		return () => window.removeEventListener("pointerdown", onPointerDown, true);
 	}, [suggestionsOpen]);
 	const nothingToSend = !text.trim() && !images.length && chipCount === 0;
-	function insertTranscribedText(spoken: string) {
-		const root = editorRef.current;
-		if (!root) return;
+	// Keep partial transcripts out of the saved draft and the browser's undo history.
+	function insertionRange(root: HTMLElement) {
 		const selection = window.getSelection();
 		const current = selection?.rangeCount ? selection.getRangeAt(0) : null;
 		const end = current?.endContainer;
 		const target = end instanceof Element ? end : end?.parentElement;
+		const range = document.createRange();
 		if (
-			selection &&
 			current &&
 			root.contains(current.startContainer) &&
 			root.contains(current.endContainer) &&
 			!target?.closest(".composer-chip")
 		) {
-			const range = current.cloneRange();
-			// Never overwrite an active non-collapsed user selection made while waiting for transcription;
-			// collapse to the end of the selection so spoken text inserts cleanly without data loss.
-			if (!range.collapsed) {
-				range.collapse(false);
-			}
-			const node = document.createTextNode(spoken);
-			range.insertNode(node);
-			range.setStartAfter(node);
-			range.collapse(true);
-			selection.removeAllRanges();
-			selection.addRange(range);
+			range.setStart(current.endContainer, current.endOffset);
 		} else {
-			root.focus();
-			const node = document.createTextNode(spoken);
-			root.appendChild(node);
-			caretToEnd();
+			range.selectNodeContents(root);
+			range.collapse(false);
 		}
-		syncFromEditor();
+		return range;
 	}
+
+	function removeVoicePreview() {
+		const root = editorRef.current;
+		const node = liveVoiceNodeRef.current;
+		liveVoiceNodeRef.current = null;
+		if (!node || !root?.contains(node)) return;
+		node.remove();
+		syncInputSlotHeight(false);
+	}
+
+	function updateLiveVoiceText(partial: string) {
+		const root = editorRef.current;
+		if (!root || composingRef.current) return;
+		if (!partial) {
+			removeVoicePreview();
+			return;
+		}
+		let node = liveVoiceNodeRef.current;
+		if (!node || !root.contains(node)) {
+			node = document.createElement("span");
+			node.contentEditable = "false";
+			node.dataset.voicePreview = "";
+			insertionRange(root).insertNode(node);
+			liveVoiceNodeRef.current = node;
+			const selection = window.getSelection();
+			if (document.activeElement === root && selection?.isCollapsed) {
+				const range = document.createRange();
+				range.setStartAfter(node);
+				selection.removeAllRanges();
+				selection.addRange(range);
+			}
+		}
+		if (node.textContent === partial) return;
+		node.textContent = partial;
+		syncInputSlotHeight(false);
+		if (root.dataset.overflow === "true") {
+			const bottom = node.getBoundingClientRect().bottom - root.getBoundingClientRect().bottom;
+			if (bottom > 0) root.scrollTop += bottom;
+		}
+	}
+
+	function revertLiveVoiceText() {
+		removeVoicePreview();
+	}
+
+	const clearSettleTimer = useCallback(() => {
+		if (settleTimerRef.current !== null) {
+			window.clearTimeout(settleTimerRef.current);
+			settleTimerRef.current = null;
+		}
+	}, []);
+
+	const scheduleSettleUnwrap = useCallback(() => {
+		clearSettleTimer();
+		const reduced =
+			typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+		if (reduced) {
+			if (editorRef.current) unwrapVoiceSpans(editorRef.current, "data-voice-settling");
+			return;
+		}
+		settleTimerRef.current = window.setTimeout(() => {
+			settleTimerRef.current = null;
+			if (editorRef.current) unwrapVoiceSpans(editorRef.current, "data-voice-settling");
+		}, 220);
+	}, [clearSettleTimer]);
+
+	useEffect(() => () => clearSettleTimer(), [clearSettleTimer]);
+
+	const focusEditorForVoiceIfNeeded = useCallback((root: HTMLElement) => {
+		const active = document.activeElement;
+		if (active === document.body || active?.closest(".composer-voice-btn, .composer-voice-close")) {
+			root.focus({ preventScroll: true });
+		}
+	}, []);
+
 	const voice = useVoiceInput({
 		disabled: busy || sending,
 		draftKey,
-		onInsertText: insertTranscribedText,
+		editor: {
+			readSnapshot: () => {
+				const root = editorRef.current;
+				if (!root) return { text: "", selStart: 0, selEnd: 0, imeComposing: composingRef.current };
+				return { ...readPlainEditorSnapshot(root), imeComposing: composingRef.current };
+			},
+			getContextPrefix: (anchorOffset: number) =>
+				editorRef.current ? extractContextPrefixBefore(editorRef.current, anchorOffset) : undefined,
+			onStreamUpdate: updateLiveVoiceText,
+			onStreamRevert: revertLiveVoiceText,
+			onCommitFinalText: (spoken: string, fadeSettle: boolean) => {
+				const root = editorRef.current;
+				if (!root) return;
+				applyingVoiceEditRef.current = true;
+				removeVoicePreview();
+				const snap = readPlainEditorSnapshot(root);
+				const caretAfter = snap.selEnd + spoken.length;
+				focusEditorForVoiceIfNeeded(root);
+				replacePlainRange(root, snap.selEnd, snap.selEnd, spoken, caretAfter, caretAfter, fadeSettle);
+				prevVoiceSnapRef.current = null;
+				syncFromEditor();
+				applyingVoiceEditRef.current = false;
+				if (fadeSettle) scheduleSettleUnwrap();
+			},
+			onCommitPendingSpan: (spoken: string, span: PendingPolishSpan) => {
+				const root = editorRef.current;
+				if (!root) return;
+				applyingVoiceEditRef.current = true;
+				removeVoicePreview();
+				const snap = readPlainEditorSnapshot(root);
+				const replaceStart = Math.min(span.start, snap.text.length);
+				const caretAfter = replaceStart + spoken.length;
+				focusEditorForVoiceIfNeeded(root);
+				replacePlainRange(root, replaceStart, replaceStart, spoken, caretAfter, caretAfter, false);
+				wrapPendingSpan(root, span.start, span.end);
+				syncFromEditor();
+				prevVoiceSnapRef.current = readPlainEditorSnapshot(root);
+				applyingVoiceEditRef.current = false;
+			},
+			onUpdatePendingSpan: (span: PendingPolishSpan) => {
+				const root = editorRef.current;
+				if (!root || composingRef.current) return;
+				const existing = root.querySelector<HTMLSpanElement>("span[data-voice-pending]");
+				if (existing && existing.textContent === span.expectedText) return;
+				applyingVoiceEditRef.current = true;
+				wrapPendingSpan(root, span.start, span.end);
+				prevVoiceSnapRef.current = readPlainEditorSnapshot(root);
+				applyingVoiceEditRef.current = false;
+			},
+			onReplacePendingSpan: (
+				start: number,
+				end: number,
+				replacement: string,
+				nextSelStart: number,
+				nextSelEnd: number,
+				fadeSettle: boolean,
+			) => {
+				const root = editorRef.current;
+				if (!root) return;
+				applyingVoiceEditRef.current = true;
+				replacePlainRange(root, start, end, replacement, nextSelStart, nextSelEnd, fadeSettle);
+				prevVoiceSnapRef.current = null;
+				syncFromEditor();
+				applyingVoiceEditRef.current = false;
+				if (fadeSettle) scheduleSettleUnwrap();
+			},
+			onSettlePendingSpan: (fadeSettle: boolean) => {
+				const root = editorRef.current;
+				prevVoiceSnapRef.current = null;
+				if (!root) return;
+				applyingVoiceEditRef.current = true;
+				if (fadeSettle && promotePendingToSettling(root)) {
+					scheduleSettleUnwrap();
+				} else {
+					unwrapVoiceSpans(root, "data-voice-pending");
+				}
+				applyingVoiceEditRef.current = false;
+			},
+		},
 		onNotice: (message) => showCaptureNotice(message, "success"),
 		onError: (message) => setError(message),
 	});
-	const voiceRecording = voice.phase === "starting" || voice.phase === "recording";
+	const voiceBlocksInput = voice.phase === "recording" || voice.phase === "flushing";
+	const captureVoicePrevSnap = useCallback(() => {
+		const root = editorRef.current;
+		if (!root || applyingVoiceEditRef.current || voice.phase !== "polishing") return;
+		const snap = readPlainEditorSnapshot(root);
+		if (!prevVoiceSnapRef.current || prevVoiceSnapRef.current.text === snap.text) {
+			prevVoiceSnapRef.current = snap;
+		}
+	}, [voice.phase]);
+
+	useEffect(() => {
+		if (voice.phase !== "polishing") return;
+		const onSelectionChange = () => captureVoicePrevSnap();
+		document.addEventListener("selectionchange", onSelectionChange);
+		return () => document.removeEventListener("selectionchange", onSelectionChange);
+	}, [voice.phase, captureVoicePrevSnap]);
 	const slashPresence = usePresenceExit(suggestions.length > 0 ? suggestions : null);
 	const filePresence = usePresenceExit(fileSuggestions.length > 0 ? fileSuggestions : null);
 	const renderedSlashSuggestions = slashPresence.value ?? [];
@@ -848,6 +1032,7 @@ export function Composer({
 				className={`composer ${home ? "composer--home" : "composer--chat"}`}
 				aria-label="消息编辑器"
 				data-dragging={dragging || undefined}
+				data-voice-active={voiceBlocksInput ? "true" : undefined}
 				onDragEnter={dragEnter}
 				onDragOver={dragOver}
 				onDragLeave={dragLeave}
@@ -933,11 +1118,91 @@ export function Composer({
 										? "继续输入以追加排队消息…"
 										: "继续提问，或补充这台电脑的情况…"
 						}
-						onInput={syncFromEditor}
+						onBeforeInput={(event) => {
+							if (voice.phase === "recording" || voice.phase === "flushing") {
+								event.preventDefault();
+								return;
+							}
+							captureVoicePrevSnap();
+						}}
+						onCut={(event) => {
+							if (voice.phase === "recording" || voice.phase === "flushing") {
+								event.preventDefault();
+							}
+						}}
+						onDrop={(event) => {
+							if (voice.phase === "recording" || voice.phase === "flushing") {
+								event.preventDefault();
+							}
+						}}
+						onInput={() => {
+							if (applyingVoiceEditRef.current) return;
+							const root = editorRef.current;
+							if (root && voice.phase === "polishing") {
+								const nextSnap = readPlainEditorSnapshot(root);
+								const prevSnap = prevVoiceSnapRef.current;
+								prevVoiceSnapRef.current = nextSnap;
+								if (prevSnap && prevSnap.text !== nextSnap.text) {
+									voice.notifyEditorEdited(
+										prevSnap.text,
+										nextSnap.text,
+										prevSnap.selStart,
+										prevSnap.selEnd,
+										nextSnap.selStart,
+										nextSnap.selEnd,
+									);
+								}
+							} else if (root && settleTimerRef.current !== null) {
+								clearSettleTimer();
+								unwrapVoiceSpans(root, "data-voice-settling");
+							}
+							if (composingRef.current) {
+								syncInputSlotHeight(false);
+								return;
+							}
+							removeVoicePreview();
+							syncFromEditor();
+						}}
+						onCompositionStart={(event) => {
+							if (voice.phase === "recording" || voice.phase === "flushing") {
+								event.preventDefault();
+								return;
+							}
+							captureVoicePrevSnap();
+							composingRef.current = true;
+							removeVoicePreview();
+						}}
 						onCompositionUpdate={() => syncInputSlotHeight(false)}
-						onCompositionEnd={() => syncInputSlotHeight(false)}
+						onCompositionEnd={() => {
+							composingRef.current = false;
+							syncFromEditor();
+							const root = editorRef.current;
+							if (!root) return;
+							const snap = readPlainEditorSnapshot(root);
+							if (voice.phase === "polishing") {
+								const prevSnap = prevVoiceSnapRef.current;
+								prevVoiceSnapRef.current = snap;
+								if (prevSnap && prevSnap.text !== snap.text) {
+									voice.notifyEditorEdited(
+										prevSnap.text,
+										snap.text,
+										prevSnap.selStart,
+										prevSnap.selEnd,
+										snap.selStart,
+										snap.selEnd,
+									);
+								}
+							}
+							voice.notifyImeCompositionEnded(snap.text, snap.selStart, snap.selEnd);
+						}}
 						onKeyDown={keyDown}
-						onPaste={paste}
+						onPaste={(event) => {
+							if (voice.phase === "recording" || voice.phase === "flushing") {
+								event.preventDefault();
+								return;
+							}
+							void paste(event);
+						}}
 						onClick={(event) => {
 							const button = (event.target as HTMLElement).closest<HTMLElement>(".chip-remove");
 							if (button) removeChip(button);
@@ -1056,25 +1321,29 @@ export function Composer({
 						phase: voice.phase,
 						bars: voice.bars,
 						elapsedSecs: voice.elapsedSecs,
-						startedByHold: voice.startedByHold,
-						failedMessage: voice.failedMessage,
 						hotkeyLabel: voice.hotkeyLabel,
 						disabled: busy || sending,
 						onToggle: voice.toggleButton,
-						onCancel: () => void voice.cancelRecording(),
-						onRetry: voice.retryTranscribe,
-						onDismissRetry: voice.dismissRetry,
+						onStopCutoff: () => void voice.stopCutoff(),
 					}}
-					stopping={running && nothingToSend}
+					stopping={running && nothingToSend && !voiceBlocksInput}
 					submitDisabled={
 						busy ||
 						sending ||
 						attaching ||
 						imagesLoading ||
-						voiceRecording ||
+						voiceBlocksInput ||
 						(summaryTag ? !text.trim() : (nothingToSend && !running) || (!onSend && !onStop && !onCommand))
 					}
-					submitLabel={summaryTag ? "开始分支总结" : running && nothingToSend ? "停止生成" : "发送消息"}
+					submitLabel={
+						voiceBlocksInput
+							? "语音输入进行中"
+							: summaryTag
+								? "开始分支总结"
+								: running && nothingToSend
+									? "停止生成"
+									: "发送消息"
+					}
 					onSubmit={() => void submit()}
 				>
 					<div className="composer-model-controls">

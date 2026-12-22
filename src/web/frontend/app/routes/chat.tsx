@@ -26,6 +26,7 @@ import {
 	useSessionTitle,
 } from "../data/web-state";
 import { ErrorNotice } from "../shell/error-notice";
+import { consumeFirstTurnHandoff } from "../shell/first-turn-transition";
 import { readDurationMs } from "../shell/motion-tokens";
 import { Notification } from "../shell/notification";
 import { hasOpenDismissiblePanel, usePanelDismiss } from "../shell/panel-dismiss";
@@ -215,6 +216,54 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 			);
 		entrance.current = { id: detail.id, snapshot: transitioning && !captured };
 	}
+	const composerAreaRef = useRef<HTMLDivElement>(null);
+	const [firstTurnEntering, setFirstTurnEntering] = useState(false);
+	useLayoutEffect(() => {
+		const handoff = consumeFirstTurnHandoff(sessionId);
+		const area = composerAreaRef.current;
+		if (!handoff || !area) return;
+		const endRect = area.getBoundingClientRect();
+		const dy = handoff.composerTop - endRect.top;
+		const startWidth = Math.min(handoff.composerWidth, endRect.width);
+		if (Math.abs(dy) < 2 && Math.abs(endRect.width - startWidth) < 2) return;
+
+		setFirstTurnEntering(true);
+		area.style.transition = "none";
+		area.style.maxWidth = `${startWidth.toFixed(2)}px`;
+		area.style.transform = `translate3d(0, ${dy.toFixed(2)}px, 0)`;
+		area.style.zIndex = "4";
+		area.style.willChange = "transform, max-width";
+		void area.offsetHeight;
+
+		const flipMs = readDurationMs(document.documentElement, "--flip-move", 250);
+		area.style.transition = `transform ${flipMs}ms var(--ease-in-out), max-width ${flipMs}ms var(--ease-in-out)`;
+		area.style.maxWidth = `${endRect.width.toFixed(2)}px`;
+		area.style.transform = "translate3d(0, 0, 0)";
+
+		let cleaned = false;
+		const cleanup = () => {
+			if (cleaned) return;
+			cleaned = true;
+			area.style.removeProperty("transition");
+			area.style.removeProperty("max-width");
+			area.style.removeProperty("transform");
+			area.style.removeProperty("z-index");
+			area.style.removeProperty("will-change");
+			setFirstTurnEntering(false);
+		};
+		const onEnd = (ev: TransitionEvent) => {
+			if (ev.target === area && (ev.propertyName === "transform" || ev.propertyName === "max-width")) {
+				cleanup();
+			}
+		};
+		area.addEventListener("transitionend", onEnd);
+		const fallback = window.setTimeout(cleanup, Math.max(280, flipMs + 50));
+		return () => {
+			area.removeEventListener("transitionend", onEnd);
+			window.clearTimeout(fallback);
+			cleanup();
+		};
+	}, [sessionId]);
 	const [linearEntering, setLinearEntering] = useState(true);
 	const entranceId = detail?.id;
 	useEffect(() => {
@@ -427,7 +476,7 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 		[sessionId, example, refresh, outbox, showToast],
 	);
 	return (
-		<main className="chat-main">
+		<main className="chat-main" data-first-turn-enter={firstTurnEntering ? "true" : undefined}>
 			{toast && (
 				<Notification
 					className="chat-toast"
@@ -513,7 +562,14 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 							entrance.current?.snapshot || (!loadedDetail && outgoing.length > 0) || undefined
 						}
 						data-linear-text-enter={
-							linearEntering && !entrance.current?.snapshot && !detail.running && !streaming ? "true" : undefined
+							linearEntering &&
+							!firstTurnEntering &&
+							!entrance.current?.snapshot &&
+							!detail.running &&
+							!streaming &&
+							outgoing.length === 0
+								? "true"
+								: undefined
 						}
 					>
 						<Conversation
@@ -549,7 +605,7 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 					</div>
 				)}
 			</div>
-			<div className="chat-composer-area">
+			<div ref={composerAreaRef} className="chat-composer-area">
 				{detail?.ui.map((question) => (
 					<QuestionPanel key={question.requestId} id={detail.id} question={question} refresh={refresh} />
 				))}

@@ -1,11 +1,12 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use cst_client::{
     ClientHandle, KeyboardFocusStyleDto, VoicePackageStateDto, VoicePackageStatusDto,
-    VoiceSettingsDto, VoiceTriggerModeDto,
+    VoicePolishModelDto, VoicePolishModelOptionDto, VoiceSettingsDto, VoiceTriggerModeDto,
 };
 use gpui::{
     Bounds, FocusHandle, KeyDownEvent, ModifiersChangedEvent, MouseMoveEvent, Pixels, Point,
@@ -53,6 +54,9 @@ enum VoiceTarget {
     HotkeyRecord,
     HotkeyReset,
     TriggerMode,
+    AiPolish,
+    PolishModelTrigger,
+    PolishTest,
 }
 
 #[derive(Default)]
@@ -64,7 +68,11 @@ struct VoiceSettingsRequests {
 
 impl VoiceSettingsRequests {
     fn start_load(&mut self, revision: u64, manual: bool) -> bool {
-        if self.in_flight || (!manual && self.last_load_revision == Some(revision)) {
+        // A model or credential refresh does not advance the voice settings revision.
+        if manual {
+            self.last_load_revision = None;
+        }
+        if self.in_flight || self.last_load_revision == Some(revision) {
             return false;
         }
         self.last_load_revision = Some(revision);
@@ -110,6 +118,18 @@ pub struct VoiceTabView {
     mic_menu_idx: usize,
     mic_menu_kbd_active: bool,
     mic_menu_tracker: KbdDynamicBoundsTracker,
+    polish_models: Vec<VoicePolishModelOptionDto>,
+    resolved_auto_polish_model: Option<VoicePolishModelOptionDto>,
+    polish_dropdown_open: bool,
+    polish_menu_idx: usize,
+    polish_menu_kbd_active: bool,
+    polish_menu_tracker: KbdDynamicBoundsTracker,
+    polish_menu_scroll: ScrollHandle,
+    polish_test_task: Option<Task<()>>,
+    polish_test_error: Option<SharedString>,
+    last_models_ptr: usize,
+    last_auth_ptr: usize,
+    last_account_ptr: usize,
     recording_hotkey: bool,
     pending_recorded_modifier: Option<String>,
     active_on_screen: bool,
@@ -145,19 +165,25 @@ impl VoiceTabView {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle().tab_stop(true);
-        let initial_pkg = client
-            .snapshot()
+        let snap = client.snapshot();
+        let initial_pkg = snap
             .voice_package_status
             .as_deref()
             .cloned()
             .unwrap_or_default();
+        let last_models_ptr = snap.models.as_ref().map_or(0, |a| Arc::as_ptr(a) as usize);
+        let last_auth_ptr = snap
+            .auth_providers
+            .as_ref()
+            .map_or(0, |a| Arc::as_ptr(a) as usize);
+        let last_account_ptr = snap.account.as_ref().map_or(0, |a| Arc::as_ptr(a) as usize);
         let subs = vec![
             cx.on_focus(&focus_handle, window, |this, window, cx| {
                 if this.suppress_next_focus_kbd {
                     this.suppress_next_focus_kbd = false;
                     return;
                 }
-                if !this.kbd_active && !this.mic_dropdown_open {
+                if !this.kbd_active && !this.has_dropdown() {
                     this.kbd_active = true;
                     this.last_pointer = Some(window.mouse_position());
                     cx.notify();
@@ -176,6 +202,10 @@ impl VoiceTabView {
                 }
                 if this.mic_menu_kbd_active {
                     this.mic_menu_kbd_active = false;
+                    dirty = true;
+                }
+                if this.polish_menu_kbd_active {
+                    this.polish_menu_kbd_active = false;
                     dirty = true;
                 }
                 this.tracker.cancel_pending_scroll();
@@ -202,6 +232,18 @@ impl VoiceTabView {
             mic_menu_idx: 0,
             mic_menu_kbd_active: false,
             mic_menu_tracker: KbdDynamicBoundsTracker::new(),
+            polish_models: Vec::new(),
+            resolved_auto_polish_model: None,
+            polish_dropdown_open: false,
+            polish_menu_idx: 0,
+            polish_menu_kbd_active: false,
+            polish_menu_tracker: KbdDynamicBoundsTracker::new(),
+            polish_menu_scroll: ScrollHandle::new(),
+            polish_test_task: None,
+            polish_test_error: None,
+            last_models_ptr,
+            last_auth_ptr,
+            last_account_ptr,
             recording_hotkey: false,
             pending_recorded_modifier: None,
             active_on_screen: false,
@@ -231,7 +273,7 @@ impl VoiceTabView {
     }
 
     pub fn has_dropdown(&self) -> bool {
-        self.mic_dropdown_open
+        self.mic_dropdown_open || self.polish_dropdown_open
     }
 
     pub fn enter(&mut self, cx: &mut Context<Self>) {
@@ -248,6 +290,10 @@ impl VoiceTabView {
         self.pending_recorded_modifier = None;
         self.mic_dropdown_open = false;
         self.mic_menu_kbd_active = false;
+        self.polish_dropdown_open = false;
+        self.polish_menu_kbd_active = false;
+        self.polish_test_task = None;
+        self.polish_test_error = None;
         self.remove_confirm_armed = false;
         self.kbd_active = false;
         self.tracker.cancel_pending_scroll();
@@ -267,9 +313,25 @@ impl VoiceTabView {
 
     pub fn sync_from_snapshot(&mut self, cx: &mut Context<Self>) {
         let snap = self.client.snapshot();
+        let models_ptr = snap.models.as_ref().map_or(0, |a| Arc::as_ptr(a) as usize);
+        let auth_ptr = snap
+            .auth_providers
+            .as_ref()
+            .map_or(0, |a| Arc::as_ptr(a) as usize);
+        let acct_ptr = snap.account.as_ref().map_or(0, |a| Arc::as_ptr(a) as usize);
+        let model_source_changed = models_ptr != self.last_models_ptr
+            || auth_ptr != self.last_auth_ptr
+            || acct_ptr != self.last_account_ptr;
+        if model_source_changed {
+            self.last_models_ptr = models_ptr;
+            self.last_auth_ptr = auth_ptr;
+            self.last_account_ptr = acct_ptr;
+        }
         self.sync_package(cx);
-        if self.requests.last_load_revision != Some(snap.voice_settings_revision) {
-            self.load_settings(false, cx);
+        if self.requests.last_load_revision != Some(snap.voice_settings_revision)
+            || (self.active_on_screen && model_source_changed)
+        {
+            self.load_settings(model_source_changed, cx);
         }
     }
 
@@ -286,6 +348,11 @@ impl VoiceTabView {
                 self.mic_dropdown_open = false;
                 self.mic_menu_kbd_active = false;
                 self.mic_menu_idx = 0;
+                self.polish_dropdown_open = false;
+                self.polish_menu_kbd_active = false;
+                self.polish_menu_idx = 0;
+                self.polish_test_task = None;
+                self.polish_test_error = None;
                 self.recording_hotkey = false;
                 self.pending_recorded_modifier = None;
             }
@@ -322,13 +389,21 @@ impl VoiceTabView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let mut closed = false;
         if self.mic_dropdown_open {
             self.mic_dropdown_open = false;
             self.mic_menu_kbd_active = false;
-            cx.notify();
-            return true;
+            closed = true;
         }
-        false
+        if self.polish_dropdown_open {
+            self.polish_dropdown_open = false;
+            self.polish_menu_kbd_active = false;
+            closed = true;
+        }
+        if closed {
+            cx.notify();
+        }
+        closed
     }
 
     pub fn dismiss_click_outside_dropdowns(&mut self, cx: &mut Context<Self>) -> bool {
@@ -336,6 +411,11 @@ impl VoiceTabView {
         if self.mic_dropdown_open {
             self.mic_dropdown_open = false;
             self.mic_menu_kbd_active = false;
+            closed = true;
+        }
+        if self.polish_dropdown_open {
+            self.polish_dropdown_open = false;
+            self.polish_menu_kbd_active = false;
             closed = true;
         }
         if self.remove_confirm_armed {
@@ -358,6 +438,12 @@ impl VoiceTabView {
         if self.mic_dropdown_open {
             self.mic_dropdown_open = false;
             self.mic_menu_kbd_active = false;
+            cx.notify();
+            return true;
+        }
+        if self.polish_dropdown_open {
+            self.polish_dropdown_open = false;
+            self.polish_menu_kbd_active = false;
             cx.notify();
             return true;
         }
@@ -540,7 +626,45 @@ impl VoiceTabView {
         if let Some(settings) = value.get("settings")
             && let Ok(parsed) = serde_json::from_value::<VoiceSettingsDto>(settings.clone())
         {
+            if self.settings.polish_model != parsed.polish_model {
+                self.polish_test_task = None;
+                self.polish_test_error = None;
+            }
             self.settings = parsed;
+        }
+        if let Some(models_val) = value.get("polishModels")
+            && let Ok(parsed) =
+                serde_json::from_value::<Vec<VoicePolishModelOptionDto>>(models_val.clone())
+        {
+            let highlighted_model = self.polish_menu_model_at(self.polish_menu_idx);
+            self.polish_models = parsed;
+            if self.polish_dropdown_open {
+                self.polish_menu_idx = match highlighted_model {
+                    Some(VoicePolishModelDto::Explicit { provider, model_id }) => self
+                        .polish_models
+                        .iter()
+                        .position(|opt| opt.provider == provider && opt.model_id == model_id)
+                        .map_or_else(|| self.current_polish_menu_index(), |i| i + 1),
+                    _ => self
+                        .polish_menu_idx
+                        .min(self.polish_menu_item_count().saturating_sub(1)),
+                };
+            } else {
+                self.polish_menu_idx = self.current_polish_menu_index();
+            }
+        }
+        if let Some(auto_val) = value.get("resolvedAutoPolishModel") {
+            self.resolved_auto_polish_model = if auto_val.is_null() {
+                None
+            } else {
+                serde_json::from_value::<VoicePolishModelOptionDto>(auto_val.clone()).ok()
+            };
+        }
+        if !self.settings.ai_polish {
+            self.polish_dropdown_open = false;
+            self.polish_menu_kbd_active = false;
+            self.polish_test_task = None;
+            self.polish_test_error = None;
         }
 
         self.config_error = value
@@ -795,6 +919,13 @@ impl VoiceTabView {
             }
             group += 1;
             stops.push((group, VoiceTarget::TriggerMode));
+            group += 1;
+            stops.push((group, VoiceTarget::AiPolish));
+            if self.settings.ai_polish {
+                group += 1;
+                stops.push((group, VoiceTarget::PolishModelTrigger));
+                stops.push((group, VoiceTarget::PolishTest));
+            }
         }
         stops
     }
@@ -813,12 +944,20 @@ impl VoiceTabView {
                 VoiceTriggerModeDto::Hold => "voice-trigger-mode-hold".into(),
                 VoiceTriggerModeDto::Toggle => "voice-trigger-mode-toggle".into(),
             },
+            VoiceTarget::AiPolish => "voice-ai-polish".into(),
+            VoiceTarget::PolishModelTrigger => "voice-polish-model-trigger".into(),
+            VoiceTarget::PolishTest => "voice-polish-test-btn".into(),
         }
     }
 
     fn mic_menu_item_count(&self) -> usize {
         // 0: 系统默认麦克风, 1..=devices.len(): real devices, last: 刷新设备列表
         self.devices.len() + 2
+    }
+
+    fn polish_menu_item_count(&self) -> usize {
+        // 0: 自动, 1..=polish_models.len(): explicit configured models
+        self.polish_models.len() + 1
     }
 
     fn handle_key_down(
@@ -862,6 +1001,65 @@ impl VoiceTabView {
                 }
                 _ => {}
             }
+            return;
+        }
+        if self.polish_dropdown_open {
+            let count = self.polish_menu_item_count();
+            match resolve_menu_nav_key(
+                event.keystroke.key.as_str(),
+                event.keystroke.modifiers,
+                event.is_held,
+                self.polish_menu_idx,
+                count,
+                true,
+            ) {
+                KbdMenuStep::Move(next) => {
+                    self.polish_menu_idx = next;
+                    self.polish_menu_kbd_active = true;
+                    scroll_dynamic_target_into_view(
+                        &self.polish_menu_scroll,
+                        &self.polish_menu_tracker,
+                        SharedString::from(format!("voice-polish-opt-{next}")),
+                        6.0,
+                        window,
+                    );
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+                KbdMenuStep::Activate(idx) => {
+                    if let Some(target) = self.polish_menu_model_at(idx) {
+                        self.activate_polish_model(target, cx);
+                    }
+                    cx.stop_propagation();
+                }
+                KbdMenuStep::BackLeft => {
+                    self.polish_dropdown_open = false;
+                    self.polish_menu_kbd_active = false;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+                _ => {}
+            }
+            return;
+        }
+        let alt_only = event.keystroke.modifiers.alt
+            && !event.keystroke.modifiers.control
+            && !event.keystroke.modifiers.shift
+            && !event.keystroke.modifiers.platform
+            && !event.keystroke.modifiers.function;
+        if alt_only
+            && event.keystroke.key.as_str() == "down"
+            && !event.is_held
+            && matches!(
+                self.selected_target,
+                VoiceTarget::MicTrigger | VoiceTarget::PolishModelTrigger
+            )
+        {
+            self.kbd_active = true;
+            self.last_pointer = Some(window.mouse_position());
+            self.activate_target(self.selected_target, cx);
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
         if event.keystroke.modifiers != gpui::Modifiers::default() {
@@ -918,7 +1116,7 @@ impl VoiceTabView {
                 self.kbd_active = true;
                 self.last_pointer = Some(window.mouse_position());
                 if self.selected_target == VoiceTarget::TriggerMode {
-                    let next = if forward { "toggle" } else { "hold" };
+                    let next = if forward { "hold" } else { "toggle" };
                     let cur = match self.settings.trigger_mode {
                         VoiceTriggerModeDto::Hold => "hold",
                         VoiceTriggerModeDto::Toggle => "toggle",
@@ -1036,6 +1234,8 @@ impl VoiceTabView {
                 );
             }
             VoiceTarget::MicTrigger => {
+                self.polish_dropdown_open = false;
+                self.polish_menu_kbd_active = false;
                 self.mic_dropdown_open = !self.mic_dropdown_open;
                 self.mic_menu_kbd_active = self.mic_dropdown_open;
                 self.mic_menu_idx = self.current_mic_menu_index();
@@ -1064,7 +1264,170 @@ impl VoiceTabView {
                     cx,
                 );
             }
+            VoiceTarget::AiPolish => {
+                let next = !self.settings.ai_polish;
+                if !next {
+                    self.polish_dropdown_open = false;
+                    self.polish_menu_kbd_active = false;
+                    self.polish_test_task = None;
+                    self.polish_test_error = None;
+                }
+                self.patch_settings(
+                    json!({ "aiPolish": next }),
+                    Some("已自动保存".to_owned()),
+                    cx,
+                );
+            }
+            VoiceTarget::PolishModelTrigger => {
+                if !self.settings.ai_polish {
+                    return;
+                }
+                self.mic_dropdown_open = false;
+                self.mic_menu_kbd_active = false;
+                self.polish_dropdown_open = !self.polish_dropdown_open;
+                self.polish_menu_kbd_active = self.polish_dropdown_open;
+                self.polish_menu_idx = self.current_polish_menu_index();
+            }
+            VoiceTarget::PolishTest => {
+                self.trigger_test_polish_connection(cx);
+            }
         }
+    }
+
+    fn trigger_test_polish_connection(&mut self, cx: &mut Context<Self>) {
+        if self.polish_test_task.is_some()
+            || self.requests.in_flight
+            || !self.package_status.installed
+            || !self.settings.ai_polish
+        {
+            return;
+        }
+        self.mic_dropdown_open = false;
+        self.mic_menu_kbd_active = false;
+        self.polish_dropdown_open = false;
+        self.polish_menu_kbd_active = false;
+        self.polish_test_error = None;
+        let selected_model = self.settings.polish_model.clone();
+        let client = self.client.clone();
+        self.polish_test_task = Some(cx.spawn(async move |weak, cx| {
+            let res = client
+                .test_voice_polish_connection(Some(selected_model))
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.polish_test_task = None;
+                match res {
+                    Ok(probe) if probe.ok => {
+                        this.polish_test_error = None;
+                        let target_label = match (&probe.provider_name, &probe.model_name) {
+                            (Some(p), Some(m)) if !p.is_empty() && !m.is_empty() => {
+                                format!("{p} · {m}，")
+                            }
+                            (_, Some(m)) if !m.is_empty() => format!("{m}，"),
+                            _ => String::new(),
+                        };
+                        cx.emit(VoiceTabEvent::Notice(format!(
+                            "连接成功（{target_label}{} ms）",
+                            probe.latency_ms
+                        )));
+                    }
+                    Ok(probe) => {
+                        let msg = if probe.message.trim().is_empty() {
+                            "整理模型连接测试失败，请检查模型提供商配置。".to_owned()
+                        } else {
+                            probe.message
+                        };
+                        this.polish_test_error = Some(msg.into());
+                        this.load_settings(true, cx);
+                    }
+                    Err(_) => {
+                        cx.emit(VoiceTabEvent::ErrorMessage(
+                            "无法连接本机语音服务，请重试。".into(),
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn current_polish_menu_index(&self) -> usize {
+        match &self.settings.polish_model {
+            VoicePolishModelDto::Auto => 0,
+            VoicePolishModelDto::Explicit { provider, model_id } => self
+                .polish_models
+                .iter()
+                .position(|opt| opt.provider == *provider && opt.model_id == *model_id)
+                .map_or(0, |i| i + 1),
+        }
+    }
+
+    fn auto_polish_parts(&self) -> (String, Option<String>) {
+        if let Some(auto) = &self.resolved_auto_polish_model {
+            (
+                format!("自动（{}）", auto.name),
+                Some(auto.provider_name.clone()),
+            )
+        } else {
+            ("自动（暂无可用模型）".to_owned(), None)
+        }
+    }
+
+    fn current_polish_model_parts(&self) -> (String, Option<String>) {
+        match &self.settings.polish_model {
+            VoicePolishModelDto::Auto => self.auto_polish_parts(),
+            VoicePolishModelDto::Explicit { provider, model_id } => self
+                .polish_models
+                .iter()
+                .find(|opt| opt.provider == *provider && opt.model_id == *model_id)
+                .map(|opt| (opt.name.clone(), Some(opt.provider_name.clone())))
+                .unwrap_or_else(|| (format!("{model_id}（未配置）"), Some(provider.clone()))),
+        }
+    }
+
+    fn current_polish_model_aria(&self) -> String {
+        let (name, provider) = self.current_polish_model_parts();
+        match provider {
+            Some(p) => format!("{name} · {p}"),
+            None => name,
+        }
+    }
+
+    fn polish_menu_model_at(&self, idx: usize) -> Option<VoicePolishModelDto> {
+        if idx == 0 {
+            Some(VoicePolishModelDto::Auto)
+        } else {
+            self.polish_models
+                .get(idx - 1)
+                .map(|opt| VoicePolishModelDto::Explicit {
+                    provider: opt.provider.clone(),
+                    model_id: opt.model_id.clone(),
+                })
+        }
+    }
+
+    fn activate_polish_model(&mut self, target: VoicePolishModelDto, cx: &mut Context<Self>) {
+        if !self.polish_dropdown_open || !self.package_status.installed || !self.settings.ai_polish
+        {
+            return;
+        }
+        self.polish_dropdown_open = false;
+        self.polish_menu_kbd_active = false;
+        if self.settings.polish_model != target {
+            self.polish_test_task = None;
+            self.polish_test_error = None;
+            let patch = match target {
+                VoicePolishModelDto::Auto => json!({ "polishModel": "auto" }),
+                VoicePolishModelDto::Explicit { provider, model_id } => json!({
+                    "polishModel": {
+                        "provider": provider,
+                        "modelId": model_id,
+                    }
+                }),
+            };
+            self.patch_settings(patch, Some("已自动保存".to_owned()), cx);
+        }
+        cx.notify();
     }
 
     fn current_mic_menu_index(&self) -> usize {
@@ -1103,6 +1466,7 @@ impl Render for VoiceTabView {
 
         self.tracker.clear();
         self.mic_menu_tracker.clear();
+        self.polish_menu_tracker.clear();
 
         let kbd_active = self.kbd_active && self.focus_handle.is_focused(window);
         let installed = self.package_status.installed;
@@ -1246,7 +1610,7 @@ impl Render for VoiceTabView {
         };
         let mode_ctrl = render_segmented_control(
             "voice-trigger-mode",
-            &[("hold", "按住说话"), ("toggle", "点击切换")],
+            &[("toggle", "点击切换"), ("hold", "按住说话")],
             mode_str,
             installed,
             kbd_active,
@@ -1275,38 +1639,116 @@ impl Render for VoiceTabView {
             .child(render_setting_row(
                 "voice-row-enabled",
                 "启用语音输入",
-                Some(("在输入框点击麦克风或使用快捷键启动本地语音识别", false)),
+                None,
                 &palette,
                 enabled_ctrl,
             ))
             .child(render_setting_row(
                 "voice-row-mic",
                 "麦克风",
-                Some(("默认跟随系统录音设备，右侧显示当前实时输入音量", false)),
+                None,
                 &palette,
                 mic_ctrl,
             ))
             .child(render_setting_row(
                 "voice-row-hotkey",
                 "触发快捷键",
-                Some(("仅在软件窗口聚焦且当前页面存在输入框时触发", false)),
+                None,
                 &palette,
                 hk_ctrl,
             ))
             .child(render_setting_row(
                 "voice-row-trigger-mode",
                 "触发方式",
-                Some((
-                    "按住说话松手即识别；点击切换按一次开始、再按一次结束",
-                    false,
-                )),
+                None,
                 &palette,
                 mode_ctrl,
             ));
 
         g2 = g2.child(rows_wrap);
 
-        let active_spec = (kbd_active && !self.mic_dropdown_open).then(|| {
+        // ─── Group 3: AI 文本整理 ─────────────────────────────────────────
+        let e_ai = entity.clone();
+        let ai_polish_ctrl = render_switch(
+            "voice-ai-polish",
+            "AI 智能整理",
+            self.settings.ai_polish,
+            installed,
+            self.tracker.clone(),
+            &palette,
+            move |next, _, cx| {
+                e_ai.update(cx, |this, cx| {
+                    this.kbd_active = false;
+                    if !next {
+                        this.polish_dropdown_open = false;
+                        this.polish_menu_kbd_active = false;
+                        this.polish_test_task = None;
+                        this.polish_test_error = None;
+                    }
+                    this.patch_settings(
+                        json!({ "aiPolish": next }),
+                        Some("已自动保存".to_owned()),
+                        cx,
+                    );
+                });
+            },
+            window,
+            cx,
+        );
+        let polish_model_interactive = installed && self.settings.ai_polish;
+        let polish_model_ctrl = self.render_polish_model_control(
+            polish_model_interactive,
+            kbd_active,
+            kbd_style,
+            &palette,
+            &entity,
+            window,
+            cx,
+        );
+        let mut g3 = div()
+            .w_full()
+            .pt(px(40.0))
+            .flex()
+            .flex_col()
+            .child(section_heading("AI 文本整理", &palette));
+        let g3_rows = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .when(!installed, |el| el.opacity(0.48))
+            .child(render_setting_row(
+                "voice-row-ai-polish",
+                "AI 智能整理",
+                None,
+                &palette,
+                ai_polish_ctrl,
+            ))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .when(installed && !self.settings.ai_polish, |el| el.opacity(0.48))
+                    .child(render_setting_row(
+                        "voice-row-polish-model",
+                        "整理模型",
+                        None,
+                        &palette,
+                        polish_model_ctrl,
+                    ))
+                    .children(self.polish_test_error.clone().map(|err| {
+                        apply_scale(div(), scale::CAPTION)
+                            .id("voice-polish-test-error")
+                            .test_support()
+                            .a11y_status("voice-polish-test-error", err.clone())
+                            .pt(px(6.0))
+                            .text_color(palette.status_danger)
+                            .child(err)
+                    })),
+            );
+        g3 = g3.child(g3_rows);
+
+        let active_spec = (kbd_active && !self.has_dropdown()).then(|| {
             KbdDynamicSpec::control(
                 self.target_track_key(self.selected_target),
                 KbdRailPlacement::LeftOutside,
@@ -1322,10 +1764,12 @@ impl Render for VoiceTabView {
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _w, cx| {
-                if this.kbd_active
+                if (this.kbd_active || this.mic_menu_kbd_active || this.polish_menu_kbd_active)
                     && pointer_moved_past_threshold(&mut this.last_pointer, ev.position)
                 {
                     this.kbd_active = false;
+                    this.mic_menu_kbd_active = false;
+                    this.polish_menu_kbd_active = false;
                     cx.notify();
                 }
             }))
@@ -1333,6 +1777,7 @@ impl Render for VoiceTabView {
             .flex_col()
             .child(g1)
             .child(g2)
+            .child(g3)
             .child(render_gliding_dynamic_indicator(
                 "settings-voice-kbd-ind",
                 kbd_style,
@@ -1361,7 +1806,7 @@ impl VoiceTabView {
             VoicePackageStateDto::Uninstalled => (
                 palette.text_muted,
                 "离线语音输入包".to_owned(),
-                "未安装（约 140 MB），下载并安全校验通过后可在本地离线转写".to_owned(),
+                "未安装 · 约 140 MB".to_owned(),
                 false,
             ),
             VoicePackageStateDto::Checking => (
@@ -1766,9 +2211,8 @@ impl VoiceTabView {
             .test_support()
             .a11y_button("voice-mic-trigger", format!("麦克风：{label}"))
             .h(px(28.0))
-            .min_w(px(164.0))
-            .max_w(px(250.0))
-            .px(px(10.0))
+            .w(px(250.0))
+            .px(px(11.0))
             .rounded(radius::CONTROL)
             .border_1()
             .border_color(if is_open {
@@ -1792,6 +2236,8 @@ impl VoiceTabView {
                 cx.stop_propagation();
                 e_toggle.update(cx, |this, cx| {
                     this.kbd_active = false;
+                    this.polish_dropdown_open = false;
+                    this.polish_menu_kbd_active = false;
                     this.mic_dropdown_open = !this.mic_dropdown_open;
                     this.mic_menu_kbd_active = false;
                     this.mic_menu_idx = this.current_mic_menu_index();
@@ -1806,7 +2252,7 @@ impl VoiceTabView {
                     .min_w_0()
                     .flex_1()
                     .truncate()
-                    .child(cjk_inline_label(label)),
+                    .child(inline_label_aligned(label)),
             )
             .child(chev);
         if enabled && !kbd_active {
@@ -1820,8 +2266,9 @@ impl VoiceTabView {
                 .id("voice-mic-menu")
                 .relative()
                 .occlude()
-                .w(px(280.0))
-                .max_h(px(240.0))
+                .w(px(250.0))
+                .max_h(px(254.0))
+                .overflow_y_scroll()
                 .p(px(4.0))
                 .rounded(radius::ROW)
                 .border_1()
@@ -1901,7 +2348,7 @@ impl VoiceTabView {
                 palette.craft_lift_shadows(),
             );
             dropdown_wrap = dropdown_wrap.child(
-                gpui::deferred(div().absolute().top(px(32.0)).right_0().child(pop_el))
+                gpui::deferred(div().absolute().top(px(32.0)).left_0().child(pop_el))
                     .with_priority(20),
             );
         }
@@ -1932,8 +2379,8 @@ impl VoiceTabView {
             .id(item_id.clone())
             .test_support()
             .a11y_button(item_id, label.clone())
-            .h(px(28.0))
-            .px(px(8.0))
+            .h(px(30.0))
+            .px(px(7.0))
             .rounded(radius::CONTROL)
             .flex()
             .items_center()
@@ -1957,17 +2404,23 @@ impl VoiceTabView {
                     .min_w_0()
                     .flex_1()
                     .truncate()
-                    .child(cjk_inline_label(label)),
+                    .child(inline_label_aligned(label)),
+            )
+            .child(
+                div()
+                    .w(px(14.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .children(selected.then(|| {
+                        Icon::new(IconName::Check)
+                            .size(px(13.0))
+                            .text_color(palette.accent_ink)
+                    })),
             );
         if !self.mic_menu_kbd_active {
             row = row.hover(|s| s.bg(palette.bg_item_hover));
-        }
-        if selected {
-            row = row.child(
-                Icon::new(IconName::Check)
-                    .size(px(13.0))
-                    .text_color(palette.accent_ink),
-            );
         }
         row
     }
@@ -2084,6 +2537,364 @@ impl VoiceTabView {
         }
         row
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_polish_model_control(
+        &self,
+        enabled: bool,
+        kbd_active: bool,
+        kbd_style: KeyboardFocusStyleDto,
+        palette: &DesktopPalette,
+        entity: &gpui::Entity<Self>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui::AnyElement {
+        let is_open = self.polish_dropdown_open && enabled;
+        let pop_p = motion::surface_presence(
+            "voice-polish-popover-p",
+            is_open,
+            motion::POPOVER_OPEN,
+            window,
+            cx,
+        );
+        let chev = motion::animated_chevron(
+            "voice-polish-chev",
+            is_open,
+            true,
+            px(12.0),
+            palette.text_secondary,
+            window,
+            cx,
+        );
+        let (trigger_name, trigger_provider) = self.current_polish_model_parts();
+        let trigger_aria = self.current_polish_model_aria();
+        let tr = self.tracker.clone();
+        let tr_test = self.tracker.clone();
+        let e_toggle = entity.clone();
+        let e_test = entity.clone();
+
+        let mut trigger = apply_scale(div(), scale::CAPTION_MEDIUM)
+            .id("voice-polish-model-trigger")
+            .test_support()
+            .a11y_button(
+                "voice-polish-model-trigger",
+                format!("整理模型：{trigger_aria}"),
+            )
+            .h(px(28.0))
+            .w(px(320.0))
+            .px(px(11.0))
+            .rounded(radius::CONTROL)
+            .border_1()
+            .border_color(if is_open {
+                palette.border_focus
+            } else {
+                palette.border_subtle
+            })
+            .bg(palette.bg_workspace)
+            .text_color(palette.text_primary)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .on_prepaint(move |bounds, _, _| tr.set("voice-polish-model-trigger", bounds))
+            .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, _, cx| {
+                if !enabled {
+                    return;
+                }
+                cx.stop_propagation();
+                e_toggle.update(cx, |this, cx| {
+                    this.kbd_active = false;
+                    this.mic_dropdown_open = false;
+                    this.mic_menu_kbd_active = false;
+                    this.polish_dropdown_open = !this.polish_dropdown_open;
+                    this.polish_menu_kbd_active = false;
+                    this.polish_menu_idx = this.current_polish_menu_index();
+                    cx.notify();
+                });
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .child(inline_label_aligned(trigger_name)),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .children(trigger_provider.map(|prov| {
+                        apply_scale(div(), scale::CAPTION)
+                            .text_color(palette.text_muted)
+                            .child(inline_label_aligned(prov))
+                    }))
+                    .child(
+                        div()
+                            .w(px(14.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(chev),
+                    ),
+            );
+        if enabled && !kbd_active {
+            trigger = trigger.hover(|s| s.bg(palette.bg_item_hover));
+        }
+
+        let mut dropdown_wrap = div().relative().child(trigger);
+
+        if pop_p > 0.01 {
+            let mut menu = div()
+                .id("voice-polish-model-menu")
+                .relative()
+                .occlude()
+                .w(px(320.0))
+                .max_h(px(269.0))
+                .overflow_y_scroll()
+                .track_scroll(&self.polish_menu_scroll)
+                .p(px(4.0))
+                .rounded(radius::ROW)
+                .border_1()
+                .border_color(palette.border_subtle)
+                .bg(palette.bg_elevated)
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+            let auto_selected = self.settings.polish_model == VoicePolishModelDto::Auto;
+            let (auto_name, auto_prov) = self.auto_polish_parts();
+            menu = menu.child(self.render_polish_menu_item(
+                0,
+                VoicePolishModelDto::Auto,
+                auto_name,
+                auto_prov,
+                auto_selected,
+                palette,
+                entity,
+            ));
+
+            if self.polish_models.is_empty() {
+                menu = menu.child(
+                    apply_scale(div(), scale::CAPTION)
+                        .px(px(7.0))
+                        .py(px(6.0))
+                        .text_color(palette.text_muted)
+                        .child(cjk_inline_label("暂未配置可用模型提供商")),
+                );
+            } else {
+                menu = menu.child(
+                    div()
+                        .my(px(2.0))
+                        .h(px(1.0))
+                        .w_full()
+                        .flex_shrink_0()
+                        .bg(palette.border_subtle),
+                );
+                for (i, opt) in self.polish_models.iter().enumerate() {
+                    let target = VoicePolishModelDto::Explicit {
+                        provider: opt.provider.clone(),
+                        model_id: opt.model_id.clone(),
+                    };
+                    let selected = self.settings.polish_model == target;
+                    menu = menu.child(self.render_polish_menu_item(
+                        i + 1,
+                        target,
+                        opt.name.clone(),
+                        Some(opt.provider_name.clone()),
+                        selected,
+                        palette,
+                        entity,
+                    ));
+                }
+            }
+
+            let menu_spec = (is_open && self.polish_menu_kbd_active).then(|| {
+                let clamped = self
+                    .polish_menu_idx
+                    .min(self.polish_menu_item_count().saturating_sub(1));
+                KbdDynamicSpec::control(
+                    format!("voice-polish-opt-{clamped}"),
+                    KbdRailPlacement::LeftInside,
+                )
+                .with_radius(6.0)
+            });
+            menu = menu.child(render_gliding_dynamic_indicator(
+                "voice-polish-menu-kbd",
+                kbd_style,
+                menu_spec,
+                self.polish_menu_tracker.clone(),
+                palette,
+                window,
+                cx,
+            ));
+
+            let pop_el = motion::apply_popover_motion(
+                menu,
+                pop_p,
+                -6.0,
+                window.scale_factor(),
+                palette.craft_lift_shadows(),
+            );
+            dropdown_wrap = dropdown_wrap.child(
+                gpui::deferred(div().absolute().top(px(32.0)).left_0().child(pop_el))
+                    .with_priority(20),
+            );
+        }
+
+        let testing = self.polish_test_task.is_some();
+        let test_label = if testing {
+            "测试中…"
+        } else {
+            "测试连接"
+        };
+        let test_interactive = enabled && !testing && !self.requests.in_flight;
+        let mut test_btn = apply_scale(div(), scale::CAPTION_MEDIUM)
+            .id("voice-polish-test-btn")
+            .test_support()
+            .a11y_button("voice-polish-test-btn", test_label)
+            .h(px(28.0))
+            .px(px(10.0))
+            .rounded(radius::CONTROL)
+            .border_1()
+            .border_color(palette.border_strong)
+            .bg(palette.bg_surface)
+            .text_color(if testing {
+                palette.text_muted
+            } else {
+                palette.text_primary
+            })
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .when(testing, |el| el.opacity(0.65))
+            .on_prepaint(move |bounds, _, _| tr_test.set("voice-polish-test-btn", bounds))
+            .active(|s| s.bg(palette.bg_active_press))
+            .on_click(move |_, _, cx| {
+                if !test_interactive {
+                    return;
+                }
+                cx.stop_propagation();
+                e_test.update(cx, |this, cx| {
+                    this.kbd_active = false;
+                    this.trigger_test_polish_connection(cx);
+                });
+            })
+            .child(cjk_inline_label(test_label));
+        if test_interactive && !kbd_active {
+            test_btn = test_btn.hover(|s| s.bg(palette.bg_item_hover));
+        }
+
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(dropdown_wrap)
+            .child(test_btn)
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_polish_menu_item(
+        &self,
+        idx: usize,
+        target: VoicePolishModelDto,
+        name: String,
+        provider_name: Option<String>,
+        selected: bool,
+        palette: &DesktopPalette,
+        entity: &gpui::Entity<Self>,
+    ) -> impl IntoElement {
+        let item_id = SharedString::from(format!("voice-polish-opt-{idx}"));
+        let aria_label = match &provider_name {
+            Some(p) => format!("{name} · {p}"),
+            None => name.clone(),
+        };
+        let tr = self.polish_menu_tracker.clone();
+        let key = item_id.clone();
+        let e = entity.clone();
+        let mut row = apply_scale(div(), scale::CAPTION)
+            .id(item_id.clone())
+            .test_support()
+            .a11y_button(item_id, aria_label)
+            .h(px(30.0))
+            .flex_shrink_0()
+            .px(px(7.0))
+            .rounded(radius::CONTROL)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .text_color(palette.text_primary)
+            .bg(if selected {
+                palette.bg_item_active
+            } else {
+                gpui::transparent_black()
+            })
+            .on_prepaint(move |bounds, _, _| tr.set(key.clone(), bounds))
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                let chosen = target.clone();
+                e.update(cx, |this, cx| {
+                    this.activate_polish_model(chosen, cx);
+                });
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .child(inline_label_aligned(name)),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .children(provider_name.map(|prov| {
+                        apply_scale(div(), scale::CAPTION)
+                            .text_color(palette.text_muted)
+                            .child(inline_label_aligned(prov))
+                    }))
+                    .child(
+                        div()
+                            .w(px(14.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .children(selected.then(|| {
+                                Icon::new(IconName::Check)
+                                    .size(px(13.0))
+                                    .text_color(palette.accent_ink)
+                            })),
+                    ),
+            );
+        if !self.polish_menu_kbd_active {
+            row = row.hover(|s| s.bg(palette.bg_item_hover));
+        }
+        row
+    }
+}
+
+fn contains_cjk(text: &str) -> bool {
+    text.chars()
+        .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c) || ('\u{3000}'..='\u{303F}').contains(&c))
+}
+
+fn inline_label_aligned(text: String) -> gpui::AnyElement {
+    if contains_cjk(&text) {
+        cjk_inline_label(text).into_any_element()
+    } else {
+        SharedString::from(text).into_any_element()
+    }
 }
 
 fn section_heading(title: &'static str, palette: &DesktopPalette) -> impl IntoElement {
@@ -2129,7 +2940,7 @@ fn render_setting_row(
     div()
         .id(id)
         .w_full()
-        .min_h(px(56.0))
+        .min_h(px(52.0))
         .py(px(10.0))
         .border_b_1()
         .border_color(palette.border_subtle)
@@ -2369,6 +3180,13 @@ mod tests {
         assert!(requests.start_load(2, false));
         requests.finish();
         assert!(!requests.start_load(2, false));
+        assert!(requests.start_load(2, true));
+        assert!(!requests.start_load(2, true));
+        assert!(!requests.start_load(2, true));
+        requests.finish();
+        assert!(requests.start_load(2, false));
+        requests.finish();
+        assert!(!requests.start_load(2, false));
     }
 
     #[gpui::test]
@@ -2405,9 +3223,12 @@ mod tests {
             assert!(!tab.should_run_mic_monitor());
             tab.removing_package = false;
             assert!(tab.should_run_mic_monitor());
+            tab.trigger_test_polish_connection(cx);
+            assert!(tab.polish_test_task.is_some());
             tab.monitor_level = 0.75;
             tab.client.update_voice_package_snapshot(Default::default());
             tab.sync_package(cx);
+            assert!(tab.polish_test_task.is_none());
             assert_eq!(tab.monitor_level, 0.0);
             assert!(!tab.has_dropdown() && !tab.recording_hotkey);
             assert_eq!(tab.selected_target, VoiceTarget::PackagePrimary);

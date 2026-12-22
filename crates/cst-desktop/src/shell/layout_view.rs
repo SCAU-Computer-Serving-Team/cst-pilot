@@ -411,17 +411,10 @@ impl AppShell {
             .rounded(radius::ROW)
             .bg(palette.bg_workspace)
             .shadow(palette.workspace_shadows())
-            .overflow_hidden()
-            .child(
-                div()
-                    .relative()
-                    .size_full()
-                    .opacity(route_sample.container_opacity * view_mode_opacity)
-                    .left(route_sample.container_dx)
-                    .top(route_sample.container_dy + view_mode_dy)
-                    .child(self.render_workspace_body(&palette, allow_body_cache, entity)),
-            );
+            .overflow_hidden();
 
+        // Layer welcome exit sky & title BEHIND the entering workspace body so the FLIP-docking
+        // composer, rising user bubble, and "工作中" row stay crisp in front (`motion-first-turn`).
         if !shows_tui && let Some(curtain) = route_sample.home_exit_curtain {
             let curtain_layer = div()
                 .absolute()
@@ -505,6 +498,16 @@ impl AppShell {
                 );
             workspace_card = workspace_card.child(curtain_layer);
         }
+
+        workspace_card = workspace_card.child(
+            div()
+                .relative()
+                .size_full()
+                .opacity(route_sample.container_opacity * view_mode_opacity)
+                .left(route_sample.container_dx)
+                .top(route_sample.container_dy + view_mode_dy)
+                .child(self.render_workspace_body(&palette, allow_body_cache, entity)),
+        );
 
         if let Some(banner_el) = self.render_active_or_exiting_banner(
             &palette,

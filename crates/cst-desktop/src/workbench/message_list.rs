@@ -1051,6 +1051,7 @@ pub struct MessageListView {
     copy_tracker: CopyFeedbackTracker,
     turn_started_instants: BTreeMap<String, Instant>,
     entrance_seeded_session_id: Option<String>,
+    pending_first_turn_session_id: Option<String>,
     known_user_keys: BTreeSet<String>,
     animated_outbox_ids: BTreeSet<String>,
     active_working_enter_key: Option<(String, String)>,
@@ -1113,6 +1114,7 @@ impl MessageListView {
             copy_tracker: CopyFeedbackTracker::default(),
             turn_started_instants: BTreeMap::new(),
             entrance_seeded_session_id: None,
+            pending_first_turn_session_id: None,
             known_user_keys: BTreeSet::new(),
             animated_outbox_ids: BTreeSet::new(),
             active_working_enter_key: None,
@@ -1268,6 +1270,9 @@ impl MessageListView {
         self.retain_seen_secret_inputs(false, cx);
         self.copy_tracker = CopyFeedbackTracker::default();
         self.entrance_seeded_session_id = None;
+        if self.pending_first_turn_session_id.as_deref() != self.session_id.as_deref() {
+            self.pending_first_turn_session_id = None;
+        }
         self.known_user_keys.clear();
         self.animated_outbox_ids.clear();
         self.active_working_enter_key = None;
@@ -1286,6 +1291,12 @@ impl MessageListView {
             self.list_state.scroll_to_end();
         }
         cx.notify();
+    }
+
+    /// Marks `session_id` as newly created from the Home welcome screen so its first user turn
+    /// always plays the `motion-first-turn` bubble + actions + `"工作中"` entrance once.
+    pub fn mark_first_turn_session(&mut self, session_id: String) {
+        self.pending_first_turn_session_id = Some(session_id);
     }
 
     pub fn secret_input_for_call(&self, call_id: &str) -> Option<&Entity<SecretInput>> {
@@ -6534,12 +6545,18 @@ impl Render for MessageListView {
         if self.entrance_seeded_session_id.as_deref() != Some(sid.as_str()) {
             self.entrance_seeded_session_id = Some(sid.clone());
             self.known_user_keys.clear();
-            for (idx, pt) in turns.iter().enumerate() {
-                if let Some(ref user_entry) = pt.turn.user {
-                    let msg_json = user_entry.raw.get("message").unwrap_or(&user_entry.raw);
-                    let cmid = msg_json.get("clientMessageId").and_then(Value::as_str);
-                    if !cmid.is_some_and(|cid| self.animated_outbox_ids.contains(cid)) {
-                        self.known_user_keys.insert(turn_stable_key(&pt.turn, idx));
+            let is_first_turn = self
+                .pending_first_turn_session_id
+                .take_if(|pending| pending == sid)
+                .is_some();
+            if !is_first_turn {
+                for (idx, pt) in turns.iter().enumerate() {
+                    if let Some(ref user_entry) = pt.turn.user {
+                        let msg_json = user_entry.raw.get("message").unwrap_or(&user_entry.raw);
+                        let cmid = msg_json.get("clientMessageId").and_then(Value::as_str);
+                        if !cmid.is_some_and(|cid| self.animated_outbox_ids.contains(cid)) {
+                            self.known_user_keys.insert(turn_stable_key(&pt.turn, idx));
+                        }
                     }
                 }
             }

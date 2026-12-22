@@ -560,6 +560,99 @@ pub mod motion {
         )
     }
 
+    /// Theme-aligned `14×14px` track + `108°` accent arc spinner (`DY3zB` / `storybook.html` `.cmp-mic-loader`).
+    /// Supports entrance scale & rotation offset for spring icon morphing, and freezes at `0 FPS` when unfocused/minimized/reduced-motion.
+    #[allow(clippy::too_many_arguments)]
+    pub fn animated_accent_ring_spinner(
+        id: impl Into<SharedString>,
+        size_px: Pixels,
+        track_color: Hsla,
+        arc_color: Hsla,
+        scale_ratio: f32,
+        extra_angle_rad: f32,
+        opacity: f32,
+        animate_allowed: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let vp = window.viewport_size();
+        let minimized = f32::from(vp.width) <= 1.0 || f32::from(vp.height) <= 1.0;
+        let should_spin = animate_allowed
+            && !cx.reduce_motion()
+            && window.is_window_active()
+            && window.is_visible()
+            && !minimized;
+        let state_id = SharedString::from(format!("accent-ring-spin-{}", id.into()));
+        let started_at =
+            window.use_keyed_state(state_id, cx, |_, cx| cx.background_executor().now());
+        let turns = if should_spin {
+            let elapsed_ms = cx
+                .background_executor()
+                .now()
+                .saturating_duration_since(*started_at.read(cx))
+                .as_millis();
+            let cycle_ms = SPINNER_CYCLE.as_millis();
+            (elapsed_ms % cycle_ms) as f32 / cycle_ms as f32
+        } else {
+            0.0
+        };
+        let alpha = opacity.clamp(0.0, 1.0);
+        let eff_scale = scale_ratio.clamp(0.5, 1.2);
+        let track_col = track_color.opacity(alpha);
+        let arc_col = arc_color.opacity(alpha);
+        canvas(
+            move |bounds, window, _| {
+                if should_spin && bounds.intersects(&window.content_mask().bounds) {
+                    window.request_animation_frame();
+                }
+            },
+            move |bounds, (), window, _| {
+                use std::f32::consts::{FRAC_PI_2, TAU};
+                let cx_f = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+                let cy_f = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+                let base_r =
+                    (f32::from(bounds.size.width).min(f32::from(bounds.size.height)) * 0.5 - 1.5)
+                        .max(2.0);
+                let r = base_r * eff_scale;
+                let stroke_w = (2.0 * eff_scale).clamp(1.2, 2.2);
+
+                let mut track_pts = Vec::with_capacity(48);
+                for i in 0..48 {
+                    let theta = -FRAC_PI_2 + TAU * (i as f32 / 48.0);
+                    track_pts.push(point(
+                        px(cx_f + r * theta.cos()),
+                        px(cy_f + r * theta.sin()),
+                    ));
+                }
+                let mut track_builder = PathBuilder::stroke(px(stroke_w));
+                track_builder.add_polygon(&track_pts, true);
+                if let Ok(path) = track_builder.build() {
+                    window.paint_path(path, track_col);
+                }
+
+                let start_angle = -FRAC_PI_2 + extra_angle_rad + turns * TAU;
+                let sweep = TAU * 0.30; // 108 deg matching DY3zB / storybook.html
+                let steps = 20usize;
+                let mut arc_builder = PathBuilder::stroke(px(stroke_w));
+                for i in 0..=steps {
+                    let theta = start_angle + sweep * (i as f32 / steps as f32);
+                    let pt = point(px(cx_f + r * theta.cos()), px(cy_f + r * theta.sin()));
+                    if i == 0 {
+                        arc_builder.move_to(pt);
+                    } else {
+                        arc_builder.line_to(pt);
+                    }
+                }
+                if let Ok(path) = arc_builder.build() {
+                    window.paint_path(path, arc_col);
+                }
+            },
+        )
+        .size(size_px)
+        .flex_shrink_0()
+        .into_any_element()
+    }
+
     /// Dual-layer spring icon crossfade (`240ms ease_spring` to `active_icon`, `150ms ease_out` back to `idle_icon`,
     /// `scale(0.65 -> 1.0)`, zero blur, zero layout shift; `0ms` in `reduce_motion`).
     #[allow(clippy::too_many_arguments)]
@@ -2184,7 +2277,8 @@ pub mod motion {
         pub(crate) messages_opacity: f32,
         pub(crate) messages_dy: Pixels,
         pub(crate) composer_opacity: f32,
-        pub(crate) composer_dy: Pixels,
+        /// `0.0` at Home centered `600px` composer rect -> `1.0` at bottom `816px` Chat dock (`250ms ease-in-out`).
+        pub(crate) composer_dock_progress: f32,
     }
 
     #[derive(Debug, Clone, Copy)]
@@ -2295,13 +2389,13 @@ pub mod motion {
 
             match active.kind {
                 RouteTransitionKind::HomeToWorkspace => {
-                    let sky_p = eased_window(elapsed, Duration::ZERO, NORMAL, ease_in_out());
+                    let sky_p = eased_window(elapsed, Duration::ZERO, NORMAL, ease_out());
                     let mark_p = eased_window(elapsed, Duration::ZERO, FAST, ease_out());
                     let foot_p = eased_window(elapsed, Duration::ZERO, FAST, ease_out());
                     let home_exit_curtain = (elapsed < NORMAL).then_some(HomeExitCurtainSample {
                         sky_progress: sky_p,
                         mark_opacity: (1.0 - mark_p).clamp(0.0, 1.0),
-                        mark_dy: px(snap_device_px(-18.0 * mark_p, sf)),
+                        mark_dy: px(snap_device_px(-10.0 * mark_p, sf)),
                         greeting_opacity: (1.0 - mark_p).clamp(0.0, 1.0),
                         greeting_dy: px(snap_device_px(-10.0 * mark_p, sf)),
                         footer_opacity: (1.0 - foot_p).clamp(0.0, 1.0),
@@ -2316,7 +2410,6 @@ pub mod motion {
                             POPOVER_OPEN,
                             ease_out(),
                         );
-                        let msg_t = eased_window(elapsed, Duration::ZERO, FAST, ease_out());
                         let cmp_t = eased_window(elapsed, Duration::ZERO, FLIP_MOVE, ease_in_out());
                         RouteTransitionSample {
                             container_opacity: 1.0,
@@ -2327,10 +2420,10 @@ pub mod motion {
                             chat_enter: Some(ChatEnterSample {
                                 header_opacity: 0.01 + 0.99 * hdr_t,
                                 header_dy: px(snap_device_px(-8.0 * (1.0 - hdr_t), sf)),
-                                messages_opacity: 0.01 + 0.99 * msg_t,
+                                messages_opacity: 1.0,
                                 messages_dy: px(0.0),
                                 composer_opacity: 1.0,
-                                composer_dy: px(snap_device_px(-28.0 * (1.0 - cmp_t), sf)),
+                                composer_dock_progress: cmp_t,
                             }),
                         }
                     } else {

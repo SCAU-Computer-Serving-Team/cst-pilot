@@ -1,6 +1,9 @@
+pub mod polish;
 pub mod settings;
+pub mod speculative;
 pub mod worker;
 
+use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,7 +29,14 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::session::events::SessionEvents;
-use crate::voice::settings::VoiceSettingsStore;
+use crate::voice::polish::{
+    POLISH_HARD_TIMEOUT, PolishChunkExecutor, VoicePolishModelOption, VoicePolishResponse,
+    VoicePolishTestResponse, collect_unavailable_polish_providers, emit_polish_log,
+    format_polish_test_error, list_available_polish_models, new_runtime_executor,
+    resolve_polish_model, run_polish_connectivity_test, run_text_polish,
+};
+use crate::voice::settings::{VoicePolishModel, VoiceSettingsStore};
+use crate::voice::speculative::SpeculativePolishCache;
 use crate::voice::worker::{VoiceWorkerManager, WorkerCallError, WorkerLaunchSpec};
 
 const MANIFEST_FETCH_TOTAL_TIMEOUT: Duration = Duration::from_secs(20);
@@ -99,6 +109,25 @@ pub struct TranscribeResponse {
     pub speech_detected: bool,
     pub duration_ms: u64,
     pub decode_ms: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub segments: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speculative_polished: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceStreamStartResponse {
+    pub stream_id: String,
+    pub streaming: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceStreamChunkResponse {
+    pub text: String,
+    pub raw_text: String,
+    pub is_final: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -108,6 +137,16 @@ pub enum VoiceControlError {
     Disabled(String),
     InvalidInput(String),
     Failed(String),
+}
+
+impl From<WorkerCallError> for VoiceControlError {
+    fn from(err: WorkerCallError) -> Self {
+        match err {
+            WorkerCallError::Busy => Self::Busy("语音识别服务忙，请稍候再试。".into()),
+            WorkerCallError::InvalidInput(msg) => Self::InvalidInput(msg),
+            WorkerCallError::Failed(msg) => Self::Failed(msg),
+        }
+    }
 }
 
 struct PackageRuntimeState {
@@ -187,6 +226,10 @@ pub struct VoiceService {
     transcribe_sem: Arc<Semaphore>,
     active_install: Arc<AsyncMutex<Option<JoinHandle<()>>>>,
     shutting_down: Arc<AtomicBool>,
+    polish_executor: Arc<dyn PolishChunkExecutor>,
+    speculative: SpeculativePolishCache,
+    polish_scope: Mutex<CancellationToken>,
+    invalid_auth: Arc<Mutex<BTreeSet<String>>>,
 }
 
 impl VoiceService {
@@ -256,6 +299,7 @@ impl VoiceService {
             worker = worker.with_test_override(spec);
         }
 
+        let polish_executor = new_runtime_executor(host.clone());
         Self {
             host,
             voice_dir,
@@ -273,7 +317,89 @@ impl VoiceService {
             transcribe_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_TRANSCRIBE)),
             active_install: Arc::new(AsyncMutex::new(None)),
             shutting_down: Arc::new(AtomicBool::new(false)),
+            polish_executor,
+            speculative: SpeculativePolishCache::new(),
+            polish_scope: Mutex::default(),
+            invalid_auth: Arc::new(Mutex::new(BTreeSet::new())),
         }
+    }
+
+    pub fn with_invalid_auth(mut self, invalid_auth: Arc<Mutex<BTreeSet<String>>>) -> Self {
+        self.invalid_auth = invalid_auth;
+        self
+    }
+
+    pub fn with_polish_executor(mut self, executor: Arc<dyn PolishChunkExecutor>) -> Self {
+        self.polish_executor = executor;
+        self
+    }
+
+    async fn unavailable_polish_providers(&self) -> BTreeSet<String> {
+        let invalid = self.invalid_auth.lock().expect("invalid_auth lock").clone();
+        collect_unavailable_polish_providers(&self.host, &invalid).await
+    }
+
+    fn mark_provider_auth_invalid(&self, provider_id: &str) {
+        let inserted = self
+            .invalid_auth
+            .lock()
+            .expect("invalid_auth lock")
+            .insert(provider_id.to_owned());
+        if inserted {
+            self.events.publish(
+                "state",
+                &json!({
+                    "type": "auth_changed",
+                    "providerId": provider_id,
+                }),
+            );
+        }
+    }
+
+    fn clear_provider_auth_invalid(&self, provider_id: &str) {
+        let removed = self
+            .invalid_auth
+            .lock()
+            .expect("invalid_auth lock")
+            .remove(provider_id);
+        if removed {
+            self.events.publish(
+                "state",
+                &json!({
+                    "type": "auth_changed",
+                    "providerId": provider_id,
+                }),
+            );
+        }
+    }
+
+    fn provider_display_name(&self, provider_id: &str) -> String {
+        self.host
+            .auth()
+            .runtime()
+            .models()
+            .get_provider(provider_id)
+            .map(|p| p.name().to_owned())
+            .unwrap_or_else(|| provider_id.to_owned())
+    }
+
+    pub async fn list_polish_models(
+        &self,
+    ) -> (Vec<VoicePolishModelOption>, Option<VoicePolishModelOption>) {
+        let unavailable = self.unavailable_polish_providers().await;
+        list_available_polish_models(&self.host, &unavailable)
+    }
+
+    async fn resolve_active_polish_model(
+        &self,
+        settings: &crate::voice::settings::VoiceSettings,
+    ) -> Option<pi_ai::Model> {
+        if !settings.ai_polish {
+            return None;
+        }
+        let unavailable = self.unavailable_polish_providers().await;
+        let available = self.host.auth().runtime().get_available_models();
+        resolve_polish_model(&settings.polish_model, &available, &unavailable)
     }
 
     pub fn package_status(&self) -> VoicePackageStatus {
@@ -713,6 +839,20 @@ impl VoiceService {
                     st.status.error_kind = None;
                     st.status.message = "离线语音包已就绪".to_owned();
                 });
+                let worker = self.worker.clone();
+                let settings = self.settings.clone();
+                let package_rw = Arc::clone(&self.package_rw);
+                let shutting_down = Arc::clone(&self.shutting_down);
+                tokio::spawn(async move {
+                    if shutting_down.load(Ordering::Acquire) {
+                        return;
+                    }
+                    if !settings.read().await.is_ok_and(|cfg| cfg.enabled) {
+                        return;
+                    }
+                    let _pkg_read = package_rw.read().await;
+                    let _ = worker.warm_up().await;
+                });
             }
             Ok(Err(swap_err)) => {
                 self.worker.bump_package_generation();
@@ -948,6 +1088,528 @@ impl VoiceService {
         Ok(status)
     }
 
+    /// Spawns a non-blocking startup warmup when the offline voice pack is already installed and enabled.
+    pub fn spawn_background_warmup(self: &Arc<Self>) {
+        if self.shutting_down.load(Ordering::Acquire)
+            || (!self.package_status().installed && !self.worker.has_test_override())
+        {
+            return;
+        }
+        let this = Arc::clone(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let _ = this.warm_up().await;
+        });
+    }
+
+    fn admit_inference(&self) -> Result<tokio::sync::SemaphorePermit<'_>, VoiceControlError> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(VoiceControlError::Busy("服务正在关闭。".into()));
+        }
+        self.transcribe_sem
+            .try_acquire()
+            .map_err(|_| VoiceControlError::Busy("语音转写请求过多，请稍候再试。".into()))
+    }
+
+    pub async fn warm_up(&self) -> Result<bool, VoiceControlError> {
+        let _slot = self.admit_inference()?;
+        let settings = self
+            .settings
+            .read()
+            .await
+            .map_err(|e| VoiceControlError::Failed(e.message().to_owned()))?;
+        if !settings.enabled {
+            return Err(VoiceControlError::Disabled(
+                "语音输入已在设置中关闭，请先开启后再试。".into(),
+            ));
+        }
+        let _pkg_read = self.package_rw.read().await;
+        if !self.package_status().installed && !self.worker.has_test_override() {
+            return Err(VoiceControlError::NotInstalled(
+                "未安装离线语音包，请前往「设置 · 语音输入」下载安装。".into(),
+            ));
+        }
+        self.worker
+            .warm_up()
+            .await
+            .map_err(VoiceControlError::Failed)
+    }
+
+    pub async fn stream_start(&self) -> Result<VoiceStreamStartResponse, VoiceControlError> {
+        let _slot = self.admit_inference()?;
+        let settings = self
+            .settings
+            .read()
+            .await
+            .map_err(|e| VoiceControlError::Failed(e.message().to_owned()))?;
+        if !settings.enabled {
+            return Err(VoiceControlError::Disabled(
+                "语音输入已在设置中关闭，请先开启后再试。".into(),
+            ));
+        }
+        let _pkg_read = self.package_rw.read().await;
+        if !self.package_status().installed && !self.worker.has_test_override() {
+            return Err(VoiceControlError::NotInstalled(
+                "未安装离线语音包，请前往「设置 · 语音输入」下载安装。".into(),
+            ));
+        }
+        let (stream_id, streaming) = self
+            .worker
+            .stream_start()
+            .await
+            .map_err(VoiceControlError::from)?;
+        Ok(VoiceStreamStartResponse {
+            stream_id,
+            streaming,
+        })
+    }
+
+    pub(crate) fn invalidate_polish(&self) {
+        let mut scope = self.polish_scope.lock().expect("voice polish scope");
+        scope.cancel();
+        self.speculative.cancel_stream(None, false);
+        *scope = CancellationToken::new();
+    }
+
+    pub async fn stream_chunk(
+        &self,
+        stream_id: &str,
+        pcm16_base64: &str,
+        sample_rate: u32,
+    ) -> Result<VoiceStreamChunkResponse, VoiceControlError> {
+        let revision = self.speculative.revision();
+        let _slot = self.admit_inference()?;
+        let settings = self
+            .settings
+            .read()
+            .await
+            .map_err(|e| VoiceControlError::Failed(e.message().to_owned()))?;
+        if !settings.enabled {
+            self.worker.stream_cancel(Some(stream_id)).await;
+            self.speculative.cancel_stream(Some(stream_id), false);
+            return Err(VoiceControlError::Disabled(
+                "语音输入已在设置中关闭，请先开启后再试。".into(),
+            ));
+        }
+        let _pkg_read = self.package_rw.read().await;
+        let out = self
+            .worker
+            .stream_chunk(stream_id, pcm16_base64, sample_rate)
+            .await
+            .map_err(VoiceControlError::from)?;
+        if settings.ai_polish && !out.text.trim().is_empty() {
+            let model = self.resolve_active_polish_model(&settings).await;
+            self.speculative.observe_chunk(
+                revision,
+                stream_id,
+                pcm16_base64,
+                sample_rate,
+                &out.text,
+                model,
+                Arc::clone(&self.polish_executor),
+                Some(self.host.collection_hub().clone()),
+            );
+        }
+        Ok(VoiceStreamChunkResponse {
+            text: out.text,
+            raw_text: out.raw_text,
+            is_final: false,
+        })
+    }
+
+    pub async fn stream_finish(
+        &self,
+        stream_id: &str,
+        tail_pcm16_base64: Option<&str>,
+        sample_rate: u32,
+    ) -> Result<TranscribeResponse, VoiceControlError> {
+        let _slot = self.admit_inference()?;
+        let settings = self
+            .settings
+            .read()
+            .await
+            .map_err(|e| VoiceControlError::Failed(e.message().to_owned()))?;
+        if !settings.enabled {
+            self.worker.stream_cancel(Some(stream_id)).await;
+            self.speculative.cancel_stream(Some(stream_id), false);
+            return Err(VoiceControlError::Disabled(
+                "语音输入已在设置中关闭，请先开启后再试。".into(),
+            ));
+        }
+        let _pkg_read = self.package_rw.read().await;
+        let worker_out = self
+            .worker
+            .stream_finish(stream_id, tail_pcm16_base64, sample_rate)
+            .await
+            .map_err(VoiceControlError::from)?;
+        if !worker_out.speech_detected || worker_out.text.trim().is_empty() {
+            self.speculative.cancel_stream(Some(stream_id), false);
+            return Ok(TranscribeResponse {
+                text: String::new(),
+                raw_text: worker_out.raw_text,
+                speech_detected: false,
+                duration_ms: worker_out.duration_ms,
+                decode_ms: worker_out.decode_ms,
+                segments: Vec::new(),
+                speculative_polished: None,
+            });
+        }
+        let speculative_polished = if settings.ai_polish {
+            let hit = self
+                .speculative
+                .try_take_instant_hit(stream_id, &worker_out.text);
+            if let Some(ref polished) = hit {
+                emit_polish_log(
+                    Some(self.host.collection_hub().as_ref()),
+                    "voice.polish_finished",
+                    cst_collect::SeverityLevel::Info,
+                    "语音停顿投机整理命中，0ms 直出终稿",
+                    0,
+                    None,
+                    None,
+                    None,
+                    None,
+                    true,
+                    worker_out.text.chars().count(),
+                    Some(polished.chars().count()),
+                    1,
+                );
+            } else {
+                self.speculative
+                    .cancel_stale_in_flight(stream_id, &worker_out.text);
+            }
+            hit
+        } else {
+            self.speculative.cancel_stream(Some(stream_id), false);
+            None
+        };
+        Ok(TranscribeResponse {
+            text: worker_out.text,
+            raw_text: worker_out.raw_text,
+            speech_detected: true,
+            duration_ms: worker_out.duration_ms,
+            decode_ms: worker_out.decode_ms,
+            segments: worker_out.segments,
+            speculative_polished,
+        })
+    }
+
+    pub async fn stream_cancel(&self, stream_id: Option<&str>) {
+        // Keep completed speculative entries briefly when cancelling a specific stream so `■` cutoff
+        // preserving already-recognized text can still reuse an exact speculative hit.
+        if stream_id.is_none() {
+            self.invalidate_polish();
+        } else {
+            self.speculative.cancel_stream(stream_id, true);
+        }
+        self.worker.stream_cancel(stream_id).await;
+    }
+
+    /// Independent, cancellable cloud AI text polish bound to a strict 4-second wall-clock budget.
+    pub async fn polish_text(
+        &self,
+        raw_text: &str,
+        segments: &[String],
+        stream_id: Option<&str>,
+        context_prefix: Option<&str>,
+        op_id: Option<u64>,
+        cancel: CancellationToken,
+    ) -> VoicePolishResponse {
+        let started = Instant::now();
+        let scope = self
+            .polish_scope
+            .lock()
+            .expect("voice polish scope")
+            .child_token();
+        let _guard = scope.clone().drop_guard();
+        let reason = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => "cancelled",
+            _ = scope.cancelled() => "disabled",
+            _ = tokio::time::sleep(POLISH_HARD_TIMEOUT) => "timeout_4s",
+            response = self.polish_text_inner(raw_text, segments, stream_id, context_prefix, op_id, scope.clone()) => {
+                if scope.is_cancelled() {
+                    "disabled"
+                } else {
+                    return response;
+                }
+            }
+        };
+        VoicePolishResponse {
+            polished: false,
+            text: raw_text.trim().to_owned(),
+            polish_ms: started.elapsed().as_millis() as u64,
+            provider: None,
+            model_id: None,
+            speculative_hit: false,
+            fallback_reason: Some(reason.to_owned()),
+        }
+    }
+
+    async fn polish_text_inner(
+        &self,
+        raw_text: &str,
+        segments: &[String],
+        stream_id: Option<&str>,
+        context_prefix: Option<&str>,
+        op_id: Option<u64>,
+        cancel: CancellationToken,
+    ) -> VoicePolishResponse {
+        let started = Instant::now();
+        let deadline = started + POLISH_HARD_TIMEOUT;
+        let trimmed = raw_text.trim();
+        let settings = match self.settings.read().await {
+            Ok(s) => s,
+            Err(_) => {
+                return VoicePolishResponse {
+                    polished: false,
+                    text: trimmed.to_owned(),
+                    polish_ms: started.elapsed().as_millis() as u64,
+                    provider: None,
+                    model_id: None,
+                    speculative_hit: false,
+                    fallback_reason: Some("settings_unavailable".to_owned()),
+                };
+            }
+        };
+        if !settings.enabled || !settings.ai_polish {
+            return VoicePolishResponse {
+                polished: false,
+                text: trimmed.to_owned(),
+                polish_ms: started.elapsed().as_millis() as u64,
+                provider: None,
+                model_id: None,
+                speculative_hit: false,
+                fallback_reason: Some("disabled".to_owned()),
+            };
+        }
+        if let Some(sid) = stream_id
+            && let Some(hit) = self
+                .speculative
+                .try_reuse_for_polish(sid, trimmed, deadline, cancel.clone())
+                .await
+        {
+            let elapsed = started.elapsed().as_millis() as u64;
+            emit_polish_log(
+                Some(self.host.collection_hub().as_ref()),
+                "voice.polish_finished",
+                cst_collect::SeverityLevel::Info,
+                "语音云端整理复用停顿投机结果",
+                elapsed,
+                op_id,
+                None,
+                None,
+                None,
+                true,
+                trimmed.chars().count(),
+                Some(hit.chars().count()),
+                1,
+            );
+            return VoicePolishResponse {
+                polished: true,
+                text: hit,
+                polish_ms: elapsed,
+                provider: None,
+                model_id: None,
+                speculative_hit: true,
+                fallback_reason: None,
+            };
+        }
+        if cancel.is_cancelled() || Instant::now() >= deadline {
+            let elapsed = started.elapsed().as_millis() as u64;
+            let reason = if cancel.is_cancelled() {
+                "cancelled"
+            } else {
+                "timeout_4s"
+            };
+            return VoicePolishResponse {
+                polished: false,
+                text: trimmed.to_owned(),
+                polish_ms: elapsed,
+                provider: None,
+                model_id: None,
+                speculative_hit: false,
+                fallback_reason: Some(reason.to_owned()),
+            };
+        }
+
+        let model = self.resolve_active_polish_model(&settings).await;
+        let first = run_text_polish(
+            self.polish_executor.as_ref(),
+            Some(self.host.collection_hub().as_ref()),
+            model.as_ref(),
+            trimmed,
+            segments,
+            context_prefix,
+            op_id,
+            deadline,
+            cancel.clone(),
+        )
+        .await;
+        if first.fallback_reason.as_deref() == Some("auth_error")
+            && let Some(failed_provider) = first.provider.as_deref()
+        {
+            self.mark_provider_auth_invalid(failed_provider);
+            if matches!(settings.polish_model, VoicePolishModel::Auto)
+                && !cancel.is_cancelled()
+                && Instant::now() < deadline
+            {
+                let fallback_model = self.resolve_active_polish_model(&settings).await;
+                if fallback_model
+                    .as_ref()
+                    .is_some_and(|m| m.provider != failed_provider)
+                {
+                    let retry = run_text_polish(
+                        self.polish_executor.as_ref(),
+                        Some(self.host.collection_hub().as_ref()),
+                        fallback_model.as_ref(),
+                        trimmed,
+                        segments,
+                        context_prefix,
+                        op_id,
+                        deadline,
+                        cancel,
+                    )
+                    .await;
+                    if retry.fallback_reason.as_deref() == Some("auth_error")
+                        && let Some(provider) = retry.provider.as_deref()
+                    {
+                        self.mark_provider_auth_invalid(provider);
+                    }
+                    return retry;
+                }
+            }
+        }
+        first
+    }
+
+    /// Probes the currently configured (or requested) voice polish model under the same 4-second
+    /// deadline and output guards used during live dictation.
+    pub async fn test_polish_connection(
+        &self,
+        override_model: Option<VoicePolishModel>,
+        cancel: CancellationToken,
+    ) -> VoicePolishTestResponse {
+        let target_pref = match override_model {
+            Some(pref) => pref,
+            None => match self.settings.read().await {
+                Ok(s) => s.polish_model,
+                Err(_) => {
+                    return VoicePolishTestResponse {
+                        ok: false,
+                        latency_ms: 0,
+                        provider: None,
+                        provider_name: None,
+                        model_id: None,
+                        model_name: None,
+                        message: "无法读取语音输入配置，请重试。".to_owned(),
+                    };
+                }
+            },
+        };
+
+        let unavailable = self.unavailable_polish_providers().await;
+        let available = self.host.auth().runtime().get_available_models();
+        let resolved = resolve_polish_model(&target_pref, &available, &unavailable);
+        let Some(model) = resolved else {
+            return match target_pref {
+                VoicePolishModel::Explicit { provider, model_id } => {
+                    let pname = self.provider_display_name(&provider);
+                    let msg = if unavailable.contains(&provider) {
+                        format_polish_test_error(&pname, "auth_error")
+                    } else {
+                        "所选整理模型当前不可用，请检查「设置 · 提供商」配置。".to_owned()
+                    };
+                    VoicePolishTestResponse {
+                        ok: false,
+                        latency_ms: 0,
+                        provider: Some(provider),
+                        provider_name: Some(pname),
+                        model_id: Some(model_id),
+                        model_name: None,
+                        message: msg,
+                    }
+                }
+                VoicePolishModel::Auto => {
+                    let blocked_default =
+                        resolve_polish_model(&VoicePolishModel::Auto, &available, &BTreeSet::new());
+                    let msg = if let Some(ref m) = blocked_default
+                        && unavailable.contains(&m.provider)
+                    {
+                        let pname = self.provider_display_name(&m.provider);
+                        format_polish_test_error(&pname, "auth_error")
+                    } else {
+                        "暂未配置可用的整理模型，请先在「设置 · 提供商」完成配置。".to_owned()
+                    };
+                    VoicePolishTestResponse {
+                        ok: false,
+                        latency_ms: 0,
+                        provider: blocked_default.as_ref().map(|m| m.provider.clone()),
+                        provider_name: blocked_default
+                            .as_ref()
+                            .map(|m| self.provider_display_name(&m.provider)),
+                        model_id: blocked_default.as_ref().map(|m| m.id.clone()),
+                        model_name: blocked_default.as_ref().map(|m| m.name.clone()),
+                        message: msg,
+                    }
+                }
+            };
+        };
+
+        let pname = self.provider_display_name(&model.provider);
+        let (resp, err_reason) = run_polish_connectivity_test(
+            self.polish_executor.as_ref(),
+            Some(self.host.collection_hub().as_ref()),
+            &model,
+            &pname,
+            cancel,
+        )
+        .await;
+        if resp.ok {
+            self.clear_provider_auth_invalid(&model.provider);
+        } else if err_reason == Some("auth_error") {
+            self.mark_provider_auth_invalid(&model.provider);
+        }
+        resp
+    }
+
+    pub fn record_polish_client_event(
+        &self,
+        event_kind: &str,
+        reason: &str,
+        op_id: Option<u64>,
+        duration_ms: u64,
+        raw_chars: usize,
+    ) {
+        let (event_name, level, msg) = match event_kind {
+            "invalidated" => (
+                "voice.polish_invalidated",
+                cst_collect::SeverityLevel::Info,
+                "语音云端整理在客户端判定失效并中止",
+            ),
+            _ => (
+                "voice.polish_fallback",
+                cst_collect::SeverityLevel::Warn,
+                "语音云端整理在客户端超时或静默降级",
+            ),
+        };
+        emit_polish_log(
+            Some(self.host.collection_hub().as_ref()),
+            event_name,
+            level,
+            msg,
+            duration_ms,
+            op_id,
+            None,
+            None,
+            Some(reason),
+            false,
+            raw_chars,
+            None,
+            0,
+        );
+    }
+
     pub async fn transcribe(
         &self,
         pcm16_base64: Option<&str>,
@@ -969,15 +1631,7 @@ impl VoiceService {
         wav_base64: Option<&str>,
         sample_rate: Option<u32>,
     ) -> Result<TranscribeResponse, VoiceControlError> {
-        if self.shutting_down.load(Ordering::Acquire) {
-            return Err(VoiceControlError::Busy("服务正在关闭。".into()));
-        }
-        let _slot = self
-            .transcribe_sem
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| VoiceControlError::Busy("语音转写请求过多，请稍候再试。".into()))?;
-
+        let _slot = self.admit_inference()?;
         let settings = self
             .settings
             .read()
@@ -1002,10 +1656,7 @@ impl VoiceService {
             .worker
             .transcribe(pcm16_base64, wav_base64, sample_rate)
             .await
-            .map_err(|err| match err {
-                WorkerCallError::InvalidInput(msg) => VoiceControlError::InvalidInput(msg),
-                WorkerCallError::Failed(msg) => VoiceControlError::Failed(msg),
-            })?;
+            .map_err(VoiceControlError::from)?;
         drop(_pkg_read);
 
         if !worker_out.speech_detected || worker_out.text.trim().is_empty() {
@@ -1015,6 +1666,8 @@ impl VoiceService {
                 speech_detected: false,
                 duration_ms: worker_out.duration_ms,
                 decode_ms: worker_out.decode_ms,
+                segments: Vec::new(),
+                speculative_polished: None,
             });
         }
 
@@ -1024,11 +1677,14 @@ impl VoiceService {
             speech_detected: true,
             duration_ms: worker_out.duration_ms,
             decode_ms: worker_out.decode_ms,
+            segments: worker_out.segments,
+            speculative_polished: None,
         })
     }
 
     pub async fn shutdown(&self) {
         self.shutting_down.store(true, Ordering::Release);
+        self.invalidate_polish();
         self.cancel_install();
         let handle = self.active_install.lock().await.take();
         if let Some(h) = handle {

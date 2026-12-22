@@ -5,7 +5,7 @@
 ## 记录与在线状态边界
 
 1. **会话快照（`type: "session"`）**：按回答结束（`agent_settled`）、每 30 秒定时、正常关闭与启动恢复保存并经双端独立队列上传至 CSTOA 与 `timserver_1`。同一实例共用 `recordId` 并递增 `revision`，服务端只保留最新有效快照，不重复累加。
-2. **数值口径**：计数为非负整数，耗时单位为毫秒；缺失值用 `null` 或省略，禁止补 `0`。
+2. **数值口径**：计数为非负整数，耗时单位为毫秒。缺失值用 `null` 或省略，禁止补 `0`。
 3. **进程心跳（`heartbeat`）**：仅报告安装/环境标识、进程 `runId`、递增 `sequence`、活动态（`idle` / `busy` / `closed`）、最后活动时刻与当前快照版本数组，不含对话或工具正文。接收端超 90 秒无更新标记失联，不推断崩溃或推进时长。
 
 ## 公共与信封字段
@@ -21,7 +21,7 @@
 
 ## 身份来源与算法
 
-`installationId`（UUID）与 32 字节随机 `identityKey` 首次运行时写入 `data/telemetry/identity.json`（`identityKey` 仅留本地）；只读介质无法落盘时标识保持 `null`。环境标识派生公式（原始 `MachineGuid` 不落盘、不上传）：
+`installationId`（UUID）与 32 字节随机 `identityKey` 首次运行时写入 `data/telemetry/identity.json`（`identityKey` 仅留本地）。只读介质无法落盘时标识保持 `null`。环境标识派生公式（原始 `MachineGuid` 不落盘、不上传）：
 
 ```text
 message = UTF-8(JSON.stringify(["environment", MachineGuid.trim().toLowerCase()]))

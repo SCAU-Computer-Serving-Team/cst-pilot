@@ -198,8 +198,15 @@ impl AppShell {
         let client = self.client.clone();
         self.voice_settings_refresh_task = Some(cx.spawn(async move |weak, cx| {
             let parsed = client.get_voice_settings().await.ok().and_then(|val| {
-                serde_json::from_value::<cst_client::VoiceSettingsDto>(val.get("settings")?.clone())
-                    .ok()
+                let settings = serde_json::from_value::<cst_client::VoiceSettingsDto>(
+                    val.get("settings")?.clone(),
+                )
+                .ok()?;
+                let error = val
+                    .get("configError")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+                Some((settings, error))
             });
             let _ = weak.update(cx, |this, cx| {
                 if this.voice_settings_req_seq != req_seq {
@@ -207,11 +214,12 @@ impl AppShell {
                 }
                 this.voice_settings_refresh_task = None;
                 this.loading_voice_settings_rev = None;
-                if let Some(parsed) = parsed {
+                if let Some((parsed, config_error)) = parsed {
                     this.observed_voice_settings_rev = Some(rev);
                     this.voice_settings = parsed.clone();
-                    this.workbench
-                        .update(cx, |wb, cx| wb.sync_voice_settings(parsed, cx));
+                    this.workbench.update(cx, |wb, cx| {
+                        wb.sync_voice_settings(parsed, config_error, cx)
+                    });
                     cx.notify();
                 }
             });

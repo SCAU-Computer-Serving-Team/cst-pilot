@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 
 const root = process.env.CST_AUDIT_ROOT || path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -28,6 +29,63 @@ function walkFiles(relDir, exts) {
   visit(base);
   return out;
 }
+
+test("Storybook 语音演示与输入框保持相同的重复字符删除边界", () => {
+  const storybook = readText("design/storybook.html");
+  assert.match(storybook, /整理模型<\/span>[\s\S]{0,650}>测试连接<\/span>/);
+  const demo = storybook.split('id: "motion-voice-input"')[1];
+  const handler = demo.match(/editorEl\.addEventListener\("input", \(\) => \{[\s\S]*?\n {6}\}\);/)[0];
+  for (const [prev, next, expected] of [[1, 0, "polishing"], [1, 1, "idle"], [6, 5, "idle"], [6, 6, "polishing"]]) {
+    const noop = () => {};
+    const ctx = {
+      editorEl: { addEventListener: (_, fn) => fn() },
+      prevPlainText: "哈".repeat(7),
+      prevSelection: { start: prev, end: prev },
+      fsm: { kind: "polishing", span: { start: 1, end: 6, expectedText: "哈".repeat(5) } },
+      getPlainText: () => "哈".repeat(6),
+      getCaretRange: () => ({ start: next, end: next }),
+      clearSims: noop, updateReadout: noop, logAction: noop,
+      renderEditorWithSpan: noop, renderPlainEditor: noop, applyUiState: noop,
+    };
+    runInNewContext(handler, ctx);
+    assert.equal(ctx.fsm.kind, expected, `caret ${prev} -> ${next}`);
+  }
+});
+
+test("录音图注和两个演示保留截停前识别的文本", () => {
+  for (const surface of ["desktop", "web"]) {
+    const pen = readText(`design/cst-pilot-${surface}.pen`);
+    assert.doesNotMatch(pen, /取消丢弃|(?:声波|采音轨)与 ×/);
+    assert.match(pen, /■ 停止并保留文本/);
+  }
+  const story = readText("design/storybook.html");
+  assert.match(story, /inputEl\.readOnly = nextMode === "recording" \|\| nextMode === "flushing"/);
+  assert.match(story, /trimmed === DEMO_RAW_CHUNKS\.at\(-1\)\.text \? DEMO_POLISHED : trimmed/);
+  const source = story.slice(story.indexOf("let beforeVoiceEdit = null;"), story.indexOf("const submitDemo = () =>", story.indexOf("let beforeVoiceEdit = null;")));
+  const events = {};
+  const inputEl = {
+    addEventListener: (name, listener) => { events[name] = listener; },
+    value: "左原稿右", selectionStart: 0, selectionEnd: 0,
+  };
+  let mode = "polishing";
+  const voiceAnchor = { prefix: "左", raw: "原稿", suffix: "右" };
+  runInNewContext(source, {
+    inputEl, voiceAnchor, voiceRail: { getState: () => mode },
+    setVoiceMode: (next) => { mode = next; }, slashOpen: false, syncInputHeight() {},
+  });
+  events.beforeinput();
+  inputEl.value = "新左原稿右";
+  inputEl.selectionStart = inputEl.selectionEnd = 1;
+  events.input();
+  assert.equal(voiceAnchor.prefix, "新左");
+  assert.equal(mode, "polishing");
+  inputEl.selectionStart = inputEl.selectionEnd = 3;
+  events.beforeinput();
+  inputEl.value = "新左原改稿右";
+  events.input();
+  assert.equal(mode, "idle");
+  assert.match(story, /voiceAnchor\.raw === fullVoiceSample/);
+});
 
 function parseHexRgb(hex) {
   const h = hex.replace("#", "");

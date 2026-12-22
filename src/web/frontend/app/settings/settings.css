@@ -443,9 +443,26 @@ button.settings-key-kbd:disabled { opacity: 0.45; cursor: not-allowed; }
 .settings-voice-meter { display: inline-flex; align-items: center; gap: 2.5px; height: 18px; padding: 0 6px; }
 .settings-voice-meter-bar { width: 2.5px; border-radius: var(--radius-full); background: var(--border-strong); transition: background-color 80ms var(--ease-out); }
 .settings-voice-meter-bar[data-active="true"] { background: var(--accent-solid); }
-.settings-voice-mic-trigger { min-width: 164px; max-width: 240px; cursor: default; }
+.settings-voice-mic-trigger { width: 250px; padding: 0 11px; cursor: default; }
 .settings-voice-mic-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.settings-voice-mic-menu { width: 260px; max-height: 240px; overflow-y: auto; }
+.settings-voice-mic-menu { width: 250px; left: 0; right: auto; max-height: 254px; overflow-y: auto; transform-origin: top left; }
+.settings-voice-mic-menu .settings-format-option { height: 30px; padding: 0 7px; gap: 8px; }
+.settings-voice-polish-group { display: flex; flex-direction: column; }
+.settings-voice-polish-control { display: inline-flex; align-items: center; gap: var(--space-inline); flex: none; max-width: 100%; }
+.settings-voice-polish-control > .settings-format-dropdown { flex: 0 1 320px; min-width: 0; }
+.settings-voice-polish-trigger { width: 320px; max-width: 100%; padding: 0 11px; cursor: default; }
+.settings-voice-polish-trigger .settings-voice-check-slot > svg { color: var(--text-secondary); transition: transform var(--normal) var(--ease-out); }
+.settings-voice-polish-trigger[aria-expanded="true"] .settings-voice-check-slot > svg { transform: rotate(180deg); }
+.settings-voice-polish-menu { width: 320px; max-width: 100%; left: 0; right: auto; max-height: 269px; overflow-y: auto; transform-origin: top left; }
+.settings-voice-polish-option { height: 30px; padding: 0 7px; gap: 8px; flex: none; }
+.settings-voice-polish-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; text-align: left; }
+.settings-voice-polish-meta { max-width: 50%; display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.settings-voice-polish-provider { overflow: hidden; text-overflow: ellipsis; color: var(--text-muted); font-size: var(--font-caption); font-weight: 400; white-space: nowrap; }
+.settings-voice-check-slot { width: 14px; flex: none; display: inline-flex; align-items: center; justify-content: center; }
+.settings-voice-polish-option[aria-selected="true"] .settings-voice-check-slot > svg { color: var(--accent-ink); }
+.settings-voice-menu-divider { height: 1px; margin: 2px 0; background: var(--border-subtle); flex: none; }
+.settings-voice-test-btn { height: var(--h-compact); padding: 0 10px; white-space: nowrap; }
+.settings-voice-inline-error { padding-top: 6px; font-size: var(--font-caption); line-height: var(--line-caption); color: var(--status-danger); }
 
 @media (max-width: 960px) {
   .settings-layout > .workspace-content { margin-left: 248px; }
@@ -468,7 +485,7 @@ button.settings-key-kbd:disabled { opacity: 0.45; cursor: not-allowed; }
   .settings-page-heading { gap: var(--space-component); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .settings-advanced-trigger svg, .settings-nav-link, .settings-back, .settings-inline-action, .settings-chip, .settings-chip-pill, .settings-service-row, .settings-model, .settings-models-toggle, .settings-switch, .settings-switch-thumb, .settings-format-trigger, .settings-format-trigger > svg, .settings-format-menu, .settings-format-option, .settings-key-kbd { transition: none; }
+  .settings-advanced-trigger svg, .settings-nav-link, .settings-back, .settings-inline-action, .settings-chip, .settings-chip-pill, .settings-service-row, .settings-model, .settings-models-toggle, .settings-switch, .settings-switch-thumb, .settings-format-trigger, .settings-format-trigger > svg, .settings-voice-polish-trigger .settings-voice-check-slot > svg, .settings-format-menu, .settings-format-option, .settings-key-kbd { transition: none; }
   .settings-subpage-enter, .settings-model-card[data-expanded="true"] .settings-model:nth-child(n+7), .settings-service-card[data-expanded="true"] .settings-service-row:nth-child(n+7), ::view-transition-old(settings-page), ::view-transition-new(settings-page) { animation: none; }
   .app-layout[data-view-transitions="false"] .settings-workspace[data-settings-slide] .settings-route { animation: none; }
 }

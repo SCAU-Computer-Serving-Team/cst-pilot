@@ -4,12 +4,40 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub const TARGET_SAMPLE_RATE: u32 = 16_000;
-const MAX_CAPTURE_SAMPLES_16K: usize = (TARGET_SAMPLE_RATE as usize) * 180; // 3 minutes max
+/// Maximum continuous recording duration: 10 minutes.
+pub const MAX_CAPTURE_SECONDS: u64 = 600;
+/// Automatic stop threshold for continuous silence: 1 minute.
+pub const MAX_SILENCE_SECONDS: u64 = 60;
+const MAX_CAPTURE_SAMPLES_16K: usize =
+    (TARGET_SAMPLE_RATE as usize) * (MAX_CAPTURE_SECONDS as usize);
+const MAX_SILENCE_SAMPLES_16K: usize =
+    (TARGET_SAMPLE_RATE as usize) * (MAX_SILENCE_SECONDS as usize);
+/// One non-streaming request accepts at most three minutes of 16 kHz mono PCM16.
+const OFFLINE_REQUEST_BYTES: usize = TARGET_SAMPLE_RATE as usize * 180 * 2;
+/// PCM RMS below this threshold (~ -38 dBFS) counts as silence, matching server pause detection.
+#[cfg(any(windows, test))]
+const SILENCE_RMS_THRESHOLD: f32 = 0.012;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[cfg(any(windows, test))]
 fn recording_limit(elapsed: Duration, samples: usize) -> bool {
-    elapsed >= Duration::from_secs(180) || samples >= MAX_CAPTURE_SAMPLES_16K
+    elapsed >= Duration::from_secs(MAX_CAPTURE_SECONDS) || samples >= MAX_CAPTURE_SAMPLES_16K
+}
+
+#[cfg(any(windows, test))]
+fn silence_limit(silent_elapsed: Duration, silent_samples: usize) -> bool {
+    silent_elapsed >= Duration::from_secs(MAX_SILENCE_SECONDS)
+        || silent_samples >= MAX_SILENCE_SAMPLES_16K
+}
+
+#[cfg(any(windows, test))]
+fn samples_are_silent(samples: &[f32]) -> bool {
+    if samples.is_empty() {
+        return true;
+    }
+    let sum_sq: f64 = samples.iter().map(|&s| f64::from(s) * f64::from(s)).sum();
+    let rms = (sum_sq / samples.len() as f64).sqrt() as f32;
+    rms < SILENCE_RMS_THRESHOLD
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,9 +54,16 @@ pub struct CapturedAudio {
     pub duration_ms: u64,
 }
 
+impl CapturedAudio {
+    pub fn offline_chunks(&self) -> std::slice::Chunks<'_, u8> {
+        self.pcm16_le.chunks(OFFLINE_REQUEST_BYTES)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CaptureEndReason {
     MaxDurationReached,
+    SilenceTimeout,
     DeviceError(String),
 }
 
@@ -37,9 +72,6 @@ pub enum CaptureEndReason {
 pub struct LiveAudioMeter {
     /// Smoothed RMS level scaled to `0..=1000`.
     level_permille: AtomicU32,
-    /// Packed 5-band visual bar levels (each byte `0..=100`).
-    bars_lo: AtomicU32,
-    bars_hi: AtomicU32,
 }
 
 impl LiveAudioMeter {
@@ -51,18 +83,7 @@ impl LiveAudioMeter {
         (self.level_permille.load(Ordering::Relaxed).min(1000)) as f32 / 1000.0
     }
 
-    pub fn waveform_bars(&self) -> [f32; 5] {
-        let lo = self.bars_lo.load(Ordering::Relaxed);
-        let hi = self.bars_hi.load(Ordering::Relaxed);
-        let b0 = (lo & 0xff) as f32 / 100.0;
-        let b1 = ((lo >> 8) & 0xff) as f32 / 100.0;
-        let b2 = ((lo >> 16) & 0xff) as f32 / 100.0;
-        let b3 = ((lo >> 24) & 0xff) as f32 / 100.0;
-        let b4 = (hi & 0xff) as f32 / 100.0;
-        [b0, b1, b2, b3, b4]
-    }
-
-    fn update_from_samples(&self, samples: &[f32], tick: u64) {
+    fn update_from_samples(&self, samples: &[f32]) {
         if samples.is_empty() {
             return;
         }
@@ -78,29 +99,17 @@ impl LiveAudioMeter {
         };
         self.level_permille
             .store((smoothed * 1000.0).round() as u32, Ordering::Relaxed);
-
-        let weights = [0.65_f32, 0.90, 1.00, 0.85, 0.60];
-        let mut vals = [0u32; 5];
-        for (i, w) in weights.iter().enumerate() {
-            let phase = ((tick as f32 * 0.45) + (i as f32 * 1.15)).sin() * 0.16 + 0.84;
-            let bar = (0.14 + smoothed * 0.86 * w * phase).clamp(0.12, 1.0);
-            vals[i] = (bar * 100.0).round() as u32;
-        }
-        let lo = vals[0] | (vals[1] << 8) | (vals[2] << 16) | (vals[3] << 24);
-        self.bars_lo.store(lo, Ordering::Relaxed);
-        self.bars_hi.store(vals[4], Ordering::Relaxed);
     }
 
     fn reset(&self) {
         self.level_permille.store(0, Ordering::Relaxed);
-        self.bars_lo.store(0, Ordering::Relaxed);
-        self.bars_hi.store(0, Ordering::Relaxed);
     }
 }
 
 pub struct VoiceCaptureHandle {
     stop_flag: Arc<AtomicBool>,
     meter: Arc<LiveAudioMeter>,
+    live_pcm16: Arc<Mutex<Vec<u8>>>,
     end_reason: Arc<Mutex<Option<CaptureEndReason>>>,
     started_at: Instant,
     thread: Option<JoinHandle<Result<CapturedAudio, String>>>,
@@ -111,12 +120,17 @@ impl VoiceCaptureHandle {
         Arc::clone(&self.meter)
     }
 
+    /// Shared FIFO byte buffer of freshly captured 16 kHz mono PCM16 LE chunks for streaming ASR.
+    pub fn live_pcm16(&self) -> Arc<Mutex<Vec<u8>>> {
+        Arc::clone(&self.live_pcm16)
+    }
+
     pub fn elapsed(&self) -> Duration {
         self.started_at.elapsed()
     }
 
     /// Returns `Some(reason)` once the capture thread terminates on its own (device loss or
-    /// 180-second cap reached) so UI polling can transition state immediately without blocking.
+    /// silence or duration limit reached) so UI polling can transition state immediately without blocking.
     pub fn terminal_reason(&self) -> Option<CaptureEndReason> {
         self.end_reason.lock().ok().and_then(|g| g.clone())
     }
@@ -187,9 +201,11 @@ pub fn start_capture(
 ) -> Result<VoiceCaptureHandle, String> {
     let stop_flag = Arc::new(AtomicBool::new(false));
     let meter = LiveAudioMeter::new();
+    let live_pcm16 = Arc::new(Mutex::new(Vec::<u8>::new()));
     let end_reason = Arc::new(Mutex::new(None));
     let stop_bg = Arc::clone(&stop_flag);
     let meter_bg = Arc::clone(&meter);
+    let live_bg = Arc::clone(&live_pcm16);
     let end_bg = Arc::clone(&end_reason);
     let target_id = device_id
         .map(str::trim)
@@ -207,13 +223,14 @@ pub fn start_capture(
                     record_audio,
                     stop_bg,
                     meter_bg,
+                    live_bg,
                     end_bg,
                     ready_tx,
                 )
             }
             #[cfg(not(windows))]
             {
-                let _ = (target_id, record_audio, stop_bg, meter_bg, end_bg);
+                let _ = (target_id, record_audio, stop_bg, meter_bg, live_bg, end_bg);
                 let err = "当前平台不支持原生麦克风采集。".to_owned();
                 let _ = ready_tx.send(Err(err.clone()));
                 Err(err)
@@ -225,6 +242,7 @@ pub fn start_capture(
         Ok(Ok(())) => Ok(VoiceCaptureHandle {
             stop_flag,
             meter,
+            live_pcm16,
             end_reason,
             started_at: Instant::now(),
             thread: Some(thread),
@@ -443,6 +461,7 @@ mod win_wasapi {
         record_audio: bool,
         stop_flag: Arc<AtomicBool>,
         meter: Arc<LiveAudioMeter>,
+        live_pcm16: Arc<Mutex<Vec<u8>>>,
         end_reason: Arc<Mutex<Option<CaptureEndReason>>>,
         ready_tx: std::sync::mpsc::SyncSender<Result<(), String>>,
     ) -> Result<CapturedAudio, String> {
@@ -554,27 +573,46 @@ mod win_wasapi {
         }
 
         let started = Instant::now();
+        let mut last_speech_at = started;
         let _ = ready_tx.send(Ok(()));
 
         let mut mono_src = Vec::<f32>::with_capacity(if record_audio { 4096 } else { 0 });
-        let mut mono_16k = Vec::<f32>::with_capacity(if record_audio {
-            TARGET_SAMPLE_RATE as usize * 15
-        } else {
-            0
-        });
+        let mut chunk_16k = Vec::<f32>::with_capacity(if record_audio { 2048 } else { 0 });
+        let mut total_samples_16k = 0usize;
+        let mut silent_samples_16k = 0usize;
         let ratio = src_rate as f64 / TARGET_SAMPLE_RATE as f64;
         let mut resample_pos = 0.0f64;
-        let mut tick = 0u64;
         let mut fatal_device_err: Option<String> = None;
 
         while !stop_flag.load(Ordering::Acquire) {
             std::thread::sleep(Duration::from_millis(16));
-            tick = tick.wrapping_add(1);
+
+            if record_audio && recording_limit(started.elapsed(), total_samples_16k) {
+                if let Ok(mut g) = end_reason.lock() {
+                    *g = Some(CaptureEndReason::MaxDurationReached);
+                }
+                stop_flag.store(true, Ordering::Release);
+                break;
+            }
+            if record_audio && silence_limit(last_speech_at.elapsed(), silent_samples_16k) {
+                if let Ok(mut g) = end_reason.lock() {
+                    *g = Some(CaptureEndReason::SilenceTimeout);
+                }
+                stop_flag.store(true, Ordering::Release);
+                break;
+            }
 
             while !stop_flag.load(Ordering::Acquire) {
-                if record_audio && recording_limit(started.elapsed(), mono_16k.len()) {
+                if record_audio && recording_limit(started.elapsed(), total_samples_16k) {
                     if let Ok(mut g) = end_reason.lock() {
                         *g = Some(CaptureEndReason::MaxDurationReached);
+                    }
+                    stop_flag.store(true, Ordering::Release);
+                    break;
+                }
+                if record_audio && silence_limit(last_speech_at.elapsed(), silent_samples_16k) {
+                    if let Ok(mut g) = end_reason.lock() {
+                        *g = Some(CaptureEndReason::SilenceTimeout);
                     }
                     stop_flag.store(true, Ordering::Release);
                     break;
@@ -663,22 +701,44 @@ mod win_wasapi {
                 // SAFETY: Releases buffer acquired by GetBuffer.
                 let _ = unsafe { capture_client.ReleaseBuffer(num_frames) };
 
-                meter.update_from_samples(&chunk_mono, tick);
+                meter.update_from_samples(&chunk_mono);
 
                 if record_audio {
+                    let packet_silent = is_silent || samples_are_silent(&chunk_mono);
+                    if !packet_silent {
+                        last_speech_at = Instant::now();
+                        silent_samples_16k = 0;
+                    }
+
+                    chunk_16k.clear();
+                    let remain = MAX_CAPTURE_SAMPLES_16K.saturating_sub(total_samples_16k);
                     if src_rate == TARGET_SAMPLE_RATE {
-                        let remain = MAX_CAPTURE_SAMPLES_16K.saturating_sub(mono_16k.len());
                         let take = chunk_mono.len().min(remain);
-                        mono_16k.extend_from_slice(&chunk_mono[..take]);
+                        chunk_16k.extend_from_slice(&chunk_mono[..take]);
                     } else {
                         resample_chunk_into(
                             &mut mono_src,
                             &chunk_mono,
                             ratio,
                             &mut resample_pos,
-                            &mut mono_16k,
-                            MAX_CAPTURE_SAMPLES_16K,
+                            &mut chunk_16k,
+                            remain,
                         );
+                    }
+                    total_samples_16k = total_samples_16k.saturating_add(chunk_16k.len());
+                    if packet_silent {
+                        silent_samples_16k = silent_samples_16k.saturating_add(chunk_16k.len());
+                    }
+
+                    if !chunk_16k.is_empty()
+                        && let Ok(mut guard) = live_pcm16.lock()
+                    {
+                        guard.reserve(chunk_16k.len() * 2);
+                        for &s in &chunk_16k {
+                            let v = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+                            let bytes = v.to_le_bytes();
+                            guard.extend_from_slice(&bytes);
+                        }
                     }
                 }
             }
@@ -691,15 +751,10 @@ mod win_wasapi {
             return Err(err);
         }
 
-        let duration_ms = ((mono_16k.len() as u64) * 1000) / u64::from(TARGET_SAMPLE_RATE);
-        let mut pcm16_le = Vec::with_capacity(mono_16k.len() * 2);
-        for s in mono_16k {
-            let v = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
-            pcm16_le.extend_from_slice(&v.to_le_bytes());
-        }
-
+        let duration_ms = ((total_samples_16k as u64) * 1000) / u64::from(TARGET_SAMPLE_RATE);
         Ok(CapturedAudio {
-            pcm16_le,
+            // Only the unconsumed tail remains after streaming; offline keeps the whole recording.
+            pcm16_le: std::mem::take(&mut *live_pcm16.lock().map_err(|_| "无法读取录音数据。")?),
             sample_rate: TARGET_SAMPLE_RATE,
             duration_ms,
         })
@@ -711,10 +766,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn offline_capture_preserves_all_ten_minutes_in_bounded_requests() {
+        let audio = CapturedAudio {
+            pcm16_le: vec![0; MAX_CAPTURE_SAMPLES_16K * 2],
+            sample_rate: TARGET_SAMPLE_RATE,
+            duration_ms: MAX_CAPTURE_SECONDS * 1000,
+        };
+        let durations: Vec<_> = audio
+            .offline_chunks()
+            .map(|part| part.len() / 2 / TARGET_SAMPLE_RATE as usize)
+            .collect();
+        assert_eq!(durations, [180, 180, 180, 60]);
+    }
+
+    #[test]
     fn recording_stops_on_sample_or_time_limit_even_without_packets() {
-        assert!(!recording_limit(Duration::from_secs(179), 0));
-        assert!(recording_limit(Duration::from_secs(180), 0));
+        assert!(!recording_limit(Duration::from_secs(599), 0));
+        assert!(recording_limit(Duration::from_secs(600), 0));
         assert!(recording_limit(Duration::ZERO, MAX_CAPTURE_SAMPLES_16K));
+    }
+
+    #[test]
+    fn silence_auto_stop_triggers_at_one_minute_and_detects_speech_energy() {
+        assert!(!silence_limit(Duration::from_secs(59), 0));
+        assert!(silence_limit(Duration::from_secs(60), 0));
+        assert!(silence_limit(Duration::ZERO, MAX_SILENCE_SAMPLES_16K));
+        assert!(samples_are_silent(&[0.0; 256]));
+        assert!(samples_are_silent(&[0.004; 256]));
+        assert!(!samples_are_silent(&[0.05; 256]));
     }
 
     #[test]

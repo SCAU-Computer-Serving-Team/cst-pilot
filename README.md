@@ -31,18 +31,19 @@
 
 ## 快速开始
 
-1. 前往 [cst-pilot.cstoa.top](https://cst-pilot.cstoa.top/) 或 [GitHub Releases](https://github.com/SCAU-Computer-Serving-Team/cst-pilot/releases/latest) 下载 `cst-pilot-v0.8.1-windows-x64.zip`（适用于 Windows 10 / 11 x64）。
-2. 解压到新目录后双击运行 `cst-pilot.exe`；使用说明与开源协议位于 `docs/`。
+1. 前往 [cst-pilot.cstoa.top](https://cst-pilot.cstoa.top/) 或 [GitHub Releases](https://github.com/SCAU-Computer-Serving-Team/cst-pilot/releases/latest) 下载最新版 Windows x64 压缩包（适用于 Windows 10 / 11 x64）。
+2. 解压到新目录后双击运行 `cst-pilot.exe`。使用说明与开源协议位于 `docs/`。
 3. 安装包不包含模型密钥，可在设置页配置提供商 API Key、自定义网关或使用 CSTOA 扫码登录。
 
 ## 核心能力
 
 ### 桌面、终端与网页工作台
 
-- **原生桌面端**：采用浅色与 Eigengrau（`#16161D`）深色双主题及窄屏自适应，支持图片拖放粘贴、全局快捷键截图与框选标注（`F1` 框选、`左 Ctrl + 右 Ctrl` 静默快截并采集前台窗口环境）、逐词流式呈现、气泡行内编辑与连滚加速动态模糊滚动。
-- **三端随时切换**：顶栏可直接切换 GPUI 桌面端、Ratatui 同窗内置终端与本机网页端，三端共享全部会话记录、凭据、截图与模型配置，并实时同步会话上下文占用与进度。
-- **跨会话检索与快捷键**：支持按关键词或拼音跨会话搜索并直接定位到命中消息行；常用操作支持纯键盘完成（`Ctrl+O` 打开会话或产物、`Ctrl+P` 唤起命令面板、`Ctrl+J` 聚焦输入框、方向键导航）。
-- **会话导出与原位更新**：支持预览并导出高清长图 PNG 或可离线展开详情的 HTML 文件；支持软件内检查更新并在「设置 · 常规 · 软件更新」切换「正式版 / 测试版」通道，经双重 Ed25519 验签后原位替换程序区并保留个人数据，异常时自动回滚。
+- **原生桌面端**：采用浅色与 Eigengrau（`#16161D`）深色双主题及窄屏自适应。支持图片拖放粘贴和全局快捷键截图（`F1` 框选标注、`左 Ctrl + 右 Ctrl` 静默快截并采集前台窗口环境），同时提供逐词流式输出、气泡行内编辑与阻尼加速滚动。
+- **离线语音输入与 AI 整理**：按需下载签名离线语音包后即可本地实时流式语音转写，默认按右 `Alt` 开关录音。联网时自动调用已配置的轻量化快模型完成标点补全、去口语填充词与排障术语规范，断网或异常时静默保留本地原稿。
+- **三端随时切换**：顶栏可直接切换 GPUI 桌面端、Ratatui 同窗内置终端与本机网页端。三端共享全部会话记录与凭据，同时同步截图与模型配置，并实时更新上下文占用与进度。
+- **跨会话检索与快捷键**：支持按关键词或拼音跨会话搜索并直接定位到命中消息行。常用操作支持纯键盘完成（`Ctrl+O` 打开会话或产物、`Ctrl+P` 唤起命令面板、`Ctrl+J` 聚焦输入框、方向键导航）。
+- **会话导出与原位更新**：支持预览并导出高清长图 PNG 或可离线展开详情的 HTML 文件。支持软件内检查更新并在「设置 · 常规 · 软件更新」切换「正式版 / 测试版」通道，经双重 Ed25519 验签后原位替换程序区并保留个人数据，异常时自动回滚。
 
 ### 诊断工具与安全维护
 
@@ -61,7 +62,7 @@
 ### 模型接入与会话控制
 
 - **多提供商与登录**：基于开源项目 [pi](https://github.com/earendil-works/pi) 的核心架构，内置 26 家以上模型提供商（含 Google Vertex 与自定义网关），支持模型目录热更新、密钥连通性测试及 CSTOA 扫码查看额度。
-- **实时插队、排队与重试**：流式输出期间可直接插队（Steer）立即截断当前回复并切入新指令，已启动的本机在途工具继续执行至收敛；支持排队发送、中止自动清理与网络异常自动重试。
+- **实时插队、排队与重试**：流式输出期间可直接插队（Steer）立即截断当前回复并切入新指令，已启动的本机在途工具继续完成当前执行。支持排队发送、中止自动清理与网络异常自动重试。
 - **分支树与上下文压缩**：通过 `/tree` 或 `/fork` 从任意历史节点分叉排查，或运行 `/compact` 压缩早期记录保留核心结论。
 
 ## 目录分区与安全隔离
@@ -107,7 +108,7 @@ pwsh -NoProfile -File scripts/dev/cargo-safe.ps1 test --workspace --locked
 ## 隐私与许可
 
 - **隐私与遥测**：默认启用匿名遥测，未登录时使用安装签名上传，不采集对话正文、凭据与机主文件名，可在 `data/config/telemetry.json` 中关闭。完整条款见 [隐私政策（Privacy Policy）](PRIVACY.md)，字段边界见 [信息收集契约](doc/contract.md)。
-- **构建与代码签名（Code signing policy）**：正式发行包通过本仓库无私钥工作流 [release-build.yml](.github/workflows/release-build.yml) 从公开源码构建并附带 `SHA256SUMS` 与构建证明；工作流支持接入开源 Windows 代码签名（SignPath.io / SignPath Foundation），维护者人工审批后方可执行签名，软件内原位更新另经内置 Ed25519 公钥双重验签。
+- **构建与代码签名（Code signing policy）**：正式发行包通过本仓库无私钥工作流 [release-build.yml](.github/workflows/release-build.yml) 从公开源码构建并附带 `SHA256SUMS` 与构建证明。工作流支持接入开源 Windows 代码签名（SignPath.io / SignPath Foundation），维护者人工审批后方可执行签名，软件内原位更新另经内置 Ed25519 公钥双重验签。
 - **开源许可**：采用 [MIT 许可证](LICENSE)，第三方声明见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。项目名称中的 **pilot** 致敬所基于的开源项目 [pi](https://github.com/earendil-works/pi)。
 
 [更新记录](CHANGELOG.md) · [项目总览](doc/OVERVIEW.md) 
