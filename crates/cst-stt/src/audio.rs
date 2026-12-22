@@ -1,8 +1,10 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 
 pub const TARGET_SAMPLE_RATE: u32 = 16_000;
-/// Hard ceiling: 180 seconds of 16 kHz mono audio to bound CPU and memory.
+/// Hard ceiling for single-shot non-streaming audio requests: 3 minutes.
 pub const MAX_AUDIO_DURATION_MS: u64 = 180_000;
+/// Hard ceiling for continuous streaming sessions: 10 minutes.
+pub const MAX_STREAM_DURATION_MS: u64 = 600_000;
 pub const MAX_DECODED_INPUT_BYTES: usize = 12 * 1024 * 1024;
 
 pub struct DecodedAudio {

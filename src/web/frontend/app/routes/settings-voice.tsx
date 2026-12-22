@@ -22,6 +22,8 @@ import {
 	listBrowserMicrophones,
 	startBrowserVoiceCapture,
 	type VoicePackageStatusDto,
+	type VoicePolishModel,
+	type VoicePolishTestResponse,
 	type VoiceSettingsPayload,
 } from "../voice/voice-audio";
 import {
@@ -96,6 +98,9 @@ export default function VoiceSettings() {
 	const [devices, setDevices] = useState<BrowserAudioInputDevice[]>([]);
 	const [micMenuOpen, setMicMenuOpen] = useState(false);
 	const [polishMenuOpen, setPolishMenuOpen] = useState(false);
+	const [polishTesting, setPolishTesting] = useState(false);
+	const [polishTestError, setPolishTestError] = useState("");
+	const polishTestGenRef = useRef(0);
 	const [meterLevel, setMeterLevel] = useState(0);
 	const [monitorError, setMonitorError] = useState("");
 	const channelSuspended = useWorkspaceShell()?.appActive ?? false;
@@ -192,6 +197,9 @@ export default function VoiceSettings() {
 	useEffect(() => {
 		if (!aiPolishEnabled) {
 			setPolishMenuOpen(false);
+			polishTestGenRef.current += 1;
+			setPolishTesting(false);
+			setPolishTestError("");
 		}
 	}, [aiPolishEnabled]);
 
@@ -437,6 +445,46 @@ export default function VoiceSettings() {
 		};
 	}, [polishMenuOpen]);
 
+	const runPolishTest = useCallback(
+		async (modelPref: VoicePolishModel) => {
+			if (polishTesting || controlsDisabled || !aiPolishEnabled) return;
+			setPolishMenuOpen(false);
+			setMicMenuOpen(false);
+			setPolishTesting(true);
+			setPolishTestError("");
+			const gen = ++polishTestGenRef.current;
+			try {
+				const res = await apiJson<VoicePolishTestResponse>("/api/voice/polish/test", {
+					method: "POST",
+					body: { polishModel: modelPref },
+				});
+				if (polishTestGenRef.current !== gen) return;
+				if (res.ok) {
+					setPolishTestError("");
+					const targetLabel =
+						res.providerName && res.modelName
+							? `${res.providerName} · ${res.modelName}，`
+							: res.modelName
+								? `${res.modelName}，`
+								: "";
+					feedback(`连接成功（${targetLabel}${res.latencyMs} ms）`);
+				} else {
+					setPolishTestError(res.message || "整理模型连接测试失败，请检查模型提供商配置。");
+					void voiceState.refresh();
+				}
+			} catch (cause) {
+				if (polishTestGenRef.current === gen) {
+					setPolishTestError(cause instanceof Error ? cause.message : "整理模型连接测试失败，请检查网络连接。");
+				}
+			} finally {
+				if (polishTestGenRef.current === gen) {
+					setPolishTesting(false);
+				}
+			}
+		},
+		[polishTesting, controlsDisabled, aiPolishEnabled, feedback, voiceState.refresh],
+	);
+
 	const runPackageAction = useCallback(
 		async (path: string, method: "POST" | "DELETE", onDone?: (pkg: VoicePackageStatusDto) => void) => {
 			if (pkgBusy) return;
@@ -513,20 +561,22 @@ export default function VoiceSettings() {
 	const resolvedAutoPolish = voiceState.data.resolvedAutoPolishModel ?? null;
 	const polishSetting = settings.polishModel ?? "auto";
 	const aiPolish = settings.aiPolish ?? true;
-	const autoPolishLabel = resolvedAutoPolish
-		? `自动（${resolvedAutoPolish.providerName} · ${resolvedAutoPolish.name}）`
-		: "自动（暂无可用模型）";
-	const currentPolishLabel =
+	const autoPolishName = resolvedAutoPolish ? `自动（${resolvedAutoPolish.name}）` : "自动（暂无可用模型）";
+	const autoPolishProvider = resolvedAutoPolish?.providerName ?? "";
+	const currentPolishParts =
 		polishSetting === "auto"
-			? autoPolishLabel
+			? { name: autoPolishName, provider: autoPolishProvider }
 			: (() => {
 					const found = polishModels.find(
 						(m) => m.provider === polishSetting.provider && m.modelId === polishSetting.modelId,
 					);
 					return found
-						? `${found.providerName} · ${found.name}`
-						: `${polishSetting.provider} · ${polishSetting.modelId}（未配置）`;
+						? { name: found.name, provider: found.providerName }
+						: { name: `${polishSetting.modelId}（未配置）`, provider: polishSetting.provider };
 				})();
+	const currentPolishAria = currentPolishParts.provider
+		? `${currentPolishParts.name} · ${currentPolishParts.provider}`
+		: currentPolishParts.name;
 	const polishModelDisabled = controlsDisabled || !aiPolish;
 
 	return (
@@ -789,7 +839,9 @@ export default function VoiceSettings() {
 											}}
 										>
 											<span>系统默认麦克风</span>
-											{!currentMicId && <Check size={13} aria-hidden="true" />}
+											<span className="settings-voice-check-slot" aria-hidden="true">
+												{!currentMicId && <Check size={13} />}
+											</span>
 										</button>
 										{devices.map((dev) => {
 											const selected = currentMicId === dev.id;
@@ -810,7 +862,9 @@ export default function VoiceSettings() {
 													}}
 												>
 													<span className="settings-voice-mic-label">{dev.name}</span>
-													{selected && <Check size={13} aria-hidden="true" />}
+													<span className="settings-voice-check-slot" aria-hidden="true">
+														{selected && <Check size={13} />}
+													</span>
 												</button>
 											);
 										})}
@@ -900,104 +954,165 @@ export default function VoiceSettings() {
 						/>
 					</div>
 
-					<div className="settings-flat-row" data-disabled-section={(installed && !aiPolish) || undefined}>
-						<div className="settings-row-copy">
-							<span>整理模型</span>
-						</div>
-						<div className="settings-format-dropdown" ref={polishMenuRef}>
-							<button
-								ref={registerControl("voice-polish-model", (node) => {
-									polishTriggerRef.current = node;
-								})}
-								type="button"
-								className="settings-format-trigger settings-voice-mic-trigger"
-								aria-haspopup="listbox"
-								aria-expanded={polishMenuOpen}
-								aria-label={`整理模型：${currentPolishLabel}`}
-								disabled={polishModelDisabled}
-								{...controlFocusProps("voice-polish-model")}
-								onKeyDown={(event) => {
-									if (event.altKey && event.key === "ArrowDown" && !polishModelDisabled && !polishMenuOpen) {
-										event.preventDefault();
-										setMicMenuOpen(false);
-										setPolishMenuOpen(true);
-									}
-								}}
-								onClick={(event) => {
-									syncClickPointerState(event.detail);
-									if (polishModelDisabled) return;
-									setMicMenuOpen(false);
-									setPolishMenuOpen((prev) => !prev);
-								}}
-							>
-								<span className="settings-voice-mic-label">{currentPolishLabel}</span>
-								<ChevronDown size={12} aria-hidden="true" />
-							</button>
-							{polishMenuPresence.mounted && (
-								<div
-									className="settings-format-menu settings-voice-mic-menu"
-									role="listbox"
-									aria-label="选择整理模型"
-									data-state={polishMenuPresence.state}
-									ref={polishMenuPresence.surfaceRef}
-								>
+					<div
+						className="settings-voice-polish-group"
+						data-disabled-section={(installed && !aiPolish) || undefined}
+					>
+						<div className="settings-flat-row">
+							<div className="settings-row-copy">
+								<span>整理模型</span>
+							</div>
+							<div className="settings-voice-polish-control">
+								<div className="settings-format-dropdown" ref={polishMenuRef}>
 									<button
+										ref={registerControl("voice-polish-model", (node) => {
+											polishTriggerRef.current = node;
+										})}
 										type="button"
-										role="option"
-										disabled={polishModelDisabled || !polishMenuOpen}
-										className="settings-format-option"
-										aria-selected={polishSetting === "auto"}
-										onClick={() => {
-											setPolishMenuOpen(false);
-											focusSettingsStop(polishTriggerRef.current);
-											if (polishSetting !== "auto") {
-												void patchVoice({ polishModel: "auto" }, "已自动保存");
+										className="settings-format-trigger settings-voice-polish-trigger"
+										aria-haspopup="listbox"
+										aria-expanded={polishMenuOpen}
+										aria-label={`整理模型：${currentPolishAria}`}
+										disabled={polishModelDisabled}
+										{...controlFocusProps("voice-polish-model")}
+										onKeyDown={(event) => {
+											if (
+												event.altKey &&
+												event.key === "ArrowDown" &&
+												!polishModelDisabled &&
+												!polishMenuOpen
+											) {
+												event.preventDefault();
+												setMicMenuOpen(false);
+												setPolishMenuOpen(true);
 											}
 										}}
+										onClick={(event) => {
+											syncClickPointerState(event.detail);
+											if (polishModelDisabled) return;
+											setMicMenuOpen(false);
+											setPolishMenuOpen((prev) => !prev);
+										}}
 									>
-										<span className="settings-voice-mic-label">{autoPolishLabel}</span>
-										{polishSetting === "auto" && <Check size={13} aria-hidden="true" />}
+										<span className="settings-voice-polish-name">{currentPolishParts.name}</span>
+										<span className="settings-voice-polish-meta">
+											{currentPolishParts.provider && (
+												<span className="settings-voice-polish-provider">
+													{currentPolishParts.provider}
+												</span>
+											)}
+											<span className="settings-voice-check-slot" aria-hidden="true">
+												<ChevronDown size={12} />
+											</span>
+										</span>
 									</button>
-									{polishModels.length === 0 ? (
-										<div className="settings-description" style={{ padding: "6px 8px" }}>
-											暂未配置可用模型提供商
-										</div>
-									) : (
-										polishModels.map((opt) => {
-											const selected =
-												polishSetting !== "auto" &&
-												polishSetting.provider === opt.provider &&
-												polishSetting.modelId === opt.modelId;
-											return (
-												<button
-													key={`${opt.provider}/${opt.modelId}`}
-													type="button"
-													role="option"
-													disabled={polishModelDisabled || !polishMenuOpen}
-													className="settings-format-option"
-													aria-selected={selected}
-													onClick={() => {
-														setPolishMenuOpen(false);
-														focusSettingsStop(polishTriggerRef.current);
-														if (!selected) {
-															void patchVoice(
-																{ polishModel: { provider: opt.provider, modelId: opt.modelId } },
-																"已自动保存",
-															);
-														}
-													}}
-												>
-													<span className="settings-voice-mic-label">
-														{opt.providerName} · {opt.name}
+									{polishMenuPresence.mounted && (
+										<div
+											className="settings-format-menu settings-voice-polish-menu"
+											role="listbox"
+											aria-label="选择整理模型"
+											data-state={polishMenuPresence.state}
+											ref={polishMenuPresence.surfaceRef}
+										>
+											<button
+												type="button"
+												role="option"
+												disabled={polishModelDisabled || !polishMenuOpen}
+												className="settings-format-option settings-voice-polish-option"
+												aria-selected={polishSetting === "auto"}
+												onClick={() => {
+													setPolishMenuOpen(false);
+													focusSettingsStop(polishTriggerRef.current);
+													if (polishSetting !== "auto") {
+														polishTestGenRef.current += 1;
+														setPolishTesting(false);
+														setPolishTestError("");
+														void patchVoice({ polishModel: "auto" }, "已自动保存");
+													}
+												}}
+											>
+												<span className="settings-voice-polish-name">{autoPolishName}</span>
+												<span className="settings-voice-polish-meta">
+													{autoPolishProvider && (
+														<span className="settings-voice-polish-provider">{autoPolishProvider}</span>
+													)}
+													<span className="settings-voice-check-slot" aria-hidden="true">
+														{polishSetting === "auto" && <Check size={13} />}
 													</span>
-													{selected && <Check size={13} aria-hidden="true" />}
-												</button>
-											);
-										})
+												</span>
+											</button>
+											{polishModels.length === 0 ? (
+												<div className="settings-description" style={{ padding: "6px 7px" }}>
+													暂未配置可用模型提供商
+												</div>
+											) : (
+												<>
+													<div className="settings-voice-menu-divider" aria-hidden="true" />
+													{polishModels.map((opt) => {
+														const selected =
+															polishSetting !== "auto" &&
+															polishSetting.provider === opt.provider &&
+															polishSetting.modelId === opt.modelId;
+														return (
+															<button
+																key={`${opt.provider}/${opt.modelId}`}
+																type="button"
+																role="option"
+																disabled={polishModelDisabled || !polishMenuOpen}
+																className="settings-format-option settings-voice-polish-option"
+																aria-selected={selected}
+																onClick={() => {
+																	setPolishMenuOpen(false);
+																	focusSettingsStop(polishTriggerRef.current);
+																	if (!selected) {
+																		polishTestGenRef.current += 1;
+																		setPolishTesting(false);
+																		setPolishTestError("");
+																		void patchVoice(
+																			{
+																				polishModel: {
+																					provider: opt.provider,
+																					modelId: opt.modelId,
+																				},
+																			},
+																			"已自动保存",
+																		);
+																	}
+																}}
+															>
+																<span className="settings-voice-polish-name">{opt.name}</span>
+																<span className="settings-voice-polish-meta">
+																	<span className="settings-voice-polish-provider">
+																		{opt.providerName}
+																	</span>
+																	<span className="settings-voice-check-slot" aria-hidden="true">
+																		{selected && <Check size={13} />}
+																	</span>
+																</span>
+															</button>
+														);
+													})}
+												</>
+											)}
+										</div>
 									)}
 								</div>
-							)}
+								<button
+									ref={registerControl("voice-polish-test")}
+									type="button"
+									className="settings-btn-subtle settings-voice-test-btn"
+									disabled={polishModelDisabled || polishTesting}
+									{...controlFocusProps("voice-polish-test")}
+									onClick={(event) => {
+										syncClickPointerState(event.detail);
+										void runPolishTest(polishSetting);
+									}}
+								>
+									{polishTesting ? "测试中…" : "测试连接"}
+								</button>
+							</div>
 						</div>
+						{polishTestError && <output className="settings-voice-inline-error">{polishTestError}</output>}
 					</div>
 				</div>
 			</SettingsSection>

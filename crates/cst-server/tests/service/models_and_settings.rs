@@ -1837,6 +1837,38 @@ async fn voice_settings_polish_models_and_silent_fallback_routes_work_end_to_end
         .unwrap();
     assert_eq!(bad_patch.status(), reqwest::StatusCode::BAD_REQUEST);
 
+    // 6b. POST /api/voice/polish/test reports unavailable model cleanly and rejects bad payloads.
+    let test_unavail: Value = client
+        .post(format!("{}/api/voice/polish/test", server.base_url()))
+        .header("X-CST-Client", "app")
+        .bearer_auth(server.app_token())
+        .json(&json!({
+            "polishModel": { "provider": "unconfigured-test-provider", "modelId": "missing-model" }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(test_unavail["ok"], json!(false));
+    assert!(
+        test_unavail["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("不可用") && !m.contains('！'))
+    );
+    let bad_test = client
+        .post(format!("{}/api/voice/polish/test", server.base_url()))
+        .header("X-CST-Client", "app")
+        .bearer_auth(server.app_token())
+        .json(&json!({ "unknownField": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_test.status(), reqwest::StatusCode::BAD_REQUEST);
+
     // 7. POST /api/voice/polish/event accepts valid client telemetry and rejects invalid reason.
     let ok_ev = client
         .post(format!("{}/api/voice/polish/event", server.base_url()))

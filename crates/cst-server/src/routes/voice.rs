@@ -9,7 +9,7 @@ use crate::routes::{ApiError, SseOrBytesBody, json_response, read_json_body};
 use crate::settings::SettingsError;
 use crate::state::ServerState;
 use crate::voice::VoiceControlError;
-use crate::voice::settings::{VoiceSettings, VoiceSettingsPatch};
+use crate::voice::settings::{VoicePolishModel, VoiceSettings, VoiceSettingsPatch};
 
 pub const MAX_VOICE_TRANSCRIBE_BODY_BYTES: usize = 12 * 1024 * 1024;
 pub const MAX_VOICE_STREAM_CHUNK_BYTES: usize = 2 * 1024 * 1024;
@@ -27,6 +27,13 @@ struct VoicePolishRequestBody {
     context_prefix: Option<String>,
     #[serde(default)]
     op_id: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct VoicePolishTestRequestBody {
+    #[serde(default)]
+    polish_model: Option<VoicePolishModel>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -179,7 +186,7 @@ pub async fn handle_voice_route(
                 Err(err) => return Err(ApiError::from(err)),
             };
             let package = state.voice.package_status();
-            let (polish_models, resolved_auto) = state.voice.list_polish_models();
+            let (polish_models, resolved_auto) = state.voice.list_polish_models().await;
             let mut body = json!({
                 "settings": settings,
                 "package": package,
@@ -229,7 +236,7 @@ pub async fn handle_voice_route(
                                 "scope": "voice",
                             }),
                         );
-                        let (polish_models, resolved_auto) = state.voice.list_polish_models();
+                        let (polish_models, resolved_auto) = state.voice.list_polish_models().await;
                         Ok(json!({
                             "settings": saved,
                             "package": state.voice.package_status(),
@@ -413,6 +420,37 @@ pub async fn handle_voice_route(
                 parsed.op_id,
                 cancel,
             )
+            .await;
+        return Ok(Some(json_response(
+            StatusCode::OK,
+            &serde_json::to_value(out).unwrap_or(Value::Null),
+            method,
+        )));
+    }
+
+    if pathname == "/api/voice/polish/test" && *method == Method::POST {
+        let _admit = state
+            .mode
+            .admit_write(caller, Some(state.host.kit().activity_gate()))
+            .await
+            .map_err(ApiError::from)?;
+        let parsed = if raw_body.iter().all(u8::is_ascii_whitespace) {
+            VoicePolishTestRequestBody::default()
+        } else {
+            let body = read_json_body(raw_body, 16 * 1024)?;
+            serde_json::from_value(body).map_err(|_| {
+                ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "语音整理连接测试参数格式无效",
+                )
+            })?
+        };
+        let cancel = state.server_stop.child_token();
+        let _drop_guard = DropCancelGuard(cancel.clone());
+        let out = state
+            .voice
+            .test_polish_connection(parsed.polish_model, cancel)
             .await;
         return Ok(Some(json_response(
             StatusCode::OK,

@@ -59,6 +59,9 @@ function parsePolishReason(raw: string | null | undefined): VoicePolishReason {
 		case "final_verify_mismatch":
 		case "disabled":
 			return raw;
+		case "auth_error":
+		case "rate_limited":
+			return "provider_error";
 		case "empty_output":
 		case "answer_bloat":
 			return "guard_rejected";
@@ -574,7 +577,7 @@ export function useVoiceInput({
 			try {
 				const audio = await handle.stop();
 				if (fsmRef.current.kind !== "flushingLocal" || fsmRef.current.opId !== opId) return;
-				if (!audio.pcm16Bytes.length || audio.durationMs < 250) {
+				if (audio.durationMs < 250) {
 					dispatch({
 						type: "localFinished",
 						opId,
@@ -587,6 +590,17 @@ export function useVoiceInput({
 				}
 				const sid = await loop;
 				if (fsmRef.current.kind !== "flushingLocal" || fsmRef.current.opId !== opId) return;
+				if (!sid && !audio.pcm16Bytes.length) {
+					dispatch({
+						type: "localFinished",
+						opId,
+						rawText: "",
+						speculativePolished: null,
+						anchorOffset: 0,
+						canPolish: false,
+					});
+					return;
+				}
 				const result = sid
 					? await finishVoiceStream(sid, handle.takeLivePcm16(), audio.sampleRate, abort.signal)
 					: await transcribeVoicePcm16(audio.pcm16Bytes, audio.sampleRate, abort.signal);
@@ -727,6 +741,13 @@ export function useVoiceInput({
 					onMaxDuration: () => {
 						if (!mountedRef.current || fsmRef.current.kind !== "recording" || fsmRef.current.opId !== opId)
 							return;
+						onNoticeRef.current("已达到单次 10 分钟录音上限，已自动停止录音。");
+						void stopAndTranscribe(opId);
+					},
+					onSilenceTimeout: () => {
+						if (!mountedRef.current || fsmRef.current.kind !== "recording" || fsmRef.current.opId !== opId)
+							return;
+						onNoticeRef.current("连续 1 分钟未检测到语音输入，已自动停止录音。");
 						void stopAndTranscribe(opId);
 					},
 					onDeviceEnded: () => {
@@ -757,6 +778,7 @@ export function useVoiceInput({
 						return null;
 					}
 					if (!sid) throw new Error("缺少语音会话标识");
+					handle.markStreamingActive();
 					streamIdRef.current = sid;
 					dispatch({ type: "streamReady", opId, streamId: sid });
 					while (!streamStopRef.current && !streamAbort.signal.aborted) {

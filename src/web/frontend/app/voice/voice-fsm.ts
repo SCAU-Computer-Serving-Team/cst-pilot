@@ -5,7 +5,7 @@
 /** Local wall-clock hard deadline for cloud AI text polishing (4 seconds from entering Polishing). */
 export const VOICE_POLISH_HARD_TIMEOUT_MS = 4_000;
 
-export const VOICE_SHORT_BYPASS_MAX_CHARS = 5;
+const VOICE_SHORT_BYPASS_MAX_CHARS = 5;
 
 const VOICE_FILLER_OR_CORRECTION_CUES = [
 	"嗯",
@@ -60,7 +60,7 @@ export function createPendingPolishSpan(start: number, expectedText: string): Pe
 	};
 }
 
-export function spanMatchesEditor(span: PendingPolishSpan, editorText: string): boolean {
+function spanMatchesEditor(span: PendingPolishSpan, editorText: string): boolean {
 	return editorText.slice(span.start, span.end) === span.expectedText;
 }
 
@@ -126,7 +126,7 @@ export function trackSpanEdit(
 	return { kind: "invalidated" };
 }
 
-export function computeReplacementSelection(
+function computeReplacementSelection(
 	span: PendingPolishSpan,
 	replacement: string,
 	selStart: number,

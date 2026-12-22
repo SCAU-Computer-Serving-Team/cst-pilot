@@ -3206,6 +3206,12 @@ impl ComposerView {
                                     let sid = stream.id().to_owned();
                                     let _ = weak.update_in(cx, |this, window, cx| {
                                         if this.voice_op_seq == op_id.get() {
+                                            if let Some(rec) = this.voice_recording.as_ref()
+                                                && rec.op_id == op_id
+                                                && let Some(ref handle) = rec.handle
+                                            {
+                                                handle.mark_streaming_active();
+                                            }
                                             this.dispatch_voice_fsm(
                                                 VoiceFsmEvent::StreamReady {
                                                     op_id,
@@ -3305,6 +3311,17 @@ impl ComposerView {
                                     if let Some(reason) = term {
                                         match reason {
                                             CaptureEndReason::MaxDurationReached => {
+                                                cx.emit(ComposerHostEvent::TopNotice(
+                                                    "已达到单次 10 分钟录音上限，已自动停止录音。"
+                                                        .into(),
+                                                ));
+                                                this.stop_voice_and_transcribe(window, cx);
+                                            }
+                                            CaptureEndReason::SilenceTimeout => {
+                                                cx.emit(ComposerHostEvent::TopNotice(
+                                                    "连续 1 分钟未检测到语音输入，已自动停止录音。"
+                                                        .into(),
+                                                ));
                                                 this.stop_voice_and_transcribe(window, cx);
                                             }
                                             CaptureEndReason::DeviceError(_) => {
@@ -3374,16 +3391,17 @@ impl ComposerView {
                 .spawn(async move { join?.join().ok()?.ok() })
                 .await;
             let result = async {
-                let audio = audio.filter(|a| !a.pcm16_le.is_empty() && a.duration_ms >= 250)?;
+                let audio = audio.filter(|a| a.duration_ms >= 250)?;
                 match stream_task?.await.ok()? {
                     Some(stream) => stream
                         .finish(drain_pcm16_buffer(&live_pcm16, 0), audio.sample_rate)
                         .await
                         .ok(),
-                    None => client
+                    None if !audio.pcm16_le.is_empty() => client
                         .transcribe_voice_pcm16(audio.pcm16_le, audio.sample_rate)
                         .await
                         .ok(),
+                    None => None,
                 }
             }
             .await;
@@ -6205,7 +6223,9 @@ fn parse_polish_reason(raw: Option<&str>) -> VoicePolishReason {
         Some("guard_rejected") | Some("empty_output") | Some("answer_bloat") => {
             VoicePolishReason::GuardRejected
         }
-        Some("provider_error") => VoicePolishReason::ProviderError,
+        Some("provider_error") | Some("auth_error") | Some("rate_limited") => {
+            VoicePolishReason::ProviderError
+        }
         Some("short_bypass") => VoicePolishReason::ShortBypass,
         Some("final_verify_mismatch") => VoicePolishReason::FinalVerifyMismatch,
         Some("disabled") | Some("settings_unavailable") => VoicePolishReason::Disabled,

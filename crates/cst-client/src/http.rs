@@ -1905,6 +1905,24 @@ impl AppHttpClient {
         .await
     }
 
+    pub async fn test_voice_polish_connection(
+        &self,
+        polish_model: Option<&crate::state::VoicePolishModelDto>,
+    ) -> Result<crate::state::VoicePolishTestResponseDto, ClientError> {
+        let body = match polish_model {
+            Some(model) => json!({ "polishModel": model }),
+            None => json!({}),
+        };
+        self.request_json(
+            Method::POST,
+            "/api/voice/polish/test",
+            Some(&body),
+            None,
+            Some(Duration::from_secs(10)),
+        )
+        .await
+    }
+
     pub async fn record_voice_polish_event(
         &self,
         kind: &str,

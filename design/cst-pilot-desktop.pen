@@ -88472,17 +88472,40 @@
                                                       ]
                                                     },
                                                     {
-                                                      "id": "YCeQG",
-                                                      "type": "ref",
-                                                      "ref": "PHFud",
-                                                      "name": "整理模型下拉框",
-                                                      "width": 268,
-                                                      "descendants": {
-                                                        "i8VJQh": {
-                                                          "content": "自动（CSTOA · DeepSeek Flash）",
-                                                          "fill": "$text-primary"
+                                                      "type": "frame",
+                                                      "id": "zbvtv",
+                                                      "name": "整理模型操作组",
+                                                      "gap": "$space-inline",
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "id": "YCeQG",
+                                                          "type": "ref",
+                                                          "ref": "PHFud",
+                                                          "name": "整理模型下拉框",
+                                                          "width": 320,
+                                                          "descendants": {
+                                                            "i8VJQh": {
+                                                              "content": "自动（DeepSeek V4.1 Flash）",
+                                                              "fill": "$text-primary"
+                                                            }
+                                                          }
+                                                        },
+                                                        {
+                                                          "id": "ca3Vo",
+                                                          "type": "ref",
+                                                          "ref": "s2CZVU",
+                                                          "name": "按钮 · 测试连接",
+                                                          "descendants": {
+                                                            "g94CyR": {
+                                                              "enabled": false
+                                                            },
+                                                            "xEZi3": {
+                                                              "content": "测试连接"
+                                                            }
+                                                          }
                                                         }
-                                                      }
+                                                      ]
                                                     }
                                                   ]
                                                 }
@@ -89473,17 +89496,40 @@
                                                       ]
                                                     },
                                                     {
-                                                      "id": "dPiKt",
-                                                      "type": "ref",
-                                                      "ref": "PHFud",
-                                                      "name": "整理模型下拉框",
-                                                      "width": 268,
-                                                      "descendants": {
-                                                        "i8VJQh": {
-                                                          "content": "自动（CSTOA · DeepSeek Flash）",
-                                                          "fill": "$text-primary"
+                                                      "type": "frame",
+                                                      "id": "xkndS",
+                                                      "name": "整理模型操作组",
+                                                      "gap": "$space-inline",
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "id": "dPiKt",
+                                                          "type": "ref",
+                                                          "ref": "PHFud",
+                                                          "name": "整理模型下拉框",
+                                                          "width": 320,
+                                                          "descendants": {
+                                                            "i8VJQh": {
+                                                              "content": "自动（DeepSeek V4.1 Flash）",
+                                                              "fill": "$text-primary"
+                                                            }
+                                                          }
+                                                        },
+                                                        {
+                                                          "id": "VXz93",
+                                                          "type": "ref",
+                                                          "ref": "s2CZVU",
+                                                          "name": "按钮 · 测试连接",
+                                                          "descendants": {
+                                                            "g94CyR": {
+                                                              "enabled": false
+                                                            },
+                                                            "xEZi3": {
+                                                              "content": "测试连接"
+                                                            }
+                                                          }
                                                         }
-                                                      }
+                                                      ]
                                                     }
                                                   ]
                                                 }

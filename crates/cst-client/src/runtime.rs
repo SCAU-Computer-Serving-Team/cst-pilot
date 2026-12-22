@@ -2035,6 +2035,18 @@ impl ClientHandle {
             .await
     }
 
+    pub async fn test_voice_polish_connection(
+        &self,
+        polish_model: Option<crate::state::VoicePolishModelDto>,
+    ) -> Result<crate::state::VoicePolishTestResponseDto, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_cancelable(async move {
+            http.test_voice_polish_connection(polish_model.as_ref())
+                .await
+        })
+        .await
+    }
+
     /// Best-effort client telemetry log for polish invalidation / local 4s timeout (never throws).
     pub fn record_voice_polish_event(
         &self,

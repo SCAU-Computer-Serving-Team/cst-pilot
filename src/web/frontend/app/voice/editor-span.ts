@@ -315,12 +315,7 @@ export function readPlainEditorSnapshot(root: HTMLElement): PlainEditorSnapshot 
 	return { text, selStart: Math.min(s, e), selEnd: Math.max(s, e) };
 }
 
-export function setPlainEditorSelection(
-	root: HTMLElement,
-	selStart: number,
-	selEnd: number,
-	outsidePending = true,
-): void {
+function setPlainEditorSelection(root: HTMLElement, selStart: number, selEnd: number, outsidePending = true): void {
 	const sel = window.getSelection();
 	if (!sel) return;
 	const startPt = flatOffsetToDomPoint(root, selStart, outsidePending);

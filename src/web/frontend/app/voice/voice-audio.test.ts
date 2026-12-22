@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { startBrowserVoiceCapture } from "./voice-audio.ts";
 
-test("音频回调暂停时到达 180 秒仍结束一次，取消和监听不触发转写", async (t) => {
+test("音频回调暂停时到达 600 秒仍结束一次，取消和监听不触发转写", async (t) => {
 	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const stopped = t.mock.fn();
 	const ended = t.mock.fn();
@@ -30,7 +30,7 @@ test("音频回调暂停时到达 180 秒仍结束一次，取消和监听不触
 		first.cancel();
 		const second = await capture();
 		const meter = await startBrowserVoiceCapture({ recordAudio: false, onMaxDuration: ended });
-		t.mock.timers.tick(179999);
+		t.mock.timers.tick(599_999);
 		assert.equal(ended.mock.callCount(), 0);
 		t.mock.timers.tick(1);
 		assert.equal(ended.mock.callCount(), 1);
@@ -112,6 +112,61 @@ test("取消等待授权的录音后，迟到的麦克风流立即释放", async
 		await assert.rejects(capture, /录音已取消/);
 		assert.equal(stop.mock.callCount(), 1);
 	} finally {
+		Reflect.deleteProperty(navigator, "mediaDevices");
+	}
+});
+
+test("连续静音满 60 秒触发自动停录，有声输入重置计时，流式激活后释放全量缓存", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const silenceEnded = t.mock.fn();
+	const processor = {
+		connect() {},
+		disconnect() {},
+		gain: { value: 1 },
+		onaudioprocess: null as ((e: { inputBuffer: { getChannelData: () => Float32Array } }) => void) | null,
+	};
+	class AudioContext {
+		sampleRate = 48000;
+		destination = processor;
+		createMediaStreamSource = () => processor;
+		createGain = () => processor;
+		createScriptProcessor = () => processor;
+		close = async () => {};
+	}
+	const track = Object.assign(new EventTarget(), { stop() {} });
+	Object.defineProperty(globalThis, "window", {
+		configurable: true,
+		value: { AudioContext, setTimeout, clearTimeout },
+	});
+	Object.defineProperty(navigator, "mediaDevices", {
+		configurable: true,
+		value: { getUserMedia: async () => ({ getAudioTracks: () => [track], getTracks: () => [track] }) },
+	});
+	try {
+		const handle = await startBrowserVoiceCapture({ recordAudio: true, onSilenceTimeout: silenceEnded });
+		handle.markStreamingActive();
+		const push = (n: number, amp: number) =>
+			processor.onaudioprocess?.({ inputBuffer: { getChannelData: () => new Float32Array(n).fill(amp) } });
+
+		// 50s elapsed with no sound -> still recording
+		t.mock.timers.tick(50_000);
+		assert.equal(silenceEnded.mock.callCount(), 0);
+
+		// Speech burst resets the 60s silence timer
+		push(4800, 0.25);
+		assert.ok(handle.takeLivePcm16(3200).length > 0);
+		t.mock.timers.tick(59_999);
+		assert.equal(silenceEnded.mock.callCount(), 0);
+
+		// 60s continuous silence after speech triggers once
+		t.mock.timers.tick(1);
+		assert.equal(silenceEnded.mock.callCount(), 1);
+
+		const audio = await handle.stop();
+		assert.equal(audio.pcm16Bytes.length, 0);
+		assert.ok(audio.durationMs > 0);
+	} finally {
+		Reflect.deleteProperty(globalThis, "window");
 		Reflect.deleteProperty(navigator, "mediaDevices");
 	}
 });

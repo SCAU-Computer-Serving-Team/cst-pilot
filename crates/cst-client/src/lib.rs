@@ -48,9 +48,10 @@ pub use state::{
     RecentExportSummary, RunbookExecutionDto, SessionSummary, ThemeModeDto, TuiSettingsDto,
     TuiSettingsPatchDto, UiHintsDto, UpdateChannelDto, UpdatePhaseDto, UpdateStateDto,
     UpdateStatusDto, VoicePackageStateDto, VoicePackageStatusDto, VoicePolishModelDto,
-    VoicePolishModelOptionDto, VoicePolishRequestDto, VoicePolishResponseDto, VoiceSettingsDto,
-    VoiceStreamChunkDto, VoiceStreamStartDto, VoiceTranscribeResultDto, VoiceTriggerModeDto,
-    WebOpenDto, WebSearchProvidersDto, WebSearchSettingsDto, WebSearchSsrfDto,
+    VoicePolishModelOptionDto, VoicePolishRequestDto, VoicePolishResponseDto,
+    VoicePolishTestResponseDto, VoiceSettingsDto, VoiceStreamChunkDto, VoiceStreamStartDto,
+    VoiceTranscribeResultDto, VoiceTriggerModeDto, WebOpenDto, WebSearchProvidersDto,
+    WebSearchSettingsDto, WebSearchSsrfDto,
 };
 pub use tool_presenter::{
     CardStatus, CodemodeNestedCallView, CommandItem, FieldRow, ListingItem, NoticeStatus,

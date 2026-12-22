@@ -139,7 +139,7 @@ export function MessageOutboxRecovery({
 		const item = created[0];
 		if (
 			location.pathname !== "/" ||
-			!item ||
+			!item?.sessionId ||
 			(sessionStorage.getItem(draftKey()) ?? "").trim() ||
 			(sessionStorage.getItem(`${draftKey()}:images`) ?? "[]") !== "[]"
 		)

@@ -31,10 +31,11 @@ use uuid::Uuid;
 use crate::session::events::SessionEvents;
 use crate::voice::polish::{
     POLISH_HARD_TIMEOUT, PolishChunkExecutor, VoicePolishModelOption, VoicePolishResponse,
-    emit_polish_log, list_available_polish_models, new_runtime_executor, resolve_polish_model,
-    run_text_polish,
+    VoicePolishTestResponse, collect_unavailable_polish_providers, emit_polish_log,
+    format_polish_test_error, list_available_polish_models, new_runtime_executor,
+    resolve_polish_model, run_polish_connectivity_test, run_text_polish,
 };
-use crate::voice::settings::VoiceSettingsStore;
+use crate::voice::settings::{VoicePolishModel, VoiceSettingsStore};
 use crate::voice::speculative::SpeculativePolishCache;
 use crate::voice::worker::{VoiceWorkerManager, WorkerCallError, WorkerLaunchSpec};
 
@@ -331,23 +332,72 @@ impl VoiceService {
         self
     }
 
-    pub fn list_polish_models(
-        &self,
-    ) -> (Vec<VoicePolishModelOption>, Option<VoicePolishModelOption>) {
+    async fn unavailable_polish_providers(&self) -> BTreeSet<String> {
         let invalid = self.invalid_auth.lock().expect("invalid_auth lock").clone();
-        list_available_polish_models(&self.host, &invalid)
+        collect_unavailable_polish_providers(&self.host, &invalid).await
     }
 
-    fn resolve_active_polish_model(
+    fn mark_provider_auth_invalid(&self, provider_id: &str) {
+        let inserted = self
+            .invalid_auth
+            .lock()
+            .expect("invalid_auth lock")
+            .insert(provider_id.to_owned());
+        if inserted {
+            self.events.publish(
+                "state",
+                &json!({
+                    "type": "auth_changed",
+                    "providerId": provider_id,
+                }),
+            );
+        }
+    }
+
+    fn clear_provider_auth_invalid(&self, provider_id: &str) {
+        let removed = self
+            .invalid_auth
+            .lock()
+            .expect("invalid_auth lock")
+            .remove(provider_id);
+        if removed {
+            self.events.publish(
+                "state",
+                &json!({
+                    "type": "auth_changed",
+                    "providerId": provider_id,
+                }),
+            );
+        }
+    }
+
+    fn provider_display_name(&self, provider_id: &str) -> String {
+        self.host
+            .auth()
+            .runtime()
+            .models()
+            .get_provider(provider_id)
+            .map(|p| p.name().to_owned())
+            .unwrap_or_else(|| provider_id.to_owned())
+    }
+
+    pub async fn list_polish_models(
+        &self,
+    ) -> (Vec<VoicePolishModelOption>, Option<VoicePolishModelOption>) {
+        let unavailable = self.unavailable_polish_providers().await;
+        list_available_polish_models(&self.host, &unavailable)
+    }
+
+    async fn resolve_active_polish_model(
         &self,
         settings: &crate::voice::settings::VoiceSettings,
     ) -> Option<pi_ai::Model> {
         if !settings.ai_polish {
             return None;
         }
-        let invalid = self.invalid_auth.lock().expect("invalid_auth lock").clone();
+        let unavailable = self.unavailable_polish_providers().await;
         let available = self.host.auth().runtime().get_available_models();
-        resolve_polish_model(&settings.polish_model, &available, &invalid)
+        resolve_polish_model(&settings.polish_model, &available, &unavailable)
     }
 
     pub fn package_status(&self) -> VoicePackageStatus {
@@ -1138,7 +1188,7 @@ impl VoiceService {
             .await
             .map_err(VoiceControlError::from)?;
         if settings.ai_polish && !out.text.trim().is_empty() {
-            let model = self.resolve_active_polish_model(&settings);
+            let model = self.resolve_active_polish_model(&settings).await;
             self.speculative.observe_chunk(
                 stream_id,
                 pcm16_base64,
@@ -1329,8 +1379,8 @@ impl VoiceService {
             };
         }
 
-        let model = self.resolve_active_polish_model(&settings);
-        run_text_polish(
+        let model = self.resolve_active_polish_model(&settings).await;
+        let first = run_text_polish(
             self.polish_executor.as_ref(),
             Some(self.host.collection_hub().as_ref()),
             model.as_ref(),
@@ -1339,9 +1389,128 @@ impl VoiceService {
             context_prefix,
             op_id,
             deadline,
+            cancel.clone(),
+        )
+        .await;
+        if first.fallback_reason.as_deref() == Some("auth_error")
+            && let Some(failed_provider) = first.provider.as_deref()
+        {
+            self.mark_provider_auth_invalid(failed_provider);
+            if matches!(settings.polish_model, VoicePolishModel::Auto)
+                && !cancel.is_cancelled()
+                && Instant::now() < deadline
+            {
+                let fallback_model = self.resolve_active_polish_model(&settings).await;
+                if fallback_model
+                    .as_ref()
+                    .is_some_and(|m| m.provider != failed_provider)
+                {
+                    return run_text_polish(
+                        self.polish_executor.as_ref(),
+                        Some(self.host.collection_hub().as_ref()),
+                        fallback_model.as_ref(),
+                        trimmed,
+                        segments,
+                        context_prefix,
+                        op_id,
+                        deadline,
+                        cancel,
+                    )
+                    .await;
+                }
+            }
+        }
+        first
+    }
+
+    /// Probes the currently configured (or requested) voice polish model under the same 4-second
+    /// deadline and output guards used during live dictation.
+    pub async fn test_polish_connection(
+        &self,
+        override_model: Option<VoicePolishModel>,
+        cancel: CancellationToken,
+    ) -> VoicePolishTestResponse {
+        let target_pref = match override_model {
+            Some(pref) => pref,
+            None => match self.settings.read().await {
+                Ok(s) => s.polish_model,
+                Err(_) => {
+                    return VoicePolishTestResponse {
+                        ok: false,
+                        latency_ms: 0,
+                        provider: None,
+                        provider_name: None,
+                        model_id: None,
+                        model_name: None,
+                        message: "无法读取语音输入配置，请重试。".to_owned(),
+                    };
+                }
+            },
+        };
+
+        let unavailable = self.unavailable_polish_providers().await;
+        let available = self.host.auth().runtime().get_available_models();
+        let resolved = resolve_polish_model(&target_pref, &available, &unavailable);
+        let Some(model) = resolved else {
+            return match target_pref {
+                VoicePolishModel::Explicit { provider, model_id } => {
+                    let pname = self.provider_display_name(&provider);
+                    let msg = if unavailable.contains(&provider) {
+                        format_polish_test_error(&pname, "auth_error")
+                    } else {
+                        "所选整理模型当前不可用，请检查「设置 · 提供商」配置。".to_owned()
+                    };
+                    VoicePolishTestResponse {
+                        ok: false,
+                        latency_ms: 0,
+                        provider: Some(provider),
+                        provider_name: Some(pname),
+                        model_id: Some(model_id),
+                        model_name: None,
+                        message: msg,
+                    }
+                }
+                VoicePolishModel::Auto => {
+                    let blocked_default =
+                        resolve_polish_model(&VoicePolishModel::Auto, &available, &BTreeSet::new());
+                    let msg = if let Some(ref m) = blocked_default
+                        && unavailable.contains(&m.provider)
+                    {
+                        let pname = self.provider_display_name(&m.provider);
+                        format_polish_test_error(&pname, "auth_error")
+                    } else {
+                        "暂未配置可用的整理模型，请先在「设置 · 提供商」完成配置。".to_owned()
+                    };
+                    VoicePolishTestResponse {
+                        ok: false,
+                        latency_ms: 0,
+                        provider: blocked_default.as_ref().map(|m| m.provider.clone()),
+                        provider_name: blocked_default
+                            .as_ref()
+                            .map(|m| self.provider_display_name(&m.provider)),
+                        model_id: blocked_default.as_ref().map(|m| m.id.clone()),
+                        model_name: blocked_default.as_ref().map(|m| m.name.clone()),
+                        message: msg,
+                    }
+                }
+            };
+        };
+
+        let pname = self.provider_display_name(&model.provider);
+        let (resp, err_reason) = run_polish_connectivity_test(
+            self.polish_executor.as_ref(),
+            Some(self.host.collection_hub().as_ref()),
+            &model,
+            &pname,
             cancel,
         )
-        .await
+        .await;
+        if resp.ok {
+            self.clear_provider_auth_invalid(&model.provider);
+        } else if err_reason == Some("auth_error") {
+            self.mark_provider_auth_invalid(&model.provider);
+        }
+        resp
     }
 
     pub fn record_polish_client_event(

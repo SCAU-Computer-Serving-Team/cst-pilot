@@ -1,10 +1,56 @@
 use std::path::Path;
 use std::time::Instant;
 
-use crate::audio::{DecodedAudio, MAX_AUDIO_DURATION_MS, TARGET_SAMPLE_RATE};
+#[cfg(feature = "sherpa")]
+use crate::audio::MAX_AUDIO_DURATION_MS;
+use crate::audio::{DecodedAudio, MAX_STREAM_DURATION_MS, TARGET_SAMPLE_RATE};
 
 const MAX_STREAM_SAMPLES_16K: usize =
+    (TARGET_SAMPLE_RATE as usize) * (MAX_STREAM_DURATION_MS as usize / 1000);
+#[cfg(feature = "sherpa")]
+const MAX_OFFLINE_STREAM_SAMPLES_16K: usize =
     (TARGET_SAMPLE_RATE as usize) * (MAX_AUDIO_DURATION_MS as usize / 1000);
+/// Low-loss soft segmentation thresholds for long streaming sessions: once a segment exceeds 15 s
+/// and encounters >= 360 ms of low-RMS trailing silence (a natural breath pause), commit the
+/// segment and reset the online decoder cleanly instead of waiting for a mid-word forced cut.
+#[cfg(any(feature = "sherpa", test))]
+const SOFT_SEGMENT_MIN_SAMPLES_16K: usize = (TARGET_SAMPLE_RATE as usize) * 15;
+#[cfg(any(feature = "sherpa", test))]
+const SOFT_SEGMENT_SILENCE_SAMPLES_16K: usize = (TARGET_SAMPLE_RATE as usize) * 360 / 1000;
+#[cfg(any(feature = "sherpa", test))]
+const SOFT_SEGMENT_SILENCE_RMS: f32 = 0.012;
+
+#[cfg(any(feature = "sherpa", test))]
+fn chunk_is_low_energy_silence(samples_16k: &[f32]) -> bool {
+    if samples_16k.is_empty() {
+        return false;
+    }
+    let sum_sq: f64 = samples_16k
+        .iter()
+        .map(|&s| f64::from(s) * f64::from(s))
+        .sum();
+    let rms = (sum_sq / samples_16k.len() as f64).sqrt() as f32;
+    rms < SOFT_SEGMENT_SILENCE_RMS
+}
+
+#[cfg(any(feature = "sherpa", test))]
+fn advance_soft_segment_state(
+    seg_samples: &mut usize,
+    seg_silent_samples: &mut usize,
+    samples_16k: &[f32],
+) -> bool {
+    if samples_16k.is_empty() {
+        return false;
+    }
+    *seg_samples = seg_samples.saturating_add(samples_16k.len());
+    if chunk_is_low_energy_silence(samples_16k) {
+        *seg_silent_samples = seg_silent_samples.saturating_add(samples_16k.len());
+    } else {
+        *seg_silent_samples = 0;
+    }
+    *seg_samples >= SOFT_SEGMENT_MIN_SAMPLES_16K
+        && *seg_silent_samples >= SOFT_SEGMENT_SILENCE_SAMPLES_16K
+}
 #[cfg(feature = "sherpa")]
 // Leave two 480 ms decode windows for a partial frame and the encoder's right context.
 // Padding belongs only to the decoder; duration and the capture limit use real samples.
@@ -133,7 +179,7 @@ impl SttEngine for MockEngine {
             return Err("当前没有进行中的流式识别会话。".into());
         };
         if st.total_samples.saturating_add(samples_16k.len()) > MAX_STREAM_SAMPLES_16K {
-            return Err("单次录音时长超过 3 分钟上限。".into());
+            return Err("单次录音时长超过 10 分钟上限。".into());
         }
         for &s in samples_16k {
             st.peak = st.peak.max(s.abs());
@@ -159,7 +205,7 @@ impl SttEngine for MockEngine {
             return Err("当前没有进行中的流式识别会话。".into());
         };
         if st.total_samples.saturating_add(tail_samples_16k.len()) > MAX_STREAM_SAMPLES_16K {
-            return Err("单次录音时长超过 3 分钟上限。".into());
+            return Err("单次录音时长超过 10 分钟上限。".into());
         }
         for &s in tail_samples_16k {
             st.peak = st.peak.max(s.abs());
@@ -246,6 +292,8 @@ struct ActiveOnlineStream {
     stream: sherpa_onnx::OnlineStream,
     committed_segments: Vec<String>,
     total_samples: usize,
+    seg_samples: usize,
+    seg_silent_samples: usize,
     total_decode_ms: u64,
 }
 
@@ -326,8 +374,8 @@ impl SherpaEngine {
         cfg.model_config.provider = Some("cpu".to_owned());
         cfg.enable_endpoint = true;
         cfg.rule1_min_trailing_silence = 2.4;
-        cfg.rule2_min_trailing_silence = 1.4;
-        cfg.rule3_min_utterance_length = 20.0;
+        cfg.rule2_min_trailing_silence = 1.2;
+        cfg.rule3_min_utterance_length = 35.0;
 
         if let Some(hw) = hotwords {
             cfg.decoding_method = Some("modified_beam_search".to_owned());
@@ -785,6 +833,8 @@ impl SttEngine for SherpaEngine {
                     stream: recognizer.create_stream(),
                     committed_segments: Vec::new(),
                     total_samples: 0,
+                    seg_samples: 0,
+                    seg_silent_samples: 0,
                     total_decode_ms: 0,
                 });
                 Ok(())
@@ -805,9 +855,14 @@ impl SttEngine for SherpaEngine {
                     return Err("当前没有进行中的流式识别会话。".into());
                 };
                 if st.total_samples.saturating_add(samples_16k.len()) > MAX_STREAM_SAMPLES_16K {
-                    return Err("单次录音时长超过 3 分钟上限。".into());
+                    return Err("单次录音时长超过 10 分钟上限。".into());
                 }
                 let t0 = Instant::now();
+                let soft_pause_ready = advance_soft_segment_state(
+                    &mut st.seg_samples,
+                    &mut st.seg_silent_samples,
+                    samples_16k,
+                );
                 if !samples_16k.is_empty() {
                     st.stream
                         .accept_waveform(TARGET_SAMPLE_RATE as i32, samples_16k);
@@ -820,12 +875,15 @@ impl SttEngine for SherpaEngine {
                     .get_result(&st.stream)
                     .map(|r| r.text.trim().to_owned())
                     .unwrap_or_default();
-                if recognizer.is_endpoint(&st.stream) {
+                let hard_endpoint = recognizer.is_endpoint(&st.stream);
+                if hard_endpoint || (soft_pause_ready && !cur.is_empty()) {
                     if !cur.is_empty() {
                         st.committed_segments.push(cur);
                         cur = String::new();
                     }
                     recognizer.reset(&st.stream);
+                    st.seg_samples = 0;
+                    st.seg_silent_samples = 0;
                 }
                 st.total_decode_ms = st
                     .total_decode_ms
@@ -840,7 +898,7 @@ impl SttEngine for SherpaEngine {
                 let Some(buf) = buffered_samples.as_mut() else {
                     return Err("当前没有进行中的流式识别会话。".into());
                 };
-                if buf.len().saturating_add(samples_16k.len()) > MAX_STREAM_SAMPLES_16K {
+                if buf.len().saturating_add(samples_16k.len()) > MAX_OFFLINE_STREAM_SAMPLES_16K {
                     return Err("单次录音时长超过 3 分钟上限。".into());
                 }
                 buf.extend_from_slice(samples_16k);
@@ -860,7 +918,7 @@ impl SttEngine for SherpaEngine {
                 };
                 if st.total_samples.saturating_add(tail_samples_16k.len()) > MAX_STREAM_SAMPLES_16K
                 {
-                    return Err("单次录音时长超过 3 分钟上限。".into());
+                    return Err("单次录音时长超过 10 分钟上限。".into());
                 }
                 let t0 = Instant::now();
                 if !tail_samples_16k.is_empty() {
@@ -912,7 +970,8 @@ impl SttEngine for SherpaEngine {
                 let Some(mut buf) = buffered_samples.take() else {
                     return Err("当前没有进行中的流式识别会话。".into());
                 };
-                if buf.len().saturating_add(tail_samples_16k.len()) > MAX_STREAM_SAMPLES_16K {
+                if buf.len().saturating_add(tail_samples_16k.len()) > MAX_OFFLINE_STREAM_SAMPLES_16K
+                {
                     return Err("单次录音时长超过 3 分钟上限。".into());
                 }
                 buf.extend_from_slice(tail_samples_16k);
@@ -1013,5 +1072,65 @@ mod tests {
             join_stream_segments(&["hello".into()], "world"),
             "hello world"
         );
+    }
+
+    #[test]
+    fn soft_segment_triggers_only_after_15s_and_natural_breath_pause() {
+        let speech = vec![0.15f32; 2880]; // 180 ms speech
+        let silence = vec![0.002f32; 2880]; // 180 ms quiet breath pause
+        let mut seg_samples = 0usize;
+        let mut seg_silent = 0usize;
+
+        // First 10 seconds of speech + pause (< 15s) must not soft-cut.
+        for _ in 0..55 {
+            assert!(!advance_soft_segment_state(
+                &mut seg_samples,
+                &mut seg_silent,
+                &speech
+            ));
+        }
+        assert!(!advance_soft_segment_state(
+            &mut seg_samples,
+            &mut seg_silent,
+            &silence
+        ));
+        assert!(!advance_soft_segment_state(
+            &mut seg_samples,
+            &mut seg_silent,
+            &silence
+        ));
+
+        // Past 15s of continuous speech, a single 180ms dip is not enough; 360ms triggers cleanly.
+        for _ in 0..35 {
+            assert!(!advance_soft_segment_state(
+                &mut seg_samples,
+                &mut seg_silent,
+                &speech
+            ));
+        }
+        assert!(!advance_soft_segment_state(
+            &mut seg_samples,
+            &mut seg_silent,
+            &silence
+        ));
+        assert!(advance_soft_segment_state(
+            &mut seg_samples,
+            &mut seg_silent,
+            &silence
+        ));
+    }
+
+    #[test]
+    fn mock_streaming_allows_up_to_10_minutes_and_rejects_overflow() {
+        let mut eng = MockEngine::new("mock-streaming");
+        eng.stream_start().unwrap();
+        let one_min = vec![0.1f32; TARGET_SAMPLE_RATE as usize * 60];
+        for _ in 0..10 {
+            eng.stream_chunk(&one_min).unwrap();
+        }
+        let err = eng.stream_chunk(&[0.1f32; 16]).unwrap_err();
+        assert!(err.contains("10 分钟"));
+        let fin = eng.stream_finish(&[]).unwrap();
+        assert_eq!(fin.duration_ms, 600_000);
     }
 }

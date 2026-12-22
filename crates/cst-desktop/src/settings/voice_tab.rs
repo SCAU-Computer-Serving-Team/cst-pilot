@@ -56,6 +56,7 @@ enum VoiceTarget {
     TriggerMode,
     AiPolish,
     PolishModelTrigger,
+    PolishTest,
 }
 
 #[derive(Default)]
@@ -120,6 +121,9 @@ pub struct VoiceTabView {
     polish_menu_kbd_active: bool,
     polish_menu_tracker: KbdDynamicBoundsTracker,
     polish_menu_scroll: ScrollHandle,
+    polish_testing: bool,
+    polish_test_gen: u64,
+    polish_test_error: Option<SharedString>,
     last_models_ptr: usize,
     last_auth_ptr: usize,
     last_account_ptr: usize,
@@ -232,6 +236,9 @@ impl VoiceTabView {
             polish_menu_kbd_active: false,
             polish_menu_tracker: KbdDynamicBoundsTracker::new(),
             polish_menu_scroll: ScrollHandle::new(),
+            polish_testing: false,
+            polish_test_gen: 0,
+            polish_test_error: None,
             last_models_ptr,
             last_auth_ptr,
             last_account_ptr,
@@ -283,6 +290,9 @@ impl VoiceTabView {
         self.mic_menu_kbd_active = false;
         self.polish_dropdown_open = false;
         self.polish_menu_kbd_active = false;
+        self.polish_testing = false;
+        self.polish_test_gen = self.polish_test_gen.wrapping_add(1);
+        self.polish_test_error = None;
         self.remove_confirm_armed = false;
         self.kbd_active = false;
         self.tracker.cancel_pending_scroll();
@@ -646,6 +656,9 @@ impl VoiceTabView {
         if !self.settings.ai_polish {
             self.polish_dropdown_open = false;
             self.polish_menu_kbd_active = false;
+            self.polish_testing = false;
+            self.polish_test_gen = self.polish_test_gen.wrapping_add(1);
+            self.polish_test_error = None;
         }
 
         self.config_error = value
@@ -905,6 +918,7 @@ impl VoiceTabView {
             if self.settings.ai_polish {
                 group += 1;
                 stops.push((group, VoiceTarget::PolishModelTrigger));
+                stops.push((group, VoiceTarget::PolishTest));
             }
         }
         stops
@@ -926,6 +940,7 @@ impl VoiceTabView {
             },
             VoiceTarget::AiPolish => "voice-ai-polish".into(),
             VoiceTarget::PolishModelTrigger => "voice-polish-model-trigger".into(),
+            VoiceTarget::PolishTest => "voice-polish-test-btn".into(),
         }
     }
 
@@ -1248,6 +1263,9 @@ impl VoiceTabView {
                 if !next {
                     self.polish_dropdown_open = false;
                     self.polish_menu_kbd_active = false;
+                    self.polish_testing = false;
+                    self.polish_test_gen = self.polish_test_gen.wrapping_add(1);
+                    self.polish_test_error = None;
                 }
                 self.patch_settings(
                     json!({ "aiPolish": next }),
@@ -1265,7 +1283,68 @@ impl VoiceTabView {
                 self.polish_menu_kbd_active = self.polish_dropdown_open;
                 self.polish_menu_idx = self.current_polish_menu_index();
             }
+            VoiceTarget::PolishTest => {
+                self.trigger_test_polish_connection(cx);
+            }
         }
+    }
+
+    fn trigger_test_polish_connection(&mut self, cx: &mut Context<Self>) {
+        if self.polish_testing || !self.package_status.installed || !self.settings.ai_polish {
+            return;
+        }
+        self.mic_dropdown_open = false;
+        self.mic_menu_kbd_active = false;
+        self.polish_dropdown_open = false;
+        self.polish_menu_kbd_active = false;
+        self.polish_testing = true;
+        self.polish_test_error = None;
+        self.polish_test_gen = self.polish_test_gen.wrapping_add(1);
+        let test_gen = self.polish_test_gen;
+        let selected_model = self.settings.polish_model.clone();
+        let client = self.client.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = client
+                .test_voice_polish_connection(Some(selected_model))
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.polish_test_gen != test_gen {
+                    return;
+                }
+                this.polish_testing = false;
+                match res {
+                    Ok(probe) if probe.ok => {
+                        this.polish_test_error = None;
+                        let target_label = match (&probe.provider_name, &probe.model_name) {
+                            (Some(p), Some(m)) if !p.is_empty() && !m.is_empty() => {
+                                format!("{p} · {m}，")
+                            }
+                            (_, Some(m)) if !m.is_empty() => format!("{m}，"),
+                            _ => String::new(),
+                        };
+                        cx.emit(VoiceTabEvent::Notice(format!(
+                            "连接成功（{target_label}{} ms）",
+                            probe.latency_ms
+                        )));
+                    }
+                    Ok(probe) => {
+                        let msg = if probe.message.trim().is_empty() {
+                            "整理模型连接测试失败，请检查模型提供商配置。".to_owned()
+                        } else {
+                            probe.message
+                        };
+                        this.polish_test_error = Some(msg.into());
+                        this.load_settings(true, cx);
+                    }
+                    Err(err) => {
+                        this.polish_test_error = Some(err.to_string().into());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn current_polish_menu_index(&self) -> usize {
@@ -1279,23 +1358,34 @@ impl VoiceTabView {
         }
     }
 
-    fn auto_polish_option_label(&self) -> String {
+    fn auto_polish_parts(&self) -> (String, Option<String>) {
         if let Some(auto) = &self.resolved_auto_polish_model {
-            format!("自动（{} · {}）", auto.provider_name, auto.name)
+            (
+                format!("自动（{}）", auto.name),
+                Some(auto.provider_name.clone()),
+            )
         } else {
-            "自动（暂无可用模型）".to_owned()
+            ("自动（暂无可用模型）".to_owned(), None)
         }
     }
 
-    fn current_polish_model_label(&self) -> String {
+    fn current_polish_model_parts(&self) -> (String, Option<String>) {
         match &self.settings.polish_model {
-            VoicePolishModelDto::Auto => self.auto_polish_option_label(),
+            VoicePolishModelDto::Auto => self.auto_polish_parts(),
             VoicePolishModelDto::Explicit { provider, model_id } => self
                 .polish_models
                 .iter()
                 .find(|opt| opt.provider == *provider && opt.model_id == *model_id)
-                .map(|opt| format!("{} · {}", opt.provider_name, opt.name))
-                .unwrap_or_else(|| format!("{provider} · {model_id}（未配置）")),
+                .map(|opt| (opt.name.clone(), Some(opt.provider_name.clone())))
+                .unwrap_or_else(|| (format!("{model_id}（未配置）"), Some(provider.clone()))),
+        }
+    }
+
+    fn current_polish_model_aria(&self) -> String {
+        let (name, provider) = self.current_polish_model_parts();
+        match provider {
+            Some(p) => format!("{name} · {p}"),
+            None => name,
         }
     }
 
@@ -1320,6 +1410,9 @@ impl VoiceTabView {
         self.polish_dropdown_open = false;
         self.polish_menu_kbd_active = false;
         if self.settings.polish_model != target {
+            self.polish_testing = false;
+            self.polish_test_gen = self.polish_test_gen.wrapping_add(1);
+            self.polish_test_error = None;
             let patch = match target {
                 VoicePolishModelDto::Auto => json!({ "polishModel": "auto" }),
                 VoicePolishModelDto::Explicit { provider, model_id } => json!({
@@ -1586,6 +1679,9 @@ impl Render for VoiceTabView {
                     if !next {
                         this.polish_dropdown_open = false;
                         this.polish_menu_kbd_active = false;
+                        this.polish_testing = false;
+                        this.polish_test_gen = this.polish_test_gen.wrapping_add(1);
+                        this.polish_test_error = None;
                     }
                     this.patch_settings(
                         json!({ "aiPolish": next }),
@@ -1628,6 +1724,8 @@ impl Render for VoiceTabView {
             .child(
                 div()
                     .w_full()
+                    .flex()
+                    .flex_col()
                     .when(installed && !self.settings.ai_polish, |el| el.opacity(0.48))
                     .child(render_setting_row(
                         "voice-row-polish-model",
@@ -1635,7 +1733,16 @@ impl Render for VoiceTabView {
                         None,
                         &palette,
                         polish_model_ctrl,
-                    )),
+                    ))
+                    .children(self.polish_test_error.clone().map(|err| {
+                        apply_scale(div(), scale::CAPTION)
+                            .id("voice-polish-test-error")
+                            .test_support()
+                            .a11y_status("voice-polish-test-error", err.clone())
+                            .pt(px(6.0))
+                            .text_color(palette.status_danger)
+                            .child(err)
+                    })),
             );
         g3 = g3.child(g3_rows);
 
@@ -2102,9 +2209,8 @@ impl VoiceTabView {
             .test_support()
             .a11y_button("voice-mic-trigger", format!("麦克风：{label}"))
             .h(px(28.0))
-            .min_w(px(164.0))
-            .max_w(px(250.0))
-            .px(px(10.0))
+            .w(px(250.0))
+            .px(px(11.0))
             .rounded(radius::CONTROL)
             .border_1()
             .border_color(if is_open {
@@ -2144,7 +2250,7 @@ impl VoiceTabView {
                     .min_w_0()
                     .flex_1()
                     .truncate()
-                    .child(cjk_inline_label(label)),
+                    .child(inline_label_aligned(label)),
             )
             .child(chev);
         if enabled && !kbd_active {
@@ -2158,8 +2264,9 @@ impl VoiceTabView {
                 .id("voice-mic-menu")
                 .relative()
                 .occlude()
-                .w(px(280.0))
-                .max_h(px(240.0))
+                .w(px(250.0))
+                .max_h(px(254.0))
+                .overflow_y_scroll()
                 .p(px(4.0))
                 .rounded(radius::ROW)
                 .border_1()
@@ -2239,7 +2346,7 @@ impl VoiceTabView {
                 palette.craft_lift_shadows(),
             );
             dropdown_wrap = dropdown_wrap.child(
-                gpui::deferred(div().absolute().top(px(32.0)).right_0().child(pop_el))
+                gpui::deferred(div().absolute().top(px(32.0)).left_0().child(pop_el))
                     .with_priority(20),
             );
         }
@@ -2270,8 +2377,8 @@ impl VoiceTabView {
             .id(item_id.clone())
             .test_support()
             .a11y_button(item_id, label.clone())
-            .h(px(28.0))
-            .px(px(8.0))
+            .h(px(30.0))
+            .px(px(7.0))
             .rounded(radius::CONTROL)
             .flex()
             .items_center()
@@ -2295,17 +2402,23 @@ impl VoiceTabView {
                     .min_w_0()
                     .flex_1()
                     .truncate()
-                    .child(cjk_inline_label(label)),
+                    .child(inline_label_aligned(label)),
+            )
+            .child(
+                div()
+                    .w(px(14.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .children(selected.then(|| {
+                        Icon::new(IconName::Check)
+                            .size(px(13.0))
+                            .text_color(palette.accent_ink)
+                    })),
             );
         if !self.mic_menu_kbd_active {
             row = row.hover(|s| s.bg(palette.bg_item_hover));
-        }
-        if selected {
-            row = row.child(
-                Icon::new(IconName::Check)
-                    .size(px(13.0))
-                    .text_color(palette.accent_ink),
-            );
         }
         row
     }
@@ -2451,18 +2564,23 @@ impl VoiceTabView {
             window,
             cx,
         );
-        let label = self.current_polish_model_label();
+        let (trigger_name, trigger_provider) = self.current_polish_model_parts();
+        let trigger_aria = self.current_polish_model_aria();
         let tr = self.tracker.clone();
+        let tr_test = self.tracker.clone();
         let e_toggle = entity.clone();
+        let e_test = entity.clone();
 
         let mut trigger = apply_scale(div(), scale::CAPTION_MEDIUM)
             .id("voice-polish-model-trigger")
             .test_support()
-            .a11y_button("voice-polish-model-trigger", format!("整理模型：{label}"))
+            .a11y_button(
+                "voice-polish-model-trigger",
+                format!("整理模型：{trigger_aria}"),
+            )
             .h(px(28.0))
-            .min_w(px(200.0))
-            .max_w(px(280.0))
-            .px(px(10.0))
+            .w(px(320.0))
+            .px(px(11.0))
             .rounded(radius::CONTROL)
             .border_1()
             .border_color(if is_open {
@@ -2499,9 +2617,29 @@ impl VoiceTabView {
                     .min_w_0()
                     .flex_1()
                     .truncate()
-                    .child(cjk_inline_label(label)),
+                    .child(inline_label_aligned(trigger_name)),
             )
-            .child(chev);
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .children(trigger_provider.map(|prov| {
+                        apply_scale(div(), scale::CAPTION)
+                            .text_color(palette.text_muted)
+                            .child(inline_label_aligned(prov))
+                    }))
+                    .child(
+                        div()
+                            .w(px(14.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(chev),
+                    ),
+            );
         if enabled && !kbd_active {
             trigger = trigger.hover(|s| s.bg(palette.bg_item_hover));
         }
@@ -2513,8 +2651,8 @@ impl VoiceTabView {
                 .id("voice-polish-model-menu")
                 .relative()
                 .occlude()
-                .w(px(300.0))
-                .max_h(px(260.0))
+                .w(px(320.0))
+                .max_h(px(269.0))
                 .overflow_y_scroll()
                 .track_scroll(&self.polish_menu_scroll)
                 .p(px(4.0))
@@ -2529,10 +2667,12 @@ impl VoiceTabView {
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
             let auto_selected = self.settings.polish_model == VoicePolishModelDto::Auto;
+            let (auto_name, auto_prov) = self.auto_polish_parts();
             menu = menu.child(self.render_polish_menu_item(
                 0,
                 VoicePolishModelDto::Auto,
-                self.auto_polish_option_label(),
+                auto_name,
+                auto_prov,
                 auto_selected,
                 palette,
                 entity,
@@ -2541,7 +2681,7 @@ impl VoiceTabView {
             if self.polish_models.is_empty() {
                 menu = menu.child(
                     apply_scale(div(), scale::CAPTION)
-                        .px(px(8.0))
+                        .px(px(7.0))
                         .py(px(6.0))
                         .text_color(palette.text_muted)
                         .child(cjk_inline_label("暂未配置可用模型提供商")),
@@ -2552,6 +2692,7 @@ impl VoiceTabView {
                         .my(px(2.0))
                         .h(px(1.0))
                         .w_full()
+                        .flex_shrink_0()
                         .bg(palette.border_subtle),
                 );
                 for (i, opt) in self.polish_models.iter().enumerate() {
@@ -2563,7 +2704,8 @@ impl VoiceTabView {
                     menu = menu.child(self.render_polish_menu_item(
                         i + 1,
                         target,
-                        format!("{} · {}", opt.provider_name, opt.name),
+                        opt.name.clone(),
+                        Some(opt.provider_name.clone()),
                         selected,
                         palette,
                         entity,
@@ -2599,33 +2741,88 @@ impl VoiceTabView {
                 palette.craft_lift_shadows(),
             );
             dropdown_wrap = dropdown_wrap.child(
-                gpui::deferred(div().absolute().top(px(32.0)).right_0().child(pop_el))
+                gpui::deferred(div().absolute().top(px(32.0)).left_0().child(pop_el))
                     .with_priority(20),
             );
         }
 
-        dropdown_wrap.into_any_element()
+        let test_label = if self.polish_testing {
+            "测试中…"
+        } else {
+            "测试连接"
+        };
+        let test_interactive = enabled && !self.polish_testing;
+        let mut test_btn = apply_scale(div(), scale::CAPTION_MEDIUM)
+            .id("voice-polish-test-btn")
+            .test_support()
+            .a11y_button("voice-polish-test-btn", test_label)
+            .h(px(28.0))
+            .px(px(10.0))
+            .rounded(radius::CONTROL)
+            .border_1()
+            .border_color(palette.border_strong)
+            .bg(palette.bg_surface)
+            .text_color(if self.polish_testing {
+                palette.text_muted
+            } else {
+                palette.text_primary
+            })
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .when(self.polish_testing, |el| el.opacity(0.65))
+            .on_prepaint(move |bounds, _, _| tr_test.set("voice-polish-test-btn", bounds))
+            .active(|s| s.bg(palette.bg_active_press))
+            .on_click(move |_, _, cx| {
+                if !test_interactive {
+                    return;
+                }
+                cx.stop_propagation();
+                e_test.update(cx, |this, cx| {
+                    this.kbd_active = false;
+                    this.trigger_test_polish_connection(cx);
+                });
+            })
+            .child(cjk_inline_label(test_label));
+        if test_interactive && !kbd_active {
+            test_btn = test_btn.hover(|s| s.bg(palette.bg_item_hover));
+        }
+
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(dropdown_wrap)
+            .child(test_btn)
+            .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_polish_menu_item(
         &self,
         idx: usize,
         target: VoicePolishModelDto,
-        label: String,
+        name: String,
+        provider_name: Option<String>,
         selected: bool,
         palette: &DesktopPalette,
         entity: &gpui::Entity<Self>,
     ) -> impl IntoElement {
         let item_id = SharedString::from(format!("voice-polish-opt-{idx}"));
+        let aria_label = match &provider_name {
+            Some(p) => format!("{name} · {p}"),
+            None => name.clone(),
+        };
         let tr = self.polish_menu_tracker.clone();
         let key = item_id.clone();
         let e = entity.clone();
         let mut row = apply_scale(div(), scale::CAPTION)
             .id(item_id.clone())
             .test_support()
-            .a11y_button(item_id, label.clone())
-            .h(px(28.0))
-            .px(px(8.0))
+            .a11y_button(item_id, aria_label)
+            .h(px(30.0))
+            .flex_shrink_0()
+            .px(px(7.0))
             .rounded(radius::CONTROL)
             .flex()
             .items_center()
@@ -2650,19 +2847,50 @@ impl VoiceTabView {
                     .min_w_0()
                     .flex_1()
                     .truncate()
-                    .child(cjk_inline_label(label)),
+                    .child(inline_label_aligned(name)),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .children(provider_name.map(|prov| {
+                        apply_scale(div(), scale::CAPTION)
+                            .text_color(palette.text_muted)
+                            .child(inline_label_aligned(prov))
+                    }))
+                    .child(
+                        div()
+                            .w(px(14.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .children(selected.then(|| {
+                                Icon::new(IconName::Check)
+                                    .size(px(13.0))
+                                    .text_color(palette.accent_ink)
+                            })),
+                    ),
             );
         if !self.polish_menu_kbd_active {
             row = row.hover(|s| s.bg(palette.bg_item_hover));
         }
-        if selected {
-            row = row.child(
-                Icon::new(IconName::Check)
-                    .size(px(13.0))
-                    .text_color(palette.accent_ink),
-            );
-        }
         row
+    }
+}
+
+fn contains_cjk(text: &str) -> bool {
+    text.chars()
+        .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c) || ('\u{3000}'..='\u{303F}').contains(&c))
+}
+
+fn inline_label_aligned(text: String) -> gpui::AnyElement {
+    if contains_cjk(&text) {
+        cjk_inline_label(text).into_any_element()
+    } else {
+        SharedString::from(text).into_any_element()
     }
 }
 

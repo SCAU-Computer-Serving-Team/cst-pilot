@@ -6,7 +6,7 @@ type VoicePackageState = "uninstalled" | "checking" | "downloading" | "verifying
 
 export type VoicePolishModel = "auto" | { provider: string; modelId: string };
 
-export type VoicePolishModelOption = {
+type VoicePolishModelOption = {
 	provider: string;
 	modelId: string;
 	name: string;
@@ -81,6 +81,16 @@ export type VoicePolishResponse = {
 	fallbackReason?: string | null;
 };
 
+export type VoicePolishTestResponse = {
+	ok: boolean;
+	latencyMs: number;
+	provider?: string | null;
+	providerName?: string | null;
+	modelId?: string | null;
+	modelName?: string | null;
+	message: string;
+};
+
 export type VoiceStreamStartResult = {
 	streamId: string;
 	streaming: boolean;
@@ -105,14 +115,19 @@ type CapturedBrowserAudio = {
 };
 
 export type BrowserVoiceCaptureHandle = {
+	markStreamingActive: () => void;
 	takeLivePcm16: (minBytes?: number) => Uint8Array;
 	stop: () => Promise<CapturedBrowserAudio>;
 	cancel: () => void;
 };
 
 const TARGET_SAMPLE_RATE = 16_000;
-const MAX_CAPTURE_SECONDS = 180;
+const MAX_CAPTURE_SECONDS = 600;
+const MAX_SILENCE_SECONDS = 60;
 const MAX_CAPTURE_SAMPLES = TARGET_SAMPLE_RATE * MAX_CAPTURE_SECONDS;
+const MAX_SILENCE_SAMPLES = TARGET_SAMPLE_RATE * MAX_SILENCE_SECONDS;
+const MAX_OFFLINE_FALLBACK_SAMPLES = TARGET_SAMPLE_RATE * 180;
+const SILENCE_RMS_THRESHOLD = 0.012;
 const AUDIO_RESUME_TIMEOUT_MS = 2_000;
 
 export async function listBrowserMicrophones(): Promise<BrowserAudioInputDevice[]> {
@@ -176,6 +191,7 @@ export async function startBrowserVoiceCapture(options: {
 	signal?: AbortSignal;
 	onMeter?: (level: number) => void;
 	onMaxDuration?: () => void;
+	onSilenceTimeout?: () => void;
 	onDeviceEnded?: (message: string) => void;
 }): Promise<BrowserVoiceCaptureHandle> {
 	if (options.signal?.aborted) {
@@ -218,6 +234,7 @@ export async function startBrowserVoiceCapture(options: {
 	let silentGain: GainNode | null = null;
 	let closed = false;
 	let deadline: number | undefined;
+	let silenceDeadline: number | undefined;
 	const onTrackEndedCallbacks: Array<{ track: MediaStreamTrack; fn: () => void }> = [];
 
 	// Establish complete resource cleanup immediately upon acquiring `stream` so any exception
@@ -226,6 +243,7 @@ export async function startBrowserVoiceCapture(options: {
 		if (closed) return;
 		closed = true;
 		if (deadline !== undefined) window.clearTimeout(deadline);
+		if (silenceDeadline !== undefined) window.clearTimeout(silenceDeadline);
 		for (const item of onTrackEndedCallbacks) {
 			item.track.removeEventListener("ended", item.fn);
 		}
@@ -281,18 +299,47 @@ export async function startBrowserVoiceCapture(options: {
 		silentGain = ctx.createGain();
 		silentGain.gain.value = 0;
 
-		// Resample once on a continuous time axis. Flushing a chunk only moves the read cursor.
-		const pcm = new DataView(new ArrayBuffer(options.recordAudio ? MAX_CAPTURE_SAMPLES * 2 : 0));
+		// Resample once on a continuous time axis into lightweight dynamic chunks so long
+		// streaming sessions keep O(1) memory instead of eagerly allocating 10 minutes of PCM.
+		let streamingActive = false;
+		let liveChunks: Uint8Array[] = [];
+		let liveBytes = 0;
+		let retainedChunks: Uint8Array[] = [];
+		let retainedBytes = 0;
+		let retainedSamples = 0;
 		let written = 0;
-		let sent = 0;
+		let silentSamples = 0;
 		let totalSrcSamples = 0;
 		let previous = 0;
 		const srcRate = ctx.sampleRate;
 		let smoothedLevel = 0;
+
+		const concatChunks = (chunks: Uint8Array[], totalBytes: number): Uint8Array => {
+			if (totalBytes === 0 || chunks.length === 0) return new Uint8Array(0);
+			if (chunks.length === 1) return chunks[0];
+			const out = new Uint8Array(totalBytes);
+			let offset = 0;
+			for (const part of chunks) {
+				out.set(part, offset);
+				offset += part.byteLength;
+			}
+			return out;
+		};
+
 		const finishAtLimit = () => {
 			if (closed) return;
 			cleanup();
 			options.onMaxDuration?.();
+		};
+		const finishAtSilence = () => {
+			if (closed) return;
+			cleanup();
+			options.onSilenceTimeout?.();
+		};
+		const armSilenceTimer = () => {
+			if (!options.recordAudio || !options.onSilenceTimeout || closed) return;
+			if (silenceDeadline !== undefined) window.clearTimeout(silenceDeadline);
+			silenceDeadline = window.setTimeout(finishAtSilence, MAX_SILENCE_SECONDS * 1000);
 		};
 
 		for (const track of stream.getAudioTracks()) {
@@ -322,20 +369,57 @@ export async function startBrowserVoiceCapture(options: {
 			options.onMeter?.(smoothedLevel);
 
 			if (options.recordAudio) {
+				const packetSilent = rms < SILENCE_RMS_THRESHOLD;
+				if (!packetSilent) {
+					silentSamples = 0;
+					armSilenceTimer();
+				}
+
+				const outSamples: number[] = [];
+				let hitMaxDuration = false;
 				for (const sample of input) {
 					const time = totalSrcSamples * TARGET_SAMPLE_RATE;
 					while (written < MAX_CAPTURE_SAMPLES && written * srcRate <= time) {
 						const fraction = (time - written * srcRate) / TARGET_SAMPLE_RATE;
 						const value = sample + (previous - sample) * fraction;
-						pcm.setInt16(written * 2, Math.round(Math.max(-1, Math.min(1, value)) * 32767), true);
+						outSamples.push(Math.round(Math.max(-1, Math.min(1, value)) * 32767));
 						written++;
 					}
 					previous = sample;
 					totalSrcSamples++;
 					if (written === MAX_CAPTURE_SAMPLES) {
-						finishAtLimit();
+						hitMaxDuration = true;
 						break;
 					}
+				}
+
+				if (outSamples.length > 0) {
+					const buf = new ArrayBuffer(outSamples.length * 2);
+					const view = new DataView(buf);
+					for (let i = 0; i < outSamples.length; i++) {
+						view.setInt16(i * 2, outSamples[i], true);
+					}
+					const chunkBytes = new Uint8Array(buf);
+					liveChunks.push(chunkBytes);
+					liveBytes += chunkBytes.byteLength;
+					if (!streamingActive && retainedSamples < MAX_OFFLINE_FALLBACK_SAMPLES) {
+						const keep = Math.min(outSamples.length, MAX_OFFLINE_FALLBACK_SAMPLES - retainedSamples);
+						const retainedSlice = keep === outSamples.length ? chunkBytes : chunkBytes.subarray(0, keep * 2);
+						retainedChunks.push(retainedSlice);
+						retainedBytes += retainedSlice.byteLength;
+						retainedSamples += keep;
+					}
+					if (packetSilent) {
+						silentSamples += outSamples.length;
+					}
+				}
+
+				if (hitMaxDuration) {
+					finishAtLimit();
+					return;
+				}
+				if (options.onSilenceTimeout && silentSamples >= MAX_SILENCE_SAMPLES) {
+					finishAtSilence();
 				}
 			}
 		};
@@ -343,19 +427,39 @@ export async function startBrowserVoiceCapture(options: {
 		source.connect(processor);
 		processor.connect(silentGain);
 		silentGain.connect(ctx.destination);
-		if (options.recordAudio) deadline = window.setTimeout(finishAtLimit, MAX_CAPTURE_SECONDS * 1000);
+		if (options.recordAudio) {
+			deadline = window.setTimeout(finishAtLimit, MAX_CAPTURE_SECONDS * 1000);
+			armSilenceTimer();
+		}
 
 		return {
+			markStreamingActive: () => {
+				streamingActive = true;
+				retainedChunks = [];
+				retainedBytes = 0;
+				retainedSamples = 0;
+			},
 			takeLivePcm16: (minBytes = 0) => {
-				if ((written - sent) * 2 < minBytes) return new Uint8Array(0);
-				const chunk = new Uint8Array(pcm.buffer, sent * 2, (written - sent) * 2);
-				sent = written;
+				if (liveBytes < minBytes) return new Uint8Array(0);
+				const chunk = concatChunks(liveChunks, liveBytes);
+				liveChunks = [];
+				liveBytes = 0;
 				return chunk;
 			},
-			cancel: cleanup,
+			cancel: () => {
+				cleanup();
+				liveChunks = [];
+				liveBytes = 0;
+				retainedChunks = [];
+				retainedBytes = 0;
+				retainedSamples = 0;
+			},
 			stop: async () => {
 				cleanup();
-				const pcm16Bytes = new Uint8Array(pcm.buffer, 0, written * 2);
+				const pcm16Bytes = concatChunks(retainedChunks, retainedBytes);
+				retainedChunks = [];
+				retainedBytes = 0;
+				retainedSamples = 0;
 				const durationMs = Math.floor((written * 1000) / TARGET_SAMPLE_RATE);
 				return { pcm16Bytes, sampleRate: TARGET_SAMPLE_RATE, durationMs };
 			},
