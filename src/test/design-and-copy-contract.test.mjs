@@ -34,7 +34,7 @@ test("Storybook 语音演示与输入框保持相同的重复字符删除边界"
   const storybook = readText("design/storybook.html");
   assert.match(storybook, /整理模型<\/span>[\s\S]{0,650}>测试连接<\/span>/);
   const demo = storybook.split('id: "motion-voice-input"')[1];
-  const handler = demo.match(/editorEl\.addEventListener\("input", \(\) => \{[\s\S]*?\n      \}\);/)[0];
+  const handler = demo.match(/editorEl\.addEventListener\("input", \(\) => \{[\s\S]*?\n {6}\}\);/)[0];
   for (const [prev, next, expected] of [[1, 0, "polishing"], [1, 1, "idle"], [6, 5, "idle"], [6, 6, "polishing"]]) {
     const noop = () => {};
     const ctx = {
