@@ -18,7 +18,7 @@
 
 ## 备份、清理与命令行运维
 
-1. **自动清理**：启动及每 24 小时清满 180 天的 `errors` 原文、删满 90 天的 `uploads` 日志并重算 `daily_rollup`；每 15 秒扫描 `process_runs`，超 90 秒标失联并删满 90 天历史。
+1. **自动清理**：启动及每 24 小时清满 180 天的 `errors` 原文、删满 90 天的 `uploads` 日志并重算 `daily_rollup`。每 15 秒扫描 `process_runs`，超 90 秒标失联并删满 90 天历史。
 2. **每日备份**：两端由 `cst-telemetry-backup.timer` 执行 SQLite 在线一致性备份，保留 30 天。
 3. **离线子命令**（终端须显式传 `TELEMETRY_DB`）：
 
@@ -38,5 +38,5 @@
 
 1. **OA 侧先行**：发布 `/api/agent/llm/billing` 与响应头 `x-oneapi-request-id` 透传，核验成员归属校验。
 2. **双端接收端升级**：先做 SQLite 备份，再部署新版 `telemetry-receiver`，经 `GET /api/telemetry` 与 `GET /healthz`（CSTOA 本机 `127.0.0.1:8787/healthz`，Tim 公网 `8445/healthz`）核验 `0.2` 能力声明。
-3. **客户端发布**：接收端就绪后发布新版工具包；未就绪端点会由能力检查保留本地队列不误删。
+3. **客户端发布**：接收端就绪后发布新版工具包。未就绪端点会由能力检查保留本地队列不误删。
 4. **回退保护**：回退前停新协议流量并备份数据库，保留客户端队列与服务端 `sessions` 记录。

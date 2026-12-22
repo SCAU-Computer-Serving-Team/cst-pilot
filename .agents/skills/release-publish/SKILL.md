@@ -14,11 +14,11 @@ description: Sign, verify, upload, and activate a CST-Pilot Windows x64 portable
    Remove-Item Env:CST_RELEASE_PRIVATE_KEY_FILE, Env:CST_RELEASE_ADMIN_TOKEN -ErrorAction SilentlyContinue
    pwsh -NoProfile -File scripts/dev/cargo-safe.ps1 build --release -p xtask --locked
    ```
-2. 查询目标通道公开清单（`stable`：`https://www.cstoa.top/api/agent/releases/latest`；`beta`：`https://www.cstoa.top/api/agent/releases/beta`）。首次发布返回 `404`（`channel_empty`）；已有线上版本时，与用户核对新版本号、`--min-upgradable` 基线、更新说明与带外核准的归档 SHA-256。
+2. 查询目标通道公开清单（`stable` 为 `https://www.cstoa.top/api/agent/releases/latest`，`beta` 为 `https://www.cstoa.top/api/agent/releases/beta`）。首次发布返回 `404`（`channel_empty`）。已有线上版本时，与用户核对新版本号、`--min-upgradable` 基线、更新说明与带外核准的归档 SHA-256。
 
 ## 2. 构建、离线预演与 SSH 直连上线
 
-1. **优先使用 GitHub Actions 无私钥发版构建**（[release-build.yml](../../../.github/workflows/release-build.yml)，支持 `unsigned` 与 `signpath` 签名模式，产出 `.zip` 与 `.attestation.json`；下载至 `E:/tmp/<YYYY-MM-DD>/dist` 后核对 Actions Summary 中的 `commit` 与 `Attestation SHA-256`）。仅本地离线应急时从干净 `main` 构建（正式无密钥构建机附加 `--strict-keyless-env`；需插入外部 Authenticode 签名时拆分为 `xtask dist --stage-only` + `xtask pack-dist --require-authenticode`）：
+1. **优先使用 GitHub Actions 无私钥发版构建**（[release-build.yml](../../../.github/workflows/release-build.yml) 支持 `unsigned` 与 `signpath` 签名模式，产出 `.zip` 与 `.attestation.json`，下载至 `E:/tmp/<YYYY-MM-DD>/dist` 后核对 Actions Summary 中的 `commit` 与 `Attestation SHA-256`）。仅本地离线应急时从干净 `main` 构建（正式无密钥构建机附加 `--strict-keyless-env`，需插入外部 Authenticode 签名时拆分为 `xtask dist --stage-only` 与 `xtask pack-dist --require-authenticode`）：
    ```powershell
    .\target\release\xtask.exe dist --out E:/tmp/<YYYY-MM-DD>/dist --version vX.Y.Z --profile dist --channel stable
    ```
@@ -34,7 +34,7 @@ description: Sign, verify, upload, and activate a CST-Pilot Windows x64 portable
    # 场景 B：xtask dist 产物目录（带构建证明）
    # .\target\release\xtask.exe release --package <dist目录或ZIP> --min-upgradable vX.Y.Z --channel stable --expected-attestation-sha256 $attSha --expected-commit $commitSha --private-key-file $privKey --notes-file <说明文件.md> --dry-run
    ```
-3. **经 OpenSSH `-W` 正式上线**（仅上传阶段注入用户级 `CST_RELEASE_ADMIN_TOKEN`，传完立即清除；暂不切换公开指针时加 `--no-activate`）：
+3. **经 OpenSSH `-W` 正式上线**（仅上传阶段注入用户级 `CST_RELEASE_ADMIN_TOKEN`，传完立即清除，暂不切换公开指针时加 `--no-activate`）：
    ```powershell
    $env:CST_RELEASE_ADMIN_TOKEN = [Environment]::GetEnvironmentVariable('CST_RELEASE_ADMIN_TOKEN', 'User')
    try {

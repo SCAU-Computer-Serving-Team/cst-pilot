@@ -63,13 +63,13 @@ flowchart TB
 
 ## 核心链路与运行边界
 
-1. **权限分离与通道正交**：`cst-pilot.exe` 以普通用户权限运行，保留资源管理器拖放并避免 Windows UIPI 拦截第三方截图软件；`cst-server.exe`（含独立 Web 模式与 `--overlay` 截图浮层）默认经 UAC 提权运行以支持高权窗口捕获与全局热键，取消 UAC 或设置 `CST_ALLOW_UNELEVATED=1` 时自动降级普通权限继续运行。`AppPresence` 管理软件端存活退出，`ChannelMode`（`AppActive` / `WebActive`）独立管理写门禁。三端共享会话、凭据、截图与模型设置，外观与窗口几何按端保存。
-2. **受控只读工具与 `codemode`**：开放工具固定定义于 [kit.rs](../crates/cst-kit/src/kit.rs)，禁用通用写入与 Shell 执行工具；`codemode` 在只读 QuickJS 沙箱内仅调用既有只读与联网工具，读图零落盘透传。
-3. **交互式 `runbook`**：模型负责 `plan` / `list` / `deprecate` / `export`，默认仅随会话分支保存；队员在卡片点击以管理员权限执行 Windows PowerShell 5.1 命令（`cmd` 仅复制，高风险步须行内确认），终态静默回写会话上下文。显式导出生成 UTF-8 BOM + CRLF `.txt`。
-4. **BitLocker 控制**：支持只读 `status` 与受控 `unlock` / `decrypt`。恢复密码走本地隐藏输入通道，不进模型上下文、会话、日志或遥测；异常中断后须先复查卷状态，禁止自动重放。
-5. **原位签名升级**：发现新版后后台静默下载，安装前须用户确认。升级包须通过内置 Ed25519 公钥对清单与 `SHA256SUMS` 双重验签；独立更新器按预写事务替换 `app/`，健康检查失败自动回滚。
-6. **键盘友好交互**：桌面端与 Web 端保持「输入态」「浏览态」「浮层与弹窗态」三态闭环，支持方向键、`Enter` / `Space`、`Ctrl+J` 与分层 `Esc`；中文 IME 组合态享有最高按键优先级。
-7. **实时上下文监看与流式插队**：每个会话槽挂载 `ContextMonitor` 经 SSE 单跳直推上下文用量，三端以临界阻尼弹簧同步渲染（[ADR-057](ADR.md#adr-057会话级实时上下文监看与-h5jg6d-同步临界阻尼动效)）；流式阶段插话经 `SteeringPreemptSignal` 即时截断未闭合输出并保留在途工具副作用收敛（[ADR-058](ADR.md#adr-058steering-实时流式截断与在途工具保留)）。
+1. **权限分离与通道独立**：`cst-pilot.exe` 以普通用户权限运行，保留资源管理器拖放并避免 Windows UIPI 拦截第三方截图软件。`cst-server.exe`（含独立 Web 模式与 `--overlay` 截图浮层）默认经 UAC 提权运行以支持高权窗口捕获与全局热键，取消 UAC 或设置 `CST_ALLOW_UNELEVATED=1` 时自动降级普通权限。`AppPresence` 管理软件端存活退出，`ChannelMode`（`AppActive` / `WebActive`）独立管理写门禁。三端共享会话与凭据，同步截图与模型设置，外观和窗口几何按端保存。
+2. **受控只读工具与 `codemode`**：开放工具固定定义于 [kit.rs](../crates/cst-kit/src/kit.rs)，禁用通用写入与 Shell 执行工具。`codemode` 在只读 QuickJS 沙箱内仅调用既有只读与联网工具，读图零落盘透传。
+3. **交互式 `runbook`**：模型负责 `plan` / `list` / `deprecate` / `export`，默认仅随会话分支保存。队员在卡片点击以管理员权限执行 Windows PowerShell 5.1 命令（`cmd` 仅复制，高风险步须行内确认），终态静默回写会话上下文。显式导出生成 UTF-8 BOM + CRLF `.txt`。
+4. **BitLocker 控制**：支持只读 `status` 与受控 `unlock` / `decrypt`。恢复密码走本地隐藏输入通道，不进模型上下文、会话、日志或遥测。异常中断后须先复查卷状态，禁止自动重放。
+5. **原位签名升级**：发现新版后后台静默下载，安装前须用户确认。升级包须通过内置 Ed25519 公钥对清单与 `SHA256SUMS` 双重验签。独立更新器按预写事务替换 `app/`，健康检查失败自动回滚。
+6. **键盘友好交互**：桌面端与 Web 端保持「输入态」「浏览态」「浮层与弹窗态」三种交互状态，支持方向键、`Enter` / `Space`、`Ctrl+J` 与分层 `Esc`。中文 IME 组合态享有最高按键优先级。
+7. **实时上下文监看与流式插队**：每个会话槽挂载 `ContextMonitor` 经 SSE 单跳直推上下文用量，三端以临界阻尼弹簧同步渲染（[ADR-057](ADR.md#adr-057会话级实时上下文监看与-h5jg6d-同步临界阻尼动效)）。流式阶段插话经 `SteeringPreemptSignal` 即时截断未闭合输出并保留在途工具完成当前执行（[ADR-058](ADR.md#adr-058steering-实时流式截断与在途工具保留)）。
 
 ### 扩展 Hook 清单
 
@@ -103,9 +103,9 @@ flowchart TB
 
 三项隔离红线：
 
-1. **上下文隔离**：运行期关闭宿主目录的上下文、技能与提示词加载，忽略机主 `AGENTS.md` / `.pi/`；仓库 [AGENTS.md](../AGENTS.md) 禁止进入发行包。
+1. **上下文隔离**：运行期关闭宿主目录的上下文、技能与提示词加载，忽略机主 `AGENTS.md` / `.pi/`。仓库 [AGENTS.md](../AGENTS.md) 禁止进入发行包。
 2. **敏感路径拦截**：`PathGuard` 解析真实路径与文件身份，阻断凭据文件、`.state/` 及其硬链接/符号链接、未驻留云文件、设备路径与 NTFS 备用数据流。
-3. **默认离线与 SSRF 防护**：关闭通用核心版本检查与官方遥测；联网请求关闭环境代理，请求与重定向前校验 DNS 阻断回环与私网，仅按 `web-search.json` 放行 TUN 假 IP 网段。
+3. **默认离线与 SSRF 防护**：关闭通用核心版本检查与官方遥测。联网请求关闭环境代理，请求与重定向前校验 DNS 阻断回环与私网，仅按 `web-search.json` 放行 TUN 假 IP 网段。
 
 ---
 
