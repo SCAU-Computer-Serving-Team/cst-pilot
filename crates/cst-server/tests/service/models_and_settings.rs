@@ -1678,6 +1678,92 @@ async fn codemode_settings_roundtrip_persists_and_rejects_invalid_payloads() {
 }
 
 #[tokio::test]
+async fn voice_polish_revocation_and_two_auth_failures_do_not_reuse_old_models() {
+    use cst_server::session::events::SessionEvents;
+    use cst_server::voice::{VoiceService, polish::PolishChunkExecutor};
+    use tokio_util::sync::CancellationToken;
+
+    #[derive(Default)]
+    struct Probe {
+        calls: Mutex<Vec<String>>,
+        entered: tokio::sync::Notify,
+    }
+    impl PolishChunkExecutor for Probe {
+        fn polish_chunk<'a>(
+            &'a self,
+            model: &'a pi_ai::Model,
+            _: &'a str,
+            _: &'a str,
+            _: std::time::Instant,
+            _: CancellationToken,
+        ) -> BoxFuture<'a, Result<String, &'static str>> {
+            let mut calls = self.calls.lock().unwrap();
+            calls.push(model.provider.clone());
+            let wait = calls.len() == 1;
+            Box::pin(async move {
+                if wait {
+                    self.entered.notify_one();
+                    std::future::pending::<()>().await;
+                }
+                Err("auth_error")
+            })
+        }
+    }
+
+    let fixture = test_kit_dir();
+    let kit = Kit::new(&fixture.0).unwrap();
+    let auth = AuthRuntime::create(
+        &fixture.0,
+        Channel::Gui,
+        OaClient::new("https://oa.example").unwrap(),
+    )
+    .await
+    .unwrap();
+    for provider in ["openai", "deepseek"] {
+        auth.runtime()
+            .set_runtime_api_key(provider, "sk-test-offline")
+            .await
+            .unwrap();
+    }
+    let host = KitHost::new(
+        kit,
+        auth,
+        TelemetryOptions::default(),
+        UpdateOptions::Disabled,
+    )
+    .await
+    .unwrap();
+    let invalid = Arc::new(Mutex::new(std::collections::BTreeSet::new()));
+    let probe = Arc::new(Probe::default());
+    let service = VoiceService::new(
+        host,
+        fixture.0.join("config"),
+        fixture.0.join("voice"),
+        fixture.0.join("staging"),
+        SessionEvents::new(),
+    )
+    .with_invalid_auth(invalid.clone())
+    .with_polish_executor(probe.clone());
+    let raw = "帮我看一下蓝屏原因";
+    let polish = || service.polish_text(raw, &[], None, None, None, CancellationToken::new());
+    let (revoked, ()) = tokio::join!(polish(), async {
+        probe.entered.notified().await;
+        service.stream_cancel(None).await;
+    });
+    assert_eq!(revoked.fallback_reason.as_deref(), Some("disabled"));
+    let fallback = polish().await;
+    assert_eq!(fallback.text, raw);
+    assert!(!fallback.polished);
+    let calls = probe.calls.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert_ne!(calls[1], calls[2]);
+    assert_eq!(
+        *invalid.lock().unwrap(),
+        calls[1..].iter().cloned().collect()
+    );
+}
+
+#[tokio::test]
 async fn voice_settings_polish_models_and_silent_fallback_routes_work_end_to_end() {
     let fixture = test_kit_dir();
     let kit = Kit::new(&fixture.0).unwrap();
@@ -1838,6 +1924,14 @@ async fn voice_settings_polish_models_and_silent_fallback_routes_work_end_to_end
     assert_eq!(bad_patch.status(), reqwest::StatusCode::BAD_REQUEST);
 
     // 6b. POST /api/voice/polish/test reports unavailable model cleanly and rejects bad payloads.
+    let unauthenticated = client
+        .post(format!("{}/api/voice/polish/test", server.base_url()))
+        .header("X-CST-Client", "app")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauthenticated.status(), reqwest::StatusCode::UNAUTHORIZED);
     let test_unavail: Value = client
         .post(format!("{}/api/voice/polish/test", server.base_url()))
         .header("X-CST-Client", "app")

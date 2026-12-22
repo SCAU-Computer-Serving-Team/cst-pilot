@@ -148,7 +148,11 @@ fn write_json_line(out: &mut impl Write, value: &impl Serialize) -> io::Result<(
     out.flush()
 }
 
-fn handle_request(eng: &mut dyn engine::SttEngine, req: WorkerRequest) -> (WorkerResponse, bool) {
+fn handle_request(
+    eng: &mut dyn engine::SttEngine,
+    resampler: &mut audio::StreamResampler,
+    req: WorkerRequest,
+) -> (WorkerResponse, bool) {
     match req.cmd.as_str() {
         "ping" => {
             let mut resp = WorkerResponse::ok(req.id);
@@ -159,6 +163,7 @@ fn handle_request(eng: &mut dyn engine::SttEngine, req: WorkerRequest) -> (Worke
         "shutdown" => (WorkerResponse::ok(req.id), true),
         "stream_start" => match eng.stream_start() {
             Ok(()) => {
+                *resampler = audio::StreamResampler::default();
                 let mut resp = WorkerResponse::ok(req.id);
                 resp.streaming = Some(eng.supports_streaming());
                 (resp, false)
@@ -166,13 +171,11 @@ fn handle_request(eng: &mut dyn engine::SttEngine, req: WorkerRequest) -> (Worke
             Err(msg) => (WorkerResponse::err(req.id, "engine_error", msg), false),
         },
         "stream_chunk" => {
-            let samples = match audio::decode_pcm16_chunk_to_16k_mono(
-                req.pcm16_base64.as_deref(),
-                req.sample_rate,
-            ) {
-                Ok(s) => s,
-                Err(msg) => return (WorkerResponse::err(req.id, "invalid_input", msg), false),
-            };
+            let samples =
+                match resampler.decode(req.pcm16_base64.as_deref(), req.sample_rate, false) {
+                    Ok(s) => s,
+                    Err(msg) => return (WorkerResponse::err(req.id, "invalid_input", msg), false),
+                };
             match eng.stream_chunk(&samples) {
                 Ok(res) => {
                     let mut resp = WorkerResponse::ok(req.id);
@@ -185,9 +188,10 @@ fn handle_request(eng: &mut dyn engine::SttEngine, req: WorkerRequest) -> (Worke
             }
         }
         "stream_finish" => {
-            let tail = match audio::decode_pcm16_chunk_to_16k_mono(
+            let tail = match std::mem::take(resampler).decode(
                 req.pcm16_base64.as_deref(),
                 req.sample_rate,
+                true,
             ) {
                 Ok(s) => s,
                 Err(msg) => {
@@ -214,6 +218,7 @@ fn handle_request(eng: &mut dyn engine::SttEngine, req: WorkerRequest) -> (Worke
         }
         "stream_cancel" => {
             eng.stream_cancel();
+            *resampler = audio::StreamResampler::default();
             (WorkerResponse::ok(req.id), false)
         }
         "transcribe" => {
@@ -290,6 +295,7 @@ fn main() {
         return;
     }
 
+    let mut resampler = audio::StreamResampler::default();
     let stdin = io::stdin().lock();
     for line in stdin.lines() {
         let Ok(line) = line else {
@@ -313,7 +319,7 @@ fn main() {
                 continue;
             }
         };
-        let (resp, should_exit) = handle_request(eng.as_mut(), req);
+        let (resp, should_exit) = handle_request(eng.as_mut(), &mut resampler, req);
         if write_json_line(&mut stdout, &resp).is_err() {
             break;
         }
@@ -330,10 +336,12 @@ mod tests {
 
     #[test]
     fn mock_worker_handles_ping_silence_speech_and_shutdown() {
+        let mut resampler = audio::StreamResampler::default();
         let mut eng = engine::MockEngine::new("test-model");
 
         let (ping_resp, exit) = handle_request(
             &mut eng,
+            &mut resampler,
             WorkerRequest {
                 id: "1".into(),
                 cmd: "ping".into(),
@@ -347,6 +355,7 @@ mod tests {
         let silent_pcm = vec![0u8; 3200];
         let (sil_resp, _) = handle_request(
             &mut eng,
+            &mut resampler,
             WorkerRequest {
                 id: "2".into(),
                 cmd: "transcribe".into(),
@@ -364,6 +373,7 @@ mod tests {
             .collect();
         let (sp_resp, _) = handle_request(
             &mut eng,
+            &mut resampler,
             WorkerRequest {
                 id: "3".into(),
                 cmd: "transcribe".into(),
@@ -378,6 +388,7 @@ mod tests {
 
         let (bad_resp, _) = handle_request(
             &mut eng,
+            &mut resampler,
             WorkerRequest {
                 id: "bad".into(),
                 cmd: "transcribe".into(),
@@ -391,6 +402,7 @@ mod tests {
 
         let (sd_resp, exit) = handle_request(
             &mut eng,
+            &mut resampler,
             WorkerRequest {
                 id: "4".into(),
                 cmd: "shutdown".into(),
@@ -404,6 +416,7 @@ mod tests {
 
     #[test]
     fn invalid_finish_releases_the_stream() {
+        let mut resampler = audio::StreamResampler::default();
         let mut eng = engine::MockEngine::new("test-stream");
         let request = |cmd: &str| WorkerRequest {
             id: "test".into(),
@@ -412,16 +425,26 @@ mod tests {
             pcm16_base64: Some(STANDARD.encode([0])),
             wav_base64: None,
         };
-        assert!(handle_request(&mut eng, request("stream_start")).0.ok);
-        assert!(!handle_request(&mut eng, request("stream_finish")).0.ok);
+        assert!(
+            handle_request(&mut eng, &mut resampler, request("stream_start"))
+                .0
+                .ok
+        );
+        assert!(
+            !handle_request(&mut eng, &mut resampler, request("stream_finish"))
+                .0
+                .ok
+        );
         assert!(engine::SttEngine::stream_chunk(&mut eng, &[1.0]).is_err());
     }
 
     #[test]
     fn mock_worker_handles_streaming_lifecycle_and_cancel() {
+        let mut resampler = audio::StreamResampler::default();
         let mut eng = engine::MockEngine::new("test-stream");
         let (st, _) = handle_request(
             &mut eng,
+            &mut resampler,
             WorkerRequest {
                 id: "s1".into(),
                 cmd: "stream_start".into(),
@@ -437,6 +460,7 @@ mod tests {
             .collect();
         let (ch, _) = handle_request(
             &mut eng,
+            &mut resampler,
             WorkerRequest {
                 id: "s2".into(),
                 cmd: "stream_chunk".into(),
@@ -450,6 +474,7 @@ mod tests {
 
         let (fin, _) = handle_request(
             &mut eng,
+            &mut resampler,
             WorkerRequest {
                 id: "s3".into(),
                 cmd: "stream_finish".into(),
@@ -460,9 +485,15 @@ mod tests {
         );
         assert!(fin.ok && fin.is_final == Some(true) && fin.speech_detected == Some(true));
         assert_eq!(fin.duration_ms, Some(400));
+        assert_eq!(fin.segments, Some(vec![fin.text.clone().unwrap()]));
+        assert_eq!(
+            serde_json::to_value(&fin).unwrap()["segments"][0],
+            fin.text.unwrap()
+        );
 
         let (st2, _) = handle_request(
             &mut eng,
+            &mut resampler,
             WorkerRequest {
                 id: "s4".into(),
                 cmd: "stream_start".into(),
@@ -474,6 +505,7 @@ mod tests {
         assert!(st2.ok);
         let (can, _) = handle_request(
             &mut eng,
+            &mut resampler,
             WorkerRequest {
                 id: "s5".into(),
                 cmd: "stream_cancel".into(),

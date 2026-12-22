@@ -225,21 +225,31 @@ export function useVoiceInput({
 	const dispatchRef = useRef<(event: VoiceFsmEvent) => void>(() => {});
 
 	const startCloudPolish = useCallback(
-		(opId: number, activeDraftKey: string, rawText: string, streamId: string | null, contextPrefix?: string) => {
+		(
+			opId: number,
+			activeDraftKey: string,
+			rawText: string,
+			streamId: string | null,
+			startedAt: number,
+			contextPrefix?: string,
+		) => {
 			clearPolishHandles();
 			const abort = new AbortController();
 			polishAbortRef.current = abort;
 			const segments = pendingSegmentsRef.current;
 			pendingSegmentsRef.current = [];
 
-			polishStartedAtRef.current = performance.now();
+			polishStartedAtRef.current = startedAt;
 			polishRawCharsRef.current = Array.from(rawText).length;
 
-			// Strict local 4-second wall-clock deadline starting now.
-			polishTimeoutRef.current = window.setTimeout(() => {
-				polishTimeoutRef.current = null;
-				dispatchRef.current({ type: "polishTimeout4s", opId });
-			}, VOICE_POLISH_HARD_TIMEOUT_MS);
+			// Include local prefix extraction and editor updates in the same budget.
+			polishTimeoutRef.current = window.setTimeout(
+				() => {
+					polishTimeoutRef.current = null;
+					dispatchRef.current({ type: "polishTimeout4s", opId });
+				},
+				Math.max(0, Math.ceil(startedAt + VOICE_POLISH_HARD_TIMEOUT_MS - performance.now())),
+			);
 
 			void polishVoiceText(
 				{
@@ -250,6 +260,7 @@ export function useVoiceInput({
 					opId,
 				},
 				abort.signal,
+				startedAt,
 			)
 				.then((resp) => {
 					if (abort.signal.aborted || !mountedRef.current) return;
@@ -325,9 +336,10 @@ export function useVoiceInput({
 						editorRef.current.onCommitFinalText(effect.text, effect.fadeSettle);
 						break;
 					case "commitPendingSpanAndStartPolish": {
+						const startedAt = performance.now();
 						const prefix = editorRef.current.getContextPrefix(effect.span.start);
 						editorRef.current.onCommitPendingSpan(effect.text, effect.span);
-						startCloudPolish(effect.opId, draftKeyRef.current, effect.text, effect.streamId, prefix);
+						startCloudPolish(effect.opId, draftKeyRef.current, effect.text, effect.streamId, startedAt, prefix);
 						break;
 					}
 					case "updatePendingSpan":
@@ -409,7 +421,7 @@ export function useVoiceInput({
 		opSeqRef.current++;
 		clearTimer();
 		clearPolishHandles();
-		abortActiveStream();
+		if (fsmRef.current.kind === "idle" || fsmRef.current.kind === "polishing") abortActiveStream();
 		startAbortRef.current?.abort();
 		startAbortRef.current = null;
 		transcribeAbortRef.current?.abort();
@@ -462,7 +474,7 @@ export function useVoiceInput({
 			dispatch({
 				type: "stopCutoff",
 				opId: cur.opId,
-				anchorOffset: snap.selStart,
+				anchorOffset: snap.selEnd,
 				canPolish: aiPolishEnabled() && !shouldBypassPolish(cur.liveText),
 			});
 		}
@@ -505,7 +517,7 @@ export function useVoiceInput({
 					dispatch({
 						type: "stopCutoff",
 						opId: pending.opId,
-						anchorOffset: selStart,
+						anchorOffset: selEnd,
 						canPolish: aiPolishEnabled() && !shouldBypassPolish(pending.liveText),
 					});
 				} else {
@@ -514,7 +526,7 @@ export function useVoiceInput({
 						opId: pending.opId,
 						rawText: pending.rawText,
 						speculativePolished: pending.speculativePolished,
-						anchorOffset: selStart,
+						anchorOffset: selEnd,
 						canPolish: aiPolishEnabled() && !shouldBypassPolish(pending.rawText),
 					});
 				}
@@ -555,6 +567,16 @@ export function useVoiceInput({
 		if (appActive || voiceUnavailable || disabled) cancelAll();
 	}, [disabled, appActive, voiceUnavailable, cancelAll]);
 
+	const polishModelKey = JSON.stringify(voiceResource.data?.settings.polishModel ?? "auto");
+	const previousModel = useRef(polishModelKey);
+	const polishDisabled = voiceResource.data?.settings.aiPolish === false;
+	useLayoutEffect(() => {
+		if (fsmRef.current.kind === "polishing" && (polishDisabled || previousModel.current !== polishModelKey)) {
+			dispatch({ type: "disabledOrCleared" });
+		}
+		previousModel.current = polishModelKey;
+	}, [polishDisabled, polishModelKey, dispatch]);
+
 	const stopAndTranscribe = useCallback(
 		async (expectedOpId?: number) => {
 			const cur = fsmRef.current;
@@ -578,27 +600,13 @@ export function useVoiceInput({
 				const audio = await handle.stop();
 				if (fsmRef.current.kind !== "flushingLocal" || fsmRef.current.opId !== opId) return;
 				if (audio.durationMs < 250) {
-					dispatch({
-						type: "localFinished",
-						opId,
-						rawText: "",
-						speculativePolished: null,
-						anchorOffset: 0,
-						canPolish: false,
-					});
+					dispatch({ type: "captureFailed", opId });
 					return;
 				}
 				const sid = await loop;
 				if (fsmRef.current.kind !== "flushingLocal" || fsmRef.current.opId !== opId) return;
 				if (!sid && !audio.pcm16Bytes.length) {
-					dispatch({
-						type: "localFinished",
-						opId,
-						rawText: "",
-						speculativePolished: null,
-						anchorOffset: 0,
-						canPolish: false,
-					});
+					dispatch({ type: "captureFailed", opId });
 					return;
 				}
 				const result = sid
@@ -626,7 +634,7 @@ export function useVoiceInput({
 						opId,
 						rawText: clean,
 						speculativePolished: spec,
-						anchorOffset: snap.selStart,
+						anchorOffset: snap.selEnd,
 						canPolish: aiPolishEnabled() && !shouldBypassPolish(clean),
 					});
 				}
@@ -641,7 +649,7 @@ export function useVoiceInput({
 
 	const beginRecording = useCallback(
 		async (isHold: boolean) => {
-			if (disabledRef.current || fsmRef.current.kind !== "idle") {
+			if (disabledRef.current || fsmRef.current.kind !== "idle" || editorRef.current.readSnapshot().imeComposing) {
 				return;
 			}
 
@@ -773,7 +781,12 @@ export function useVoiceInput({
 				streamLoopPromiseRef.current = (async (): Promise<string | null> => {
 					const started = await startVoiceStream();
 					const sid = started.streamId;
-					if (fsmRef.current.kind !== "recording" || fsmRef.current.opId !== opId || !started.streaming) {
+					if (
+						fsmRef.current.kind !== "recording" ||
+						fsmRef.current.opId !== opId ||
+						streamAbort.signal.aborted ||
+						!started.streaming
+					) {
 						if (sid) cancelVoiceStream(sid);
 						return null;
 					}
@@ -792,7 +805,8 @@ export function useVoiceInput({
 					}
 					return sid;
 				})().catch(() => {
-					if (fsmRef.current.kind === "recording" && fsmRef.current.opId === opId) {
+					const active = fsmRef.current;
+					if ((active.kind === "recording" || active.kind === "flushingLocal") && active.opId === opId) {
 						dispatch({ type: "captureFailed", opId });
 					}
 					return null;

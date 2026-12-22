@@ -8,17 +8,19 @@ export type PlainEditorSnapshot = {
 
 type FlatSegment =
 	| { kind: "text"; node: Text; stripLeading: number; start: number; end: number }
-	| { kind: "br"; node: HTMLElement; start: number; end: number }
+	| { kind: "br" | "chip"; node: HTMLElement; start: number; end: number }
 	| { kind: "block-nl"; node: HTMLElement; start: number; end: number };
 
 const CONTEXT_PREFIX_SEND_MAX_CHARS = 512;
+// Each non-editable chip occupies one position but never enters the cloud context.
+const CHIP_PLACEHOLDER = "\uFFFC";
 
 function isBlockElement(el: HTMLElement): boolean {
 	return el.tagName === "DIV" || el.tagName === "P";
 }
 
 function isIgnoredElement(el: HTMLElement): boolean {
-	return el.hasAttribute("data-voice-preview") || el.classList.contains("composer-chip");
+	return el.hasAttribute("data-voice-preview");
 }
 
 function isSentinelBr(el: HTMLElement, root: HTMLElement): boolean {
@@ -83,6 +85,14 @@ function collectSegments(root: HTMLElement): { text: string; segments: FlatSegme
 		if (node.nodeType !== Node.ELEMENT_NODE) return;
 		const el = node as HTMLElement;
 		if (isIgnoredElement(el)) return;
+		if (el.classList.contains("composer-chip")) {
+			const start = text.length;
+			text += CHIP_PLACEHOLDER;
+			segments.push({ kind: "chip", node: el, start, end: text.length });
+			emittedAny = true;
+			endedWithBlockOrBr = false;
+			return;
+		}
 		if (el.tagName === "BR") {
 			if (isSentinelBr(el, root)) return;
 			const start = text.length;
@@ -146,8 +156,14 @@ function domPointToFlatOffset(root: HTMLElement, container: Node, offset: number
 		}
 		if (node.nodeType !== Node.ELEMENT_NODE) return;
 		const el = node as HTMLElement;
-		if (el !== root && isIgnoredElement(el)) {
-			if (el === container || el.contains(container)) found = true;
+		if (el !== root && (isIgnoredElement(el) || el.classList.contains("composer-chip"))) {
+			if (el === container || el.contains(container)) {
+				found = true;
+			} else if (!isIgnoredElement(el)) {
+				pos += 1;
+				emittedAny = true;
+				endedWithBlockOrBr = false;
+			}
 			return;
 		}
 		if (el.tagName === "BR") {
@@ -270,6 +286,11 @@ function flatOffsetToDomPoint(
 			break;
 		}
 		if (clamped <= seg.end) {
+			const separator = seg.kind === "chip" && clamped === seg.end ? seg.node.nextSibling : null;
+			if (separator?.nodeType === Node.TEXT_NODE && separator.textContent?.startsWith(chipCaretSpace)) {
+				pt = { node: separator, offset: chipCaretSpace.length };
+				break;
+			}
 			if (seg.kind === "text") {
 				pt = { node: seg.node, offset: seg.stripLeading + (clamped - seg.start) };
 			} else if (seg.kind === "block-nl") {
@@ -333,7 +354,10 @@ function setPlainEditorSelection(root: HTMLElement, selStart: number, selEnd: nu
 
 export function extractContextPrefixBefore(root: HTMLElement, utf16Offset: number): string | undefined {
 	const { text } = collectSegments(root);
-	const prefix = text.slice(0, Math.max(0, Math.min(text.length, utf16Offset))).trim();
+	const prefix = text
+		.slice(0, Math.max(0, Math.min(text.length, utf16Offset)))
+		.replaceAll(CHIP_PLACEHOLDER, "")
+		.trim();
 	if (!prefix) return undefined;
 	// Send up to 512 chars so `cst-server` redacts multi-char credentials/BitLocker keys
 	// across boundaries before truncating to the 120-char LLM context window.

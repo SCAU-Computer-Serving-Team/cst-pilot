@@ -2252,9 +2252,15 @@ impl ComposerView {
         cx: &mut Context<Self>,
     ) {
         if self.voice_settings != settings || self.voice_config_error != config_error {
+            let polish_invalidated = self.is_voice_polishing()
+                && (!settings.ai_polish
+                    || settings.polish_model != self.voice_settings.polish_model);
             self.voice_settings = settings;
             self.voice_config_error = config_error;
-            if !self.voice_settings.enabled || self.voice_config_error.is_some() {
+            if polish_invalidated
+                || !self.voice_settings.enabled
+                || self.voice_config_error.is_some()
+            {
                 self.cancel_voice_all(cx);
             }
             cx.notify();
@@ -2342,7 +2348,19 @@ impl ComposerView {
         if byte_end == 0 {
             return None;
         }
-        let prefix = raw[..byte_end].trim();
+        // The editor stores command and file tokens as their full text, including local paths.
+        let mut plain = String::new();
+        let mut cursor = 0;
+        for token in content.tokens() {
+            let range = token.range();
+            if range.start >= byte_end {
+                break;
+            }
+            plain.push_str(&raw[cursor..range.start]);
+            cursor = range.end.min(byte_end);
+        }
+        plain.push_str(&raw[cursor..byte_end]);
+        let prefix = plain.trim();
         if prefix.is_empty() {
             return None;
         }
@@ -2484,6 +2502,15 @@ impl ComposerView {
         let polish_duration_ms = self
             .voice_polish_started_at
             .map_or(0, |started| started.elapsed().as_millis() as u64);
+        // A busy UI thread can process a late response before the timer callback.
+        let event = match event {
+            VoiceFsmEvent::PolishResponse { op_id, .. }
+                if polish_duration_ms >= VOICE_POLISH_HARD_TIMEOUT_MS =>
+            {
+                VoiceFsmEvent::PolishTimeout4s { op_id }
+            }
+            other => other,
+        };
         let (next, effects) = voice_fsm::transition(prev, event);
         self.voice_fsm = next;
         if !self.is_voice_recording() {
@@ -2687,9 +2714,11 @@ impl ComposerView {
         cx: &mut Context<Self>,
     ) {
         // Strict local 4-second wall-clock hard deadline starting now.
+        let deadline = self.voice_polish_started_at.unwrap_or_else(Instant::now)
+            + Duration::from_millis(VOICE_POLISH_HARD_TIMEOUT_MS);
         self.voice_polish_timeout_task = Some(cx.spawn_in(window, async move |weak, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(VOICE_POLISH_HARD_TIMEOUT_MS))
+                .timer(deadline.saturating_duration_since(Instant::now()))
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
                 this.dispatch_voice_fsm(VoiceFsmEvent::PolishTimeout4s { op_id }, window, cx);
@@ -2707,6 +2736,10 @@ impl ComposerView {
         self.voice_polish_task = Some(cx.spawn_in(window, async move |weak, cx| {
             let res = client.polish_voice(req).await;
             let _ = weak.update_in(cx, |this, window, cx| {
+                if !matches!(&this.voice_fsm, VoiceFsmState::Polishing { op_id: current, draft_key: key, .. }
+                    if *current == op_id && *key == draft_key) {
+                    return;
+                }
                 this.voice_polish_task = None;
                 // Cancel the 4s local deadline once the cloud response has arrived so an
                 // IME-deferred result is never killed while the user finishes selecting text.
@@ -2758,7 +2791,7 @@ impl ComposerView {
         cx: &mut Context<Self>,
     ) {
         self.voice_pending_segments = pending.segments;
-        let (_, anchor_u16, _) = self.snapshot_editor_utf16(cx);
+        let (_, _, anchor_u16) = self.snapshot_editor_utf16(cx);
         let can_polish = self.voice_settings.ai_polish && !should_bypass_polish(&pending.raw_text);
         if pending.is_cutoff {
             self.dispatch_voice_fsm(
@@ -2844,7 +2877,7 @@ impl ComposerView {
             });
             return true;
         }
-        let (_, anchor_u16, _) = self.snapshot_editor_utf16(cx);
+        let (_, _, anchor_u16) = self.snapshot_editor_utf16(cx);
         let can_polish = self.voice_settings.ai_polish && !should_bypass_polish(&live_text);
         self.dispatch_voice_fsm(
             VoiceFsmEvent::StopCutoff {
@@ -3206,12 +3239,6 @@ impl ComposerView {
                                     let sid = stream.id().to_owned();
                                     let _ = weak.update_in(cx, |this, window, cx| {
                                         if this.voice_op_seq == op_id.get() {
-                                            if let Some(rec) = this.voice_recording.as_ref()
-                                                && rec.op_id == op_id
-                                                && let Some(ref handle) = rec.handle
-                                            {
-                                                handle.mark_streaming_active();
-                                            }
                                             this.dispatch_voice_fsm(
                                                 VoiceFsmEvent::StreamReady {
                                                     op_id,
@@ -3381,7 +3408,6 @@ impl ComposerView {
             return;
         };
         let stream_task = self.voice_stream_task.take();
-        let live_pcm16 = handle.live_pcm16();
         let join = handle.signal_stop_and_take_join();
         let client = self.client.clone();
         self.dispatch_voice_fsm(VoiceFsmEvent::StopNormal { op_id }, window, cx);
@@ -3393,15 +3419,22 @@ impl ComposerView {
             let result = async {
                 let audio = audio.filter(|a| a.duration_ms >= 250)?;
                 match stream_task?.await.ok()? {
-                    Some(stream) => stream
-                        .finish(drain_pcm16_buffer(&live_pcm16, 0), audio.sample_rate)
-                        .await
-                        .ok(),
-                    None if !audio.pcm16_le.is_empty() => client
-                        .transcribe_voice_pcm16(audio.pcm16_le, audio.sample_rate)
-                        .await
-                        .ok(),
-                    None => None,
+                    Some(stream) => {
+                        let out = stream.finish(audio.pcm16_le, audio.sample_rate).await.ok()?;
+                        out.speech_detected.then_some((out.text, out.segments, out.speculative_polished))
+                    }
+                    None => {
+                        let mut texts = Vec::new();
+                        let mut segments = Vec::new();
+                        for chunk in audio.offline_chunks() {
+                            let out = client.transcribe_voice_pcm16(chunk.to_vec(), audio.sample_rate).await.ok()?;
+                            if out.speech_detected && !out.text.is_empty() {
+                                texts.push(out.text);
+                                segments.extend(out.segments);
+                            }
+                        }
+                        Some((texts.join(" "), segments, None))
+                    }
                 }
             }
             .await;
@@ -3413,16 +3446,7 @@ impl ComposerView {
                     return;
                 }
                 this.voice_stop_task = None;
-                let (raw_text, segments, speculative_polished) = match result
-                    .filter(|out| out.speech_detected && !out.text.trim().is_empty())
-                {
-                    Some(out) => (
-                        out.text.trim().to_owned(),
-                        out.segments,
-                        out.speculative_polished,
-                    ),
-                    None => (String::new(), Vec::new(), None),
-                };
+                let (raw_text, segments, speculative_polished) = result.unwrap_or_default();
                 if this.is_ime_composing(window, cx) {
                     this.clear_voice_preview(cx);
                     if !raw_text.is_empty() {
@@ -3540,7 +3564,8 @@ impl ComposerView {
         let mut inserted_span = (0usize, 0usize);
         self.voice_applying_edit = true;
         self.textarea.update(cx, |st, cx| {
-            let start_b = st.selected_range().start;
+            let start_b = st.selected_range().end;
+            st.set_selected_range(start_b..start_b, cx);
             st.insert(text, window, cx);
             inserted_span = (start_b, start_b + text.len());
             if focus_editor {
@@ -6443,7 +6468,7 @@ mod tests {
             view.textarea.update(cx, |st, cx| {
                 st.insert("前缀 后缀", window, cx);
                 let mid = "前缀 ".len();
-                st.set_selected_range(mid..mid, cx);
+                st.set_selected_range(0..mid, cx);
             });
 
             // 1. Recording + partial text -> stop_voice_cutoff (■ / Esc) keeps text & enters Polishing.
@@ -6579,7 +6604,21 @@ mod tests {
             assert!(view.stop_voice_cutoff(window, cx));
             assert!(view.is_voice_polishing());
             let before_timeout = view.textarea.read(cx).content().text().to_string();
-            view.dispatch_voice_fsm(VoiceFsmEvent::PolishTimeout4s { op_id: op3 }, window, cx);
+            view.voice_polish_started_at = Some(Instant::now() - Duration::from_secs(4));
+            view.dispatch_voice_fsm(
+                VoiceFsmEvent::PolishResponse {
+                    op_id: op3,
+                    draft_key: "new".into(),
+                    polished_text: Some("迟到的结果".into()),
+                    fallback_reason: None,
+                    editor_text: before_timeout.clone(),
+                    sel_start: 0,
+                    sel_end: 0,
+                    ime_composing: false,
+                },
+                window,
+                cx,
+            );
             assert!(!view.is_voice_busy());
             assert_eq!(
                 view.textarea.read(cx).content().text().as_ref(),
@@ -6682,6 +6721,31 @@ mod tests {
                 view.textarea.read(cx).content().text().as_ref(),
                 "查一下系统蓝屏。谢谢"
             );
+            let token = "@private.txt";
+            let content = InputContent::new(format!("{token} 说明😀"))
+                .with_token(
+                    0..token.len(),
+                    UiInlineToken::new("file:private.txt", token),
+                )
+                .unwrap();
+            let end = content.text().encode_utf16().count();
+            view.textarea
+                .update(cx, |st, cx| st.set_value(content, _window, cx));
+            assert_eq!(
+                view.extract_context_prefix_before(end, cx).as_deref(),
+                Some("说明😀")
+            );
+            let op_id = view.next_voice_op_id();
+            view.voice_fsm = VoiceFsmState::Polishing {
+                op_id,
+                draft_key: "new".into(),
+                span: PendingPolishSpan::new(0, token).unwrap(),
+                deferred_result: None,
+            };
+            let mut settings = view.voice_settings.clone();
+            settings.ai_polish = false;
+            view.sync_voice_settings(settings, None, cx);
+            assert!(!view.is_voice_busy());
         })
         .unwrap();
     }

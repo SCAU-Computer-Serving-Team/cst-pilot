@@ -449,14 +449,15 @@ button.settings-key-kbd:disabled { opacity: 0.45; cursor: not-allowed; }
 .settings-voice-mic-menu .settings-format-option { height: 30px; padding: 0 7px; gap: 8px; }
 .settings-voice-polish-group { display: flex; flex-direction: column; }
 .settings-voice-polish-control { display: inline-flex; align-items: center; gap: var(--space-inline); flex: none; max-width: 100%; }
+.settings-voice-polish-control > .settings-format-dropdown { flex: 0 1 320px; min-width: 0; }
 .settings-voice-polish-trigger { width: 320px; max-width: 100%; padding: 0 11px; cursor: default; }
 .settings-voice-polish-trigger .settings-voice-check-slot > svg { color: var(--text-secondary); transition: transform var(--normal) var(--ease-out); }
 .settings-voice-polish-trigger[aria-expanded="true"] .settings-voice-check-slot > svg { transform: rotate(180deg); }
-.settings-voice-polish-menu { width: 320px; left: 0; right: auto; max-height: 269px; overflow-y: auto; transform-origin: top left; }
+.settings-voice-polish-menu { width: 320px; max-width: 100%; left: 0; right: auto; max-height: 269px; overflow-y: auto; transform-origin: top left; }
 .settings-voice-polish-option { height: 30px; padding: 0 7px; gap: 8px; flex: none; }
 .settings-voice-polish-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; text-align: left; }
-.settings-voice-polish-meta { display: inline-flex; align-items: center; gap: 6px; flex: none; }
-.settings-voice-polish-provider { color: var(--text-muted); font-size: var(--font-caption); font-weight: 400; white-space: nowrap; }
+.settings-voice-polish-meta { max-width: 50%; display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.settings-voice-polish-provider { overflow: hidden; text-overflow: ellipsis; color: var(--text-muted); font-size: var(--font-caption); font-weight: 400; white-space: nowrap; }
 .settings-voice-check-slot { width: 14px; flex: none; display: inline-flex; align-items: center; justify-content: center; }
 .settings-voice-polish-option[aria-selected="true"] .settings-voice-check-slot > svg { color: var(--accent-ink); }
 .settings-voice-menu-divider { height: 1px; margin: 2px 0; background: var(--border-subtle); flex: none; }

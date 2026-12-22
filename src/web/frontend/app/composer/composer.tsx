@@ -840,9 +840,9 @@ export function Composer({
 				applyingVoiceEditRef.current = true;
 				removeVoicePreview();
 				const snap = readPlainEditorSnapshot(root);
-				const caretAfter = snap.selStart + spoken.length;
+				const caretAfter = snap.selEnd + spoken.length;
 				focusEditorForVoiceIfNeeded(root);
-				replacePlainRange(root, snap.selStart, snap.selEnd, spoken, caretAfter, caretAfter, fadeSettle);
+				replacePlainRange(root, snap.selEnd, snap.selEnd, spoken, caretAfter, caretAfter, fadeSettle);
 				prevVoiceSnapRef.current = null;
 				syncFromEditor();
 				applyingVoiceEditRef.current = false;
@@ -855,10 +855,9 @@ export function Composer({
 				removeVoicePreview();
 				const snap = readPlainEditorSnapshot(root);
 				const replaceStart = Math.min(span.start, snap.text.length);
-				const replaceEnd = Math.max(replaceStart, Math.min(snap.selEnd, snap.text.length));
 				const caretAfter = replaceStart + spoken.length;
 				focusEditorForVoiceIfNeeded(root);
-				replacePlainRange(root, replaceStart, replaceEnd, spoken, caretAfter, caretAfter, false);
+				replacePlainRange(root, replaceStart, replaceStart, spoken, caretAfter, caretAfter, false);
 				wrapPendingSpan(root, span.start, span.end);
 				syncFromEditor();
 				prevVoiceSnapRef.current = readPlainEditorSnapshot(root);

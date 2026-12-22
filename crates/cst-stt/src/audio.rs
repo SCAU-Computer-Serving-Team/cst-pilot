@@ -69,32 +69,59 @@ pub fn decode_audio_to_16k_mono(
     })
 }
 
-/// Decodes a streaming base64-encoded little-endian PCM16 mono chunk into 16 kHz normalized `f32`
-/// samples (`-1.0..=1.0`). Empty input returns an empty sample buffer.
-pub fn decode_pcm16_chunk_to_16k_mono(
-    pcm16_b64: Option<&str>,
-    sample_rate: Option<u32>,
-) -> Result<Vec<f32>, String> {
-    let Some(raw) = pcm16_b64.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(Vec::new());
-    };
-    let rate = sample_rate.unwrap_or(TARGET_SAMPLE_RATE);
-    if !(8_000..=192_000).contains(&rate) {
-        return Err("不支持的音频采样率。".into());
-    }
-    let bytes = decode_bounded_b64(raw)?;
-    let (chunks, rem) = bytes.as_chunks::<2>();
-    if !rem.is_empty() {
-        return Err("PCM16 音频字节长度无效。".into());
-    }
-    let samples: Vec<f32> = chunks
-        .iter()
-        .map(|c| i16::from_le_bytes(*c) as f32 / 32768.0)
-        .collect();
-    if rate == TARGET_SAMPLE_RATE {
-        Ok(samples)
-    } else {
-        Ok(resample_linear(&samples, rate, TARGET_SAMPLE_RATE))
+/// Fractional source position in units of 1 / TARGET_SAMPLE_RATE sample.
+/// Keep only the input needed for the next interpolation across RPC boundaries.
+#[derive(Default)]
+pub struct StreamResampler {
+    rate: Option<u32>,
+    phase: u64,
+    pending: Vec<f32>,
+}
+
+impl StreamResampler {
+    pub fn decode(
+        &mut self,
+        pcm: Option<&str>,
+        sample_rate: Option<u32>,
+        finish: bool,
+    ) -> Result<Vec<f32>, String> {
+        if let Some(raw) = pcm.map(str::trim).filter(|s| !s.is_empty()) {
+            let rate = sample_rate.unwrap_or(TARGET_SAMPLE_RATE);
+            if !(8_000..=192_000).contains(&rate) || self.rate.is_some_and(|prev| prev != rate) {
+                return Err("流式音频采样率无效或发生变化。".into());
+            }
+            let bytes = decode_bounded_b64(raw)?;
+            let (chunks, rem) = bytes.as_chunks::<2>();
+            if !rem.is_empty() {
+                return Err("PCM16 音频字节长度无效。".into());
+            }
+            self.rate = Some(rate);
+            let samples = chunks
+                .iter()
+                .map(|c| i16::from_le_bytes(*c) as f32 / 32768.0);
+            if rate == TARGET_SAMPLE_RATE {
+                return Ok(samples.collect());
+            }
+            self.pending.extend(samples);
+        }
+        let step = u64::from(self.rate.unwrap_or(TARGET_SAMPLE_RATE));
+        let unit = u64::from(TARGET_SAMPLE_RATE);
+        let end = self.pending.len() as u64 * unit;
+        let mut out = Vec::with_capacity(((end - self.phase) / step) as usize);
+        while self.phase + step <= end {
+            let index = (self.phase / unit) as usize;
+            let fraction = (self.phase % unit) as f32 / unit as f32;
+            if !finish && fraction > 0.0 && index + 1 == self.pending.len() {
+                break;
+            }
+            let first = self.pending[index];
+            let next = self.pending.get(index + 1).copied().unwrap_or(first);
+            out.push(first + (next - first) * fraction);
+            self.phase += step;
+        }
+        self.pending.drain(..(self.phase / unit) as usize);
+        self.phase %= unit;
+        Ok(out)
     }
 }
 
@@ -273,6 +300,37 @@ mod tests {
         wav.extend_from_slice(&data_bytes.to_le_bytes());
         wav.extend_from_slice(data);
         wav
+    }
+
+    #[test]
+    fn streaming_resample_is_independent_of_packet_boundaries() {
+        let samples: Vec<i16> = (0..1001).map(|i| (i * 43) as i16).collect();
+        let source: Vec<_> = samples.iter().map(|&s| s as f32 / 32768.0).collect();
+        for rate in [8_000, 16_000, 44_100, 48_000, 192_000] {
+            let expected = resample_linear(&source, rate, TARGET_SAMPLE_RATE);
+            for size in [1, 17, 200] {
+                let mut decoder = StreamResampler::default();
+                let mut actual = Vec::new();
+                for chunk in samples.chunks(size) {
+                    let pcm = STANDARD.encode(
+                        chunk
+                            .iter()
+                            .flat_map(|s| s.to_le_bytes())
+                            .collect::<Vec<_>>(),
+                    );
+                    actual.extend(decoder.decode(Some(&pcm), Some(rate), false).unwrap());
+                    assert!(decoder.pending.len() <= 12);
+                }
+                actual.extend(decoder.decode(None, None, true).unwrap());
+                assert_eq!(actual.len(), expected.len());
+                assert!(
+                    actual
+                        .iter()
+                        .zip(&expected)
+                        .all(|(a, b)| (a - b).abs() < 0.00001)
+                );
+            }
+        }
     }
 
     #[test]

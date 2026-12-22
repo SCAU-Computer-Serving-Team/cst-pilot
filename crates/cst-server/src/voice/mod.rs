@@ -228,6 +228,7 @@ pub struct VoiceService {
     shutting_down: Arc<AtomicBool>,
     polish_executor: Arc<dyn PolishChunkExecutor>,
     speculative: SpeculativePolishCache,
+    polish_scope: Mutex<CancellationToken>,
     invalid_auth: Arc<Mutex<BTreeSet<String>>>,
 }
 
@@ -318,6 +319,7 @@ impl VoiceService {
             shutting_down: Arc::new(AtomicBool::new(false)),
             polish_executor,
             speculative: SpeculativePolishCache::new(),
+            polish_scope: Mutex::default(),
             invalid_auth: Arc::new(Mutex::new(BTreeSet::new())),
         }
     }
@@ -1162,12 +1164,20 @@ impl VoiceService {
         })
     }
 
+    pub(crate) fn invalidate_polish(&self) {
+        let mut scope = self.polish_scope.lock().expect("voice polish scope");
+        scope.cancel();
+        self.speculative.cancel_stream(None, false);
+        *scope = CancellationToken::new();
+    }
+
     pub async fn stream_chunk(
         &self,
         stream_id: &str,
         pcm16_base64: &str,
         sample_rate: u32,
     ) -> Result<VoiceStreamChunkResponse, VoiceControlError> {
+        let revision = self.speculative.revision();
         let _slot = self.admit_inference()?;
         let settings = self
             .settings
@@ -1190,6 +1200,7 @@ impl VoiceService {
         if settings.ai_polish && !out.text.trim().is_empty() {
             let model = self.resolve_active_polish_model(&settings).await;
             self.speculative.observe_chunk(
+                revision,
                 stream_id,
                 pcm16_base64,
                 sample_rate,
@@ -1286,13 +1297,56 @@ impl VoiceService {
     pub async fn stream_cancel(&self, stream_id: Option<&str>) {
         // Keep completed speculative entries briefly when cancelling a specific stream so `■` cutoff
         // preserving already-recognized text can still reuse an exact speculative hit.
-        self.speculative
-            .cancel_stream(stream_id, stream_id.is_some());
+        if stream_id.is_none() {
+            self.invalidate_polish();
+        } else {
+            self.speculative.cancel_stream(stream_id, true);
+        }
         self.worker.stream_cancel(stream_id).await;
     }
 
     /// Independent, cancellable cloud AI text polish bound to a strict 4-second wall-clock budget.
     pub async fn polish_text(
+        &self,
+        raw_text: &str,
+        segments: &[String],
+        stream_id: Option<&str>,
+        context_prefix: Option<&str>,
+        op_id: Option<u64>,
+        cancel: CancellationToken,
+    ) -> VoicePolishResponse {
+        let started = Instant::now();
+        let scope = self
+            .polish_scope
+            .lock()
+            .expect("voice polish scope")
+            .child_token();
+        let _guard = scope.clone().drop_guard();
+        let reason = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => "cancelled",
+            _ = scope.cancelled() => "disabled",
+            _ = tokio::time::sleep(POLISH_HARD_TIMEOUT) => "timeout_4s",
+            response = self.polish_text_inner(raw_text, segments, stream_id, context_prefix, op_id, scope.clone()) => {
+                if scope.is_cancelled() {
+                    "disabled"
+                } else {
+                    return response;
+                }
+            }
+        };
+        VoicePolishResponse {
+            polished: false,
+            text: raw_text.trim().to_owned(),
+            polish_ms: started.elapsed().as_millis() as u64,
+            provider: None,
+            model_id: None,
+            speculative_hit: false,
+            fallback_reason: Some(reason.to_owned()),
+        }
+    }
+
+    async fn polish_text_inner(
         &self,
         raw_text: &str,
         segments: &[String],
@@ -1405,7 +1459,7 @@ impl VoiceService {
                     .as_ref()
                     .is_some_and(|m| m.provider != failed_provider)
                 {
-                    return run_text_polish(
+                    let retry = run_text_polish(
                         self.polish_executor.as_ref(),
                         Some(self.host.collection_hub().as_ref()),
                         fallback_model.as_ref(),
@@ -1417,6 +1471,12 @@ impl VoiceService {
                         cancel,
                     )
                     .await;
+                    if retry.fallback_reason.as_deref() == Some("auth_error")
+                        && let Some(provider) = retry.provider.as_deref()
+                    {
+                        self.mark_provider_auth_invalid(provider);
+                    }
+                    return retry;
                 }
             }
         }
@@ -1624,7 +1684,7 @@ impl VoiceService {
 
     pub async fn shutdown(&self) {
         self.shutting_down.store(true, Ordering::Release);
-        self.speculative.cancel_stream(None, false);
+        self.invalidate_polish();
         self.cancel_install();
         let handle = self.active_install.lock().await.take();
         if let Some(h) = handle {

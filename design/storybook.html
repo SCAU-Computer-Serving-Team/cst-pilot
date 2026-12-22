@@ -8829,7 +8829,10 @@ const STORIES = [
           </div>
           <div class="settings-hairline-row" style="min-height:52px;padding-block:0;">
             <span style="font-size:15px;color:var(--text-primary);">整理模型</span>
-            <span style="font-size:13px;color:var(--text-primary);">自动（CSTOA · DeepSeek Flash）</span>
+            <span style="display:inline-flex;align-items:center;gap:var(--space-inline);min-width:0;">
+              <span style="font-size:13px;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">自动（DeepSeek V4.1 Flash）</span>
+              <span style="display:inline-flex;align-items:center;height:28px;padding:0 10px;flex:none;border:1px solid var(--border-strong);border-radius:var(--radius-control);font-size:12px;">测试连接</span>
+            </span>
           </div>
         </div>`,
         `<div class="settings-hairline-list">
@@ -9648,8 +9651,25 @@ const STORIES = [
         });
       });
 
+      let beforeVoiceEdit = null;
+      inputEl.addEventListener("beforeinput", () => {
+        beforeVoiceEdit = { start: inputEl.selectionStart, end: inputEl.selectionEnd };
+      });
       inputEl.addEventListener("input", () => {
-        if (voiceRail.getState() === "polishing") setVoiceMode("idle");
+        if (voiceRail.getState() === "polishing" && voiceAnchor) {
+          const { prefix, raw, suffix } = voiceAnchor;
+          const value = inputEl.value;
+          const nextStart = value.length - raw.length - suffix.length;
+          const end = prefix.length + raw.length;
+          if (beforeVoiceEdit?.end <= prefix.length && inputEl.selectionEnd <= nextStart && value.endsWith(raw + suffix)) {
+            voiceAnchor.prefix = value.slice(0, nextStart);
+          } else if (beforeVoiceEdit?.start >= end && inputEl.selectionStart >= end && value.startsWith(prefix + raw)) {
+            voiceAnchor.suffix = value.slice(end);
+          } else {
+            setVoiceMode("idle");
+          }
+        }
+        beforeVoiceEdit = null;
         if (inputEl.value.startsWith("/")) openSlash();
         else if (slashOpen) closeSlash(false);
         syncInputHeight();
@@ -9777,7 +9797,8 @@ const STORIES = [
       const sendBtnEl = stageEl.querySelector("#cmp-send-btn");
       let voiceStreamTimers = [];
       let voiceTransTimer = null;
-      let voiceAnchor = null; // { prefix, suffix }
+      let voiceAnchor = null; // { prefix, raw, suffix }
+      const fullVoiceSample = "呃帮我查一下 C 盘大目录占用然后看看能不能直接清理休眠文件";
 
       const clearVoiceSimTimers = () => {
         voiceStreamTimers.forEach((tid) => window.clearTimeout(tid));
@@ -9819,17 +9840,18 @@ const STORIES = [
         clearVoiceSimTimers();
         const raw = inputEl.value;
         const pos = typeof inputEl.selectionStart === "number" ? inputEl.selectionStart : raw.length;
-        voiceAnchor = { prefix: raw.slice(0, pos), suffix: raw.slice(pos) };
+        voiceAnchor = { raw: "", prefix: raw.slice(0, pos), suffix: raw.slice(pos) };
         const steps = [
           { at: 240, text: "呃帮我查一下" },
           { at: 520, text: "呃帮我查一下 C 盘大木录" },
           { at: 840, text: "呃帮我查一下 C 盘大目录占用然后" },
           { at: 1200, text: "呃帮我查一下 C 盘大目录占用然后看看能不能" },
-          { at: 1580, text: "呃帮我查一下 C 盘大目录占用然后看看能不能直接清理休眠文件" }
+          { at: 1580, text: fullVoiceSample }
         ];
         steps.forEach((st) => {
           const tid = window.setTimeout(() => {
             if (voiceRail.getState() !== "recording" || !voiceAnchor) return;
+            voiceAnchor.raw = st.text;
             const nextVal = `${voiceAnchor.prefix}${st.text}${voiceAnchor.suffix}`;
             inputEl.value = nextVal;
             const caret = voiceAnchor.prefix.length + st.text.length;
@@ -9844,6 +9866,7 @@ const STORIES = [
         clearVoiceSimTimers();
         if (nextMode !== "idle") closeSlash(false);
         box.dataset.voiceActive = String(nextMode === "recording" || nextMode === "flushing");
+        inputEl.readOnly = nextMode === "recording" || nextMode === "flushing";
         inputEl.dataset.voiceCaretHidden = String(nextMode === "recording" || nextMode === "flushing");
         voiceRail.setBarCount((box.clientWidth || 600) < 520 ? 10 : 24);
         voiceRail.setState(nextMode, { instant });
@@ -9854,11 +9877,12 @@ const STORIES = [
         } else if (nextMode === "polishing" && autoFinish) {
           voiceTransTimer = window.setTimeout(() => {
             if (voiceRail.getState() !== "polishing") return;
-            const polished = "帮我查一下 C 盘大目录占用，看看能不能直接清理休眠文件。";
-            if (voiceAnchor) {
-              inputEl.value = `${voiceAnchor.prefix}${polished}${voiceAnchor.suffix}`;
-            } else if (!inputEl.value.trim()) {
-              inputEl.value = polished;
+            if (voiceAnchor && voiceAnchor.raw === fullVoiceSample) {
+              const { prefix, raw, suffix } = voiceAnchor;
+              if (inputEl.value === prefix + raw + suffix) {
+                const polished = "帮我查一下 C 盘大目录占用，看看能不能直接清理休眠文件。";
+                inputEl.setRangeText(polished, prefix.length, prefix.length + raw.length, "preserve");
+              }
             }
             syncInputHeight({ instant: false });
             voiceAnchor = null;
@@ -16837,6 +16861,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
         const fullText = `${prefix}${trimmed}${suffix}`;
         const start = prefix.length;
         const end = start + trimmed.length;
+        const polished = trimmed === DEMO_RAW_CHUNKS.at(-1).text ? DEMO_POLISHED : trimmed;
         const span = { start, end, expectedText: trimmed };
         fsm = { kind: "polishing", opId, span };
         editorEl.focus({ preventScroll: true });
@@ -16849,13 +16874,19 @@ Next: 核对开机自启项与后台高负载进程。</div>
             if (fsm.kind !== "polishing" || fsm.opId !== opId) return;
             const cur = getPlainText();
             const { start: s, end: e, expectedText } = fsm.span;
-            if (cur.slice(s, e) !== expectedText) return;
-            const replaced = `${cur.slice(0, s)}${DEMO_POLISHED}${cur.slice(e)}`;
+            if (cur.slice(s, e) !== expectedText) {
+              fsm = { kind: "idle" };
+              renderPlainEditor(cur, getCaretRange().end);
+              applyUiState("idle");
+              updateReadout("Idle", "终检不匹配 · 已丢弃云端回包");
+              return;
+            }
+            const replaced = `${cur.slice(0, s)}${polished}${cur.slice(e)}`;
             const sel = getCaretRange();
-            const delta = DEMO_POLISHED.length - expectedText.length;
-            const nextCaret = sel.end >= e ? sel.end + delta : (sel.start <= s ? sel.start : s + DEMO_POLISHED.length);
+            const delta = polished.length - expectedText.length;
+            const nextCaret = sel.end >= e ? sel.end + delta : (sel.start <= s ? sel.start : s + polished.length);
             logAction("停顿投机命中", "0.6s 静音停顿已预跑整理，0ms 级原地替换为 Markdown 列表");
-            settleToPrimaryWithFade(replaced, s, s + DEMO_POLISHED.length, nextCaret, "0.6s 停顿投机命中 · 已原位定稿");
+            settleToPrimaryWithFade(replaced, s, s + polished.length, nextCaret, "0.6s 停顿投机命中 · 已原位定稿");
           }, ms(90)));
           return;
         }
@@ -16866,6 +16897,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
           const { start: s, end: e, expectedText } = fsm.span;
           if (cur.slice(s, e) !== expectedText) {
             fsm = { kind: "idle" };
+            renderPlainEditor(cur, getCaretRange().end);
             applyUiState("idle");
             updateReadout("Idle", "终检不匹配 · 已丢弃云端回包");
             return;
@@ -16875,12 +16907,12 @@ Next: 核对开机自启项与后台高负载进程。</div>
             settleToPrimaryWithFade(cur, s, e, getCaretRange().end, "云端超 4s 或不可用 · 已静默丢弃并保留原稿（仅记日志）");
             return;
           }
-          const replaced = `${cur.slice(0, s)}${DEMO_POLISHED}${cur.slice(e)}`;
+          const replaced = `${cur.slice(0, s)}${polished}${cur.slice(e)}`;
           const sel = getCaretRange();
-          const delta = DEMO_POLISHED.length - expectedText.length;
-          const nextCaret = sel.end >= e ? sel.end + delta : (sel.start <= s ? sel.start : s + DEMO_POLISHED.length);
+          const delta = polished.length - expectedText.length;
+          const nextCaret = sel.end >= e ? sel.end + delta : (sel.start <= s ? sel.start : s + polished.length);
           logAction("云端整理完成", `锚定区间 [${s}..${e}] 完整放行 · 自动格式化为 Markdown 有序列表`);
-          settleToPrimaryWithFade(replaced, s, s + DEMO_POLISHED.length, nextCaret, "整理完成 · 已原子替换并转实色");
+          settleToPrimaryWithFade(replaced, s, s + polished.length, nextCaret, "整理完成 · 已原子替换并转实色");
         }, ms(cfg.polishMs)));
       }
 
@@ -16949,7 +16981,13 @@ Next: 核对开机自启项与后台高负载进程。</div>
       function trackSelectionBeforeEdit() {
         prevSelection = getCaretRange();
       }
-      editorEl.addEventListener("beforeinput", trackSelectionBeforeEdit);
+      editorEl.addEventListener("beforeinput", (event) => {
+        if (fsm.kind === "recording" || fsm.kind === "flushing") {
+          event.preventDefault();
+          return;
+        }
+        trackSelectionBeforeEdit();
+      });
       editorEl.addEventListener("keyup", trackSelectionBeforeEdit);
       editorEl.addEventListener("mouseup", trackSelectionBeforeEdit);
 
@@ -16963,7 +17001,8 @@ Next: 核对开机自启项与后台高负载进程。</div>
           const prevAfter = prev.slice(end);
           const { start: selStart, end: selEnd } = prevSelection;
 
-          if (selEnd <= start && nextText.endsWith(expectedText + prevAfter) && nextText.length >= expectedText.length + prevAfter.length) {
+          const nextSelection = getCaretRange();
+          if (selEnd <= start && nextSelection.end <= start + delta && nextText.endsWith(expectedText + prevAfter)) {
             const nextStart = nextText.length - prevAfter.length - expectedText.length;
             fsm.span = { start: nextStart, end: nextStart + expectedText.length, expectedText };
             const curCaret = getCaretRange().end;
@@ -16972,7 +17011,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
             logAction("区间外编辑", `语音段前新增/修改，锚点平移至 [${fsm.span.start}..${fsm.span.end}]，继续放行整理`);
             return;
           }
-          if (selStart >= end && nextText.startsWith(prevBefore + expectedText)) {
+          if (selStart >= end && nextSelection.start >= end && nextText.startsWith(prevBefore + expectedText)) {
             const curCaret = getCaretRange().end;
             renderEditorWithSpan(nextText, start, end, { settled: false, caretOffset: curCaret });
             updateReadout("Polishing", `区间后编辑放行 · 锚点保持 [${start}..${end}]`);

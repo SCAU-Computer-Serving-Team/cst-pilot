@@ -68,7 +68,11 @@ struct VoiceSettingsRequests {
 
 impl VoiceSettingsRequests {
     fn start_load(&mut self, revision: u64, manual: bool) -> bool {
-        if self.in_flight || (!manual && self.last_load_revision == Some(revision)) {
+        // A model or credential refresh does not advance the voice settings revision.
+        if manual {
+            self.last_load_revision = None;
+        }
+        if self.in_flight || self.last_load_revision == Some(revision) {
             return false;
         }
         self.last_load_revision = Some(revision);
@@ -121,8 +125,7 @@ pub struct VoiceTabView {
     polish_menu_kbd_active: bool,
     polish_menu_tracker: KbdDynamicBoundsTracker,
     polish_menu_scroll: ScrollHandle,
-    polish_testing: bool,
-    polish_test_gen: u64,
+    polish_test_task: Option<Task<()>>,
     polish_test_error: Option<SharedString>,
     last_models_ptr: usize,
     last_auth_ptr: usize,
@@ -236,8 +239,7 @@ impl VoiceTabView {
             polish_menu_kbd_active: false,
             polish_menu_tracker: KbdDynamicBoundsTracker::new(),
             polish_menu_scroll: ScrollHandle::new(),
-            polish_testing: false,
-            polish_test_gen: 0,
+            polish_test_task: None,
             polish_test_error: None,
             last_models_ptr,
             last_auth_ptr,
@@ -290,8 +292,7 @@ impl VoiceTabView {
         self.mic_menu_kbd_active = false;
         self.polish_dropdown_open = false;
         self.polish_menu_kbd_active = false;
-        self.polish_testing = false;
-        self.polish_test_gen = self.polish_test_gen.wrapping_add(1);
+        self.polish_test_task = None;
         self.polish_test_error = None;
         self.remove_confirm_armed = false;
         self.kbd_active = false;
@@ -350,6 +351,8 @@ impl VoiceTabView {
                 self.polish_dropdown_open = false;
                 self.polish_menu_kbd_active = false;
                 self.polish_menu_idx = 0;
+                self.polish_test_task = None;
+                self.polish_test_error = None;
                 self.recording_hotkey = false;
                 self.pending_recorded_modifier = None;
             }
@@ -623,6 +626,10 @@ impl VoiceTabView {
         if let Some(settings) = value.get("settings")
             && let Ok(parsed) = serde_json::from_value::<VoiceSettingsDto>(settings.clone())
         {
+            if self.settings.polish_model != parsed.polish_model {
+                self.polish_test_task = None;
+                self.polish_test_error = None;
+            }
             self.settings = parsed;
         }
         if let Some(models_val) = value.get("polishModels")
@@ -656,8 +663,7 @@ impl VoiceTabView {
         if !self.settings.ai_polish {
             self.polish_dropdown_open = false;
             self.polish_menu_kbd_active = false;
-            self.polish_testing = false;
-            self.polish_test_gen = self.polish_test_gen.wrapping_add(1);
+            self.polish_test_task = None;
             self.polish_test_error = None;
         }
 
@@ -1263,8 +1269,7 @@ impl VoiceTabView {
                 if !next {
                     self.polish_dropdown_open = false;
                     self.polish_menu_kbd_active = false;
-                    self.polish_testing = false;
-                    self.polish_test_gen = self.polish_test_gen.wrapping_add(1);
+                    self.polish_test_task = None;
                     self.polish_test_error = None;
                 }
                 self.patch_settings(
@@ -1290,28 +1295,26 @@ impl VoiceTabView {
     }
 
     fn trigger_test_polish_connection(&mut self, cx: &mut Context<Self>) {
-        if self.polish_testing || !self.package_status.installed || !self.settings.ai_polish {
+        if self.polish_test_task.is_some()
+            || self.requests.in_flight
+            || !self.package_status.installed
+            || !self.settings.ai_polish
+        {
             return;
         }
         self.mic_dropdown_open = false;
         self.mic_menu_kbd_active = false;
         self.polish_dropdown_open = false;
         self.polish_menu_kbd_active = false;
-        self.polish_testing = true;
         self.polish_test_error = None;
-        self.polish_test_gen = self.polish_test_gen.wrapping_add(1);
-        let test_gen = self.polish_test_gen;
         let selected_model = self.settings.polish_model.clone();
         let client = self.client.clone();
-        cx.spawn(async move |weak, cx| {
+        self.polish_test_task = Some(cx.spawn(async move |weak, cx| {
             let res = client
                 .test_voice_polish_connection(Some(selected_model))
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                if this.polish_test_gen != test_gen {
-                    return;
-                }
-                this.polish_testing = false;
+                this.polish_test_task = None;
                 match res {
                     Ok(probe) if probe.ok => {
                         this.polish_test_error = None;
@@ -1336,14 +1339,15 @@ impl VoiceTabView {
                         this.polish_test_error = Some(msg.into());
                         this.load_settings(true, cx);
                     }
-                    Err(err) => {
-                        this.polish_test_error = Some(err.to_string().into());
+                    Err(_) => {
+                        cx.emit(VoiceTabEvent::ErrorMessage(
+                            "无法连接本机语音服务，请重试。".into(),
+                        ));
                     }
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
         cx.notify();
     }
 
@@ -1410,8 +1414,7 @@ impl VoiceTabView {
         self.polish_dropdown_open = false;
         self.polish_menu_kbd_active = false;
         if self.settings.polish_model != target {
-            self.polish_testing = false;
-            self.polish_test_gen = self.polish_test_gen.wrapping_add(1);
+            self.polish_test_task = None;
             self.polish_test_error = None;
             let patch = match target {
                 VoicePolishModelDto::Auto => json!({ "polishModel": "auto" }),
@@ -1679,8 +1682,7 @@ impl Render for VoiceTabView {
                     if !next {
                         this.polish_dropdown_open = false;
                         this.polish_menu_kbd_active = false;
-                        this.polish_testing = false;
-                        this.polish_test_gen = this.polish_test_gen.wrapping_add(1);
+                        this.polish_test_task = None;
                         this.polish_test_error = None;
                     }
                     this.patch_settings(
@@ -2746,12 +2748,13 @@ impl VoiceTabView {
             );
         }
 
-        let test_label = if self.polish_testing {
+        let testing = self.polish_test_task.is_some();
+        let test_label = if testing {
             "测试中…"
         } else {
             "测试连接"
         };
-        let test_interactive = enabled && !self.polish_testing;
+        let test_interactive = enabled && !testing && !self.requests.in_flight;
         let mut test_btn = apply_scale(div(), scale::CAPTION_MEDIUM)
             .id("voice-polish-test-btn")
             .test_support()
@@ -2762,7 +2765,7 @@ impl VoiceTabView {
             .border_1()
             .border_color(palette.border_strong)
             .bg(palette.bg_surface)
-            .text_color(if self.polish_testing {
+            .text_color(if testing {
                 palette.text_muted
             } else {
                 palette.text_primary
@@ -2770,7 +2773,7 @@ impl VoiceTabView {
             .flex()
             .items_center()
             .flex_shrink_0()
-            .when(self.polish_testing, |el| el.opacity(0.65))
+            .when(testing, |el| el.opacity(0.65))
             .on_prepaint(move |bounds, _, _| tr_test.set("voice-polish-test-btn", bounds))
             .active(|s| s.bg(palette.bg_active_press))
             .on_click(move |_, _, cx| {
@@ -3177,6 +3180,13 @@ mod tests {
         assert!(requests.start_load(2, false));
         requests.finish();
         assert!(!requests.start_load(2, false));
+        assert!(requests.start_load(2, true));
+        assert!(!requests.start_load(2, true));
+        assert!(!requests.start_load(2, true));
+        requests.finish();
+        assert!(requests.start_load(2, false));
+        requests.finish();
+        assert!(!requests.start_load(2, false));
     }
 
     #[gpui::test]
@@ -3213,9 +3223,12 @@ mod tests {
             assert!(!tab.should_run_mic_monitor());
             tab.removing_package = false;
             assert!(tab.should_run_mic_monitor());
+            tab.trigger_test_polish_connection(cx);
+            assert!(tab.polish_test_task.is_some());
             tab.monitor_level = 0.75;
             tab.client.update_voice_package_snapshot(Default::default());
             tab.sync_package(cx);
+            assert!(tab.polish_test_task.is_none());
             assert_eq!(tab.monitor_level, 0.0);
             assert!(!tab.has_dropdown() && !tab.recording_hotkey);
             assert_eq!(tab.selected_target, VoiceTarget::PackagePrimary);

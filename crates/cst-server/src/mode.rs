@@ -359,9 +359,20 @@ impl ModeController {
 
     /// Switches `ChannelMode` to `WebActive` under the exclusive write lock and issues a 30s single-use ticket.
     pub async fn open_web(&self, port: u16) -> Result<(WebOpenResponse, String), ModeRejection> {
+        self.open_web_after(port, async {}).await
+    }
+
+    pub(crate) async fn open_web_after(
+        &self,
+        port: u16,
+        leave_app: impl Future<Output = ()>,
+    ) -> Result<(WebOpenResponse, String), ModeRejection> {
         let mut guard = self.state.write().await;
         if self.is_stopping() {
             return Err(ModeRejection::Stopping);
+        }
+        if guard.mode == ChannelMode::AppActive {
+            leave_app.await;
         }
         guard.mode = ChannelMode::WebActive;
         let ticket = crate::discovery::generate_random_hex_token();
@@ -384,9 +395,19 @@ impl ModeController {
     /// Switches `ChannelMode` back to `AppActive` under the exclusive write lock,
     /// increments `web_cookie_epoch` to invalidate browser cookies, and clears pending tickets.
     pub async fn close_web(&self) -> Result<u64, ModeRejection> {
+        self.close_web_after(async {}).await
+    }
+
+    pub(crate) async fn close_web_after(
+        &self,
+        leave_web: impl Future<Output = ()>,
+    ) -> Result<u64, ModeRejection> {
         let mut guard = self.state.write().await;
         if self.is_stopping() {
             return Err(ModeRejection::Stopping);
+        }
+        if guard.mode == ChannelMode::WebActive {
+            leave_web.await;
         }
         guard.mode = ChannelMode::AppActive;
         guard.web_cookie_epoch = guard.web_cookie_epoch.wrapping_add(1);
@@ -535,4 +556,29 @@ impl ModeController {
             _activity_lease: lease,
         })
     }
+}
+
+#[tokio::test]
+async fn voice_teardown_precedes_new_channel_admission_and_skips_same_mode() {
+    let mode = ModeController::new(ModeControllerConfig::default());
+    mode.close_web_after(async { panic!("still in app") })
+        .await
+        .unwrap();
+    mode.open_web_after(1234, async {
+        assert!(mode.state.try_read().is_err());
+    })
+    .await
+    .unwrap();
+    mode.open_web_after(1234, async { panic!("already in web") })
+        .await
+        .unwrap();
+    let mut cleaned = false;
+    mode.close_web_after(async {
+        assert!(mode.state.try_read().is_err());
+        cleaned = true;
+    })
+    .await
+    .unwrap();
+    assert!(cleaned);
+    assert!(mode.admit_write(CallerIdentity::App, None).await.is_ok());
 }

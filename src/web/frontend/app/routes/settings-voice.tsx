@@ -4,6 +4,7 @@ import {
 	type MouseEvent as ReactMouseEvent,
 	useCallback,
 	useEffect,
+	useLayoutEffect,
 	useRef,
 	useState,
 } from "react";
@@ -100,7 +101,7 @@ export default function VoiceSettings() {
 	const [polishMenuOpen, setPolishMenuOpen] = useState(false);
 	const [polishTesting, setPolishTesting] = useState(false);
 	const [polishTestError, setPolishTestError] = useState("");
-	const polishTestGenRef = useRef(0);
+	const polishTestRef = useRef<AbortController | null>(null);
 	const [meterLevel, setMeterLevel] = useState(0);
 	const [monitorError, setMonitorError] = useState("");
 	const channelSuspended = useWorkspaceShell()?.appActive ?? false;
@@ -194,14 +195,21 @@ export default function VoiceSettings() {
 			setRecordingHotkey(false);
 		}
 	}, [controlsDisabled]);
-	useEffect(() => {
-		if (!aiPolishEnabled) {
-			setPolishMenuOpen(false);
-			polishTestGenRef.current += 1;
-			setPolishTesting(false);
-			setPolishTestError("");
-		}
-	}, [aiPolishEnabled]);
+	const resetPolishTest = useCallback(() => {
+		polishTestRef.current?.abort();
+		polishTestRef.current = null;
+		setPolishTesting(false);
+		setPolishTestError("");
+	}, []);
+	const testScope =
+		installed && aiPolishEnabled && !hasConfigError && !channelSuspended
+			? JSON.stringify(voiceState.data?.settings.polishModel ?? "auto")
+			: null;
+	useLayoutEffect(() => {
+		if (!testScope) setPolishMenuOpen(false);
+		resetPolishTest();
+		return () => polishTestRef.current?.abort();
+	}, [testScope, resetPolishTest]);
 
 	useEffect(() => {
 		const isStandby = () => channelSuspended || hidden || document.hidden;
@@ -447,18 +455,20 @@ export default function VoiceSettings() {
 
 	const runPolishTest = useCallback(
 		async (modelPref: VoicePolishModel) => {
-			if (polishTesting || controlsDisabled || !aiPolishEnabled) return;
+			if (polishTestRef.current || controlsDisabled || !aiPolishEnabled) return;
 			setPolishMenuOpen(false);
 			setMicMenuOpen(false);
 			setPolishTesting(true);
 			setPolishTestError("");
-			const gen = ++polishTestGenRef.current;
+			const probe = new AbortController();
+			polishTestRef.current = probe;
 			try {
 				const res = await apiJson<VoicePolishTestResponse>("/api/voice/polish/test", {
 					method: "POST",
 					body: { polishModel: modelPref },
+					signal: AbortSignal.any([probe.signal, AbortSignal.timeout(10_000)]),
 				});
-				if (polishTestGenRef.current !== gen) return;
+				if (probe.signal.aborted) return;
 				if (res.ok) {
 					setPolishTestError("");
 					const targetLabel =
@@ -472,17 +482,16 @@ export default function VoiceSettings() {
 					setPolishTestError(res.message || "整理模型连接测试失败，请检查模型提供商配置。");
 					void voiceState.refresh();
 				}
-			} catch (cause) {
-				if (polishTestGenRef.current === gen) {
-					setPolishTestError(cause instanceof Error ? cause.message : "整理模型连接测试失败，请检查网络连接。");
-				}
+			} catch {
+				if (!probe.signal.aborted) feedback("无法连接本机语音服务，请重试。", "warning");
 			} finally {
-				if (polishTestGenRef.current === gen) {
+				if (polishTestRef.current === probe) {
+					polishTestRef.current = null;
 					setPolishTesting(false);
 				}
 			}
 		},
-		[polishTesting, controlsDisabled, aiPolishEnabled, feedback, voiceState.refresh],
+		[controlsDisabled, aiPolishEnabled, feedback, voiceState.refresh],
 	);
 
 	const runPackageAction = useCallback(
@@ -948,7 +957,10 @@ export default function VoiceSettings() {
 							{...controlFocusProps("voice-ai-polish")}
 							onChange={(next, event) => {
 								syncClickPointerState(event.detail);
-								if (!next) setPolishMenuOpen(false);
+								if (!next) {
+									setPolishMenuOpen(false);
+									resetPolishTest();
+								}
 								void patchVoice({ aiPolish: next }, "已自动保存");
 							}}
 						/>
@@ -1024,9 +1036,7 @@ export default function VoiceSettings() {
 													setPolishMenuOpen(false);
 													focusSettingsStop(polishTriggerRef.current);
 													if (polishSetting !== "auto") {
-														polishTestGenRef.current += 1;
-														setPolishTesting(false);
-														setPolishTestError("");
+														resetPolishTest();
 														void patchVoice({ polishModel: "auto" }, "已自动保存");
 													}
 												}}
@@ -1065,9 +1075,7 @@ export default function VoiceSettings() {
 																	setPolishMenuOpen(false);
 																	focusSettingsStop(polishTriggerRef.current);
 																	if (!selected) {
-																		polishTestGenRef.current += 1;
-																		setPolishTesting(false);
-																		setPolishTestError("");
+																		resetPolishTest();
 																		void patchVoice(
 																			{
 																				polishModel: {

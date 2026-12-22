@@ -218,6 +218,9 @@ pub async fn handle_voice_route(
                     headers,
                     "settings-voice",
                     || async {
+                        let reset_polish = patch.ai_polish.is_some()
+                            || patch.polish_model.is_some()
+                            || patch.reset == Some(true);
                         let saved = state
                             .voice
                             .settings
@@ -227,6 +230,9 @@ pub async fn handle_voice_route(
                         if !saved.enabled {
                             state.voice.stream_cancel(None).await;
                         } else {
+                            if reset_polish {
+                                state.voice.invalidate_polish();
+                            }
                             state.voice.spawn_background_warmup();
                         }
                         state.pool.global_events.publish(

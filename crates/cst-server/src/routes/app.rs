@@ -148,12 +148,11 @@ pub async fn handle_app_route(
             ));
         }
         let port = state.port();
-        let leaving_app =
-            state.mode.mode_snapshot().await.mode == crate::mode::ChannelMode::AppActive;
-        let (open_res, _ticket) = state.mode.open_web(port).await.map_err(ApiError::from)?;
-        if leaving_app {
-            state.voice.stream_cancel(None).await;
-        }
+        let (open_res, _ticket) = state
+            .mode
+            .open_web_after(port, state.voice.stream_cancel(None))
+            .await
+            .map_err(ApiError::from)?;
         state.capture.channel_changed().await;
         cst_collect::emit_collected!(
             state.host.collection_hub(),
@@ -492,11 +491,11 @@ pub(crate) async fn switch_to_app_active(state: &ServerState) -> Result<(), ApiE
         .activity_gate()
         .enter()
         .map_err(|msg| ApiError::from(ModeRejection::Updating(msg)))?;
-    let leaving_web = state.mode.mode_snapshot().await.mode == crate::mode::ChannelMode::WebActive;
-    let _new_epoch = state.mode.close_web().await.map_err(ApiError::from)?;
-    if leaving_web {
-        state.voice.stream_cancel(None).await;
-    }
+    state
+        .mode
+        .close_web_after(state.voice.stream_cancel(None))
+        .await
+        .map_err(ApiError::from)?;
     state.capture.channel_changed().await;
     cst_collect::emit_collected!(
         state.host.collection_hub(),

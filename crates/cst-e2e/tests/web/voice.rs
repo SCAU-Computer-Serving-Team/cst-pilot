@@ -27,7 +27,7 @@ window.AudioContext = class {
     createGain() { return this; }
     createScriptProcessor() {
         queueMicrotask(() => {
-            this.onaudioprocess?.({inputBuffer: {getChannelData: () => new Float32Array(4800)}});
+            this.onaudioprocess?.({inputBuffer: {getChannelData: () => new Float32Array(voice.samples ?? 4800)}});
             voice.ready = voice.opened;
         });
         return this;
@@ -38,6 +38,7 @@ const realFetch = window.fetch.bind(window);
 window.fetch = async (path, options) => {
     if (path === '/api/voice/stream/start') {
         if (!voice.streaming) return Response.json({streaming:false, streamId:''});
+        voice.lastStart = voice.opened;
         const started = Response.json({streaming:true, streamId:'live-' + voice.opened});
         if (voice.delayStart) return new Promise(resolve => voice.start = () => resolve(started));
         return started;
@@ -51,7 +52,8 @@ window.fetch = async (path, options) => {
             voice.chunkBytes = options.body.byteLength;
             if (voice.failChunk) return Response.json({}, {status:503});
             const result = Response.json({text:'语音😀', isFinal:false});
-            if (voice.delayChunk) return new Promise(resolve => voice.chunk = () => resolve(result));
+            if (voice.delayChunk) return new Promise(resolve => voice.chunk = () =>
+                resolve(voice.failChunk ? Response.json({}, {status:503}) : result));
             return result;
         }
         voice.tailBytes = options.body.byteLength;
@@ -88,6 +90,10 @@ window.fetch = async (path, options) => {
             speculativeHit: false,
             fallbackReason: 'no_provider'
         });
+    }
+    if (path === '/api/voice/polish/test') {
+        voice.probeSignal = options.signal;
+        return new Promise(resolve => voice.probeDone = () => resolve(Response.json({ok:true, latencyMs:3})));
     }
     if (path === '/api/voice/polish/event') {
         return Response.json({ok: true});
@@ -137,6 +143,7 @@ async fn web_voice_streaming_revisions_cancel_and_late_responses() {
         run_js(&page, "voiceTest.chunkBytes === 9600 && voiceTest.draft() === '甲😀乙' && document.querySelector('.composer-left-tools').inert && !document.querySelector('.composer-voice-rail').inert").await;
         page.press_key("AltRight").await.unwrap();
         page.wait_for("finish", "voiceTest.tailBytes === 0 && !!voiceTest.final").await.unwrap();
+        run_js(&page, "(getSelection().setBaseAndExtent(voiceTest.editor.firstChild, 0, voiceTest.editor.firstChild, 3), true)").await;
         run_js(&page, "(!document.querySelector('.composer-left-tools').inert && document.querySelector('.composer-voice-rail').inert && (voiceTest.final(), true))").await;
         page.wait_for("commit", "voiceTest.draft() === '甲😀语音😁乙'").await.unwrap();
         page.wait_for_selector(IDLE).await.unwrap();
@@ -165,6 +172,23 @@ async fn web_voice_streaming_revisions_cancel_and_late_responses() {
         page.wait_for("failed chunk released", "voiceTest.cancelled === '/api/voice/stream/live-4/cancel'").await.unwrap();
         page.wait_for_selector(IDLE).await.unwrap();
         run_js(&page, "voiceTest.requests === 0 && voiceTest.stopped === 4").await;
+
+        // A short recording may already own a worker stream even without the first chunk.
+        run_js(&page, "(voiceTest.failChunk = false, voiceTest.delayChunk = false, voiceTest.samples = 800, true)").await;
+        page.press_key("AltRight").await.unwrap();
+        page.wait_for("short stream started", "voiceTest.lastStart === 5").await.unwrap();
+        page.press_key("AltRight").await.unwrap();
+        page.wait_for("short stream released", "voiceTest.cancelled === '/api/voice/stream/live-5/cancel'").await.unwrap();
+        page.wait_for_selector(IDLE).await.unwrap();
+        run_js(&page, "voiceTest.requests === 0 && voiceTest.stopped === 5").await;
+        run_js(&page, "(voiceTest.samples = 4800, voiceTest.chunk = null, voiceTest.delayChunk = true)").await;
+        page.press_key("AltRight").await.unwrap();
+        page.wait_for("last chunk pending", "!!voiceTest.chunk").await.unwrap();
+        page.press_key("AltRight").await.unwrap();
+        page.wait_for_selector(FLUSHING).await.unwrap();
+        run_js(&page, "(voiceTest.failChunk = true, voiceTest.chunk(), true)").await;
+        page.wait_for("failed last chunk released", "voiceTest.cancelled === '/api/voice/stream/live-6/cancel'").await.unwrap();
+        page.wait_for_selector(IDLE).await.unwrap();
         assert_no_js_errors(&page);
     }).await;
 }
@@ -179,6 +203,21 @@ async fn web_voice_motion_focus_ime_and_discard() {
         page.goto(&app_client(server).open_web().await.unwrap().url).await.unwrap();
         page.wait_for_selector(COMPOSER).await.unwrap();
         page.wait_for("voice ready", "!!voiceTest.settings").await.unwrap();
+        run_js(&page, r#"(() => {
+            const root = document.createElement('div');
+            root.className = 'app-layout';
+            root.dataset.routeEntry = 'true';
+            root.dataset.viewTransitions = 'false';
+            root.style.position = 'absolute';
+            root.innerHTML = '<div class="workspace-content"><main class="chat-main" data-first-turn-enter="true"><header class="chat-header"></header><div class="chat-composer-area"></div></main></div>';
+            document.body.append(root);
+            const names = () => ['.chat-header', '.chat-composer-area'].map(s => getComputedStyle(root.querySelector(s)).animationName);
+            const [header, composer] = names();
+            root.querySelector('main').removeAttribute('data-first-turn-enter');
+            const normal = names();
+            root.remove();
+            return header === 'first-turn-header-in' && composer === 'none' && normal.every(n => n !== 'none');
+        })()"#).await;
         page.focus(COMPOSER).await.unwrap();
         run_js(&page, r#"(() => {
             const editor = voiceTest.editor = document.querySelector('.composer-input');
@@ -298,6 +337,19 @@ async fn web_voice_recording_selection_and_standby() {
 
         navigate(&page, server, "/settings/voice").await;
         page.wait_for("monitor active", "voiceTest.opened > voiceTest.stopped").await.unwrap();
+        page.set_viewport(320, 780).await.unwrap();
+        page.wait_for("test button fits narrow screen", r#"(() => {
+            const row = document.querySelector('.settings-voice-polish-control');
+            const button = row?.querySelector('.settings-voice-test-btn');
+            return button && button.getBoundingClientRect().right <= row.getBoundingClientRect().right + 1
+                && button.getBoundingClientRect().right <= innerWidth;
+        })()"#).await.unwrap();
+        page.set_viewport(1280, 820).await.unwrap();
+        page.click(".settings-voice-test-btn").await.unwrap();
+        page.wait_for("probe active", "!!voiceTest.probeSignal").await.unwrap();
+        page.click("button[aria-label='AI 智能整理']").await.unwrap();
+        page.wait_for("probe cancelled", "voiceTest.probeSignal.aborted && !voiceTest.settings.aiPolish").await.unwrap();
+        run_js(&page, "(voiceTest.probeDone(), true)").await;
         run_js(&page, "Object.defineProperty(document, 'hidden', {configurable:true, value:true}); document.dispatchEvent(new Event('visibilitychange'))").await;
         page.wait_for("hidden monitor stopped", "voiceTest.opened === voiceTest.stopped").await.unwrap();
         run_js(&page, "delete document.hidden; document.dispatchEvent(new Event('visibilitychange'))").await;

@@ -4,6 +4,7 @@
 //! be benchmarked and tuned independently.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -148,11 +149,8 @@ pub fn match_or_patch_speculative(
     }
     // Minimal trailing word delta: patch in place while preserving sentence punctuation cleanly.
     let base = polished_text.trim_end();
-    let (prefix, restore_period) = if let Some(stripped) = base.strip_suffix('。') {
-        (stripped, true)
-    } else {
-        (base, false)
-    };
+    let prefix = base.trim_end_matches(is_terminal_punct);
+    let punctuation = &base[prefix.len()..];
     let need_space = prefix
         .chars()
         .next_back()
@@ -167,13 +165,12 @@ pub fn match_or_patch_speculative(
         patched.push(' ');
     }
     patched.push_str(tail_trimmed);
-    if restore_period
-        && !tail_trimmed
-            .chars()
-            .next_back()
-            .is_some_and(is_terminal_punct)
+    if !tail_trimmed
+        .chars()
+        .next_back()
+        .is_some_and(is_terminal_punct)
     {
-        patched.push('。');
+        patched.push_str(punctuation);
     }
     Some(patched)
 }
@@ -181,11 +178,16 @@ pub fn match_or_patch_speculative(
 #[derive(Clone, Default)]
 pub struct SpeculativePolishCache {
     inner: Arc<Mutex<HashMap<String, StreamSpeculativeEntry>>>,
+    revision: Arc<AtomicU64>,
 }
 
 impl SpeculativePolishCache {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
     }
 
     fn prune_locked(map: &mut HashMap<String, StreamSpeculativeEntry>) {
@@ -217,6 +219,7 @@ impl SpeculativePolishCache {
     #[allow(clippy::too_many_arguments)]
     pub fn observe_chunk(
         &self,
+        revision: u64,
         stream_id: &str,
         pcm16_base64: &str,
         sample_rate: u32,
@@ -230,6 +233,10 @@ impl SpeculativePolishCache {
 
         let should_launch: Option<(u64, CancellationToken, SpecResultTx)> = {
             let mut map = self.inner.lock().expect("speculative polish lock");
+            // A stop or settings change during decoding/model lookup invalidates this observation.
+            if revision != self.revision() {
+                return;
+            }
             Self::prune_locked(&mut map);
             let entry = map
                 .entry(stream_id.to_owned())
@@ -258,6 +265,7 @@ impl SpeculativePolishCache {
                 entry.generation = entry.generation.wrapping_add(1);
                 let generation = entry.generation;
                 entry.last_speculated_text = trimmed.to_owned();
+                entry.completed = None;
                 let cancel = CancellationToken::new();
                 let (tx, rx) = watch::channel(None);
                 entry.in_flight = Some(InFlightSpeculative {
@@ -299,7 +307,9 @@ impl SpeculativePolishCache {
             let polished_opt = res.polished.then_some(res.text);
             {
                 let mut map = cache.inner.lock().expect("speculative polish lock");
-                if let Some(entry) = map.get_mut(&stream_key) {
+                if !cancel.is_cancelled()
+                    && let Some(entry) = map.get_mut(&stream_key)
+                {
                     if entry
                         .in_flight
                         .as_ref()
@@ -307,8 +317,7 @@ impl SpeculativePolishCache {
                     {
                         entry.in_flight = None;
                     }
-                    if !cancel.is_cancelled()
-                        && entry.generation == generation
+                    if entry.generation == generation
                         && let Some(ref polished) = polished_opt
                     {
                         entry.completed = Some((source_text, polished.clone()));
@@ -341,8 +350,8 @@ impl SpeculativePolishCache {
     /// Non-blocking check during `stream_finish`: returns immediately on exact or trivial-tail hit.
     pub fn try_take_instant_hit(&self, stream_id: &str, final_raw: &str) -> Option<String> {
         let mut map = self.inner.lock().expect("speculative polish lock");
+        Self::prune_locked(&mut map);
         let entry = map.get_mut(stream_id)?;
-        entry.updated_at = Instant::now();
         if let Some((ref src, ref pol)) = entry.completed
             && let Some(matched) = match_or_patch_speculative(src, pol, final_raw)
         {
@@ -362,10 +371,13 @@ impl SpeculativePolishCache {
         deadline: Instant,
         cancel: CancellationToken,
     ) -> Option<String> {
+        if cancel.is_cancelled() || Instant::now() >= deadline {
+            return None;
+        }
         let wait_target = {
             let mut map = self.inner.lock().expect("speculative polish lock");
+            Self::prune_locked(&mut map);
             let entry = map.get_mut(stream_id)?;
-            entry.updated_at = Instant::now();
             if let Some((ref src, ref pol)) = entry.completed
                 && let Some(matched) = match_or_patch_speculative(src, pol, raw_text)
             {
@@ -385,24 +397,13 @@ impl SpeculativePolishCache {
         };
 
         let (in_flight_src, in_flight_cancel, mut rx) = wait_target?;
+        // The route future itself can be dropped before select! sees cancellation.
+        let _guard = in_flight_cancel.clone().drop_guard();
         let outcome = tokio::select! {
             biased;
-            _ = cancel.cancelled() => {
-                in_flight_cancel.cancel();
-                let mut map = self.inner.lock().expect("speculative polish lock");
-                if let Some(mut entry) = map.remove(stream_id) {
-                    entry.cancel_in_flight();
-                }
-                return None;
-            }
-            _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
-                in_flight_cancel.cancel();
-                let mut map = self.inner.lock().expect("speculative polish lock");
-                if let Some(mut entry) = map.remove(stream_id) {
-                    entry.cancel_in_flight();
-                }
-                return None;
-            }
+            _ = cancel.cancelled() => return None,
+            _ = in_flight_cancel.cancelled() => return None,
+            _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => return None,
             res = rx.wait_for(|v| v.is_some()) => res.ok().and_then(|g| g.clone().flatten()),
         };
         let patched =
@@ -418,6 +419,8 @@ impl SpeculativePolishCache {
     /// on `stream_cancel` when `keep_completed` is true so `■` cutoff can still hit cache).
     pub fn cancel_stream(&self, stream_id: Option<&str>, keep_completed: bool) {
         let mut map = self.inner.lock().expect("speculative polish lock");
+        self.revision.fetch_add(1, Ordering::AcqRel);
+        Self::prune_locked(&mut map);
         match stream_id {
             Some(id) => {
                 if keep_completed {
@@ -493,6 +496,7 @@ mod tests {
 
         // First 320ms silence (< 600ms) does not launch.
         cache.observe_chunk(
+            cache.revision(),
             "s-1",
             &silent_320ms,
             16_000,
@@ -510,6 +514,7 @@ mod tests {
 
         // Second 320ms silence (total 640ms >= 600ms) launches and caches!
         cache.observe_chunk(
+            cache.revision(),
             "s-1",
             &silent_320ms,
             16_000,
@@ -525,8 +530,67 @@ mod tests {
         assert_eq!(hit.as_deref(), Some("帮我查一下 C 盘空间占用。"));
     }
 
+    #[tokio::test]
+    async fn stale_chunks_expired_hits_and_dropped_waiters_cannot_continue_polish() {
+        let cache = SpeculativePolishCache::new();
+        let revision = cache.revision();
+        cache.cancel_stream(None, false);
+        let raw = "帮我查一下磁盘空间";
+        cache.observe_chunk(
+            revision,
+            "s",
+            &STANDARD.encode(vec![0; 20_000]),
+            16_000,
+            raw,
+            Some(test_model()),
+            Arc::new(InstantFakePolisher("迟到结果")),
+            None,
+        );
+        assert!(cache.inner.lock().unwrap().is_empty());
+
+        let mut entry = StreamSpeculativeEntry::new();
+        entry.completed = Some((raw.into(), "过期结果".into()));
+        entry.updated_at -= ENTRY_TTL + Duration::from_secs(1);
+        cache.inner.lock().unwrap().insert("s".into(), entry);
+        assert_eq!(cache.try_take_instant_hit("s", raw), None);
+
+        let mut entry = StreamSpeculativeEntry::new();
+        let cancel = CancellationToken::new();
+        let (_tx, rx) = watch::channel(None);
+        entry.in_flight = Some(InFlightSpeculative {
+            generation: 1,
+            source_text: raw.into(),
+            cancel: cancel.clone(),
+            rx,
+        });
+        cache.inner.lock().unwrap().insert("s".into(), entry);
+        let mut wait = Box::pin(cache.try_reuse_for_polish(
+            "s",
+            raw,
+            Instant::now() + POLISH_HARD_TIMEOUT,
+            CancellationToken::new(),
+        ));
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        drop(wait);
+        assert!(cancel.is_cancelled());
+    }
+
     #[test]
     fn match_or_patch_handles_minimal_tail_and_rejects_substantive_new_tail() {
+        for punctuation in ["？", "！", "?", ".", "?!"] {
+            assert_eq!(
+                match_or_patch_speculative(
+                    "为什么蓝屏",
+                    &format!("为什么蓝屏{punctuation}"),
+                    "为什么蓝屏呢"
+                ),
+                Some(format!("为什么蓝屏呢{punctuation}"))
+            );
+        }
+        assert_eq!(
+            match_or_patch_speculative("为什么蓝屏", "为什么蓝屏？", "为什么蓝屏呢。"),
+            Some("为什么蓝屏呢。".into())
+        );
         assert_eq!(
             match_or_patch_speculative("查一下 C 盘", "查一下 C 盘。", "查一下 C 盘。"),
             Some("查一下 C 盘。".into())

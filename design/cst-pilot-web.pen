@@ -107776,7 +107776,7 @@
                           "fontSize": "$font-caption",
                           "fontWeight": "500",
                           "lineHeight": 1.3333,
-                          "content": "按右 Alt 开始、再按一次结束转写；左侧原位替换为无框采音轨与 ×，右侧模型选择器全程可见"
+                          "content": "按右 Alt 开始录音，再按一次结束转写。点 ■ 停止并保留文本，右侧模型选择器保持可见"
                         }
                       ]
                     }
@@ -108134,7 +108134,7 @@
                           "fontSize": "$font-caption",
                           "fontWeight": "500",
                           "lineHeight": 1.3333,
-                          "content": "深色模式下按右 Alt 开关录音，左侧仅保留采音轨与 ×（取消丢弃），右侧模型选择器全程可见"
+                          "content": "深色模式下按右 Alt 开关录音，点 ■ 停止并保留文本，右侧模型选择器保持可见"
                         }
                       ]
                     }
@@ -108888,7 +108888,7 @@
                           "fontSize": "$font-caption",
                           "fontWeight": "500",
                           "lineHeight": 1.3333,
-                          "content": "Web 主页 600px 左侧容纳 24 柱实时波形与 ×（取消丢弃），再按右 Alt 结束转写"
+                          "content": "Web 主页 600px 宽度下左侧显示 24 柱声波，点 ■ 停止并保留文本，再按右 Alt 结束转写"
                         }
                       ]
                     }
@@ -110296,7 +110296,7 @@
                           "fontSize": "$font-caption",
                           "fontWeight": "500",
                           "lineHeight": 1.3333,
-                          "content": "390×844 窄屏下左侧收束为 10 柱声波配 ×（取消丢弃），右侧保留精简模型名与发送键"
+                          "content": "390×844 窄屏下左侧显示 10 柱声波，点 ■ 停止并保留文本，右侧保留精简模型名与发送键"
                         }
                       ]
                     }

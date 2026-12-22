@@ -1,6 +1,38 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { startBrowserVoiceCapture } from "./voice-audio.ts";
+import { polishVoiceText, startBrowserVoiceCapture, transcribeVoicePcm16 } from "./voice-audio.ts";
+
+test("事件循环延迟时拒收在 4 秒截止后才处理的成功回包", async (t) => {
+	let now = 0;
+	t.mock.method(performance, "now", () => now);
+	t.mock.method(globalThis, "fetch", async () => {
+		now = 4000;
+		return Response.json({ polished: true, text: "迟到结果" });
+	});
+	await assert.rejects(polishVoiceText({ rawText: "本地转写稿" }), { name: "TimeoutError" });
+});
+
+test("非流式录音超过三分钟时分批转写并保留尾音", async (t) => {
+	const sizes: number[] = [];
+	t.mock.method(globalThis, "fetch", async (_path: string, options: RequestInit) => {
+		const bytes = atob(JSON.parse(String(options.body)).pcm16Base64).length;
+		sizes.push(bytes);
+		const text = sizes.length === 1 ? "开头" : "尾音";
+		return Response.json({
+			text,
+			rawText: text,
+			speechDetected: true,
+			segments: [text],
+			durationMs: bytes / 32,
+			decodeMs: 1,
+		});
+	});
+	const result = await transcribeVoicePcm16(new Uint8Array(181 * 32000));
+	assert.deepEqual(sizes, [180 * 32000, 32000]);
+	assert.equal(result.text, "开头 尾音");
+	assert.deepEqual(result.segments, ["开头", "尾音"]);
+	assert.equal(result.durationMs, 181000);
+});
 
 test("音频回调暂停时到达 600 秒仍结束一次，取消和监听不触发转写", async (t) => {
 	t.mock.timers.enable({ apis: ["setTimeout"] });

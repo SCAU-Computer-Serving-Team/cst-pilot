@@ -126,7 +126,7 @@ const MAX_CAPTURE_SECONDS = 600;
 const MAX_SILENCE_SECONDS = 60;
 const MAX_CAPTURE_SAMPLES = TARGET_SAMPLE_RATE * MAX_CAPTURE_SECONDS;
 const MAX_SILENCE_SAMPLES = TARGET_SAMPLE_RATE * MAX_SILENCE_SECONDS;
-const MAX_OFFLINE_FALLBACK_SAMPLES = TARGET_SAMPLE_RATE * 180;
+
 const SILENCE_RMS_THRESHOLD = 0.012;
 const AUDIO_RESUME_TIMEOUT_MS = 2_000;
 
@@ -306,7 +306,7 @@ export async function startBrowserVoiceCapture(options: {
 		let liveBytes = 0;
 		let retainedChunks: Uint8Array[] = [];
 		let retainedBytes = 0;
-		let retainedSamples = 0;
+
 		let written = 0;
 		let silentSamples = 0;
 		let totalSrcSamples = 0;
@@ -402,12 +402,9 @@ export async function startBrowserVoiceCapture(options: {
 					const chunkBytes = new Uint8Array(buf);
 					liveChunks.push(chunkBytes);
 					liveBytes += chunkBytes.byteLength;
-					if (!streamingActive && retainedSamples < MAX_OFFLINE_FALLBACK_SAMPLES) {
-						const keep = Math.min(outSamples.length, MAX_OFFLINE_FALLBACK_SAMPLES - retainedSamples);
-						const retainedSlice = keep === outSamples.length ? chunkBytes : chunkBytes.subarray(0, keep * 2);
-						retainedChunks.push(retainedSlice);
-						retainedBytes += retainedSlice.byteLength;
-						retainedSamples += keep;
+					if (!streamingActive) {
+						retainedChunks.push(chunkBytes);
+						retainedBytes += chunkBytes.byteLength;
 					}
 					if (packetSilent) {
 						silentSamples += outSamples.length;
@@ -437,7 +434,6 @@ export async function startBrowserVoiceCapture(options: {
 				streamingActive = true;
 				retainedChunks = [];
 				retainedBytes = 0;
-				retainedSamples = 0;
 			},
 			takeLivePcm16: (minBytes = 0) => {
 				if (liveBytes < minBytes) return new Uint8Array(0);
@@ -452,14 +448,12 @@ export async function startBrowserVoiceCapture(options: {
 				liveBytes = 0;
 				retainedChunks = [];
 				retainedBytes = 0;
-				retainedSamples = 0;
 			},
 			stop: async () => {
 				cleanup();
 				const pcm16Bytes = concatChunks(retainedChunks, retainedBytes);
 				retainedChunks = [];
 				retainedBytes = 0;
-				retainedSamples = 0;
 				const durationMs = Math.floor((written * 1000) / TARGET_SAMPLE_RATE);
 				return { pcm16Bytes, sampleRate: TARGET_SAMPLE_RATE, durationMs };
 			},
@@ -479,19 +473,36 @@ function bytesToBase64(bytes: Uint8Array): string {
 	return btoa(parts.join(""));
 }
 
-export function transcribeVoicePcm16(
+export async function transcribeVoicePcm16(
 	pcm16Bytes: Uint8Array,
 	sampleRate = TARGET_SAMPLE_RATE,
 	signal?: AbortSignal,
 ): Promise<VoiceTranscribeResult> {
-	return apiJson<VoiceTranscribeResult>("/api/voice/transcribe", {
-		method: "POST",
-		signal: voiceDeadline(60_000, signal),
-		body: {
-			pcm16Base64: bytesToBase64(pcm16Bytes),
-			sampleRate,
-		},
-	});
+	// Non-streaming workers accept up to three minutes per request.
+	const parts: VoiceTranscribeResult[] = [];
+	const limit = TARGET_SAMPLE_RATE * 180 * 2;
+	for (let offset = 0; offset < pcm16Bytes.length; offset += limit) {
+		signal?.throwIfAborted();
+		const result = await apiJson<VoiceTranscribeResult>("/api/voice/transcribe", {
+			method: "POST",
+			signal: voiceDeadline(60_000, signal),
+			body: {
+				pcm16Base64: bytesToBase64(pcm16Bytes.subarray(offset, offset + limit)),
+				sampleRate,
+			},
+		});
+		if (pcm16Bytes.length <= limit) return result;
+		parts.push(result);
+	}
+	const speech = parts.filter((p) => p.speechDetected && p.text.trim());
+	return {
+		text: speech.map((p) => p.text).join(" "),
+		rawText: speech.map((p) => p.rawText).join(" "),
+		segments: speech.flatMap((p) => p.segments ?? []),
+		speechDetected: speech.length > 0,
+		durationMs: parts.reduce((total, p) => total + p.durationMs, 0),
+		decodeMs: parts.reduce((total, p) => total + p.decodeMs, 0),
+	};
 }
 
 function voiceDeadline(ms: number, signal?: AbortSignal) {
@@ -577,13 +588,23 @@ export function cancelVoiceStream(streamId: string): void {
 	}).catch(() => {});
 }
 
-export function polishVoiceText(request: VoicePolishRequest, signal?: AbortSignal): Promise<VoicePolishResponse> {
-	return apiJson<VoicePolishResponse>("/api/voice/polish", {
+export async function polishVoiceText(
+	request: VoicePolishRequest,
+	signal?: AbortSignal,
+	startedAt = performance.now(),
+): Promise<VoicePolishResponse> {
+	const deadline = startedAt + VOICE_POLISH_HARD_TIMEOUT_MS;
+	const remaining = Math.ceil(deadline - performance.now());
+	if (remaining <= 0) throw new DOMException("timeout_4s", "TimeoutError");
+	const response = await apiJson<VoicePolishResponse>("/api/voice/polish", {
 		method: "POST",
 		background: true,
-		signal: voiceDeadline(VOICE_POLISH_HARD_TIMEOUT_MS, signal),
+		signal: voiceDeadline(remaining, signal),
 		body: request,
 	});
+	// A browser may resume a fetch microtask before delivering a throttled timer.
+	if (performance.now() >= deadline) throw new DOMException("timeout_4s", "TimeoutError");
+	return response;
 }
 
 export function recordVoicePolishEvent(

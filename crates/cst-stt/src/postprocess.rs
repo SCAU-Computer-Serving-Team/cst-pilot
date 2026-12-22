@@ -628,6 +628,6 @@ mod tests {
             );
             count += 1;
         }
-        assert!(count >= 200, "expected expanded technical hotwords list");
+        assert_eq!(count, 254);
     }
 }
