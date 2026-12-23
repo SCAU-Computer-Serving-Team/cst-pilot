@@ -930,7 +930,7 @@ pub type FinalizeMessageFn = Arc<
 >;
 
 /// 当模型直接调用当前轮次未声明的工具时，提供自定义报错文本（对照 `AgentLoopConfig.missingToolError`）。
-pub type MissingToolErrorFn = Arc<dyn Fn(&ToolCall) -> Option<String> + Send + Sync>;
+pub type MissingToolErrorFn = Arc<dyn Fn(&str, &[AgentTool]) -> Option<String> + Send + Sync>;
 
 /// 无状态执行循环配置（对照 `AgentLoopConfig`）。
 #[derive(Clone)]

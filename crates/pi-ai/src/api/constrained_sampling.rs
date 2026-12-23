@@ -41,30 +41,32 @@ fn schema_allows_null(schema: &Value) -> bool {
     let Some(obj) = schema.as_object() else {
         return false;
     };
-    if matches!(obj.get("type"), Some(Value::String(s)) if s == "null") {
-        return true;
-    }
-    if let Some(Value::Array(arr)) = obj.get("type")
-        && arr.iter().any(|v| v.as_str() == Some("null"))
+    if obj.get("const").is_some_and(|v| !v.is_null())
+        || obj
+            .get("enum")
+            .and_then(Value::as_array)
+            .is_some_and(|values| !values.iter().any(Value::is_null))
     {
-        return true;
+        return false;
     }
-    if obj.get("const").is_some_and(Value::is_null) {
-        return true;
-    }
-    if let Some(Value::Array(arr)) = obj.get("enum")
-        && arr.iter().any(Value::is_null)
-    {
-        return true;
-    }
-    obj.get("anyOf")
-        .and_then(Value::as_array)
-        .is_some_and(|variants| variants.iter().any(schema_allows_null))
+    let type_allows_null = match obj.get("type") {
+        Some(Value::String(name)) => name == "null",
+        Some(Value::Array(types)) => types.iter().any(|t| t == "null"),
+        None => true,
+        _ => false,
+    };
+    type_allows_null
+        && obj
+            .get("anyOf")
+            .and_then(Value::as_array)
+            .is_none_or(|variants| variants.iter().any(schema_allows_null))
 }
+
+pub type UnsupportedStrictKeywordFn<'a> = &'a dyn Fn(&str, &Value) -> bool;
 
 fn make_node_strict(
     schema: &mut Value,
-    unsupported_keyword: Option<&dyn Fn(&str, &Value) -> bool>,
+    unsupported_keyword: Option<UnsupportedStrictKeywordFn<'_>>,
 ) -> Result<(), String> {
     let Some(obj) = schema.as_object_mut() else {
         return Err("boolean schemas are unsupported".to_owned());
@@ -167,7 +169,7 @@ fn make_node_strict(
 /// 将工具参数 schema 转换为严格模式子集（支持提供方自定义的禁用关键词校验）。
 pub fn make_strict_json_schema_with(
     schema: &Value,
-    unsupported_keyword: Option<&dyn Fn(&str, &Value) -> bool>,
+    unsupported_keyword: Option<UnsupportedStrictKeywordFn<'_>>,
 ) -> Result<Value, String> {
     let mut cloned = schema.clone();
     let is_root_object = cloned
@@ -202,7 +204,7 @@ pub fn prefers_json_schema_strict_sampling(tool: &Tool) -> bool {
 pub fn resolve_json_schema_strict_sampling_with(
     tool: &Tool,
     supports_strict_mode: bool,
-    unsupported_keyword: Option<&dyn Fn(&str, &Value) -> bool>,
+    unsupported_keyword: Option<UnsupportedStrictKeywordFn<'_>>,
 ) -> Result<Option<bool>, String> {
     let Some(ToolConstrainedSampling::Config(ConstrainedSamplingConfig::JsonSchema { strict })) =
         &tool.constrained_sampling

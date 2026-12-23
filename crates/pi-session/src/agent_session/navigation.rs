@@ -94,7 +94,13 @@ impl AgentSession {
                 .lock()
                 .expect("admission lock");
             self.ensure_external_open()?;
-            if self.is_streaming() {
+            if self.is_streaming()
+                || self
+                    .inner
+                    .in_flight_prompt_preflights
+                    .load(Ordering::SeqCst)
+                    > 0
+            {
                 return Err(
                     "Wait for the current response to finish before navigating the session tree."
                         .to_owned(),
@@ -362,6 +368,8 @@ impl AgentSession {
         };
 
         let prev_file = self.session_file();
+        let prev_session_id = self.session_id();
+        self.discard_pending_inputs(None, "Session replaced");
         if let Some(leaf) = &target_leaf {
             self.with_session_manager_internal(|sm| sm.create_branched_session(leaf))
                 .map_err(|e| e.to_string())?;
@@ -386,7 +394,7 @@ impl AgentSession {
             *self.inner.session_manager.lock().expect("sm lock") = new_sm;
         }
 
-        self.rotate_extension_runner_after_session_replacement("fork", prev_file)
+        self.rotate_extension_runner_after_session_replacement("fork", prev_file, &prev_session_id)
             .await?;
         Ok(true)
     }
@@ -424,9 +432,11 @@ impl AgentSession {
         } else {
             SessionManager::in_memory(cwd, None, None).map_err(|e| e.to_string())?
         };
+        let prev_session_id = self.session_id();
+        self.discard_pending_inputs(None, "Session replaced");
         *self.inner.session_manager.lock().expect("sm lock") = new_sm;
 
-        self.rotate_extension_runner_after_session_replacement("new", prev_file)
+        self.rotate_extension_runner_after_session_replacement("new", prev_file, &prev_session_id)
             .await?;
         Ok(true)
     }
@@ -453,10 +463,16 @@ impl AgentSession {
         let dir = self.with_session_manager(|sm| sm.get_session_dir().to_path_buf());
         let new_sm = SessionManager::open(&target_path, Some(dir), Some(self.inner.cwd.clone()))
             .map_err(|e| e.to_string())?;
+        let prev_session_id = self.session_id();
+        self.discard_pending_inputs(None, "Session replaced");
         *self.inner.session_manager.lock().expect("sm lock") = new_sm;
 
-        self.rotate_extension_runner_after_session_replacement("resume", prev_file)
-            .await?;
+        self.rotate_extension_runner_after_session_replacement(
+            "resume",
+            prev_file,
+            &prev_session_id,
+        )
+        .await?;
         Ok(true)
     }
 
@@ -620,6 +636,7 @@ impl AgentSession {
         &self,
         reason: &str,
         previous_session_file: Option<PathBuf>,
+        previous_session_id: &str,
     ) -> Result<(), String> {
         // Invalidate captured handles before opening or reconciling the target log.
         self.extension_runner().invalidate(None);
@@ -657,16 +674,7 @@ impl AgentSession {
             .failed_response
             .lock()
             .expect("failed response lock") = None;
-        self.inner
-            .pending_input_correlations
-            .lock()
-            .expect("input correlations lock")
-            .clear();
-        self.inner
-            .pending_next_turn_messages
-            .lock()
-            .expect("next turn lock")
-            .clear();
+
         self.inner
             .overflow_recovery_attempted
             .store(false, Ordering::SeqCst);
@@ -702,7 +710,11 @@ impl AgentSession {
         self.refresh_tool_registry(None);
         self.restore_tools_from_transcript();
         self.refresh_finalized_context();
-        self.inner.agent.set_session_id(Some(self.session_id()));
+        let session_id = self.session_id();
+        if session_id != previous_session_id {
+            pi_ai::cleanup_session_resources(Some(previous_session_id));
+        }
+        self.inner.agent.set_session_id(Some(session_id));
 
         let _ = self
             .extension_runner()

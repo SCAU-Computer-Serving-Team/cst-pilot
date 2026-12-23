@@ -830,15 +830,19 @@ pub fn find_initial_model(options: FindInitialModelOptions<'_>) -> InitialModelR
     // 4. First available model with configured auth (preferring Provider::default_model_id then default_model_for_provider)
     let available = options.model_runtime.get_available_models();
     if !available.is_empty() {
+        let selected = |model: Model| InitialModelResult {
+            thinking_level: options
+                .model_thinking_levels
+                .get(&format!("{}/{}", model.provider, model.id))
+                .copied()
+                .or(options.default_thinking_level)
+                .unwrap_or(DEFAULT_THINKING_LEVEL),
+            model: Some(model),
+            fallback_message: None,
+        };
         for &prov in DEFAULT_PROVIDER_PRIORITY {
             if let Some(m) = find_provider_default(options.model_runtime, prov, &available) {
-                return InitialModelResult {
-                    model: Some(m),
-                    thinking_level: options
-                        .default_thinking_level
-                        .unwrap_or(DEFAULT_THINKING_LEVEL),
-                    fallback_message: None,
-                };
+                return selected(m);
             }
         }
         // Check any custom/non-priority provider that declares a dynamic default_model_id.
@@ -849,22 +853,10 @@ pub fn find_initial_model(options: FindInitialModelOptions<'_>) -> InitialModelR
                 && let Some(m) =
                     find_provider_default(options.model_runtime, &model.provider, &available)
             {
-                return InitialModelResult {
-                    model: Some(m),
-                    thinking_level: options
-                        .default_thinking_level
-                        .unwrap_or(DEFAULT_THINKING_LEVEL),
-                    fallback_message: None,
-                };
+                return selected(m);
             }
         }
-        return InitialModelResult {
-            model: Some(available[0].clone()),
-            thinking_level: options
-                .default_thinking_level
-                .unwrap_or(DEFAULT_THINKING_LEVEL),
-            fallback_message: None,
-        };
+        return selected(available[0].clone());
     }
 
     // 5. No model available

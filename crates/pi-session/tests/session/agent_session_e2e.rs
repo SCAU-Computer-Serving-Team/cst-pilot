@@ -286,6 +286,14 @@ async fn s2_2_direct_call_error_guides_model_for_hidden_codemode_tool() {
     ]);
 
     let ext = InlineExtension::new("<s2-2:ext>", move |api| {
+        let runtime = api.runtime();
+        api.register_tool(ToolDefinition::new(
+            "late_tool",
+            "Late",
+            "Activated during tool execution",
+            json!({"type":"object"}),
+            Arc::new(|_, _, _, _, _| Box::pin(async { Ok(AgentToolResult::text("ok")) })),
+        ));
         api.register_tool(
             ToolDefinition::new(
                 "codemode",
@@ -295,7 +303,10 @@ async fn s2_2_direct_call_error_guides_model_for_hidden_codemode_tool() {
                 Arc::new(|_, _, _, _, _| Box::pin(async { Ok(AgentToolResult::text("ok")) })),
             )
             .with_exposure(pi_session::ToolExposure::ModelOnly)
-            .with_direct_call_error(Arc::new(|name, loadout| {
+            .with_direct_call_error(Arc::new(move |name, loadout| {
+                runtime.refresh_tools().unwrap();
+                assert!(loadout.active_tool_names.iter().any(|n| n == "late_tool"));
+                assert!(!loadout.declared_tools.iter().any(|t| t.name == "late_tool"));
                 if loadout.declared_tools.iter().any(|t| t.name == name) {
                     return None;
                 }
@@ -324,10 +335,23 @@ async fn s2_2_direct_call_error_guides_model_for_hidden_codemode_tool() {
 
     let sm = SessionManager::in_memory("/s2-2", None, None).unwrap();
     let mut opts = AgentSessionOptions::new("/s2-2", reg.model.clone(), models, sm);
+    opts.initial_active_tool_names = Some(vec!["codemode".into()]);
     opts.extensions = vec![Box::new(ext)];
     let session = AgentSession::new(opts).unwrap();
 
+    let runtime = session.extension_runner().runtime();
+    let unsubscribe = session.subscribe(Arc::new(move |event| {
+        if matches!(
+            event,
+            pi_session::AgentSessionEvent::ToolExecutionStart { .. }
+        ) {
+            runtime
+                .set_active_tools(vec!["codemode".into(), "late_tool".into()])
+                .unwrap();
+        }
+    }));
     session.prompt("call script_only_tool", None).await.unwrap();
+    unsubscribe();
     let branch = session.with_session_manager(|sm| sm.get_branch(None));
     let tool_err = branch
         .iter()
@@ -432,8 +456,7 @@ async fn s2_3_concurrent_prompts_queue_and_tree_summary_includes_selected_user_p
 
     let r1 = p1.await.unwrap().unwrap();
     let r2 = p2.await.unwrap().unwrap();
-    let mut dispositions = vec![r1, r2];
-    dispositions.sort_by_key(|d| format!("{d:?}"));
+    let dispositions = [r1, r2];
     assert!(dispositions.contains(&pi_session::PromptDisposition::Started));
     assert!(dispositions.contains(&pi_session::PromptDisposition::FollowedUp));
     session.wait_for_idle().await;
@@ -504,11 +527,16 @@ async fn s2_4_extension_append_usage_persists_entry_and_updates_breakdown() {
             json!({"type": "object", "properties": {}}),
             Arc::new(|_, _, _, _, ctx| {
                 Box::pin(async move {
-                    let mut usage = Usage::default();
-                    usage.input = 300;
-                    usage.output = 100;
-                    usage.total_tokens = 400;
-                    usage.cost.total = 0.05;
+                    let usage = Usage {
+                        input: 300,
+                        output: 100,
+                        total_tokens: 400,
+                        cost: UsageCost {
+                            total: 0.05,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    };
                     ctx.runtime().append_usage(pi_session::UsageRecord {
                         kind: "subagent".into(),
                         provider: "faux".into(),

@@ -513,8 +513,10 @@ pub fn definition(gate: Arc<ActivityGate>) -> ToolDefinition {
         if !ALLOWED_NESTED_TOOLS.contains(&name) {
             return None;
         }
-        let registered = loadout.all_tools.iter().any(|t| t.name == name);
-        if !registered {
+        let tool = loadout.all_tools.iter().find(|tool| tool.name == name)?;
+        let callable = matches!(tool.exposure, ToolExposure::Codemode | ToolExposure::Deferred)
+            || (tool.exposure == ToolExposure::Direct && loadout.active_tool_names.iter().any(|active| active == name));
+        if !callable {
             return None;
         }
         Some(format!(
@@ -525,4 +527,36 @@ pub fn definition(gate: Arc<ActivityGate>) -> ToolDefinition {
     // Calls in the same assistant message share branch state; nested calls still run concurrently.
     definition.execution_mode = Some(ToolExecutionMode::Sequential);
     definition
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_call_hint_requires_a_callable_nested_tool() {
+        let hint = definition(ActivityGate::new()).direct_call_error.unwrap();
+        let mut read = definition(ActivityGate::new());
+        read.name = "read".into();
+        read.exposure = ToolExposure::Direct;
+        let mut loadout = ToolLoadout {
+            all_tools: vec![read],
+            active_tool_names: vec![CODEMODE_TOOL_NAME.into()],
+            declared_tools: Vec::new(),
+        };
+        assert!(hint("read", &loadout).is_none());
+        loadout.active_tool_names.push("read".into());
+        assert!(
+            hint("read", &loadout)
+                .unwrap()
+                .contains("await tools.read(args)")
+        );
+        loadout.active_tool_names.pop();
+        for exposure in [ToolExposure::Codemode, ToolExposure::Deferred] {
+            loadout.all_tools[0].exposure = exposure;
+            assert!(hint("read", &loadout).is_some());
+        }
+        loadout.all_tools[0].exposure = ToolExposure::Hidden;
+        assert!(hint("read", &loadout).is_none());
+    }
 }

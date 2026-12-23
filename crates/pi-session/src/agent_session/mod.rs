@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
@@ -224,6 +224,7 @@ struct AgentSessionInner {
     default_bash_executor: RwLock<Option<BashExecutor>>,
     active_bash_cancels: Mutex<BTreeMap<u64, CancellationToken>>,
     active_input_cancels: Mutex<BTreeMap<u64, CancellationToken>>,
+    in_flight_prompt_preflights: AtomicUsize,
     next_input_hook_id: AtomicU64,
     next_bash_id: AtomicU64,
     block_images: RwLock<Option<Arc<dyn Fn() -> bool + Send + Sync>>>,
@@ -302,11 +303,15 @@ impl Drop for AgentSessionInner {
         if let Ok(mut listeners) = self.async_listeners.lock() {
             listeners.clear();
         }
-        if let Ok(mut manager) = self.session_manager.lock() {
+        let session_id = self.session_manager.get_mut().ok().map(|manager| {
             manager.release_persistent_store();
-        }
+            manager.get_session_id().to_owned()
+        });
         if let Ok(mut log) = self.execution_log.lock() {
             log.release_persistent_store();
+        }
+        if let Some(sid) = session_id {
+            pi_ai::cleanup_session_resources(Some(&sid));
         }
         self.idle_notify.notify_waiters();
     }
@@ -333,6 +338,11 @@ impl Drop for ActiveRunGuard {
             if std::thread::panicking() {
                 session.set_fatal_runtime_error("Session run task failed");
             }
+            let _admission = session
+                .inner
+                .operation_admission
+                .lock()
+                .expect("admission lock");
             if session
                 .inner
                 .active_run_workers
@@ -695,6 +705,7 @@ impl AgentSession {
             default_bash_executor: RwLock::new(options.default_bash_executor),
             active_bash_cancels: Mutex::new(BTreeMap::new()),
             active_input_cancels: Mutex::new(BTreeMap::new()),
+            in_flight_prompt_preflights: AtomicUsize::new(0),
             next_input_hook_id: AtomicU64::new(1),
             next_bash_id: AtomicU64::new(1),
             block_images: RwLock::new(options.block_images),
@@ -1555,6 +1566,11 @@ impl AgentSession {
             && !self.is_bash_running()
             && self
                 .inner
+                .in_flight_prompt_preflights
+                .load(Ordering::SeqCst)
+                == 0
+            && self
+                .inner
                 .active_input_cancels
                 .lock()
                 .expect("input cancels lock")
@@ -2104,42 +2120,45 @@ impl AgentSession {
     }
 
     /// 当模型直接调用当前轮次未声明的工具时，依次询问当前活跃工具的 `direct_call_error` 钩子。
-    pub(super) fn direct_call_error(&self, tool_name: &str) -> Option<String> {
-        let active_names = self.get_active_tool_names();
+    pub(super) fn direct_call_error(
+        &self,
+        tool_name: &str,
+        declared_tools: &[AgentTool],
+    ) -> Option<String> {
+        let active_tool_names = self.get_active_tool_names();
         let defs = self.inner.tool_definitions.read().expect("defs lock");
-        let reg = self.inner.tool_registry.read().expect("reg lock");
-        let mut loadout: Option<ToolLoadout> = None;
-
-        for name in &active_names {
-            if let Some((def, source_info)) = defs.get(name)
-                && let Some(err_fn) = &def.direct_call_error
-            {
-                let current_loadout = loadout.get_or_insert_with(|| {
-                    let declared_tools: Vec<AgentTool> = active_names
-                        .iter()
-                        .filter_map(|active| reg.get(active).cloned())
-                        .collect();
-                    let all_tools: Vec<ToolDefinition> =
-                        defs.values().map(|(d, _)| d.clone()).collect();
-                    ToolLoadout {
-                        all_tools,
-                        active_tool_names: active_names.clone(),
-                        declared_tools,
-                    }
-                });
-                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    err_fn(tool_name, current_loadout)
-                })) {
-                    Ok(Some(msg)) => return Some(msg),
-                    Ok(None) => {}
-                    Err(_) => {
-                        self.extension_runner().emit_error(ExtensionError {
-                            extension_path: source_info.path.clone(),
-                            event: "direct_call_error".to_owned(),
-                            error: format!("direct_call_error panicked in tool {name}"),
-                        });
-                    }
-                }
+        let hooks: Vec<_> = active_tool_names
+            .iter()
+            .filter_map(|name| {
+                let (def, source) = defs.get(name)?;
+                Some((
+                    name.clone(),
+                    source.path.clone(),
+                    def.direct_call_error.clone()?,
+                ))
+            })
+            .collect();
+        if hooks.is_empty() {
+            return None;
+        }
+        let all_tools = defs.values().map(|(def, _)| def.clone()).collect();
+        drop(defs);
+        let loadout = ToolLoadout {
+            all_tools,
+            active_tool_names,
+            declared_tools: declared_tools.to_vec(),
+        };
+        for (name, extension_path, hook) in hooks {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                hook(tool_name, &loadout)
+            })) {
+                Ok(Some(msg)) => return Some(msg),
+                Ok(None) => {}
+                Err(_) => self.extension_runner().emit_error(ExtensionError {
+                    extension_path,
+                    event: "direct_call_error".to_owned(),
+                    error: format!("direct_call_error panicked in tool {name}"),
+                }),
             }
         }
         None

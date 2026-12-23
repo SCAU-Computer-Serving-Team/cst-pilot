@@ -595,7 +595,7 @@ impl ModelRuntime {
                 errors: BTreeMap::new(),
                 aborted: true,
             },
-            res = self.models.refresh(options) => res,
+            res = self.models.refresh_cancellable(options, &self.dispose_token) => res,
         };
         if !self.dispose_token.is_cancelled()
             && self.refresh_generation.load(Ordering::SeqCst) == gen_before
@@ -807,24 +807,14 @@ impl ModelRuntime {
             .map_err(|e| e.to_string())
     }
 
-    async fn prepare_model_and_headers_for_request(
+    async fn resolve_request_headers(
         &self,
-        mut model: Model,
+        raw: Option<BTreeMap<String, String>>,
         headers: Option<ProviderHeaders>,
         env: Option<BTreeMap<String, String>>,
-    ) -> Result<(Model, Option<ProviderHeaders>), String> {
-        let provider_headers = self
-            .config
-            .read()
-            .expect("config lock")
-            .get_provider(&model.provider)
-            .and_then(|p| p.headers.clone());
-        let merged_raw_headers = merge_string_headers_case_insensitive(
-            provider_headers.as_ref(),
-            model.headers.as_ref(),
-        );
+    ) -> Result<Option<ProviderHeaders>, String> {
         let mut resolved_headers = None;
-        if let Some(raw_headers) = merged_raw_headers {
+        if let Some(raw_headers) = raw {
             let mut resolved = ProviderHeaders::new();
             for (name, value) in raw_headers {
                 let value = self
@@ -839,12 +829,8 @@ impl ModelRuntime {
                 resolved.insert(name, Some(value));
             }
             resolved_headers = Some(resolved);
-            model.headers = None;
         }
-        Ok((
-            model,
-            merge_provider_headers(resolved_headers, headers.as_ref()),
-        ))
+        Ok(merge_provider_headers(resolved_headers, headers.as_ref()))
     }
 
     pub async fn resolve_request_api_key(
@@ -905,95 +891,99 @@ impl ModelRuntime {
 
     async fn prepare_request(
         &self,
-        model: Model,
-        headers: Option<ProviderHeaders>,
-        env: Option<BTreeMap<String, String>>,
-        api_key: Option<String>,
-        cancel: Option<&tokio_util::sync::CancellationToken>,
-    ) -> Result<(Model, Option<ProviderHeaders>, Option<String>), RequestPreparationError> {
-        if self.dispose_token.is_cancelled() {
-            return Err(RequestPreparationError::Aborted);
-        }
-        let prepare = async {
-            let (model, headers) = self
-                .prepare_model_and_headers_for_request(model, headers, env)
-                .await?;
-            Ok((model, headers, api_key))
+        model: &mut Model,
+        options: &mut StreamOptions,
+    ) -> Result<(), RequestPreparationError> {
+        let provider_headers = self
+            .config
+            .read()
+            .expect("config lock")
+            .get_provider(&model.provider)
+            .and_then(|p| p.headers.clone());
+        let raw = merge_string_headers_case_insensitive(
+            provider_headers.as_ref(),
+            model.headers.take().as_ref(),
+        );
+        let caller = options.cancel_token.clone().unwrap_or_default();
+        options.headers = tokio::select! { biased;
+            _ = self.dispose_token.cancelled() => return Err(RequestPreparationError::Aborted),
+            _ = caller.cancelled() => return Err(RequestPreparationError::Aborted),
+            result = self.resolve_request_headers(raw, options.headers.take(), options.env.clone()) => result?,
         };
-        if let Some(cancel) = cancel {
-            tokio::select! { biased;
-                _ = self.dispose_token.cancelled() => Err(RequestPreparationError::Aborted),
-                _ = cancel.cancelled() => Err(RequestPreparationError::Aborted),
-                result = prepare => result,
-            }
-        } else {
-            tokio::select! { biased;
-                _ = self.dispose_token.cancelled() => Err(RequestPreparationError::Aborted),
-                result = prepare => result,
-            }
+        Ok(())
+    }
+
+    fn stream_with_cancellation(
+        &self,
+        caller: Option<CancellationToken>,
+        start: impl FnOnce(CancellationToken) -> AssistantMessageEventStream,
+    ) -> AssistantMessageEventStream {
+        let token = self.dispose_token.child_token();
+        if caller.as_ref().is_some_and(CancellationToken::is_cancelled) {
+            token.cancel();
         }
+        let stream = start(token.clone());
+        if let Some(caller) = caller {
+            let completion = stream.clone();
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = caller.cancelled() => token.cancel(),
+                    _ = token.cancelled() => (),
+                    _ = completion.wait_for_end() => token.cancel(),
+                }
+            });
+        }
+        stream
     }
 
     pub async fn stream_simple(
         &self,
-        model: Model,
+        mut model: Model,
         context: TranscriptContext,
         mut options: SimpleStreamOptions,
     ) -> AssistantMessageEventStream {
+        if self.dispose_token.is_cancelled() {
+            return error_event_stream(&model, RequestPreparationError::Aborted);
+        }
         if pi_session::is_unconfigured_model(&model) {
             return error_event_stream(
                 &model,
                 pi_session::format_no_models_available_message().into(),
             );
         }
-        let (prepared_model, merged_headers, api_key) = match self
-            .prepare_request(
-                model.clone(),
-                options.base.headers.take(),
-                options.base.env.clone(),
-                options.base.api_key.take(),
-                options.base.cancel_token.as_ref(),
-            )
-            .await
-        {
-            Ok(result) => result,
-            Err(error) => return error_event_stream(&model, error),
-        };
-        options.base.headers = merged_headers;
-        options.base.api_key = api_key;
-        self.models
-            .stream_simple_transcript(&prepared_model, context, Some(&options))
+        if let Err(error) = self.prepare_request(&mut model, &mut options.base).await {
+            return error_event_stream(&model, error);
+        }
+        self.stream_with_cancellation(options.base.cancel_token.take(), |token| {
+            options.base.cancel_token = Some(token);
+            self.models
+                .stream_simple_transcript(&model, context, Some(&options))
+        })
     }
 
     pub async fn stream(
         &self,
-        model: Model,
+        mut model: Model,
         context: TranscriptContext,
         mut options: StreamOptions,
     ) -> AssistantMessageEventStream {
+        if self.dispose_token.is_cancelled() {
+            return error_event_stream(&model, RequestPreparationError::Aborted);
+        }
         if pi_session::is_unconfigured_model(&model) {
             return error_event_stream(
                 &model,
                 pi_session::format_no_models_available_message().into(),
             );
         }
-        let (prepared_model, merged_headers, api_key) = match self
-            .prepare_request(
-                model.clone(),
-                options.headers.take(),
-                options.env.clone(),
-                options.api_key.take(),
-                options.cancel_token.as_ref(),
-            )
-            .await
-        {
-            Ok(result) => result,
-            Err(error) => return error_event_stream(&model, error),
-        };
-        options.headers = merged_headers;
-        options.api_key = api_key;
-        self.models
-            .stream_transcript(&prepared_model, context, Some(&options))
+        if let Err(error) = self.prepare_request(&mut model, &mut options).await {
+            return error_event_stream(&model, error);
+        }
+        self.stream_with_cancellation(options.cancel_token.take(), |token| {
+            options.cancel_token = Some(token);
+            self.models
+                .stream_transcript(&model, context, Some(&options))
+        })
     }
 
     pub async fn classify(
@@ -1002,7 +992,47 @@ impl ModelRuntime {
         context: &ClassifierContext,
         options: Option<ClassifierOptions>,
     ) -> ClassifierResult {
-        self.models.classify(model, context, options.as_ref()).await
+        let mut options = options.unwrap_or_default();
+        let token = self.dispose_token.child_token();
+        let caller = options
+            .cancel_token
+            .replace(token.clone())
+            .unwrap_or_default();
+        let _cancel_on_drop = token.clone().drop_guard();
+        let failure = |stop_reason, message: String| ClassifierResult {
+            api: model.api.clone(),
+            provider: model.provider.clone(),
+            model: model.id.clone(),
+            answers: BTreeMap::new(),
+            usage: None,
+            stop_reason,
+            error_message: Some(message),
+            timestamp: pi_ai::now_ms(),
+        };
+        let classify = async {
+            let mut model = model.clone();
+            options.headers = match self
+                .resolve_request_headers(
+                    model.headers.take(),
+                    options.headers.take(),
+                    options.env.clone(),
+                )
+                .await
+            {
+                Ok(headers) => headers,
+                Err(err) => return failure(pi_ai::ClassifierStopReason::Error, err),
+            };
+            self.models.classify(&model, context, Some(&options)).await
+        };
+        tokio::select! { biased;
+            _ = token.cancelled() => (),
+            _ = caller.cancelled() => (),
+            result = classify => return result,
+        }
+        failure(
+            pi_ai::ClassifierStopReason::Aborted,
+            "Request was aborted".to_owned(),
+        )
     }
 }
 

@@ -505,10 +505,10 @@ impl AgentSession {
         let s_missing = w.clone();
         self.inner
             .agent
-            .set_missing_tool_error(Some(Arc::new(move |tool_call| {
+            .set_missing_tool_error(Some(Arc::new(move |name, declared| {
                 s_missing
                     .upgrade()
-                    .and_then(|s| s.direct_call_error(&tool_call.name))
+                    .and_then(|s| s.direct_call_error(name, declared))
             })));
 
         let s_finalize = w.clone();

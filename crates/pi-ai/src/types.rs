@@ -1587,10 +1587,10 @@ impl AssistantMessageEventStream {
             }
             if guard.final_result.is_none() {
                 guard.final_result = Some(msg);
-                self.inner.result_notify.notify_waiters();
             }
         }
         guard.done = true;
+        self.inner.result_notify.notify_waiters();
         if let Some(waker) = guard.waker.take() {
             waker.wake();
         }
@@ -1612,6 +1612,23 @@ impl AssistantMessageEventStream {
             .expect("event stream lock poisoned")
             .queue
             .len()
+    }
+
+    /// 等待流结束，包括没有最终消息的流。保留未消费的事件。
+    pub async fn wait_for_end(&self) {
+        loop {
+            let notified = self.inner.result_notify.notified();
+            if self
+                .inner
+                .state
+                .lock()
+                .expect("event stream lock poisoned")
+                .done
+            {
+                return;
+            }
+            notified.await;
+        }
     }
 
     pub async fn result(&self) -> AssistantMessage {

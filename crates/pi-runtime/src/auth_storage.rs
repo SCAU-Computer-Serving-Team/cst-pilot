@@ -882,6 +882,14 @@ impl RuntimeCredentials {
         }
     }
 
+    fn pending_modification(&self) -> PendingModificationGuard {
+        self.pending_modifications.fetch_add(1, Ordering::SeqCst);
+        PendingModificationGuard {
+            count: self.pending_modifications.clone(),
+            notify: self.settled_notify.clone(),
+        }
+    }
+
     /// 等待当前已启动的所有凭据修改（如后台 OAuth 刷新写盘）落盘或失败（对照 `RuntimeCredentials.settled()`）。
     pub async fn settled(&self) {
         loop {
@@ -1037,11 +1045,7 @@ impl CredentialStore for RuntimeCredentials {
         provider_id: &'a str,
         f: CredentialModifyFn<'a>,
     ) -> BoxFuture<'a, Result<Option<Credential>, String>> {
-        self.pending_modifications.fetch_add(1, Ordering::SeqCst);
-        let guard = PendingModificationGuard {
-            count: self.pending_modifications.clone(),
-            notify: self.settled_notify.clone(),
-        };
+        let guard = self.pending_modification();
         Box::pin(async move {
             let _guard = guard;
             let result = self.store.modify(provider_id, f).await?;
@@ -1052,7 +1056,9 @@ impl CredentialStore for RuntimeCredentials {
     }
 
     fn delete<'a>(&'a self, provider_id: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        let guard = self.pending_modification();
         Box::pin(async move {
+            let _guard = guard;
             self.store.delete(provider_id).await?;
             self.remove_runtime_api_key(provider_id);
             Ok(())

@@ -546,8 +546,15 @@ pub fn build_responses_params(
     context: &TranscriptContext,
     options: Option<&StreamOptions>,
 ) -> Value {
+    build_responses_params_checked(model, context, options).unwrap_or(Value::Null)
+}
+
+fn build_responses_params_checked(
+    model: &Model,
+    context: &TranscriptContext,
+    options: Option<&StreamOptions>,
+) -> Result<Value, String> {
     let compat: ProviderCompat = model.compat.clone().unwrap_or_default();
-    let supports_strict_mode = compat.supports_strict_mode.unwrap_or(false);
     let supports_max_output_tokens = compat.supports_max_output_tokens.unwrap_or(true);
     let supports_long_cache = compat.supports_long_cache_retention.unwrap_or(true);
     let supports_explicit_cache = compat.supports_explicit_prompt_cache_mode.unwrap_or(false);
@@ -565,6 +572,7 @@ pub fn build_responses_params(
         options.and_then(|o| o.env.as_ref()),
     );
     let is_codex = is_codex_model(model);
+    let supports_strict_mode = compat.supports_strict_mode.unwrap_or(is_codex);
     let is_chatgpt = is_chatgpt_sign_in(model, options.and_then(|o| o.api_key.as_deref()));
     let omit_cache_extras = is_codex || is_chatgpt;
 
@@ -639,10 +647,10 @@ pub fn build_responses_params(
     if !transcript_tools.request_tools.is_empty() {
         params.insert(
             "tools".to_owned(),
-            Value::Array(convert_responses_tools(
+            Value::Array(convert_responses_tools_checked(
                 &transcript_tools.request_tools,
                 supports_strict_mode,
-            )),
+            )?),
         );
     }
 
@@ -725,7 +733,7 @@ pub fn build_responses_params(
         }
     }
 
-    Value::Object(params)
+    Ok(Value::Object(params))
 }
 
 // =============================================================================
@@ -1519,7 +1527,7 @@ pub fn stream(
             if let Some(effort) = resolve_configuration_update_effort(&model, options.as_ref()) {
                 output.provider_thinking_level = Some(effort);
             }
-            let raw_payload = build_responses_params(&model, &context, options.as_ref());
+            let raw_payload = build_responses_params_checked(&model, &context, options.as_ref())?;
             let payload = invoke_on_payload(options.as_ref(), raw_payload, &model).await?;
             let client = reqwest::Client::new();
 

@@ -434,6 +434,14 @@ pub fn build_completions_params(
     context: &TranscriptContext,
     options: Option<&StreamOptions>,
 ) -> Value {
+    build_completions_params_checked(model, context, options).unwrap_or(Value::Null)
+}
+
+fn build_completions_params_checked(
+    model: &Model,
+    context: &TranscriptContext,
+    options: Option<&StreamOptions>,
+) -> Result<Value, String> {
     let compat: ProviderCompat = model.compat.clone().unwrap_or_default();
     let supports_strict_mode = compat.supports_strict_mode.unwrap_or(false);
     let supports_usage_in_streaming = compat.supports_usage_in_streaming.unwrap_or(true);
@@ -492,10 +500,10 @@ pub fn build_completions_params(
     if !transcript_tools.request_tools.is_empty() {
         params.insert(
             "tools".to_owned(),
-            Value::Array(convert_completions_tools(
+            Value::Array(convert_completions_tools_checked(
                 &transcript_tools.request_tools,
                 supports_strict_mode,
-            )),
+            )?),
         );
         if compat.zai_tool_stream == Some(true) {
             params.insert("tool_stream".to_owned(), Value::Bool(true));
@@ -684,7 +692,7 @@ pub fn build_completions_params(
         }
     }
 
-    Value::Object(params)
+    Ok(Value::Object(params))
 }
 
 fn detect_default_supports_reasoning_effort(model: &Model) -> bool {
@@ -1580,7 +1588,7 @@ pub fn stream(
 
             let headers = super::invoke_on_headers(options.as_ref(), headers, &model).await?;
 
-            let raw_payload = build_completions_params(&model, &context, options.as_ref());
+            let raw_payload = build_completions_params_checked(&model, &context, options.as_ref())?;
             let payload = invoke_on_payload(options.as_ref(), raw_payload, &model).await?;
             let base = model.base_url.trim_end_matches('/');
             let url = format!("{base}/chat/completions");

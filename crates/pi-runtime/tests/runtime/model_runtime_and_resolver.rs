@@ -1069,6 +1069,155 @@ mod unicode_resolver_guards {
 }
 
 #[tokio::test]
+async fn runtime_disposal_cancels_dispatched_streams_and_refresh() {
+    use tokio_util::sync::CancellationToken;
+    let rt = runtime(Arc::new(InMemoryCredentialStore::new())).await;
+    let mut opts = provider("mock", None).to_create_options();
+    opts.auth = ProviderAuth::api_key(ApiKeyAuth::keyless("mock", "key"));
+    let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let capture = sent.clone();
+    let simple = sent.clone();
+    opts.api = Some(ProviderApiConfig::Single(ProviderStreams::new(
+        Arc::new(move |_, _, opts| {
+            capture
+                .send(opts.unwrap().cancel_token.clone().unwrap())
+                .unwrap();
+            create_assistant_message_event_stream()
+        }),
+        Arc::new(move |_, _, opts| {
+            simple
+                .send(opts.unwrap().base.cancel_token.clone().unwrap())
+                .unwrap();
+            create_assistant_message_event_stream()
+        }),
+    )));
+    opts.fetch_models = Some(Arc::new(move |input| {
+        sent.send(input.cancel_token).unwrap();
+        Box::pin(std::future::pending())
+    }));
+    rt.register_provider(create_provider(opts).unwrap());
+    let model = model("mock", "allowed");
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        let caller = CancellationToken::new();
+        let options = StreamOptions {
+            cancel_token: Some(caller.clone()),
+            ..Default::default()
+        };
+        let _first = rt
+            .stream(model.clone(), Default::default(), options.clone())
+            .await;
+        let first = received.recv().await.unwrap();
+        caller.cancel();
+        first.cancelled().await;
+        let _second = rt
+            .stream(model.clone(), Default::default(), Default::default())
+            .await;
+        let second = received.recv().await.unwrap();
+        let external = CancellationToken::new();
+        let mut simple = SimpleStreamOptions::default();
+        simple.base.cancel_token = Some(external.clone());
+        let _third = rt.stream_simple(model, Default::default(), simple).await;
+        let third = received.recv().await.unwrap();
+        let refresh = rt.refresh(None);
+        tokio::pin!(refresh);
+        assert!(futures_util::poll!(&mut refresh).is_pending());
+        let fetching = received.recv().await.unwrap();
+        assert!(!second.is_cancelled() && !third.is_cancelled() && !fetching.is_cancelled());
+        rt.dispose().await;
+        assert!(second.is_cancelled() && third.is_cancelled() && fetching.is_cancelled());
+        assert!(refresh.await.aborted);
+        assert!(!external.is_cancelled());
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn classifier_resolves_overrides_and_keeps_its_endpoint_before_dispatch() {
+    let cfg = ModelConfig::from_json_str(
+        r#"{"providers":{"home":{
+        "baseUrl":"https://chat.example/v1","apiKey":"test","headers":{"X-Model":"provider"},
+        "models":[{"id":"decision","type":"classifier","api":"typesafe-system-one","contextWindow":1000,
+            "baseUrl":"https://classify.example/v1","headers":{"X-Model":"entry","X-Command":"!echo from-command","X-Once":"entry"}}],
+        "classifierModelOverrides":{"decision":{"headers":{"X-Model":"$MODEL_HEADER"}}}
+    }}}"#,
+        None,
+    );
+    assert!(cfg.get_error().is_none(), "{:?}", cfg.get_error());
+    let provider = compose_provider_with_model_config(
+        "home",
+        None,
+        cfg.get_provider("home"),
+        &ConfigValueResolver::default(),
+    )
+    .unwrap()
+    .unwrap();
+    let model = provider.get_classifiers().remove(0);
+    let mut opts = provider.to_create_options();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    opts.classifiers.as_mut().unwrap().insert(
+        model.api.clone(),
+        ProviderClassifier::new(Arc::new(move |model, _, options| {
+            tx.send((model.clone(), options.cloned().unwrap())).unwrap();
+            let model = model.clone();
+            Box::pin(async move {
+                ClassifierResult {
+                    api: model.api,
+                    provider: model.provider,
+                    model: model.id,
+                    answers: Default::default(),
+                    usage: None,
+                    stop_reason: ClassifierStopReason::Stop,
+                    error_message: None,
+                    timestamp: 0,
+                }
+            })
+        })),
+    );
+    let rt = runtime(Arc::new(InMemoryCredentialStore::new())).await;
+    rt.register_provider(create_provider(opts).unwrap());
+    let ctx = ClassifierContext {
+        state: Default::default(),
+        questions: Default::default(),
+        images: None,
+    };
+    let options = ClassifierOptions {
+        env: Some(BTreeMap::from([("MODEL_HEADER".into(), "resolved".into())])),
+        headers: Some(BTreeMap::from([("X-Once".into(), Some("request".into()))])),
+        ..Default::default()
+    };
+    let out = rt.classify(&model, &ctx, Some(options)).await;
+    assert_eq!(
+        out.stop_reason,
+        ClassifierStopReason::Stop,
+        "{:?}",
+        out.error_message
+    );
+    let (sent, opts) = rx.try_recv().unwrap();
+    assert_eq!(sent.base_url, "https://classify.example/v1");
+    assert!(sent.headers.is_none());
+    let headers = opts.headers.unwrap();
+    assert_eq!(headers["X-Command"].as_deref(), Some("from-command"));
+    assert_eq!(headers["X-Model"].as_deref(), Some("resolved"));
+    assert_eq!(headers["X-Once"].as_deref(), Some("request"));
+    let mut bad = model.clone();
+    bad.headers = Some(BTreeMap::from([(
+        "X-Missing".into(),
+        "$PI_TEST_MISSING_HEADER_PR80".into(),
+    )]));
+    assert_eq!(
+        rt.classify(&bad, &ctx, None).await.stop_reason,
+        ClassifierStopReason::Error
+    );
+    rt.dispose().await;
+    assert_eq!(
+        rt.classify(&model, &ctx, None).await.stop_reason,
+        ClassifierStopReason::Aborted
+    );
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn s2_4_model_runtime_dispose_waits_for_inflight_credential_write_and_aborts_refresh() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1248,8 +1397,11 @@ async fn s3_3_model_rank_and_provider_default_model_id() {
         is_continuing: false,
         default_provider: None,
         default_model_id: None,
-        default_thinking_level: None,
-        model_thinking_levels: &BTreeMap::new(),
+        default_thinking_level: Some(ModelThinkingLevel::Low),
+        model_thinking_levels: &BTreeMap::from([(
+            "openai/gpt-org-recommended".into(),
+            ModelThinkingLevel::High,
+        )]),
         model_runtime: &runtime,
         policy: &InitialModelPolicy::GenericSdk,
     });
@@ -1257,6 +1409,7 @@ async fn s3_3_model_rank_and_provider_default_model_id() {
         initial.model.as_ref().map(|m| m.id.as_str()),
         Some("gpt-org-recommended")
     );
+    assert_eq!(initial.thinking_level, ModelThinkingLevel::High);
 }
 
 #[test]

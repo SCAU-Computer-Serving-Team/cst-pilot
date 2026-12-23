@@ -1181,9 +1181,15 @@ pub async fn send_with_retry_observed(
         match response_res {
             Ok(resp) => {
                 if let Some(m) = model {
-                    invoke_on_response(stream_options, &resp, m)
-                        .await
-                        .map_err(HttpSendError::plain)?;
+                    let observe = invoke_on_response(stream_options, &resp, m);
+                    if let Some(token) = cancel_token {
+                        tokio::select! {
+                            _ = token.cancelled() => return Err(HttpSendError::plain("Request was aborted".to_owned())),
+                            result = observe => result,
+                        }
+                    } else {
+                        observe.await
+                    }.map_err(HttpSendError::plain)?;
                 }
                 let status = resp.status().as_u16();
                 if resp.status().is_success() {

@@ -43,7 +43,7 @@ const NEW_THREAD_ERROR_CODES: &[&str] = &[
     "thread_fingerprint_mismatch",
 ];
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum ThreadStateEntry {
     Active {
         prefix_count: usize,
@@ -84,11 +84,18 @@ fn get_thread_state(session_id: &str) -> Option<ThreadStateEntry> {
         .map(|(_, v)| v.clone())
 }
 
-fn delete_thread_state(session_id: &str) {
-    thread_state_store()
+fn take_thread_state(session_id: &str, expected: &ThreadStateEntry) -> bool {
+    let mut guard = thread_state_store()
         .lock()
-        .expect("anthropic thread state poisoned")
-        .retain(|(k, _)| k != session_id);
+        .expect("anthropic thread state poisoned");
+    let Some(index) = guard
+        .iter()
+        .position(|(key, entry)| key == session_id && entry == expected)
+    else {
+        return false;
+    };
+    guard.remove(index);
+    true
 }
 
 fn set_thread_state(session_id: &str, entry: ThreadStateEntry) {
@@ -107,30 +114,36 @@ fn supports_message_threads(model: &Model) -> bool {
         .compat
         .as_ref()
         .and_then(|c| c.supports_message_threads)
-        .unwrap_or_else(|| model.base_url.contains("api.anthropic.com"))
+        .unwrap_or_else(|| {
+            reqwest::Url::parse(&model.base_url).is_ok_and(|url| {
+                url.host_str()
+                    .is_some_and(|host| host.eq_ignore_ascii_case("api.anthropic.com"))
+            })
+        })
 }
 
 fn normalize_thread_message_value(value: &Value) -> Value {
-    match value {
-        Value::Object(obj) => {
-            let mut out = Map::new();
-            for (k, v) in obj {
-                if k == "cache_control" {
-                    continue;
-                }
-                if k == "content"
-                    && let Value::String(s) = v
-                {
-                    out.insert(k.clone(), json!([{ "type": "text", "text": s }]));
-                    continue;
-                }
-                out.insert(k.clone(), normalize_thread_message_value(v));
+    fn normalize_content(message: &mut Value) {
+        match message.get_mut("content") {
+            Some(content @ Value::String(_)) => {
+                *content = json!([{ "type": "text", "text": content }]);
             }
-            Value::Object(out)
+            Some(Value::Array(blocks)) => {
+                for block in blocks {
+                    if let Some(obj) = block.as_object_mut() {
+                        obj.remove("cache_control");
+                    }
+                    if block.get("type").is_some_and(|kind| kind == "tool_result") {
+                        normalize_content(block);
+                    }
+                }
+            }
+            _ => {}
         }
-        Value::Array(arr) => Value::Array(arr.iter().map(normalize_thread_message_value).collect()),
-        other => other.clone(),
     }
+    let mut message = value.clone();
+    normalize_content(&mut message);
+    message
 }
 
 fn hash_thread_prefix(model: &Model, params: &Value, messages: &[Value]) -> String {
@@ -171,19 +184,20 @@ fn prepare_thread_request(
     session_id: &str,
     params: &Value,
 ) -> Option<PreparedThreadRequest> {
-    let state = get_thread_state(session_id);
-    match state {
+    match get_thread_state(session_id) {
         Some(ThreadStateEntry::Off) => None,
-        Some(ThreadStateEntry::Active {
-            prefix_count,
-            prefix_hash,
-            reply_id,
-        }) => {
+        Some(
+            ref state @ ThreadStateEntry::Active {
+                prefix_count,
+                ref prefix_hash,
+                ref reply_id,
+            },
+        ) => {
             if let Some(messages) = params.get("messages").and_then(Value::as_array)
                 && messages.len() > prefix_count
-                && hash_thread_prefix(model, params, &messages[..prefix_count]) == prefix_hash
+                && hash_thread_prefix(model, params, &messages[..prefix_count]) == *prefix_hash
+                && take_thread_state(session_id, state)
             {
-                delete_thread_state(session_id);
                 let mut body = params.clone();
                 if let Some(obj) = body.as_object_mut() {
                     obj.remove("system");
@@ -1783,4 +1797,67 @@ pub fn stream_simple(
         };
     }
     stream(model, context, Some(&base))
+}
+
+#[cfg(test)]
+mod thread_tests {
+    use super::*;
+
+    #[test]
+    fn threads_default_only_on_anthropic_host() {
+        let mut model = crate::faux::register_faux_provider(&crate::Models::default()).model;
+        model.base_url = "https://API.ANTHROPIC.COM:443/v1".into();
+        assert!(supports_message_threads(&model));
+        for url in [
+            "https://proxy.test/api.anthropic.com",
+            "https://api.anthropic.com.proxy.test",
+            "api.anthropic.com",
+        ] {
+            model.base_url = url.into();
+            assert!(!supports_message_threads(&model));
+        }
+        model.compat = Some(ProviderCompat {
+            supports_message_threads: Some(true),
+            ..Default::default()
+        });
+        assert!(supports_message_threads(&model));
+    }
+
+    #[test]
+    fn thread_snapshot_is_consumed_once_and_never_removes_a_new_reply() {
+        let sid = "atomic-thread-snapshot";
+        let entry = |reply: &str| ThreadStateEntry::Active {
+            prefix_count: 2,
+            prefix_hash: "hash".into(),
+            reply_id: reply.into(),
+        };
+        set_thread_state(sid, entry("first"));
+        let first = get_thread_state(sid).unwrap();
+        let concurrent = get_thread_state(sid).unwrap();
+        assert!(take_thread_state(sid, &first));
+        assert!(!take_thread_state(sid, &concurrent));
+        set_thread_state(sid, entry("next"));
+        assert!(!take_thread_state(sid, &concurrent));
+        assert!(take_thread_state(sid, &entry("next")));
+    }
+
+    #[test]
+    fn thread_prefix_normalizes_protocol_blocks_but_preserves_tool_input() {
+        let input = json!({"cache_control":"business","content":"raw"});
+        let message = json!({"content":[
+            {"type":"tool_use","input":input,"cache_control":{}},
+            {"type":"tool_result","content":[{"type":"text","text":"ok","cache_control":{}}]}
+        ]});
+        assert_eq!(
+            normalize_thread_message_value(&message),
+            json!({"content":[
+                {"type":"tool_use","input":input},
+                {"type":"tool_result","content":[{"type":"text","text":"ok"}]}
+            ]})
+        );
+        assert_eq!(
+            normalize_thread_message_value(&json!({"content":"hi"})),
+            json!({"content":[{"type":"text","text":"hi"}]})
+        );
+    }
 }

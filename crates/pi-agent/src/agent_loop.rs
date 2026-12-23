@@ -1738,7 +1738,7 @@ async fn prepare_tool_call(
             .missing_tool_error
             .as_ref()
             .and_then(|cb| {
-                catch_unwind(AssertUnwindSafe(|| cb(tool_call)))
+                catch_unwind(AssertUnwindSafe(|| cb(&tool_call.name, tools)))
                     .ok()
                     .flatten()
             })

@@ -248,6 +248,11 @@ async fn warmer_timer_is_armed_at_schedule_time_not_when_spawn_first_polls() {
     assert_eq!(calls[0].0.id, "physical");
     assert_eq!(calls[0].2.base.max_tokens, Some(1));
     assert_eq!(calls[0].2.base.max_retries, Some(0));
+    assert_eq!(
+        calls[0].2.base.session_id.as_deref(),
+        Some(h.request.session_id.as_str())
+    );
+    assert_eq!(calls[0].2.base.disable_continuation, Some(true));
     h.warmer.cancel();
 }
 
@@ -441,6 +446,21 @@ async fn warmer_unknown_economics_default_stop_extensions_can_force_and_modes_ca
             .unwrap()
             .is_cancelled()
     );
+
+    let h = Harness::new(None, 10_000).await;
+    h.hold.store(true, Ordering::SeqCst);
+    h.start();
+    h.tick().await;
+    let token = h.calls.lock().unwrap()[0]
+        .2
+        .base
+        .cancel_token
+        .clone()
+        .unwrap();
+    assert!(!token.is_cancelled());
+    *h.mode.lock().unwrap() = CacheWarmingMode::Off;
+    h.warmer.on_mode_changed();
+    eventually(|| token.is_cancelled()).await;
 
     let h = Harness::new(None, 10_000).await;
     h.start();

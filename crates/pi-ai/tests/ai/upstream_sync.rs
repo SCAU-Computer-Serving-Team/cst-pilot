@@ -316,6 +316,138 @@ async fn s1_4_anthropic_strict_tool_fallback_and_session_cleanup() {
     assert!(!api::strict_tool_rejections::have_strict_tools_been_rejected(Some(session_id)));
 }
 
+fn sampling_tool(name: &str, strict: &str, parameters: serde_json::Value) -> Tool {
+    Tool {
+        name: name.into(),
+        description: name.into(),
+        parameters,
+        constrained_sampling: Some(ToolConstrainedSampling::Config(
+            ConstrainedSamplingConfig::JsonSchema {
+                strict: strict.into(),
+            },
+        )),
+    }
+}
+
+#[test]
+fn strict_tools_preserve_nullable_constraints_and_fallback_per_tool() {
+    let model = base_model(
+        "openai-codex",
+        known_api::OPENAI_CODEX_RESPONSES,
+        "http://127.0.0.1".into(),
+    );
+    let ctx = normalize_context(&Context {
+        system_prompt: None,
+        messages: vec![Message::User(UserMessage::new("hi"))],
+        tools: Some(vec![
+            sampling_tool(
+                "valid",
+                "prefer",
+                json!({"type":"object", "properties": {
+                    "a":{"type":["string","null"],"enum":["x"]},
+                    "b":{"type":["string","null"],"const":"x"},
+                    "c":{"type":["string","null"],"enum":[null,"x"]}
+                }}),
+            ),
+            sampling_tool(
+                "fallback",
+                "prefer",
+                json!({"type":"object","additionalProperties":true}),
+            ),
+        ]),
+    });
+    let payload = openai_responses::build_responses_params(&model, &ctx, None);
+    assert_eq!(payload["tools"][0]["strict"], true);
+    assert_eq!(payload["tools"][1]["strict"], false);
+    let props = &payload["tools"][0]["parameters"]["properties"];
+    for key in ["a", "b"] {
+        assert_eq!(props[key]["anyOf"][1], json!({"type":"null"}));
+    }
+    assert!(props["c"].get("anyOf").is_none());
+}
+
+#[tokio::test]
+async fn required_strict_error_stops_all_four_transports_before_payload_hook() {
+    let ctx = normalize_context(&Context {
+        system_prompt: None,
+        messages: vec![Message::User(UserMessage::new("hi"))],
+        tools: Some(vec![
+            sampling_tool("ok", "prefer", json!({"type":"object"})),
+            sampling_tool(
+                "bad",
+                "require",
+                json!({"type":"object","additionalProperties":true}),
+            ),
+        ]),
+    });
+    let opts = StreamOptions {
+        api_key: Some("test".into()),
+        on_payload: Some(Arc::new(|_, _| panic!("invalid payload"))),
+        ..Default::default()
+    };
+    let mut model = base_model(
+        "test",
+        known_api::OPENAI_RESPONSES,
+        "http://127.0.0.1".into(),
+    );
+    model.compat = Some(ProviderCompat {
+        supports_strict_mode: Some(true),
+        ..Default::default()
+    });
+    for stream in [
+        openai_completions::stream,
+        openai_responses::stream,
+        google_generative_ai::stream,
+        api::google_vertex::stream,
+    ] {
+        let out = stream(&model, &ctx, Some(&opts)).result().await;
+        assert_eq!(out.stop_reason, StopReason::Error);
+        assert!(
+            out.error_message
+                .as_deref()
+                .unwrap()
+                .contains("Tool \"bad\""),
+            "{:?}",
+            out.error_message
+        );
+    }
+}
+
+#[tokio::test]
+async fn response_hook_can_be_cancelled_on_http_error() {
+    let (url, server) = spawn_scripted_server(vec![(400, "application/json", "{}".into())]).await;
+    let model = base_model("openai", known_api::OPENAI_RESPONSES, url.clone());
+    let token = tokio_util::sync::CancellationToken::new();
+    let cancel = token.clone();
+    let opts = StreamOptions {
+        on_response: Some(Arc::new(move |resp, _| {
+            assert_eq!(resp.status, 400);
+            cancel.cancel();
+            Box::pin(std::future::pending())
+        })),
+        ..Default::default()
+    };
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        api::send_with_retry_observed(
+            &reqwest::Client::new(),
+            &url,
+            Default::default(),
+            &json!({}),
+            None,
+            0,
+            None,
+            Some(&token),
+            Some(&opts),
+            Some(&model),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.unwrap_err().message, "Request was aborted");
+    server.await.unwrap();
+}
+
 #[test]
 fn s1_5_google_urlsafe_signature_validated_mode_and_prompt_feedback() {
     let mut gemini = base_model(
@@ -331,7 +463,7 @@ fn s1_5_google_urlsafe_signature_validated_mode_and_prompt_feedback() {
         description: "lookup".into(),
         parameters: json!({
             "type": "object",
-            "properties": { "id": { "type": "string" } },
+            "properties": { "id": { "type": "string" }, "tag": {"type":"string","const":"x"} },
             "required": ["id"]
         }),
         constrained_sampling: Some(ToolConstrainedSampling::Config(
@@ -364,6 +496,14 @@ fn s1_5_google_urlsafe_signature_validated_mode_and_prompt_feedback() {
         payload["toolConfig"]["functionCallingConfig"]["mode"],
         json!("VALIDATED")
     );
+    let schema = &payload["tools"][0]["functionDeclarations"][0]["parametersJsonSchema"];
+    assert_eq!(schema["required"], json!(["id", "tag"]));
+    assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(
+        schema["properties"]["tag"]["anyOf"][0]["enum"],
+        json!(["x"])
+    );
+    assert_eq!(schema["properties"]["tag"]["anyOf"][1]["type"], "null");
     let wire_json = serde_json::to_string(&payload["contents"]).unwrap();
     assert!(
         wire_json.contains("abc-_DEF123456=="),

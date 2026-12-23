@@ -1,7 +1,9 @@
 use futures_util::StreamExt;
 use serde_json::{Map, Value, json};
 
-use crate::api::constrained_sampling::resolve_json_schema_strict_sampling;
+use crate::api::constrained_sampling::{
+    get_json_schema_tool_parameters, resolve_json_schema_strict_sampling,
+};
 use crate::api::{
     SseEvent, SseParser, build_base_options, build_header_map, calculate_cost,
     clamp_thinking_level, invoke_on_payload, invoke_on_provider_stream_event,
@@ -179,20 +181,31 @@ fn rewrite_google_schema(schema: &Value, name_map: bool) -> Value {
 }
 
 pub fn convert_google_tools(tools: &[Tool]) -> Vec<Value> {
+    convert_google_tools_checked(tools, true)
+        .map(|(tools, _)| tools)
+        .unwrap_or_default()
+}
+
+fn convert_google_tools_checked(
+    tools: &[Tool],
+    supports_strict: bool,
+) -> Result<(Vec<Value>, bool), String> {
     if tools.is_empty() {
-        return Vec::new();
+        return Ok((Vec::new(), false));
     }
-    let decls: Vec<Value> = tools
-        .iter()
-        .map(|t| {
-            json!({
-                "name": t.name,
-                "description": t.description,
-                "parametersJsonSchema": rewrite_google_schema(&t.parameters, false),
-            })
-        })
-        .collect();
-    vec![json!({ "functionDeclarations": decls })]
+    let mut use_strict = false;
+    let mut decls = Vec::with_capacity(tools.len());
+    for tool in tools {
+        let strict = resolve_json_schema_strict_sampling(tool, supports_strict)? == Some(true);
+        use_strict |= strict;
+        let parameters = get_json_schema_tool_parameters(tool, strict)?;
+        decls.push(json!({
+            "name": tool.name,
+            "description": tool.description,
+            "parametersJsonSchema": rewrite_google_schema(&parameters, false),
+        }));
+    }
+    Ok((vec![json!({ "functionDeclarations": decls })], use_strict))
 }
 
 pub fn convert_google_messages(model: &Model, context: &TranscriptContext) -> Vec<Value> {
@@ -424,6 +437,14 @@ pub fn build_google_params(
     context: &TranscriptContext,
     options: Option<&StreamOptions>,
 ) -> Value {
+    build_google_params_checked(model, context, options).unwrap_or(Value::Null)
+}
+
+pub(super) fn build_google_params_checked(
+    model: &Model,
+    context: &TranscriptContext,
+    options: Option<&StreamOptions>,
+) -> Result<Value, String> {
     let collapsed = collapse_system_messages(context);
     let initial_sys = get_initial_system_message(collapsed.messages());
     let sys_text = initial_sys.map(get_system_message_text).unwrap_or_default();
@@ -443,17 +464,9 @@ pub fn build_google_params(
     }
 
     if !tools.is_empty() {
-        params.insert(
-            "tools".to_owned(),
-            Value::Array(convert_google_tools(&tools)),
-        );
-        let supports_strict = supports_google_strict_tool_sampling(model);
-        let use_strict_mode = tools.iter().any(|t| {
-            matches!(
-                resolve_json_schema_strict_sampling(t, supports_strict),
-                Ok(Some(true))
-            )
-        });
+        let (decls, use_strict_mode) =
+            convert_google_tools_checked(&tools, supports_google_strict_tool_sampling(model))?;
+        params.insert("tools".to_owned(), Value::Array(decls));
         let mode = match options.and_then(|o| o.tool_choice) {
             Some(ToolChoice::None) => Some("NONE"),
             Some(ToolChoice::Auto) => Some(if use_strict_mode { "VALIDATED" } else { "AUTO" }),
@@ -535,7 +548,7 @@ pub fn build_google_params(
         params.insert("generationConfig".to_owned(), Value::Object(gen_config));
     }
 
-    Value::Object(params)
+    Ok(Value::Object(params))
 }
 
 // =============================================================================
@@ -967,7 +980,7 @@ pub fn stream(
 
             let headers = super::invoke_on_headers(options.as_ref(), headers, &model).await?;
 
-            let raw_payload = build_google_params(&model, &context, options.as_ref());
+            let raw_payload = build_google_params_checked(&model, &context, options.as_ref())?;
             let payload = invoke_on_payload(options.as_ref(), raw_payload, &model).await?;
             let base = model.base_url.trim_end_matches('/');
             let url = format!("{base}/models/{}:streamGenerateContent?alt=sse", model.id);

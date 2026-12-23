@@ -75,6 +75,6 @@
 
 每个阶段完成后均需通过以下检查再合入：
 
-1. **编译与全量测试**：运行 `pwsh -NoProfile -File scripts/dev/cargo-safe.ps1 check --workspace --all-targets --locked` 与 `test --workspace --locked`。
+1. **编译与全量测试**：运行 `pwsh -NoProfile -File scripts/dev/cargo-safe.ps1 check --workspace --all-targets --locked` 与 `pwsh -NoProfile -File scripts/dev/cargo-safe.ps1 test --workspace --locked`。
 2. **协议与运行时契约测试**：补齐 Claude 5.6 严格工具回退、Anthropic Message Threads 增量与回退、Google URL-safe 签名与 `promptFeedback` 拦截、OpenAI Responses 缓存结构、`codemode` 宽松匹配与遮蔽修复以及并发 `prompt()` 入队单测。
 3. **架构决策记录**：若阶段 2 或阶段 3 改变 `codemode`、会话用量记账或 Anthropic 服务端续传的跨模块契约，按 150 字上限补记至 [ADR.md](../../ADR.md)。

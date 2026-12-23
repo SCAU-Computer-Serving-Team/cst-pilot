@@ -1,5 +1,24 @@
 use super::*;
 
+const COMPACTING_ERROR: &str = "Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.";
+
+struct PromptPreflight<'a>(&'a AgentSessionInner);
+
+impl Drop for PromptPreflight<'_> {
+    fn drop(&mut self) {
+        self.0
+            .in_flight_prompt_preflights
+            .fetch_sub(1, Ordering::SeqCst);
+        self.0.idle_notify.notify_waiters();
+    }
+}
+
+enum PromptAdmission {
+    Start(BeforeAgentStartTrigger, CancellationToken),
+    Queued(PromptDisposition),
+    NoModel,
+}
+
 impl AgentSession {
     pub async fn execute_nested_tool_call(
         &self,
@@ -36,20 +55,21 @@ impl AgentSession {
         }
 
         // 若正在广播 agent_settled，推入延迟队列待广播结束后再执行
-        if self.inner.is_emitting_agent_settled.load(Ordering::SeqCst) {
-            let s = self.clone();
-            let t = text;
-            let o = opts;
-            self.inner
+        {
+            let mut deferred = self
+                .inner
                 .deferred_settled_actions
                 .lock()
-                .expect("deferred lock")
-                .push(Box::new(move || {
+                .expect("deferred lock");
+            if self.inner.is_emitting_agent_settled.load(Ordering::SeqCst) {
+                let session = self.clone();
+                deferred.push(Box::new(move || {
                     Box::pin(async move {
-                        let _ = s.prompt_after_settled(t, o, None).await;
+                        let _ = session.prompt_after_settled(text, opts, None).await;
                     })
                 }));
-            return Ok(PromptDisposition::Started);
+                return Ok(PromptDisposition::Started);
+            }
         }
 
         self.prompt_after_settled(text, opts, None).await
@@ -156,7 +176,10 @@ impl AgentSession {
         let expand_templates = opts.expand_prompt_templates.unwrap_or(true);
         if expand_templates
             && text.starts_with('/')
-            && self.try_execute_extension_command(&text).await?
+            && self
+                .try_execute_extension_command(&text)
+                .await
+                .map_err(|err| self.reject_prompt(&opts, err))?
         {
             if let Some(client_id) = opts.client_message_id.as_deref()
                 && let Err(err) =
@@ -173,18 +196,12 @@ impl AgentSession {
             return Ok(PromptDisposition::HandledByExtension);
         }
 
+        self.inner
+            .in_flight_prompt_preflights
+            .fetch_add(1, Ordering::SeqCst);
+        let preflight = PromptPreflight(&self.inner);
         if self.is_compacting() {
-            let err =
-                "Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry."
-                    .to_owned();
-            if let Some(client_id) = opts.client_message_id.as_deref() {
-                let _ =
-                    self.with_execution_log_internal(|log| log.mark_input_failed(client_id, &err));
-            }
-            if let Some(cb) = &opts.on_admitted {
-                cb(Err(err.clone()));
-            }
-            return Err(err);
+            return Err(self.reject_prompt(&opts, COMPACTING_ERROR.to_owned()));
         }
 
         let input_res = self
@@ -196,17 +213,9 @@ impl AgentSession {
                     .then_some(opts.streaming_behavior)
                     .flatten(),
             )
-            .await;
-        let input_res =
-            match input_res.and_then(|result| self.ensure_external_open().map(|()| result)) {
-                Ok(result) => result,
-                Err(error) => {
-                    if let Some(cb) = &opts.on_admitted {
-                        cb(Err(error.clone()));
-                    }
-                    return Err(error);
-                }
-            };
+            .await
+            .and_then(|result| self.ensure_external_open().map(|()| result))
+            .map_err(|err| self.reject_prompt(&opts, err))?;
 
         let (mut current_text, current_images) = match input_res {
             InputEventResult::Handled => {
@@ -242,129 +251,100 @@ impl AgentSession {
             self.enqueue_inbox_steer(id, current_text, current_images)?;
             return Ok(PromptDisposition::Steered);
         }
-        if self.is_streaming() {
-            return self.queue_prompt_internal(current_text, current_images, &opts);
-        }
-
-        if !self.has_configured_model() {
-            let err = self.no_models_error_message();
-            if let Some(client_id) = opts.client_message_id.as_deref() {
-                let _ =
-                    self.with_execution_log_internal(|log| log.mark_input_failed(client_id, &err));
+        let admission = self
+            .start_or_queue_prompt(current_text, current_images, &opts)
+            .map_err(|err| self.reject_prompt(&opts, err))?;
+        match admission {
+            PromptAdmission::Queued(disposition) => {
+                drop(preflight);
+                self.emit_queue_update();
+                if let Some(cb) = opts.on_admitted {
+                    cb(Ok(disposition));
+                }
+                Ok(disposition)
             }
-            if let Some(cb) = &opts.on_admitted {
-                cb(Err(err.clone()));
+            PromptAdmission::Start(trigger, cancel) => {
+                drop(preflight);
+                self.spawn_admitted_run(
+                    Some(trigger),
+                    opts.client_message_id,
+                    opts.on_admitted,
+                    cancel,
+                )
+                .await?;
+                Ok(PromptDisposition::Started)
             }
-            return Err(err);
+            PromptAdmission::NoModel => {
+                Err(self.reject_prompt(&opts, self.no_models_error_message()))
+            }
         }
-
-        self.start_or_queue_prompt(current_text, current_images, opts)
-            .await
     }
 
-    fn queue_prompt_internal(
-        &self,
-        current_text: String,
-        current_images: Option<Vec<ImageContent>>,
-        opts: &PromptOptions,
-    ) -> Result<PromptDisposition, String> {
-        let Some(behavior) = opts.streaming_behavior else {
-            let err = "Agent is already processing. Specify streaming_behavior ('steer' or 'followUp') to queue the message.".to_owned();
-            if let Some(client_id) = opts.client_message_id.as_deref() {
-                let _ =
-                    self.with_execution_log_internal(|log| log.mark_input_failed(client_id, &err));
-            }
-            if let Some(cb) = &opts.on_admitted {
-                cb(Err(err.clone()));
-            }
-            return Err(err);
-        };
-        let disposition = match behavior {
-            StreamingInputBehavior::Steer => {
-                self.queue_steer_correlated(
-                    current_text,
-                    current_images,
-                    opts.client_message_id.clone(),
-                );
-                PromptDisposition::Steered
-            }
-            StreamingInputBehavior::FollowUp => {
-                self.queue_follow_up_correlated(
-                    current_text,
-                    current_images,
-                    opts.client_message_id.clone(),
-                );
-                PromptDisposition::FollowedUp
-            }
-        };
+    fn reject_prompt(&self, opts: &PromptOptions, err: String) -> String {
+        if let Some(id) = opts.client_message_id.as_deref() {
+            let _ = self.with_execution_log_internal(|log| log.mark_input_failed(id, &err));
+        }
         if let Some(cb) = &opts.on_admitted {
-            cb(Ok(disposition));
+            cb(Err(err.clone()));
         }
-        // Keep Delivering until the queued message and its correlation are committed.
-        Ok(disposition)
+        err
     }
 
-    async fn start_or_queue_prompt(
+    fn start_or_queue_prompt(
         &self,
-        current_text: String,
-        current_images: Option<Vec<ImageContent>>,
-        mut opts: PromptOptions,
-    ) -> Result<PromptDisposition, String> {
-        let cancel = CancellationToken::new();
-        let should_queue = {
-            let _admission = self
-                .inner
-                .operation_admission
-                .lock()
-                .expect("admission lock");
-            if let Err(err) = self.ensure_external_open() {
-                if let Some(cb) = opts.on_admitted.take() {
-                    cb(Err(err.clone()));
-                }
-                return Err(err);
-            }
-            if self
-                .inner
-                .reload_cancel
-                .lock()
-                .expect("reload cancel lock")
-                .is_some()
-            {
-                let err = "Session reload in progress".to_owned();
-                if let Some(cb) = opts.on_admitted.take() {
-                    cb(Err(err.clone()));
-                }
-                return Err(err);
-            }
-            // 同 tick 并发的 prompt() 在此互斥检查并抢占运行权：若另一请求已先启动运行，转入排队而非报错（#12186）。
-            if self.is_streaming() || self.inner.is_agent_run_active.swap(true, Ordering::SeqCst) {
-                true
-            } else {
-                self.inner.active_run_workers.fetch_add(1, Ordering::SeqCst);
-                self.inner
-                    .agent_run_abort_requested
-                    .store(false, Ordering::SeqCst);
-                *self.inner.run_cancel.lock().expect("run cancel lock") = Some(cancel.clone());
-                false
-            }
-        };
-
-        if should_queue {
-            return self.queue_prompt_internal(current_text, current_images, &opts);
+        text: String,
+        images: Option<Vec<ImageContent>>,
+        opts: &PromptOptions,
+    ) -> Result<PromptAdmission, String> {
+        let _admission = self
+            .inner
+            .operation_admission
+            .lock()
+            .expect("admission lock");
+        self.ensure_external_open()?;
+        if self
+            .inner
+            .reload_cancel
+            .lock()
+            .expect("reload cancel lock")
+            .is_some()
+        {
+            return Err("Session reload in progress".to_owned());
         }
-
-        let trigger = BeforeAgentStartTrigger::User {
-            prompt: current_text,
-            images: current_images,
-        };
-        self.spawn_admitted_run(
-            Some(trigger),
-            opts.client_message_id,
-            opts.on_admitted,
+        if self.is_streaming() {
+            let disposition = match opts.streaming_behavior {
+                Some(StreamingInputBehavior::Steer) => {
+                    self.queue_steer_correlated(text, images, opts.client_message_id.clone());
+                    PromptDisposition::Steered
+                }
+                Some(StreamingInputBehavior::FollowUp) => {
+                    self.queue_follow_up_correlated(text, images, opts.client_message_id.clone());
+                    PromptDisposition::FollowedUp
+                }
+                None => return Err("Agent is already processing. Specify streaming_behavior ('steer' or 'followUp') to queue the message.".to_owned()),
+            };
+            return Ok(PromptAdmission::Queued(disposition));
+        }
+        if self.is_compacting() {
+            return Err(COMPACTING_ERROR.to_owned());
+        }
+        if !self.has_configured_model() {
+            return Ok(PromptAdmission::NoModel);
+        }
+        let cancel = CancellationToken::new();
+        self.inner.is_agent_run_active.store(true, Ordering::SeqCst);
+        self.inner.active_run_workers.fetch_add(1, Ordering::SeqCst);
+        self.inner
+            .agent_run_abort_requested
+            .store(false, Ordering::SeqCst);
+        *self.inner.run_cancel.lock().expect("run cancel lock") = Some(cancel.clone());
+        Ok(PromptAdmission::Start(
+            BeforeAgentStartTrigger::User {
+                prompt: text,
+                images,
+            },
             cancel,
-        )
-        .await?;
-        Ok(PromptDisposition::Started)
+        ))
     }
 
     async fn emit_input_cancellable(
@@ -575,10 +555,15 @@ impl AgentSession {
     }
 
     pub fn clear_queue(&self) -> (Vec<String>, Vec<String>) {
+        let cleared = self.take_queue();
+        self.emit_queue_update();
+        cleared
+    }
+
+    fn take_queue(&self) -> (Vec<String>, Vec<String>) {
         self.inner.agent.clear_all_queues();
         let steering = std::mem::take(&mut *self.inner.steering_messages.lock().expect("lock"));
         let follow_up = std::mem::take(&mut *self.inner.follow_up_messages.lock().expect("lock"));
-        self.emit_queue_update();
         (
             steering.into_iter().map(|(_, text)| text).collect(),
             follow_up,
@@ -587,6 +572,7 @@ impl AgentSession {
 
     fn queue_steer(&self, text: String, images: Option<Vec<ImageContent>>) {
         self.queue_steer_correlated(text, images, None);
+        self.emit_queue_update();
     }
 
     fn queue_steer_correlated(
@@ -604,7 +590,6 @@ impl AgentSession {
                 .insert(timestamp, (id, PromptDisposition::Steered));
         }
         self.push_steer(timestamp, text, images);
-        self.emit_queue_update();
     }
 
     fn push_steer(&self, timestamp: u64, text: String, images: Option<Vec<ImageContent>>) {
@@ -625,6 +610,7 @@ impl AgentSession {
 
     fn queue_follow_up(&self, text: String, images: Option<Vec<ImageContent>>) {
         self.queue_follow_up_correlated(text, images, None);
+        self.emit_queue_update();
     }
 
     fn queue_follow_up_correlated(
@@ -646,7 +632,6 @@ impl AgentSession {
             .lock()
             .expect("lock")
             .push(text.clone());
-        self.emit_queue_update();
         let mut blocks = vec![UserContentBlock::Text(TextContent::new(text))];
         if let Some(imgs) = images {
             blocks.extend(imgs.into_iter().map(UserContentBlock::Image));
@@ -1206,38 +1191,26 @@ impl AgentSession {
         } else {
             Ok(Vec::new())
         };
-        let messages = match prepared {
-            Ok(msgs) => msgs,
+        let messages = match prepared.and_then(|messages| {
+            self.flush_pending_bash_messages();
+            self.flush_pending_custom_messages();
+            *self.inner.failed_response.lock().expect("lock") = None;
+            let run_seq = self.inner.next_run_seq.fetch_add(1, Ordering::Relaxed);
+            self.with_execution_log_internal(|log| log.start_run(run_seq))
+                .map_err(|err| err.to_string())?;
+            Ok(messages)
+        }) {
+            Ok(messages) => messages,
             Err(err) => {
-                if let Some(cid) = client_message_id.as_deref() {
-                    let _ =
-                        self.with_execution_log_internal(|log| log.mark_input_failed(cid, &err));
-                }
+                self.discard_pending_inputs(client_message_id.as_deref(), &err);
                 if let Some(cb) = on_admitted.take() {
                     cb(Err(err.clone()));
                 }
-                self.finish_inbox_steers();
                 self.flush_pending_bash_messages();
                 self.flush_pending_custom_messages();
-                self.inner.idle_notify.notify_waiters();
                 return Err(err);
             }
         };
-
-        self.flush_pending_bash_messages();
-        self.flush_pending_custom_messages();
-        *self.inner.failed_response.lock().expect("lock") = None;
-
-        let run_seq = self.inner.next_run_seq.fetch_add(1, Ordering::Relaxed);
-        if let Err(err) = self.with_execution_log_internal(|log| log.start_run(run_seq)) {
-            let err_str = err.to_string();
-            if let Some(cb) = on_admitted.take() {
-                cb(Err(err_str.clone()));
-            }
-            self.finish_inbox_steers();
-            self.inner.idle_notify.notify_waiters();
-            return Err(err_str);
-        }
 
         if let Some(msg) = messages.iter().find(|m| m.role() == "user") {
             let ts = msg.timestamp();
@@ -1267,50 +1240,25 @@ impl AgentSession {
             self.inner.agent.prompt(messages).await
         };
 
-        while run_result.is_ok()
-            && !self.inner.agent_run_abort_requested.load(Ordering::SeqCst)
-            && self.fatal_runtime_error().is_none()
-        {
-            if self.handle_post_agent_run().await {
-                if self.inner.agent_run_abort_requested.load(Ordering::SeqCst)
-                    || self.fatal_runtime_error().is_some()
-                {
-                    break;
-                }
-                run_result = self.inner.agent.continue_run().await;
-                continue;
-            }
-            if self.inner.agent_run_abort_requested.load(Ordering::SeqCst)
-                || self.fatal_runtime_error().is_some()
-                || !self.run_before_settle_boundary().await
+        let can_continue = || {
+            !self.inner.agent_run_abort_requested.load(Ordering::SeqCst)
+                && self.fatal_runtime_error().is_none()
+        };
+        let aborted = loop {
+            let again = run_result.is_ok()
+                && can_continue()
+                && (self.handle_post_agent_run().await
+                    || (can_continue() && self.run_before_settle_boundary().await));
+            if (!again || !can_continue())
+                && let Some(aborted) = self.try_finish_run(&run_result)
             {
-                break;
-            }
-            if self.inner.agent_run_abort_requested.load(Ordering::SeqCst)
-                || self.fatal_runtime_error().is_some()
-            {
-                break;
+                break aborted;
             }
             run_result = self.inner.agent.continue_run().await;
-        }
-
-        let aborted = self.inner.agent_run_abort_requested.load(Ordering::SeqCst);
+        };
         if aborted {
             self.finish_cancelled_retry();
         }
-        if self.fatal_runtime_error().is_none() {
-            let err_for_log = run_result.as_ref().err().cloned();
-            if let Err(err) =
-                self.with_execution_log_internal(|log| log.finish_run(aborted, err_for_log))
-            {
-                self.set_fatal_runtime_error(format!("Failed to persist run completion: {err}"));
-            }
-        }
-
-        *self.inner.failed_response.lock().expect("lock") = None;
-        *self.inner.run_system_prompt_options.write().expect("lock") = None;
-        self.flush_pending_bash_messages();
-        self.flush_pending_custom_messages();
         self.emit_agent_settled(aborted).await;
 
         match self.fatal_runtime_error() {
@@ -1351,34 +1299,83 @@ impl AgentSession {
         }
 
         self.flush_pending_custom_messages();
-        let should_continue = boundary.r#continue || self.inner.agent.has_queued_messages();
-        if should_continue {
-            match self.build_boundary_context_preview(&[], false) {
-                Ok(preview) if preview.can_continue => return true,
-                _ => {
-                    if boundary.r#continue {
-                        self.extension_runner().emit_error(ExtensionError {
-                            extension_path: "<boundary>".to_owned(),
-                            event: "agent_before_settle".to_owned(),
-                            error: "agent_before_settle requested continuation without runnable model context".to_owned(),
-                        });
-                    }
-                    return false;
-                }
-            }
+        if !boundary.r#continue {
+            return false;
         }
+        if self
+            .build_boundary_context_preview(&[], false)
+            .is_ok_and(|preview| preview.can_continue)
+        {
+            return true;
+        }
+        self.extension_runner().emit_error(ExtensionError {
+            extension_path: "<boundary>".to_owned(),
+            event: "agent_before_settle".to_owned(),
+            error: "agent_before_settle requested continuation without runnable model context"
+                .to_owned(),
+        });
         false
     }
 
-    fn finish_inbox_steers(&self) {
-        let discarded = {
+    pub(super) fn discard_pending_inputs(&self, first: Option<&str>, error: &str) {
+        let pending = {
+            let _admission = self
+                .inner
+                .operation_admission
+                .lock()
+                .expect("admission lock");
             let mut steers = self.inner.inbox_steers.lock().expect("inbox steers");
             self.inner
                 .is_agent_run_active
                 .store(false, Ordering::SeqCst);
-            if steers.is_empty() {
-                false
-            } else {
+            steers.clear();
+            self.take_queue();
+            self.inner
+                .pending_next_turn_messages
+                .lock()
+                .expect("next turn lock")
+                .clear();
+            std::mem::take(
+                &mut *self
+                    .inner
+                    .pending_input_correlations
+                    .lock()
+                    .expect("input correlations lock"),
+            )
+        };
+        self.with_execution_log_internal(|log| {
+            if let Some(id) = first {
+                let _ = log.mark_input_failed(id, error);
+            }
+            for (id, _) in pending.into_values() {
+                let _ = log.mark_input_failed(&id, error);
+            }
+        });
+        self.emit_queue_update();
+    }
+
+    // None means an input arrived after the boundary check and this run still owns it.
+    fn try_finish_run(&self, result: &Result<(), String>) -> Option<bool> {
+        let admission = self
+            .inner
+            .operation_admission
+            .lock()
+            .expect("admission lock");
+        let aborted = self.inner.agent_run_abort_requested.load(Ordering::SeqCst);
+        let fatal = self.fatal_runtime_error().is_some();
+        let discarded = {
+            let mut steers = self.inner.inbox_steers.lock().expect("inbox steers");
+            if result.is_ok() && !aborted && !fatal && self.inner.agent.has_queued_messages() {
+                return None;
+            }
+            self.inner
+                .is_emitting_agent_settled
+                .store(true, Ordering::SeqCst);
+            self.inner
+                .is_agent_run_active
+                .store(false, Ordering::SeqCst);
+            let discarded = !steers.is_empty();
+            if discarded {
                 self.inner
                     .agent
                     .discard_steers(|msg| steers.contains_key(&msg.timestamp()));
@@ -1388,22 +1385,27 @@ impl AgentSession {
                     .expect("lock")
                     .retain(|(timestamp, _)| !steers.contains_key(timestamp));
                 steers.clear();
-                true
             }
+            discarded
         };
+        *self.inner.failed_response.lock().expect("lock") = None;
+        *self.inner.run_system_prompt_options.write().expect("lock") = None;
+        // Reserve the log before admitting a new run, but persist outside the admission lock.
+        let mut log = self.inner.execution_log.lock().expect("exec log lock");
+        drop(admission);
+        if !fatal && let Err(err) = log.finish_run(aborted, result.as_ref().err().cloned()) {
+            self.set_fatal_runtime_error(format!("Failed to persist run completion: {err}"));
+        }
+        drop(log);
         if discarded {
             self.emit_queue_update();
         }
+        Some(aborted)
     }
 
     async fn emit_agent_settled(&self, aborted: bool) {
-        self.finish_inbox_steers();
-        // 在清除流式运行标记之后再做一次收尾刷盘，彻底关闭 `is_streaming()` 检查与入队之间的并发窗口。
         self.flush_pending_bash_messages();
         self.flush_pending_custom_messages();
-        self.inner
-            .is_emitting_agent_settled
-            .store(true, Ordering::SeqCst);
         let on_settled = self
             .inner
             .on_agent_settled

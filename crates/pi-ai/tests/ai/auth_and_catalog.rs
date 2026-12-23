@@ -600,7 +600,7 @@ async fn provider_endpoint_headers_and_classifier_auth_headers_are_applied() {
                         "authorization".to_owned(),
                         Some("Bearer custom-clf".to_owned()),
                     )])),
-                    base_url: None,
+                    base_url: Some("https://auth-route.example/v1".into()),
                 },
                 env: Some(BTreeMap::from([("CLF_ENV".to_owned(), "1".to_owned())])),
                 source: None,
@@ -632,7 +632,7 @@ async fn provider_endpoint_headers_and_classifier_auth_headers_are_applied() {
     };
     models.classify(&clf_model, &clf_ctx, None).await;
     let (seen_clf_url, seen_clf_opts) = seen_clf.lock().unwrap().clone().unwrap();
-    assert_eq!(seen_clf_url, "https://clf-proxy.example/v1");
+    assert_eq!(seen_clf_url, "https://auth-route.example/v1");
     let hdrs = seen_clf_opts.unwrap().headers.unwrap();
     assert_eq!(
         hdrs.get("authorization").cloned().flatten().as_deref(),
@@ -642,6 +642,24 @@ async fn provider_endpoint_headers_and_classifier_auth_headers_are_applied() {
         hdrs.get("x-org").cloned().flatten().as_deref(),
         Some("org-9")
     );
+
+    let mut configured = clf_model.clone();
+    configured.headers = Some(BTreeMap::from([
+        ("x-org".into(), "model-org".into()),
+        ("x-priority".into(), "model".into()),
+    ]));
+    let request = ClassifierOptions {
+        headers: Some(BTreeMap::from([(
+            "x-priority".into(),
+            Some("request".into()),
+        )])),
+        ..Default::default()
+    };
+    models.classify(&configured, &clf_ctx, Some(&request)).await;
+    let (_, options) = seen_clf.lock().unwrap().take().unwrap();
+    let headers = options.unwrap().headers.unwrap();
+    assert_eq!(headers["x-org"].as_deref(), Some("model-org"));
+    assert_eq!(headers["x-priority"].as_deref(), Some("request"));
 }
 
 struct FailingWriteModelsStore {

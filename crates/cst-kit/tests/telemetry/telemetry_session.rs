@@ -460,6 +460,30 @@ async fn empty_instances_never_create_a_session_record() {
     );
 }
 #[tokio::test]
+async fn host_shutdown_waits_for_shared_credential_deletion() {
+    use pi_ai::CredentialStore;
+    let fixture = Fixture::new(false);
+    fixture.resources();
+    let host = cst_kit::KitHost::new(
+        Kit::new(&fixture.0).unwrap(),
+        auth(&fixture).await,
+        TelemetryOptions::default(),
+        cst_kit::update::service::UpdateOptions::Disabled,
+    )
+    .await
+    .unwrap();
+    let runtime = host.auth().runtime();
+    let delete = runtime.credentials().delete("test-provider");
+    let shutdown = host.shutdown();
+    tokio::pin!(shutdown);
+    assert!(futures_util::poll!(&mut shutdown).is_pending());
+    assert!(futures_util::poll!(Box::pin(runtime.settle_credential_writes())).is_pending());
+    delete.await.unwrap();
+    shutdown.await;
+    assert!(!runtime.is_disposed());
+}
+
+#[tokio::test]
 async fn canonical_home_shares_run_probe_and_five_second_close_budget_across_sessions() {
     let f = Fixture::new(true);
     f.resources();
