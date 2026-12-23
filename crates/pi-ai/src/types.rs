@@ -236,6 +236,13 @@ pub enum ThinkingTokenBudgetField {
     ThinkingBudgetTokens,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GoogleThinkingConfig {
+    Level,
+    Budget,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnthropicAllowedFallbackModel {
@@ -337,6 +344,10 @@ pub struct ProviderCompat {
     pub supports_mid_convo_tool_changes: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allowed_fallback_models: Option<Vec<AnthropicAllowedFallbackModel>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_config: Option<GoogleThinkingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requires_tool_call_id: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_input: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

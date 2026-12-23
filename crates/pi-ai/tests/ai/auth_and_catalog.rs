@@ -132,8 +132,24 @@ fn builtin_providers_load_and_reject_contradictory_model_types() {
         &["GOOGLE_CLOUD_API_KEY"]
     );
 
+    assert!(models.get_model("anthropic", "claude-opus-5-6").is_some());
+    assert!(models.get_model("anthropic", "claude-sonnet-5-6").is_some());
     assert!(models.get_model("openai", "gpt-6.3-astra").is_some());
     assert!(models.get_model("openai-codex", "gpt-6.3-astra").is_some());
+    assert!(models.get_model("kimi-coding", "k3.2-flash").is_some());
+    let gemini_helium = models
+        .get_model("google", "gemini-helium")
+        .expect("google/gemini-helium must exist");
+    let helium_compat = gemini_helium
+        .compat
+        .as_ref()
+        .expect("google/gemini-helium must carry Google compat flags");
+    assert_eq!(
+        helium_compat.thinking_config,
+        Some(pi_ai::GoogleThinkingConfig::Level)
+    );
+    assert_eq!(helium_compat.requires_tool_call_id, Some(true));
+    assert_eq!(helium_compat.supports_strict_mode, Some(true));
     let ant_ling = models
         .get_model("ant-ling", "Ling-3.1-flash")
         .expect("ant-ling/Ling-3.1-flash must exist");
@@ -156,7 +172,7 @@ fn builtin_providers_load_and_reject_contradictory_model_types() {
     );
     assert!(
         models
-            .get_classifier_model("opencode-go", "jev-1.14")
+            .get_classifier_model("opencode-go", "jev-1.16")
             .is_some()
     );
 

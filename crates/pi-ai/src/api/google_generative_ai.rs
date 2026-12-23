@@ -11,10 +11,10 @@ use crate::transform_messages::{
     get_system_message_text, transform_messages, without_initial_system_message,
 };
 use crate::types::{
-    AssistantMessage, AssistantMessageEvent, AssistantMessageEventStream, ContentBlock, Message,
-    Model, ModelThinkingLevel, SimpleStreamOptions, StopReason, StreamOptions, TextContent,
-    ThinkingContent, Tool, ToolCall, ToolChoice, TranscriptContext, Usage, UsageCost, UserContent,
-    UserContentBlock, create_assistant_message_event_stream,
+    AssistantMessage, AssistantMessageEvent, AssistantMessageEventStream, ContentBlock,
+    GoogleThinkingConfig, Message, Model, ModelThinkingLevel, SimpleStreamOptions, StopReason,
+    StreamOptions, TextContent, ThinkingContent, Tool, ToolCall, ToolChoice, TranscriptContext,
+    Usage, UsageCost, UserContent, UserContentBlock, create_assistant_message_event_stream,
 };
 
 fn is_valid_base64_signature(sig: Option<&str>) -> bool {
@@ -28,24 +28,56 @@ fn is_valid_base64_signature(sig: Option<&str>) -> bool {
         .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/' || c == '=')
 }
 
-fn uses_google_thinking_level(model_id: &str) -> bool {
+fn uses_google_thinking_level_by_id(model_id: &str) -> bool {
     let lower = model_id.to_ascii_lowercase();
-    lower.starts_with("gemini-3")
-        || lower.starts_with("gemini-4")
-        || lower.starts_with("gemini-5")
+    let is_gemini3_pro_or_flash = lower.match_indices("gemini-3").any(|(idx, _)| {
+        let rest = &lower[idx + "gemini-3".len()..];
+        let after_minor = if let Some(after_dot) = rest.strip_prefix('.') {
+            let digits = after_dot.bytes().take_while(u8::is_ascii_digit).count();
+            if digits == 0 {
+                return false;
+            }
+            &after_dot[digits..]
+        } else {
+            rest
+        };
+        after_minor.starts_with("-pro") || after_minor.starts_with("-flash")
+    });
+    is_gemini3_pro_or_flash
+        || get_gemini_major_version(model_id).is_some_and(|v| v >= 4)
         || lower == "gemini-flash-latest"
         || lower == "gemini-flash-lite-latest"
         || lower.contains("gemma-4")
         || lower.contains("gemma4")
 }
 
+fn uses_google_thinking_level(model: &Model) -> bool {
+    match model.compat.as_ref().and_then(|c| c.thinking_config) {
+        Some(GoogleThinkingConfig::Level) => true,
+        Some(GoogleThinkingConfig::Budget) => false,
+        None => uses_google_thinking_level_by_id(&model.id),
+    }
+}
+
 fn get_gemini_major_version(model_id: &str) -> Option<u32> {
     let lower = model_id.to_ascii_lowercase();
-    let rest = lower
-        .strip_prefix("gemini-live-")
-        .or_else(|| lower.strip_prefix("gemini-"))?;
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    digits.parse::<u32>().ok()
+    for (idx, _) in lower.match_indices("gemini") {
+        let rest = &lower[idx + "gemini".len()..];
+        let Some(after_dash) = rest
+            .strip_prefix("-live-")
+            .or_else(|| rest.strip_prefix('-'))
+        else {
+            continue;
+        };
+        let digits: String = after_dash
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if let Ok(v) = digits.parse::<u32>() {
+            return Some(v);
+        }
+    }
+    None
 }
 
 fn supports_multimodal_function_response(model_id: &str) -> bool {
@@ -55,11 +87,14 @@ fn supports_multimodal_function_response(model_id: &str) -> bool {
     }
 }
 
-fn requires_google_tool_call_id(model_id: &str) -> bool {
-    let lower = model_id.to_ascii_lowercase();
+fn requires_google_tool_call_id(model: &Model) -> bool {
+    if let Some(flag) = model.compat.as_ref().and_then(|c| c.requires_tool_call_id) {
+        return flag;
+    }
+    let lower = model.id.to_ascii_lowercase();
     lower.starts_with("claude-")
         || lower.starts_with("gpt-oss-")
-        || get_gemini_major_version(model_id).is_some_and(|v| v >= 3)
+        || get_gemini_major_version(&model.id).is_some_and(|v| v >= 3)
 }
 
 fn rewrite_google_schema(schema: &Value, name_map: bool) -> Value {
@@ -152,7 +187,7 @@ pub fn convert_google_messages(model: &Model, context: &TranscriptContext) -> Ve
         &conversation,
         model,
         Some(|id: &str, m: &Model, _a: &AssistantMessage| {
-            if !requires_google_tool_call_id(&m.id) {
+            if !requires_google_tool_call_id(m) {
                 return id.to_owned();
             }
             id.chars()
@@ -259,7 +294,7 @@ pub fn convert_google_messages(model: &Model, context: &TranscriptContext) -> Ve
                             let mut fc = Map::new();
                             fc.insert("name".to_owned(), Value::String(tc.name.clone()));
                             fc.insert("args".to_owned(), Value::Object(tc.arguments.clone()));
-                            if requires_google_tool_call_id(&model.id) && !tc.id.is_empty() {
+                            if requires_google_tool_call_id(model) && !tc.id.is_empty() {
                                 fc.insert("id".to_owned(), Value::String(tc.id.clone()));
                             }
                             let mut part = Map::new();
@@ -340,7 +375,7 @@ pub fn convert_google_messages(model: &Model, context: &TranscriptContext) -> Ve
                     } else if has_images {
                         legacy_image_parts.extend(image_parts);
                     }
-                    if requires_google_tool_call_id(&model.id) && !tr.tool_call_id.is_empty() {
+                    if requires_google_tool_call_id(model) && !tr.tool_call_id.is_empty() {
                         fr.insert("id".to_owned(), Value::String(tr.tool_call_id.clone()));
                     }
                     parts.push(json!({ "functionResponse": Value::Object(fr) }));
@@ -423,7 +458,7 @@ pub fn build_google_params(
 
     if model.reasoning {
         if let Some(level) = options.and_then(|o| o.reasoning_effort) {
-            if uses_google_thinking_level(&model.id) {
+            if uses_google_thinking_level(model) {
                 let lvl_str = match level {
                     crate::types::ThinkingLevel::Minimal => "MINIMAL",
                     crate::types::ThinkingLevel::Low => "LOW",
@@ -451,7 +486,7 @@ pub fn build_google_params(
                     }),
                 );
             }
-        } else if uses_google_thinking_level(&model.id) {
+        } else if uses_google_thinking_level(model) {
             let fallback = clamp_thinking_level(model, ModelThinkingLevel::Off);
             if fallback == ModelThinkingLevel::Off {
                 gen_config.insert("thinkingConfig".to_owned(), json!({ "thinkingBudget": 0 }));
