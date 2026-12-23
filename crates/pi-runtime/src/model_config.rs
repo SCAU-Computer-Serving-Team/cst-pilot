@@ -5,11 +5,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use pi_ai::{
-    AnyModel, ApiKeyAuth, AuthResult, CreateProviderOptions, Model, ModelCost, ModelCostTier,
-    ModelImageInputLimits, ModelImageResizeOptions, ModelInputLimits, ModelInputModality,
-    ModelPromptCache, ModelThinkingLevel, Provider, ProviderApiConfig, ProviderAuth,
-    ProviderCompat, ProviderHeaders, RefreshModelsInput, create_provider, merge_provider_headers,
-    standard_chat_api_config,
+    AnyModel, ApiKeyAuth, AuthResult, ClassifierModel, CreateProviderOptions, Model, ModelCost,
+    ModelCostTier, ModelImageInputLimits, ModelImageResizeOptions, ModelInputLimits,
+    ModelInputModality, ModelPromptCache, ModelThinkingLevel, Provider, ProviderApiConfig,
+    ProviderAuth, ProviderCompat, ProviderHeaders, RefreshModelsInput, SystemOneCompat,
+    create_provider, merge_provider_headers, standard_chat_api_config,
+    typesafe_system_one_classifier,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -36,6 +37,8 @@ pub struct PartialModelCost {
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelsJsonModel {
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub model_type: Option<String>,
     pub id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -100,6 +103,29 @@ pub struct ModelsJsonModelOverride {
     pub headers: Option<BTreeMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compat: Option<ProviderCompat>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rank: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelsJsonClassifierModelOverride {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<Vec<ModelInputModality>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_limits: Option<ModelInputLimits>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost: Option<PartialModelCost>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub headers: Option<BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compat: Option<SystemOneCompat>,
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -125,6 +151,8 @@ pub struct ModelsJsonProvider {
     pub models: Option<Vec<ModelsJsonModel>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_overrides: Option<BTreeMap<String, ModelsJsonModelOverride>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub classifier_model_overrides: Option<BTreeMap<String, ModelsJsonClassifierModelOverride>>,
 }
 
 impl std::fmt::Debug for ModelsJsonModel {
@@ -281,6 +309,10 @@ impl ModelConfig {
     }
 }
 
+fn valid_classifier_api(api: &str) -> bool {
+    matches!(api, pi_ai::known_classifier_api::TYPESAFE_SYSTEM_ONE)
+}
+
 fn valid_api(api: &str) -> bool {
     matches!(
         api,
@@ -339,10 +371,40 @@ fn validate_provider_schema(
     }
     if let Some(models) = &prov.models {
         for (idx, m) in models.iter().enumerate() {
-            if m.api.as_deref().is_some_and(|api| !valid_api(api)) {
+            let entry_type = m.model_type.as_deref().unwrap_or("chat");
+            if !matches!(entry_type, "chat" | "classifier") {
                 errors.push(format!(
-                    "  - providers.{provider_id}.models.{idx}.api: unsupported API"
+                    "  - providers.{provider_id}.models.{idx}.type: must be \"chat\" or \"classifier\""
                 ));
+                continue;
+            }
+            if entry_type == "classifier" {
+                if let Some(api) = m.api.as_deref() {
+                    if valid_api(api) {
+                        errors.push(format!(
+                            "  - providers.{provider_id}.models.{idx}.api: \"{api}\" is a chat API. Remove \"type\" or set it to \"chat\""
+                        ));
+                    } else if !valid_classifier_api(api) {
+                        errors.push(format!(
+                            "  - providers.{provider_id}.models.{idx}.api: unsupported classifier API"
+                        ));
+                    }
+                }
+                if m.context_window.is_none_or(|cw| cw == 0) {
+                    errors.push(format!(
+                        "  - providers.{provider_id}.models.{idx}.contextWindow: required and must be > 0 for classifier models"
+                    ));
+                }
+            } else if let Some(api) = m.api.as_deref() {
+                if valid_classifier_api(api) {
+                    errors.push(format!(
+                        "  - providers.{provider_id}.models.{idx}.api: \"{api}\" is a classifier API. Set \"type\": \"classifier\""
+                    ));
+                } else if !valid_api(api) {
+                    errors.push(format!(
+                        "  - providers.{provider_id}.models.{idx}.api: unsupported API"
+                    ));
+                }
             }
             if m.base_url
                 .as_deref()
@@ -357,7 +419,7 @@ fn validate_provider_schema(
                     "  - providers.{provider_id}.models.{idx}.id: must not be empty"
                 ));
             }
-            if m.context_window == Some(0) {
+            if entry_type == "chat" && m.context_window == Some(0) {
                 errors.push(format!(
                     "  - providers.{provider_id}.models.{idx}.contextWindow: must be > 0"
                 ));
@@ -380,6 +442,16 @@ fn validate_provider_schema(
             if ov.max_tokens == Some(0) {
                 errors.push(format!(
                     "  - providers.{provider_id}.modelOverrides.{mid}.maxTokens: must be > 0"
+                ));
+            }
+        }
+    }
+    if let Some(overrides) = &prov.classifier_model_overrides {
+        for (index, (_, ov)) in overrides.iter().enumerate() {
+            let mid = format!("[{index}]");
+            if ov.context_window == Some(0) {
+                errors.push(format!(
+                    "  - providers.{provider_id}.classifierModelOverrides.{mid}.contextWindow: must be > 0"
                 ));
             }
         }
@@ -613,7 +685,125 @@ pub fn apply_model_override(model: &Model, ov: &ModelsJsonModelOverride) -> Mode
         ),
         headers: merge_string_headers_case_insensitive(model.headers.as_ref(), ov.headers.as_ref()),
         compat: merge_provider_compat(model.compat.as_ref(), ov.compat.as_ref()),
+        rank: ov.rank.or(model.rank),
+        label: ov.label.clone().or_else(|| model.label.clone()),
     }
+}
+
+fn system_one_compat_from_provider(compat: Option<&ProviderCompat>) -> Option<SystemOneCompat> {
+    let compat = compat?;
+    if compat.image_input.is_none() && compat.send_image_opt_in_header.is_none() {
+        return None;
+    }
+    Some(SystemOneCompat {
+        image_input: compat.image_input.clone(),
+        send_image_opt_in_header: compat.send_image_opt_in_header,
+        ..Default::default()
+    })
+}
+
+pub fn apply_classifier_model_override(
+    model: &ClassifierModel,
+    ov: &ModelsJsonClassifierModelOverride,
+) -> ClassifierModel {
+    ClassifierModel {
+        model_type: model.model_type.clone(),
+        id: model.id.clone(),
+        name: ov.name.clone().unwrap_or_else(|| model.name.clone()),
+        api: model.api.clone(),
+        provider: model.provider.clone(),
+        base_url: model.base_url.clone(),
+        input: ov.input.clone().unwrap_or_else(|| model.input.clone()),
+        input_limits: merge_input_limits(model.input_limits.as_ref(), ov.input_limits.as_ref()),
+        cost: match &ov.cost {
+            Some(c) => ModelCost {
+                input: c.input.unwrap_or(model.cost.input),
+                output: c.output.unwrap_or(model.cost.output),
+                cache_read: c.cache_read.unwrap_or(model.cost.cache_read),
+                cache_write: c.cache_write.unwrap_or(model.cost.cache_write),
+                tiers: c.tiers.clone().or_else(|| model.cost.tiers.clone()),
+            },
+            None => model.cost.clone(),
+        },
+        headers: merge_string_headers_case_insensitive(model.headers.as_ref(), ov.headers.as_ref()),
+        context_window: ov.context_window.unwrap_or(model.context_window),
+        compat: merge_provider_compat(model.compat.as_ref(), ov.compat.as_ref()),
+    }
+}
+
+pub fn classifier_model_from_json(
+    provider_id: &str,
+    def: &ModelsJsonModel,
+    provider_cfg: &ModelsJsonProvider,
+    replaced: Option<&ClassifierModel>,
+    builtin_base_url: Option<&str>,
+) -> Result<ClassifierModel, String> {
+    let api = def
+        .api
+        .as_deref()
+        .or_else(|| replaced.map(|m| m.api.as_str()))
+        .ok_or_else(|| {
+            format!(
+                "Provider {provider_id}, model {}: no \"api\" specified. Set it on the classifier model.",
+                def.id
+            )
+        })?;
+    if valid_api(api) {
+        return Err(format!(
+            "Provider {provider_id}, model {}: \"{api}\" is a chat API. Remove \"type\" or set it to \"chat\".",
+            def.id
+        ));
+    }
+    if !valid_classifier_api(api) {
+        return Err(format!(
+            "Provider {provider_id}, model {}: unsupported classifier API \"{api}\".",
+            def.id
+        ));
+    }
+    let base_url = def
+        .base_url
+        .as_deref()
+        .or(provider_cfg.base_url.as_deref())
+        .or(builtin_base_url)
+        .or_else(|| replaced.map(|m| m.base_url.as_str()))
+        .filter(|u| !u.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "Provider {provider_id}, model {}: no \"baseUrl\" specified. Set it on the model or the provider.",
+                def.id
+            )
+        })?;
+    if !valid_base_url(base_url) {
+        return Err("Custom classifier model requires an HTTP(S) base URL".to_owned());
+    }
+    let context_window = def.context_window.filter(|cw| *cw > 0).ok_or_else(|| {
+        format!(
+            "Provider {provider_id}, model {}: invalid contextWindow",
+            def.id
+        )
+    })?;
+    let provider_compat = system_one_compat_from_provider(provider_cfg.compat.as_ref());
+    let def_compat = system_one_compat_from_provider(def.compat.as_ref());
+    Ok(ClassifierModel {
+        model_type: "classifier".to_owned(),
+        id: def.id.clone(),
+        name: def.name.clone().unwrap_or_else(|| def.id.clone()),
+        api: api.to_owned(),
+        provider: provider_id.to_owned(),
+        base_url: base_url.to_owned(),
+        input: def
+            .input
+            .clone()
+            .unwrap_or_else(|| vec![ModelInputModality::Text]),
+        input_limits: def.input_limits.clone(),
+        cost: def.cost.clone().unwrap_or_default(),
+        headers: merge_string_headers_case_insensitive(
+            provider_cfg.headers.as_ref(),
+            def.headers.as_ref(),
+        ),
+        context_window,
+        compat: merge_provider_compat(provider_compat.as_ref(), def_compat.as_ref()),
+    })
 }
 
 pub fn model_from_json(
@@ -644,6 +834,12 @@ pub fn model_from_json(
         .ok_or_else(|| {
             format!("Provider {provider_id}: \"baseUrl\" is required when defining custom models.")
         })?;
+    if valid_classifier_api(api) {
+        return Err(format!(
+            "Provider {provider_id}, model {}: \"{api}\" is a classifier API. Set \"type\": \"classifier\".",
+            def.id
+        ));
+    }
     if !valid_api(api) || !valid_base_url(base_url) {
         return Err("Custom model requires a supported API and an HTTP(S) base URL".to_owned());
     }
@@ -684,6 +880,8 @@ pub fn model_from_json(
             def.headers.as_ref(),
         ),
         compat: merge_provider_compat(provider_cfg.compat.as_ref(), def.compat.as_ref()),
+        rank: None,
+        label: None,
     })
 }
 
@@ -731,6 +929,24 @@ fn transform_models_list(
                 if let Some(prov_url) = &provider_cfg.base_url {
                     clf.base_url = prov_url.clone();
                 }
+                if provider_cfg.headers.is_some() {
+                    clf.headers = merge_string_headers_case_insensitive(
+                        clf.headers.as_ref(),
+                        provider_cfg.headers.as_ref(),
+                    );
+                }
+                if let Some(prov_compat) =
+                    system_one_compat_from_provider(provider_cfg.compat.as_ref())
+                {
+                    clf.compat = merge_provider_compat(clf.compat.as_ref(), Some(&prov_compat));
+                }
+                if let Some(ov) = provider_cfg
+                    .classifier_model_overrides
+                    .as_ref()
+                    .and_then(|m| m.get(&clf.id))
+                {
+                    clf = apply_classifier_model_override(&clf, ov);
+                }
                 out.push(AnyModel::Classifier(clf));
             }
         }
@@ -739,6 +955,35 @@ fn transform_models_list(
     let mut custom_ids = BTreeSet::new();
     if let Some(custom_defs) = &provider_cfg.models {
         for def in custom_defs {
+            if def.model_type.as_deref() == Some("classifier") {
+                let replaced = out.iter().find_map(|e| match e {
+                    AnyModel::Classifier(c) if c.id == def.id => Some(c),
+                    _ => None,
+                });
+                let mut custom_clf = classifier_model_from_json(
+                    provider_id,
+                    def,
+                    provider_cfg,
+                    replaced,
+                    builtin_base_url,
+                )?;
+                if let Some(ov) = provider_cfg
+                    .classifier_model_overrides
+                    .as_ref()
+                    .and_then(|m| m.get(&custom_clf.id))
+                {
+                    custom_clf = apply_classifier_model_override(&custom_clf, ov);
+                }
+                if let Some(pos) = out
+                    .iter()
+                    .position(|e| matches!(e, AnyModel::Classifier(c) if c.id == custom_clf.id))
+                {
+                    out[pos] = AnyModel::Classifier(custom_clf);
+                } else {
+                    out.push(AnyModel::Classifier(custom_clf));
+                }
+                continue;
+            }
             let mut custom_model = model_from_json(
                 provider_id,
                 def,
@@ -868,6 +1113,20 @@ pub fn compose_provider_with_model_config(
             }
             opts.api = Some(ProviderApiConfig::ByApi(by_api));
         }
+    }
+
+    // 若配置声明了内置 typesafe-system-one 分类器且底层 Provider 未自带该实现，自动挂接内置分类器执行器（#12140）
+    let needs_system_one = opts.models.iter().any(|model| {
+        matches!(
+            model,
+            AnyModel::Classifier(clf) if clf.api == pi_ai::known_classifier_api::TYPESAFE_SYSTEM_ONE
+        )
+    });
+    if needs_system_one {
+        let classifiers = opts.classifiers.get_or_insert_with(BTreeMap::new);
+        classifiers
+            .entry(pi_ai::known_classifier_api::TYPESAFE_SYSTEM_ONE.to_owned())
+            .or_insert_with(typesafe_system_one_classifier);
     }
 
     // 合成认证与请求头解析
@@ -1135,7 +1394,11 @@ pub fn compose_provider_with_model_config(
         };
     }
 
-    create_provider(opts).map(Some)
+    let mut provider = create_provider(opts)?;
+    if let Some(default_fn) = base_provider.and_then(Provider::default_model_id_fn) {
+        provider = provider.with_default_model_id(default_fn);
+    }
+    Ok(Some(provider))
 }
 
 fn is_auth_header_name(name: &str) -> bool {

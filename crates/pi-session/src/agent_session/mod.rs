@@ -127,6 +127,7 @@ mod navigation;
 mod prompt;
 mod types;
 
+pub use navigation::{TreeNavigationTarget, resolve_tree_navigation_target};
 pub use types::*;
 
 type DeferredSettledAction = Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>;
@@ -1194,6 +1195,9 @@ impl AgentSession {
             .take();
         self.inner.on_reload.write().expect("reload lock").take();
 
+        let session_id = self.session_id();
+        pi_ai::cleanup_session_resources(Some(&session_id));
+
         let result = self.fatal_runtime_error().map_or(Ok(()), Err);
         self.with_session_manager_internal(SessionManager::release_persistent_store);
         self.with_execution_log_internal(ExecutionLogController::release_persistent_store);
@@ -2097,6 +2101,48 @@ impl AgentSession {
         self.inner.agent.set_tools(final_declared.clone());
         self.rebuild_base_system_prompt(&valid_active_names);
         final_declared
+    }
+
+    /// 当模型直接调用当前轮次未声明的工具时，依次询问当前活跃工具的 `direct_call_error` 钩子。
+    pub(super) fn direct_call_error(&self, tool_name: &str) -> Option<String> {
+        let active_names = self.get_active_tool_names();
+        let defs = self.inner.tool_definitions.read().expect("defs lock");
+        let reg = self.inner.tool_registry.read().expect("reg lock");
+        let mut loadout: Option<ToolLoadout> = None;
+
+        for name in &active_names {
+            if let Some((def, source_info)) = defs.get(name)
+                && let Some(err_fn) = &def.direct_call_error
+            {
+                let current_loadout = loadout.get_or_insert_with(|| {
+                    let declared_tools: Vec<AgentTool> = active_names
+                        .iter()
+                        .filter_map(|active| reg.get(active).cloned())
+                        .collect();
+                    let all_tools: Vec<ToolDefinition> =
+                        defs.values().map(|(d, _)| d.clone()).collect();
+                    ToolLoadout {
+                        all_tools,
+                        active_tool_names: active_names.clone(),
+                        declared_tools,
+                    }
+                });
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    err_fn(tool_name, current_loadout)
+                })) {
+                    Ok(Some(msg)) => return Some(msg),
+                    Ok(None) => {}
+                    Err(_) => {
+                        self.extension_runner().emit_error(ExtensionError {
+                            extension_path: source_info.path.clone(),
+                            event: "direct_call_error".to_owned(),
+                            error: format!("direct_call_error panicked in tool {name}"),
+                        });
+                    }
+                }
+            }
+        }
+        None
     }
 
     fn rebuild_base_system_prompt(&self, active_tool_names: &[String]) {

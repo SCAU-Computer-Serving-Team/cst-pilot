@@ -97,26 +97,34 @@ fn retryable_error_regex() -> &'static Regex {
             "servers are currently busy",
             "currently experiencing high demand",
             "model is at capacity",
+            "admission ceiling",
             "rate.?limit",
             "too many requests",
+            "^throttling error:",
+            "rate increased too quickly",
             "service.?(?:is.?)?(?:temporarily.?)?unavailable",
+            "provider.?(?:is.?)?temporarily.?unavailable",
             "server.?error",
             "internal.?error",
             "provider.?returned.?(?:an.?)?error",
+            r#""type"\s*:\s*"api_error""#,
             "exceeded request buffer limit while retrying upstream",
             "unable to forward upstream",
             "upstream.?request.?failed",
             "upstream_stream_read_error",
             "stream was interrupted",
             "http/?2 stream failed",
+            "upstream.?sse.?stream.?failed",
             "network.?error",
             "connection.?error",
             "connection.?refused",
             "connection.?lost",
+            "connection.?closed",
             "other side closed",
             "fetch failed",
             r"request to \S+ failed, reason:",
             "getaddrinfo",
+            "connection reset by peer",
             "ENOTFOUND",
             "EAI_AGAIN",
             "upstream.?connect",
@@ -126,18 +134,31 @@ fn retryable_error_regex() -> &'static Regex {
             "timed? out",
             "timeout",
             "terminated",
+            "schema_enforcement_failed",
             "websocket.?closed",
             "websocket.?error",
+            "websocket.?connection.?limit.?reached",
             "ended without",
             "stream ended before message_stop",
             "stream ended before a terminal response event",
             "http2 request did not get a response",
+            "provider finish_reason: error",
+            "provider stopped with: error",
+            "provider stopped with: malformed_response",
+            "google finishreason: malformed_response",
+            "returned an empty response",
+            "stopped before completing the response",
             "stream disconnected before completion",
+            "cut short after the reply had begun",
+            "ended the response before it was complete",
+            "connection to the provider was reset",
+            "reported a failure while generating the response",
             "pending stream has been canceled",
             "retry delay",
             "you can retry your request",
             "try your request again",
             "please retry your request",
+            "repeat the request later",
             "ResourceExhausted",
             "subscription_sharing_usage_unavailable",
             "subscription_sharing_user_unavailable",
@@ -148,11 +169,19 @@ fn retryable_error_regex() -> &'static Regex {
 
 fn status_code_regex() -> &'static Regex {
     static LOCK: OnceLock<Regex> = OnceLock::new();
-    LOCK.get_or_init(|| Regex::new(r"429|500|502|503|504|520|524").expect("valid status regex"))
+    LOCK.get_or_init(|| Regex::new(r"429|500|502|503|504|520|524|525").expect("valid status regex"))
+}
+
+fn socket_code_regex() -> &'static Regex {
+    static LOCK: OnceLock<Regex> = OnceLock::new();
+    LOCK.get_or_init(|| {
+        Regex::new(r"(?i)ECONNRESET|ECONNABORTED|ECONNREFUSED|ETIMEDOUT|EPIPE")
+            .expect("valid socket code regex")
+    })
 }
 
 fn matches_retryable_status_code(text: &str) -> bool {
-    // 对照 `(?<![a-z0-9])(?:429|500|502|503|504|520|524)(?![a-z0-9])`
+    // 对照 `(?<![a-z0-9])(?:429|500|502|503|504|520|524|525)(?![a-z0-9])`
     status_code_regex().find_iter(text).any(|m| {
         let prev_ok = text[..m.start()]
             .chars()
@@ -162,6 +191,21 @@ fn matches_retryable_status_code(text: &str) -> bool {
             .chars()
             .next()
             .is_none_or(|c| !c.is_ascii_alphanumeric());
+        prev_ok && next_ok
+    })
+}
+
+fn matches_retryable_socket_code(text: &str) -> bool {
+    // 对照 `(?<![a-z0-9_])(?:ECONNRESET|ECONNABORTED|ECONNREFUSED|ETIMEDOUT|EPIPE)(?![a-z0-9_])`
+    socket_code_regex().find_iter(text).any(|m| {
+        let prev_ok = text[..m.start()]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+        let next_ok = text[m.end()..]
+            .chars()
+            .next()
+            .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
         prev_ok && next_ok
     })
 }
@@ -180,7 +224,9 @@ pub fn is_retryable_assistant_error(message: &AssistantMessage) -> bool {
     if matches_non_retryable_provider_limit(error_message) {
         return false;
     }
-    retryable_error_regex().is_match(error_message) || matches_retryable_status_code(error_message)
+    retryable_error_regex().is_match(error_message)
+        || matches_retryable_status_code(error_message)
+        || matches_retryable_socket_code(error_message)
 }
 
 async fn sleep_with_cancel(

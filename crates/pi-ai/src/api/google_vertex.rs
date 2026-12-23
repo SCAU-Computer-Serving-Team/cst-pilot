@@ -12,8 +12,8 @@ use url::Url;
 use crate::api::google_generative_ai::{GoogleStreamProcessor, build_google_params};
 use crate::api::{
     SseParser, build_base_options, build_header_map, clamp_thinking_level, get_provider_env,
-    invoke_on_headers, invoke_on_payload, invoke_on_provider_stream_event, invoke_on_response,
-    send_with_retry,
+    invoke_on_headers, invoke_on_payload, invoke_on_provider_stream_event,
+    send_with_retry_observed,
 };
 use crate::auth::resolve_vertex_adc_path;
 use crate::types::{
@@ -389,7 +389,7 @@ pub fn stream(
                 .build()
                 .map_err(|err| err.to_string())?;
 
-            let resp = send_with_retry(
+            let resp = send_with_retry_observed(
                 &client,
                 url.as_str(),
                 headers,
@@ -398,10 +398,11 @@ pub fn stream(
                 options.as_ref().and_then(|o| o.max_retries).unwrap_or(0),
                 options.as_ref().and_then(|o| o.max_retry_delay_ms),
                 cancel_token.as_ref(),
+                options.as_ref(),
+                Some(&model),
             )
-            .await?;
-
-            invoke_on_response(options.as_ref(), &resp, &model).await?;
+            .await
+            .map_err(|e| e.message)?;
 
             writer.push(AssistantMessageEvent::Start {
                 partial: output.clone(),

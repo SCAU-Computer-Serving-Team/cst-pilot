@@ -307,16 +307,17 @@ struct SchemaContext<'a> {
     tags: bool,
 }
 
-fn percent_decode(input: &str) -> String {
+fn percent_decode(input: &str) -> Option<String> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3])
-            && let Ok(val) = u8::from_str_radix(hex_str, 16)
-        {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hex_str = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+            let val = u8::from_str_radix(hex_str, 16).ok()?;
             out.push(val);
             i += 3;
             continue;
@@ -324,7 +325,7 @@ fn percent_decode(input: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8(out).unwrap_or_else(|_| input.to_owned())
+    String::from_utf8(out).ok()
 }
 
 fn resolve_ref<'a>(ref_str: &str, root: &'a JsonValue) -> Option<&'a JsonValue> {
@@ -339,7 +340,7 @@ fn resolve_ref<'a>(ref_str: &str, root: &'a JsonValue) -> Option<&'a JsonValue> 
         };
     }
     for segment in ref_str[2..].split('/').filter(|s| !s.is_empty()) {
-        let key = percent_decode(segment)
+        let key = percent_decode(segment)?
             .replace("~1", "/")
             .replace("~0", "~");
         let obj = current.as_object()?;

@@ -98,6 +98,8 @@ pub struct ToolLoadoutChanges {
 
 pub type PrepareLoadoutFn = Arc<dyn Fn(&ToolLoadout) -> Option<ToolLoadoutChanges> + Send + Sync>;
 
+pub type DirectCallErrorFn = Arc<dyn Fn(&str, &ToolLoadout) -> Option<String> + Send + Sync>;
+
 pub type ExtensionToolExecuteFn = Arc<
     dyn Fn(
             String,
@@ -126,6 +128,7 @@ pub struct ToolDefinition {
     pub annotations: Option<ToolAnnotations>,
     pub prepare_arguments: Option<PrepareArgumentsFn>,
     pub prepare_loadout: Option<PrepareLoadoutFn>,
+    pub direct_call_error: Option<DirectCallErrorFn>,
     pub execution_mode: Option<ToolExecutionMode>,
     /// 重放策略（默认 `ToolReplayPolicy::Never`）。
     pub replay_policy: ToolReplayPolicy,
@@ -166,6 +169,7 @@ impl ToolDefinition {
             annotations: None,
             prepare_arguments: None,
             prepare_loadout: None,
+            direct_call_error: None,
             execution_mode: None,
             replay_policy: ToolReplayPolicy::Never,
             execute,
@@ -257,6 +261,7 @@ impl ToolDefinition {
             annotations: None,
             prepare_arguments: tool.prepare_arguments.clone(),
             prepare_loadout: None,
+            direct_call_error: None,
             execution_mode: tool.execution_mode,
             replay_policy,
             execute: Arc::new(move |id, args, cancel, on_update, _ctx| {
@@ -307,6 +312,11 @@ impl ToolDefinition {
 
     pub fn with_prepare_loadout(mut self, prepare_loadout: PrepareLoadoutFn) -> Self {
         self.prepare_loadout = Some(prepare_loadout);
+        self
+    }
+
+    pub fn with_direct_call_error(mut self, direct_call_error: DirectCallErrorFn) -> Self {
+        self.direct_call_error = Some(direct_call_error);
         self
     }
 

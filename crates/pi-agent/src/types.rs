@@ -929,6 +929,9 @@ pub type FinalizeMessageFn = Arc<
         + Sync,
 >;
 
+/// 当模型直接调用当前轮次未声明的工具时，提供自定义报错文本（对照 `AgentLoopConfig.missingToolError`）。
+pub type MissingToolErrorFn = Arc<dyn Fn(&ToolCall) -> Option<String> + Send + Sync>;
+
 /// 无状态执行循环配置（对照 `AgentLoopConfig`）。
 #[derive(Clone)]
 pub struct AgentLoopConfig {
@@ -962,6 +965,7 @@ pub struct AgentLoopConfig {
     pub tool_execution: ToolExecutionMode,
     pub before_tool_call: Option<BeforeToolCallFn>,
     pub after_tool_call: Option<AfterToolCallFn>,
+    pub missing_tool_error: Option<MissingToolErrorFn>,
     pub finalize_message: Option<FinalizeMessageFn>,
 }
 
@@ -1000,6 +1004,7 @@ impl AgentLoopConfig {
             tool_execution: ToolExecutionMode::Parallel,
             before_tool_call: None,
             after_tool_call: None,
+            missing_tool_error: None,
             finalize_message: None,
         }
     }
@@ -1039,6 +1044,8 @@ pub fn default_agent_model() -> Model {
         sampling_params: None,
         sampling_params_by_thinking_level: None,
         compat: None,
+        rank: None,
+        label: None,
     }
 }
 

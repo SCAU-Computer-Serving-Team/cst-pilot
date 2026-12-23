@@ -669,4 +669,89 @@ mod sandbox_contract {
         assert_eq!(val["endNow"].as_f64(), Some(started_at + 3000.0));
         assert_eq!(val["endPerf"], json!(3000));
     }
+
+    #[tokio::test]
+    async fn s2_1_codemode_case_insensitive_lookup_local_shadowing_nan_and_bad_ref() {
+        let sandbox = CodemodeSandbox::new(CodemodeSandboxOptions {
+            tools: vec![CodemodeTool::new(
+                "read_file",
+                |args, _| async move { Ok(args) },
+            )],
+            ..Default::default()
+        })
+        .unwrap();
+
+        // Case- and punctuation-insensitive lookup (`tools.ReadFile` -> `read_file`)
+        let res = sandbox
+            .execute(
+                r#"return await tools.ReadFile({ path: "a.txt" });"#,
+                CodemodeExecuteOptions::default(),
+            )
+            .await;
+        assert!(res.ok, "{:?}", res.error);
+        assert_eq!(res.value, Some(json!({ "path": "a.txt" })));
+
+        // Local `const tools` and `const console` declarations must not throw SyntaxError (#11878)
+        let shadow = sandbox
+            .execute(
+                r#"
+                const tools = ["a", "b"];
+                const console = { tag: "local" };
+                return { tools, tag: console.tag };
+                "#,
+                CodemodeExecuteOptions::default(),
+            )
+            .await;
+        assert!(shadow.ok, "{:?}", shadow.error);
+        assert_eq!(
+            shadow.value,
+            Some(json!({ "tools": ["a", "b"], "tag": "local" }))
+        );
+
+        // NaN / Infinity formatting in console.* and thrown values (#11901)
+        let nan_res = sandbox
+            .execute(
+                r#"
+                console.log("vals", NaN, Infinity, -Infinity);
+                return "ok";
+                "#,
+                CodemodeExecuteOptions::default(),
+            )
+            .await;
+        assert!(nan_res.ok, "{:?}", nan_res.error);
+        let console_texts: Vec<&str> = nan_res
+            .output
+            .iter()
+            .filter_map(|item| match item {
+                CodemodeOutputItem::Text {
+                    text,
+                    console: true,
+                } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(console_texts, vec!["vals NaN Infinity -Infinity"]);
+
+        let throw_nan = sandbox
+            .execute("throw NaN;", CodemodeExecuteOptions::default())
+            .await;
+        assert!(!throw_nan.ok);
+        assert_eq!(
+            throw_nan.error.as_ref().map(|e| e.message.as_str()),
+            Some("NaN")
+        );
+
+        // Malformed local $ref percent escape falls back to `unknown` (#11803)
+        let bad_ref_schema = json!({
+            "$defs": { "%ZZ": { "type": "string" } },
+            "$ref": "#/$defs/%ZZ"
+        });
+        assert_eq!(
+            pi_runtime::codemode::schema_to_type(
+                &bad_ref_schema,
+                pi_runtime::codemode::SchemaToTypeOptions::default()
+            ),
+            "unknown"
+        );
+    }
 }

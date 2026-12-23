@@ -7,7 +7,8 @@ use crate::types::{AssistantMessage, StopReason};
 const OVERFLOW_PATTERN_STRINGS: &[&str] = &[
     r"(?i)prompt (?:is )?too long",
     r"(?i)prompt exceeds max length",
-    r"(?i)request_too_large",
+    r"(?i)(?:^|[^a-z0-9_])request_too_large(?:$|[^a-z0-9_])",
+    r"(?i)decoded body exceeds \d+ bytes",
     r"(?i)input is too long for requested model",
     r"(?i)exceeds the context window",
     r"(?i)exceeds (?:the )?(?:model'?s )?maximum context length(?: of [\d,]+ tokens?|\s*\([\d,]+\))",

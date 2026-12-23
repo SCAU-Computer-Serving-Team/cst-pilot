@@ -1349,6 +1349,8 @@ mod tests {
             sampling_params: None,
             sampling_params_by_thinking_level: None,
             compat: None,
+            rank: None,
+            label: None,
         }
     }
 

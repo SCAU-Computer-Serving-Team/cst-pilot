@@ -343,6 +343,8 @@ pub struct ProviderCompat {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub supports_mid_convo_tool_changes: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub supports_message_threads: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub allowed_fallback_models: Option<Vec<AnthropicAllowedFallbackModel>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking_config: Option<GoogleThinkingConfig>,
@@ -974,6 +976,10 @@ pub struct Model {
     pub sampling_params_by_thinking_level: Option<SamplingParamsByThinkingLevel>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compat: Option<ProviderCompat>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rank: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 impl std::fmt::Debug for Model {
@@ -1004,6 +1010,8 @@ impl std::fmt::Debug for Model {
                 &self.sampling_params_by_thinking_level,
             )
             .field("compat", &self.compat)
+            .field("rank", &self.rank)
+            .field("label", &self.label)
             .finish()
     }
 }
@@ -1411,6 +1419,10 @@ pub struct StreamOptions {
     pub transport: Option<Transport>,
     pub cache_retention: Option<CacheRetention>,
     pub session_id: Option<String>,
+    /// 禁止复用服务端会话线程延续（如缓存预热探测，对照 `disableContinuation`）。
+    pub disable_continuation: Option<bool>,
+    /// Anthropic OAuth 令牌下是否将工具名映射为 Claude Code 规范大小写（默认 `true`）。
+    pub claude_code_tool_names: Option<bool>,
     pub metadata: Option<BTreeMap<String, Value>>,
     /// OpenAI Responses / Completions reasoning effort
     pub reasoning_effort: Option<ThinkingLevel>,

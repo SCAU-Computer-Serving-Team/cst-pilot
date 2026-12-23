@@ -76,8 +76,21 @@ pub type SendUserMessageActionFn = Arc<
         + Send
         + Sync,
 >;
+/// 扩展通过 `append_usage` 记录的非主对话模型用量（如子代理或辅助分类调用，对照 `UsageRecord`）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageRecord {
+    pub kind: String,
+    pub provider: String,
+    pub model: String,
+    pub usage: Usage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
 pub type AppendEntryActionFn =
     Arc<dyn Fn(String, Option<JsonValue>) -> Result<String, String> + Send + Sync>;
+pub type AppendUsageActionFn = Arc<dyn Fn(UsageRecord) -> Result<UsageEntry, String> + Send + Sync>;
 pub type SetSessionNameActionFn = Arc<dyn Fn(String) -> Result<String, String> + Send + Sync>;
 pub type GetSessionNameActionFn = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 pub type SetLabelActionFn =
@@ -194,6 +207,7 @@ pub struct ExtensionActions {
     pub send_message: SendMessageActionFn,
     pub send_user_message: SendUserMessageActionFn,
     pub append_entry: AppendEntryActionFn,
+    pub append_usage: AppendUsageActionFn,
     pub set_session_name: SetSessionNameActionFn,
     pub get_session_name: GetSessionNameActionFn,
     pub set_label: SetLabelActionFn,
@@ -528,6 +542,12 @@ impl ExtensionRuntime {
         self.inner.assert_active()?;
         let actions = self.inner.actions()?;
         (actions.append_entry)(custom_type.into(), data)
+    }
+
+    pub fn append_usage(&self, record: UsageRecord) -> Result<UsageEntry, String> {
+        self.inner.assert_active()?;
+        let actions = self.inner.actions()?;
+        (actions.append_usage)(record)
     }
 
     pub fn set_session_name(&self, name: impl Into<String>) -> Result<String, String> {

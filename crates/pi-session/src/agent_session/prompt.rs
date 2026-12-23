@@ -76,7 +76,7 @@ impl AgentSession {
     async fn prompt_after_settled(
         &self,
         text: String,
-        opts: PromptOptions,
+        mut opts: PromptOptions,
         inbox_steer: Option<String>,
     ) -> Result<PromptDisposition, String> {
         if let Err(err) = self.ensure_external_open() {
@@ -224,8 +224,10 @@ impl AgentSession {
                 }
                 return Ok(PromptDisposition::HandledByExtension);
             }
-            InputEventResult::Transform { text: t, images: i } => (t, i.or(opts.images)),
-            InputEventResult::Continue => (text, opts.images),
+            InputEventResult::Transform { text: t, images: i } => {
+                (t, i.or_else(|| opts.images.take()))
+            }
+            InputEventResult::Continue => (text, opts.images.take()),
         };
 
         if expand_templates {
@@ -241,40 +243,7 @@ impl AgentSession {
             return Ok(PromptDisposition::Steered);
         }
         if self.is_streaming() {
-            let Some(behavior) = opts.streaming_behavior else {
-                let err = "Agent is already processing. Specify streaming_behavior ('steer' or 'followUp') to queue the message.".to_owned();
-                if let Some(client_id) = opts.client_message_id.as_deref() {
-                    let _ = self
-                        .with_execution_log_internal(|log| log.mark_input_failed(client_id, &err));
-                }
-                if let Some(cb) = &opts.on_admitted {
-                    cb(Err(err.clone()));
-                }
-                return Err(err);
-            };
-            let disposition = match behavior {
-                StreamingInputBehavior::Steer => {
-                    self.queue_steer_correlated(
-                        current_text,
-                        current_images,
-                        opts.client_message_id.clone(),
-                    );
-                    PromptDisposition::Steered
-                }
-                StreamingInputBehavior::FollowUp => {
-                    self.queue_follow_up_correlated(
-                        current_text,
-                        current_images,
-                        opts.client_message_id.clone(),
-                    );
-                    PromptDisposition::FollowedUp
-                }
-            };
-            if let Some(cb) = &opts.on_admitted {
-                cb(Ok(disposition));
-            }
-            // Keep Delivering until the queued message and its correlation are committed.
-            return Ok(disposition);
+            return self.queue_prompt_internal(current_text, current_images, &opts);
         }
 
         if !self.has_configured_model() {
@@ -289,16 +258,112 @@ impl AgentSession {
             return Err(err);
         }
 
-        self.start_run_with_admission(
-            BeforeAgentStartTrigger::User {
-                prompt: current_text,
-                images: current_images,
-            },
+        self.start_or_queue_prompt(current_text, current_images, opts)
+            .await
+    }
+
+    fn queue_prompt_internal(
+        &self,
+        current_text: String,
+        current_images: Option<Vec<ImageContent>>,
+        opts: &PromptOptions,
+    ) -> Result<PromptDisposition, String> {
+        let Some(behavior) = opts.streaming_behavior else {
+            let err = "Agent is already processing. Specify streaming_behavior ('steer' or 'followUp') to queue the message.".to_owned();
+            if let Some(client_id) = opts.client_message_id.as_deref() {
+                let _ =
+                    self.with_execution_log_internal(|log| log.mark_input_failed(client_id, &err));
+            }
+            if let Some(cb) = &opts.on_admitted {
+                cb(Err(err.clone()));
+            }
+            return Err(err);
+        };
+        let disposition = match behavior {
+            StreamingInputBehavior::Steer => {
+                self.queue_steer_correlated(
+                    current_text,
+                    current_images,
+                    opts.client_message_id.clone(),
+                );
+                PromptDisposition::Steered
+            }
+            StreamingInputBehavior::FollowUp => {
+                self.queue_follow_up_correlated(
+                    current_text,
+                    current_images,
+                    opts.client_message_id.clone(),
+                );
+                PromptDisposition::FollowedUp
+            }
+        };
+        if let Some(cb) = &opts.on_admitted {
+            cb(Ok(disposition));
+        }
+        // Keep Delivering until the queued message and its correlation are committed.
+        Ok(disposition)
+    }
+
+    async fn start_or_queue_prompt(
+        &self,
+        current_text: String,
+        current_images: Option<Vec<ImageContent>>,
+        mut opts: PromptOptions,
+    ) -> Result<PromptDisposition, String> {
+        let cancel = CancellationToken::new();
+        let should_queue = {
+            let _admission = self
+                .inner
+                .operation_admission
+                .lock()
+                .expect("admission lock");
+            if let Err(err) = self.ensure_external_open() {
+                if let Some(cb) = opts.on_admitted.take() {
+                    cb(Err(err.clone()));
+                }
+                return Err(err);
+            }
+            if self
+                .inner
+                .reload_cancel
+                .lock()
+                .expect("reload cancel lock")
+                .is_some()
+            {
+                let err = "Session reload in progress".to_owned();
+                if let Some(cb) = opts.on_admitted.take() {
+                    cb(Err(err.clone()));
+                }
+                return Err(err);
+            }
+            // 同 tick 并发的 prompt() 在此互斥检查并抢占运行权：若另一请求已先启动运行，转入排队而非报错（#12186）。
+            if self.is_streaming() || self.inner.is_agent_run_active.swap(true, Ordering::SeqCst) {
+                true
+            } else {
+                self.inner.active_run_workers.fetch_add(1, Ordering::SeqCst);
+                self.inner
+                    .agent_run_abort_requested
+                    .store(false, Ordering::SeqCst);
+                *self.inner.run_cancel.lock().expect("run cancel lock") = Some(cancel.clone());
+                false
+            }
+        };
+
+        if should_queue {
+            return self.queue_prompt_internal(current_text, current_images, &opts);
+        }
+
+        let trigger = BeforeAgentStartTrigger::User {
+            prompt: current_text,
+            images: current_images,
+        };
+        self.spawn_admitted_run(
+            Some(trigger),
             opts.client_message_id,
             opts.on_admitted,
+            cancel,
         )
         .await?;
-
         Ok(PromptDisposition::Started)
     }
 
@@ -1039,7 +1104,7 @@ impl AgentSession {
         trigger: BeforeAgentStartTrigger,
         client_message_id: Option<String>,
     ) -> Result<(), String> {
-        self.start_run_with_admission(trigger, client_message_id, None)
+        self.start_session_run(Some(trigger), client_message_id, None)
             .await
     }
 
@@ -1053,16 +1118,6 @@ impl AgentSession {
             return Err("Cannot continue while compaction is in progress".to_owned());
         }
         self.start_session_run(None, None, None).await
-    }
-
-    async fn start_run_with_admission(
-        &self,
-        trigger: BeforeAgentStartTrigger,
-        client_message_id: Option<String>,
-        on_admitted: Option<PromptAdmittedCallback>,
-    ) -> Result<(), String> {
-        self.start_session_run(Some(trigger), client_message_id, on_admitted)
-            .await
     }
 
     async fn start_session_run(
@@ -1105,6 +1160,17 @@ impl AgentSession {
             }
             return Err(err);
         }
+        self.spawn_admitted_run(trigger, client_message_id, on_admitted, cancel)
+            .await
+    }
+
+    async fn spawn_admitted_run(
+        &self,
+        trigger: Option<BeforeAgentStartTrigger>,
+        client_message_id: Option<String>,
+        on_admitted: Option<PromptAdmittedCallback>,
+        cancel: CancellationToken,
+    ) -> Result<(), String> {
         let session = self.clone();
         // The worker owns transcript and execution-log finalization independently of the waiter.
         tokio::spawn(async move {

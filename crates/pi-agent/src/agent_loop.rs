@@ -20,8 +20,8 @@ use crate::event_stream::{AgentEventStream, create_agent_event_stream};
 use crate::types::{
     AfterToolCallContext, AfterToolCallFn, AgentContext, AgentEvent, AgentLoopConfig, AgentMessage,
     AgentStreamFn, AgentTool, AgentToolCallOutcome, AgentToolResult, AgentTurnContext,
-    AgentTurnDecision, BeforeToolCallContext, BeforeToolCallFn, BoxFuture, PrepareNextTurnContext,
-    PrepareRequestContext, SteeringPreemptSignal, ToolExecutionMode,
+    AgentTurnDecision, BeforeToolCallContext, BeforeToolCallFn, BoxFuture, MissingToolErrorFn,
+    PrepareNextTurnContext, PrepareRequestContext, SteeringPreemptSignal, ToolExecutionMode,
     create_error_assistant_message, get_agent_current_tools,
 };
 use crate::validation::validate_tool_arguments;
@@ -820,6 +820,8 @@ async fn stream_assistant_response(
             transport: config.transport,
             cache_retention: config.cache_retention,
             session_id: config.session_id.clone(),
+            disable_continuation: None,
+            claude_code_tool_names: None,
             metadata: None,
             reasoning_effort: config.reasoning,
             reasoning_summary: None,
@@ -1269,6 +1271,7 @@ fn build_steered_assistant_message(
 pub struct ToolCallHooks {
     pub before_tool_call: Option<BeforeToolCallFn>,
     pub after_tool_call: Option<AfterToolCallFn>,
+    pub missing_tool_error: Option<MissingToolErrorFn>,
 }
 
 /// `run_tool_call` 的调用选项（对照 `RunToolCallOptions`）。
@@ -1291,6 +1294,7 @@ pub async fn run_tool_call(
     let hooks = ToolCallHooks {
         before_tool_call: options.before_tool_call,
         after_tool_call: options.after_tool_call,
+        missing_tool_error: None,
     };
     let preparation = prepare_tool_call(
         &options.context,
@@ -1436,6 +1440,7 @@ async fn execute_tool_calls_sequential(
     let hooks = ToolCallHooks {
         before_tool_call: config.before_tool_call.clone(),
         after_tool_call: config.after_tool_call.clone(),
+        missing_tool_error: config.missing_tool_error.clone(),
     };
     let mut finalized_calls = Vec::new();
 
@@ -1559,6 +1564,7 @@ async fn execute_tool_calls_parallel(
     let hooks = ToolCallHooks {
         before_tool_call: config.before_tool_call.clone(),
         after_tool_call: config.after_tool_call.clone(),
+        missing_tool_error: config.missing_tool_error.clone(),
     };
     let mut slots: Vec<ParallelSlot> = Vec::new();
 
@@ -1728,8 +1734,17 @@ async fn prepare_tool_call(
     tools: &[AgentTool],
 ) -> ToolPreparation {
     let Some(tool) = tools.iter().find(|t| t.name == tool_call.name).cloned() else {
+        let message = hooks
+            .missing_tool_error
+            .as_ref()
+            .and_then(|cb| {
+                catch_unwind(AssertUnwindSafe(|| cb(tool_call)))
+                    .ok()
+                    .flatten()
+            })
+            .unwrap_or_else(|| format!("Tool {} not found", tool_call.name));
         return ToolPreparation::Immediate {
-            result: AgentToolResult::error_text(format!("Tool {} not found", tool_call.name)),
+            result: AgentToolResult::error_text(message),
             is_error: true,
         };
     };

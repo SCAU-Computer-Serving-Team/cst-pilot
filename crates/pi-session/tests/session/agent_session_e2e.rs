@@ -268,3 +268,284 @@ async fn agent_session_full_e2e_lifecycle_tools_deferred_flushing_compaction_tre
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn s2_2_direct_call_error_guides_model_for_hidden_codemode_tool() {
+    let models = Arc::new(Models::default());
+    let reg = register_faux_provider(&models);
+    reg.set_responses(vec![
+        FauxResponseStep::Static(faux_assistant_message(
+            vec![faux_tool_call(
+                "script_only_tool",
+                JsonObject::new(),
+                Some("call_hidden".to_owned()),
+            )],
+            Some(StopReason::ToolUse),
+        )),
+        FauxResponseStep::Static(faux_text_message("Got it, will use codemode.")),
+    ]);
+
+    let ext = InlineExtension::new("<s2-2:ext>", move |api| {
+        api.register_tool(
+            ToolDefinition::new(
+                "codemode",
+                "Codemode",
+                "Run JS",
+                json!({"type": "object", "properties": {}}),
+                Arc::new(|_, _, _, _, _| Box::pin(async { Ok(AgentToolResult::text("ok")) })),
+            )
+            .with_exposure(pi_session::ToolExposure::ModelOnly)
+            .with_direct_call_error(Arc::new(|name, loadout| {
+                if loadout.declared_tools.iter().any(|t| t.name == name) {
+                    return None;
+                }
+                if loadout.all_tools.iter().any(|t| {
+                    t.name == name && t.exposure == pi_session::ToolExposure::Codemode
+                }) {
+                    return Some(format!(
+                        "Tool {name} is not available as a direct tool call: call it from a codemode script, as `await tools.{name}(args)`"
+                    ));
+                }
+                None
+            })),
+        );
+        api.register_tool(
+            ToolDefinition::new(
+                "script_only_tool",
+                "Script Only",
+                "Hidden from direct calls",
+                json!({"type": "object", "properties": {}}),
+                Arc::new(|_, _, _, _, _| Box::pin(async { Ok(AgentToolResult::text("ok")) })),
+            )
+            .with_exposure(pi_session::ToolExposure::Codemode),
+        );
+        Ok(())
+    });
+
+    let sm = SessionManager::in_memory("/s2-2", None, None).unwrap();
+    let mut opts = AgentSessionOptions::new("/s2-2", reg.model.clone(), models, sm);
+    opts.extensions = vec![Box::new(ext)];
+    let session = AgentSession::new(opts).unwrap();
+
+    session.prompt("call script_only_tool", None).await.unwrap();
+    let branch = session.with_session_manager(|sm| sm.get_branch(None));
+    let tool_err = branch
+        .iter()
+        .find_map(|e| match e {
+            SessionEntry::Message(m) => match &m.message {
+                pi_agent::AgentMessage::ToolResult(tr) if tr.tool_name == "script_only_tool" => {
+                    tr.content.iter().find_map(|b| match b {
+                        pi_ai::UserContentBlock::Text(t) => Some((tr.is_error, t.text.clone())),
+                        _ => None,
+                    })
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("tool result for script_only_tool");
+    assert!(tool_err.0);
+    assert!(tool_err.1.contains("call it from a codemode script"));
+}
+
+#[tokio::test]
+async fn s2_3_concurrent_prompts_queue_and_tree_summary_includes_selected_user_prompt() {
+    let models = Arc::new(Models::default());
+    let reg = register_faux_provider(&models);
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let gate_for_ext = gate.clone();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let entered_for_ext = entered.clone();
+    let call_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let call_count_for_ext = call_count.clone();
+
+    let captured_prep = Arc::new(Mutex::new(None::<pi_session::TreePreparation>));
+    let captured_ref = captured_prep.clone();
+
+    let ext = InlineExtension::new("<s2-3:ext>", move |api| {
+        let gate = gate_for_ext.clone();
+        let entered = entered_for_ext.clone();
+        let count = call_count_for_ext.clone();
+        api.on_input(move |_ev, _ctx| {
+            let gate = gate.clone();
+            let entered = entered.clone();
+            let count = count.clone();
+            async move {
+                if count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                    entered.notify_one();
+                }
+                gate.notified().await;
+                Ok(None)
+            }
+        });
+        let captured = captured_ref.clone();
+        api.on_lifecycle("session_before_tree", move |ev, _ctx| {
+            let captured = captured.clone();
+            async move {
+                if let pi_session::SessionLifecycleEvent::SessionBeforeTree { preparation } = ev {
+                    *captured.lock().unwrap() = Some(preparation);
+                }
+                Ok(pi_session::SessionBeforeEventOutput::None)
+            }
+        });
+        Ok(())
+    });
+
+    reg.set_responses(vec![
+        FauxResponseStep::Static(faux_text_message("Answer 1")),
+        FauxResponseStep::Static(faux_text_message("Answer 2")),
+        FauxResponseStep::Static(faux_text_message("Branch summary text")),
+    ]);
+
+    let sm = SessionManager::in_memory("/s2-3", None, None).unwrap();
+    let mut opts = AgentSessionOptions::new("/s2-3", reg.model.clone(), models, sm);
+    opts.extensions = vec![Box::new(ext)];
+    let session = AgentSession::new(opts).unwrap();
+
+    // Two prompts released simultaneously from an async input handler (#12186).
+    let s1 = session.clone();
+    let s2 = session.clone();
+    let p1 = tokio::spawn(async move {
+        s1.prompt(
+            "first prompt",
+            Some(pi_session::PromptOptions {
+                streaming_behavior: Some(pi_session::StreamingInputBehavior::FollowUp),
+                ..Default::default()
+            }),
+        )
+        .await
+    });
+    let p2 = tokio::spawn(async move {
+        s2.prompt(
+            "second prompt",
+            Some(pi_session::PromptOptions {
+                streaming_behavior: Some(pi_session::StreamingInputBehavior::FollowUp),
+                ..Default::default()
+            }),
+        )
+        .await
+    });
+
+    entered.notified().await;
+    tokio::task::yield_now().await;
+    gate.notify_waiters();
+
+    let r1 = p1.await.unwrap().unwrap();
+    let r2 = p2.await.unwrap().unwrap();
+    let mut dispositions = vec![r1, r2];
+    dispositions.sort_by_key(|d| format!("{d:?}"));
+    assert!(dispositions.contains(&pi_session::PromptDisposition::Started));
+    assert!(dispositions.contains(&pi_session::PromptDisposition::FollowedUp));
+    session.wait_for_idle().await;
+
+    // /tree selecting the second user prompt must include that prompt in entries_to_summarize (#12576).
+    let branch = session.with_session_manager(|sm| sm.get_branch(None));
+    let user_entries: Vec<String> = branch
+        .iter()
+        .filter_map(|e| match e {
+            SessionEntry::Message(m) if m.message.role() == "user" => Some(m.id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(user_entries.len(), 2);
+
+    let target_entry = session
+        .with_session_manager(|sm| sm.get_entry(&user_entries[1]).cloned())
+        .unwrap();
+    let nav_res = session
+        .navigate_tree(
+            &user_entries[1],
+            NavigateTreeOptions {
+                summarize: true,
+                custom_instructions: None,
+                replace_instructions: false,
+                label: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!nav_res.cancelled);
+    assert!(nav_res.summary_entry.is_some());
+    let prep = captured_prep
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("SessionBeforeTree preparation captured");
+    assert!(
+        prep.entries_to_summarize
+            .iter()
+            .any(|e| e.id() == user_entries[1]),
+        "selected user prompt must be included in entries_to_summarize"
+    );
+    assert_eq!(prep.common_ancestor_id.as_deref(), target_entry.parent_id());
+}
+
+#[tokio::test]
+async fn s2_4_extension_append_usage_persists_entry_and_updates_breakdown() {
+    let models = Arc::new(Models::default());
+    let reg = register_faux_provider(&models);
+    reg.set_responses(vec![
+        FauxResponseStep::Static(faux_assistant_message(
+            vec![faux_tool_call(
+                "record_subagent_usage",
+                JsonObject::new(),
+                Some("call_u1".to_owned()),
+            )],
+            Some(StopReason::ToolUse),
+        )),
+        FauxResponseStep::Static(faux_text_message("Done")),
+    ]);
+
+    let ext = InlineExtension::new("<s2-4:usage>", move |api| {
+        api.register_tool(ToolDefinition::new(
+            "record_subagent_usage",
+            "Record Usage",
+            "Appends external usage",
+            json!({"type": "object", "properties": {}}),
+            Arc::new(|_, _, _, _, ctx| {
+                Box::pin(async move {
+                    let mut usage = Usage::default();
+                    usage.input = 300;
+                    usage.output = 100;
+                    usage.total_tokens = 400;
+                    usage.cost.total = 0.05;
+                    ctx.runtime().append_usage(pi_session::UsageRecord {
+                        kind: "subagent".into(),
+                        provider: "faux".into(),
+                        model: "sub-model".into(),
+                        usage,
+                        note: Some("worker-1".into()),
+                    })?;
+                    Ok(AgentToolResult::text("recorded"))
+                })
+            }),
+        ));
+        Ok(())
+    });
+
+    let sm = SessionManager::in_memory("/s2-4", None, None).unwrap();
+    let mut opts = AgentSessionOptions::new("/s2-4", reg.model.clone(), models, sm);
+    opts.extensions = vec![Box::new(ext)];
+    let session = AgentSession::new(opts).unwrap();
+
+    let appended_usage_entries = Arc::new(Mutex::new(Vec::<String>::new()));
+    let appended_ref = appended_usage_entries.clone();
+    let _unsub = session.subscribe(Arc::new(move |ev| {
+        if let pi_session::AgentSessionEvent::EntryAppended {
+            entry: SessionEntry::Usage(u),
+        } = ev
+        {
+            appended_ref.lock().unwrap().push(u.kind.clone());
+        }
+    }));
+
+    session.prompt("run tool", None).await.unwrap();
+    assert_eq!(*appended_usage_entries.lock().unwrap(), vec!["subagent"]);
+    let branch = session.with_session_manager(|sm| sm.get_branch(None));
+    let breakdown = pi_session::get_usage_cost_breakdown(&branch);
+    assert!(
+        breakdown
+            .iter()
+            .any(|b| b.key == "faux/sub-model" && b.tokens == 400 && (b.cost - 0.05).abs() < 1e-9)
+    );
+}

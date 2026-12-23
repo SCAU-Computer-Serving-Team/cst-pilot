@@ -315,9 +315,9 @@ async fn provider_attribution_is_scoped_and_can_be_disabled() {
             assert!(!headers.contains_key("x-opencode-session"));
         }
         if provider == "openai" {
-            assert_eq!(headers["session_id"], "test-session");
+            assert_eq!(headers["session-id"], "test-session");
             assert_eq!(headers["x-client-request-id"], "test-session");
-            assert!(!headers.contains_key("session-id"));
+            assert!(!headers.contains_key("session_id"));
             assert!(!headers.contains_key("originator"));
             assert!(!headers.contains_key("openai-beta"));
         }

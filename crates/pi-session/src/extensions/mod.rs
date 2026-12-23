@@ -35,7 +35,7 @@ use crate::mcp_servers::{
 use crate::messages::CustomMessageContent;
 use crate::nested_calls::NestedToolCallOptions;
 use crate::session_manager::{
-    CompactionEntry, SessionBoundaryDraft, SessionEntry, SessionTreeNode,
+    CompactionEntry, SessionBoundaryDraft, SessionEntry, SessionTreeNode, UsageEntry,
 };
 use crate::slash_commands::{SlashCommandInfo, SourceInfo};
 use crate::system_prompt::{

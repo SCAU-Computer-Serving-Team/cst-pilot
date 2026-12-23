@@ -13,6 +13,7 @@ use pi_ai::{
 };
 use pi_session::{ExtensionRunner, VirtualModelDefinition};
 use thiserror::Error;
+use tokio_util::sync::CancellationToken;
 
 use crate::auth_storage::{FileAuthStorage, InMemoryAuthStorage, RuntimeCredentials};
 use crate::config_value::{ConfigValueResolver, ConfigValueSource};
@@ -109,6 +110,7 @@ pub struct ModelRuntime {
     has_bound_session: Arc<AtomicBool>,
     refresh_generation: Arc<AtomicU64>,
     provider_locks: Arc<Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    dispose_token: CancellationToken,
 }
 
 impl std::fmt::Debug for ModelRuntime {
@@ -189,6 +191,7 @@ impl ModelRuntime {
             has_bound_session: Arc::new(AtomicBool::new(false)),
             refresh_generation: Arc::new(AtomicU64::new(1)),
             provider_locks: Arc::new(Mutex::new(BTreeMap::new())),
+            dispose_token: CancellationToken::new(),
         };
 
         runtime.rebuild_baseline_providers();
@@ -259,6 +262,7 @@ impl ModelRuntime {
             has_bound_session: Arc::new(AtomicBool::new(true)),
             refresh_generation: Arc::new(AtomicU64::new(1)),
             provider_locks: self.provider_locks.clone(),
+            dispose_token: CancellationToken::new(),
         };
         view.rebuild_baseline_providers();
         view.refresh_snapshot_sync();
@@ -573,17 +577,47 @@ impl ModelRuntime {
     }
 
     pub async fn refresh(&self, options: Option<ModelsRefreshOptions>) -> ModelsRefreshResult {
+        if self.dispose_token.is_cancelled() {
+            return ModelsRefreshResult {
+                errors: BTreeMap::new(),
+                aborted: true,
+            };
+        }
         let gen_before = self.refresh_generation.fetch_add(1, Ordering::SeqCst) + 1;
         if let Some(ref path) = self.models_path {
             *self.config.write().expect("config lock") = ModelConfig::load(Some(path));
             self.rebuild_baseline_providers();
         }
         self.resolver.clear_cache();
-        let res = self.models.refresh(options).await;
-        if self.refresh_generation.load(Ordering::SeqCst) == gen_before {
+        let res = tokio::select! {
+            biased;
+            _ = self.dispose_token.cancelled() => ModelsRefreshResult {
+                errors: BTreeMap::new(),
+                aborted: true,
+            },
+            res = self.models.refresh(options) => res,
+        };
+        if !self.dispose_token.is_cancelled()
+            && self.refresh_generation.load(Ordering::SeqCst) == gen_before
+        {
             self.refresh_snapshot_sync();
         }
         res
+    }
+
+    /// 等待所有已启动的凭据写入（含后台 OAuth 刷新）完成落盘（对照 `ModelRuntime.settleCredentialWrites()`）。
+    pub async fn settle_credential_writes(&self) {
+        self.credentials.settled().await;
+    }
+
+    /// 退役当前 `ModelRuntime`：取消后续刷新与凭据解析，并等待已在途的凭据写入安全落盘（#11692 / #13085）。
+    pub async fn dispose(&self) {
+        self.dispose_token.cancel();
+        self.credentials.settled().await;
+    }
+
+    pub fn is_disposed(&self) -> bool {
+        self.dispose_token.is_cancelled()
     }
 
     fn ensure_credential_snapshot(&self) {
@@ -826,6 +860,9 @@ impl ModelRuntime {
         provider_id: &str,
         env: Option<BTreeMap<String, String>>,
     ) -> Result<Option<String>, String> {
+        if self.dispose_token.is_cancelled() {
+            return Err("ModelRuntime has been disposed".to_owned());
+        }
         let api_auth_meta = self
             .models
             .get_provider(provider_id)
@@ -874,6 +911,9 @@ impl ModelRuntime {
         api_key: Option<String>,
         cancel: Option<&tokio_util::sync::CancellationToken>,
     ) -> Result<(Model, Option<ProviderHeaders>, Option<String>), RequestPreparationError> {
+        if self.dispose_token.is_cancelled() {
+            return Err(RequestPreparationError::Aborted);
+        }
         let prepare = async {
             let (model, headers) = self
                 .prepare_model_and_headers_for_request(model, headers, env)
@@ -882,11 +922,15 @@ impl ModelRuntime {
         };
         if let Some(cancel) = cancel {
             tokio::select! { biased;
+                _ = self.dispose_token.cancelled() => Err(RequestPreparationError::Aborted),
                 _ = cancel.cancelled() => Err(RequestPreparationError::Aborted),
                 result = prepare => result,
             }
         } else {
-            prepare.await
+            tokio::select! { biased;
+                _ = self.dispose_token.cancelled() => Err(RequestPreparationError::Aborted),
+                result = prepare => result,
+            }
         }
     }
 

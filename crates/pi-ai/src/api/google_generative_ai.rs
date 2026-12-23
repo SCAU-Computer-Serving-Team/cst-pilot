@@ -1,10 +1,11 @@
 use futures_util::StreamExt;
 use serde_json::{Map, Value, json};
 
+use crate::api::constrained_sampling::resolve_json_schema_strict_sampling;
 use crate::api::{
     SseEvent, SseParser, build_base_options, build_header_map, calculate_cost,
-    clamp_thinking_level, invoke_on_payload, invoke_on_provider_stream_event, invoke_on_response,
-    require_client_api_key, send_with_retry, thinking_budget_for_level,
+    clamp_thinking_level, invoke_on_payload, invoke_on_provider_stream_event,
+    require_client_api_key, send_with_retry_observed, thinking_budget_for_level,
 };
 use crate::transform_messages::{
     collapse_system_messages, get_current_tools, get_initial_system_message,
@@ -24,8 +25,22 @@ fn is_valid_base64_signature(sig: Option<&str>) -> bool {
     if s.is_empty() || !s.len().is_multiple_of(4) {
         return false;
     }
-    s.chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/' || c == '=')
+    let trimmed = s
+        .strip_suffix("==")
+        .or_else(|| s.strip_suffix('='))
+        .unwrap_or(s);
+    !trimmed.is_empty()
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'-' | b'_'))
+}
+
+fn supports_google_strict_tool_sampling(model: &Model) -> bool {
+    model
+        .compat
+        .as_ref()
+        .and_then(|c| c.supports_strict_mode)
+        .unwrap_or_else(|| get_gemini_major_version(&model.id).is_some_and(|v| v >= 3))
 }
 
 fn uses_google_thinking_level_by_id(model_id: &str) -> bool {
@@ -432,11 +447,19 @@ pub fn build_google_params(
             "tools".to_owned(),
             Value::Array(convert_google_tools(&tools)),
         );
-        if let Some(tc) = options.and_then(|o| o.tool_choice) {
-            let mode = match tc {
-                ToolChoice::Auto => "AUTO",
-                ToolChoice::None => "NONE",
-            };
+        let supports_strict = supports_google_strict_tool_sampling(model);
+        let use_strict_mode = tools.iter().any(|t| {
+            matches!(
+                resolve_json_schema_strict_sampling(t, supports_strict),
+                Ok(Some(true))
+            )
+        });
+        let mode = match options.and_then(|o| o.tool_choice) {
+            Some(ToolChoice::None) => Some("NONE"),
+            Some(ToolChoice::Auto) => Some(if use_strict_mode { "VALIDATED" } else { "AUTO" }),
+            None => use_strict_mode.then_some("VALIDATED"),
+        };
+        if let Some(mode) = mode {
             params.insert(
                 "toolConfig".to_owned(),
                 json!({
@@ -519,10 +542,44 @@ pub fn build_google_params(
 // Google Stream Processing
 // =============================================================================
 
+fn format_google_prompt_block_error(feedback: &Value) -> Option<String> {
+    let reason = feedback.get("blockReason").and_then(|v| v.as_str())?;
+    if reason.is_empty() {
+        return None;
+    }
+    let mut details = vec![format!("Google prompt blocked: {reason}")];
+    if let Some(msg) = feedback
+        .get("blockReasonMessage")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        details.push(msg.to_owned());
+    }
+    if let Some(ratings) = feedback.get("safetyRatings").and_then(|v| v.as_array()) {
+        let formatted: Vec<String> = ratings
+            .iter()
+            .filter_map(|r| {
+                let category = r.get("category").and_then(|v| v.as_str())?;
+                match r.get("probability").and_then(|v| v.as_str()) {
+                    Some(prob) if !prob.is_empty() => Some(format!("{category} ({prob})")),
+                    _ => Some(category.to_owned()),
+                }
+            })
+            .collect();
+        if !formatted.is_empty() {
+            let plural = if formatted.len() == 1 { "" } else { "s" };
+            details.push(format!("Safety rating{plural}: {}", formatted.join(", ")));
+        }
+    }
+    Some(details.join(". "))
+}
+
 pub struct GoogleStreamProcessor {
     current_thinking_index: Option<usize>,
     current_text_index: Option<usize>,
     tool_counter: usize,
+    received_chunk_count: usize,
+    prompt_block_error: Option<String>,
 }
 
 impl Default for GoogleStreamProcessor {
@@ -537,6 +594,8 @@ impl GoogleStreamProcessor {
             current_thinking_index: None,
             current_text_index: None,
             tool_counter: 0,
+            received_chunk_count: 0,
+            prompt_block_error: None,
         }
     }
 
@@ -553,6 +612,7 @@ impl GoogleStreamProcessor {
         }
         let chunk: Value =
             serde_json::from_str(data).map_err(|e| format!("Invalid Google SSE JSON: {e}"))?;
+        self.received_chunk_count += 1;
 
         if let Some(err) = chunk.get("error") {
             let msg = err
@@ -560,6 +620,12 @@ impl GoogleStreamProcessor {
                 .and_then(|m| m.as_str())
                 .unwrap_or("Google API error");
             return Err(msg.to_owned());
+        }
+
+        if self.prompt_block_error.is_none()
+            && let Some(feedback) = chunk.get("promptFeedback")
+        {
+            self.prompt_block_error = format_google_prompt_block_error(feedback);
         }
 
         if let Some(id) = chunk.get("responseId").and_then(|v| v.as_str()) {
@@ -813,9 +879,20 @@ impl GoogleStreamProcessor {
             output.stop_reason = StopReason::ToolUse;
         }
         if output.stop_reason == StopReason::Pending {
+            let err_msg = self.prompt_block_error.clone().unwrap_or_else(|| {
+                format!(
+                    "Google stream ended without a finish reason (received {} chunk{})",
+                    self.received_chunk_count,
+                    if self.received_chunk_count == 1 {
+                        ""
+                    } else {
+                        "s"
+                    }
+                )
+            });
             output.stop_reason = StopReason::Error;
-            output.error_message = Some("Google stream ended without a finish reason".to_owned());
-            return Err("Google stream ended without a finish reason".to_owned());
+            output.error_message = Some(err_msg.clone());
+            return Err(err_msg);
         }
         if matches!(output.stop_reason, StopReason::Error | StopReason::Aborted) {
             return Err(output
@@ -896,7 +973,7 @@ pub fn stream(
             let url = format!("{base}/models/{}:streamGenerateContent?alt=sse", model.id);
             let client = reqwest::Client::new();
 
-            let resp = send_with_retry(
+            let resp = send_with_retry_observed(
                 &client,
                 &url,
                 headers,
@@ -905,10 +982,11 @@ pub fn stream(
                 options.as_ref().and_then(|o| o.max_retries).unwrap_or(0),
                 options.as_ref().and_then(|o| o.max_retry_delay_ms),
                 cancel_token.as_ref(),
+                options.as_ref(),
+                Some(&model),
             )
-            .await?;
-
-            invoke_on_response(options.as_ref(), &resp, &model).await?;
+            .await
+            .map_err(|e| e.message)?;
 
             writer.push(AssistantMessageEvent::Start {
                 partial: output.clone(),

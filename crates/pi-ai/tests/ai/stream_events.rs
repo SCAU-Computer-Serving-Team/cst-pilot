@@ -45,6 +45,8 @@ fn test_model(id: &str, provider: &str, api: &str, base_url: &str) -> Model {
         sampling_params: None,
         sampling_params_by_thinking_level: None,
         compat: None,
+        rank: None,
+        label: None,
     }
 }
 
@@ -512,12 +514,14 @@ fn openai_codex_endpoint_and_payload_adaptations_work() {
         messages: vec![Message::User(UserMessage::new("hello"))],
     });
     let payload = openai_responses::build_responses_params(&codex_model, &ctx, None);
-    assert_eq!(payload["instructions"], json!("You are a Rust expert."));
+    assert!(payload.get("instructions").is_none());
     assert_eq!(payload["parallel_tool_calls"], json!(true));
     assert_eq!(payload["text"]["verbosity"], json!("low"));
     let input_arr = payload["input"].as_array().unwrap();
-    assert_eq!(input_arr.len(), 1);
-    assert_eq!(input_arr[0]["role"], json!("user"));
+    assert_eq!(input_arr.len(), 2);
+    assert_eq!(input_arr[0]["role"], json!("developer"));
+    assert_eq!(input_arr[0]["content"], json!("You are a Rust expert."));
+    assert_eq!(input_arr[1]["role"], json!("user"));
 
     // Codex response.done 终止事件与 Anthropic OAuth 信封和迟到 reasoning_details 回放校验
     let done_events = SseParser::new().feed(
