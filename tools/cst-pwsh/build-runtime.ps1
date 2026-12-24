@@ -91,9 +91,6 @@ function Copy-VerifiedModuleSet {
     if (-not $resolvedSource -and $env:CST_PWSH_MODULES_SOURCE -and (Test-Path -LiteralPath $env:CST_PWSH_MODULES_SOURCE)) {
         $resolvedSource = $env:CST_PWSH_MODULES_SOURCE
     }
-    if (-not $resolvedSource -and -not $ZipPath -and (Test-Path 'E:\tmp\2026-12-23\cst-pwsh-proto\Modules')) {
-        $resolvedSource = 'E:\tmp\2026-12-23\cst-pwsh-proto\Modules'
-    }
 
     if ($resolvedSource) {
         Write-Information -MessageData "[build-runtime] Copying and verifying 25 module files from: $resolvedSource" -InformationAction Continue
