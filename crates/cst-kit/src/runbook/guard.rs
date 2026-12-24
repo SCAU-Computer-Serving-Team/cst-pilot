@@ -34,7 +34,7 @@ pub fn validate_plan_item(
             GuardDecision::Block { reason } => Err(reason),
         },
         Shell::Cmd => Err(
-            "新建命令清单仅支持 Windows PowerShell 5.1（shell=\"powershell\"），请改写为 PowerShell 命令；确须 cmd 专属内置命令时直接写入正文并标明终端类型与权限"
+            "新建命令清单仅支持内置 PowerShell 7（shell=\"powershell\"），请改写为 PowerShell 命令；仅当队员明确指定使用宿主终端时才在正文给出 cmd 命令并标明权限"
                 .into(),
         ),
     }
@@ -386,23 +386,23 @@ fn tokenize_slice(
             return Err("禁用命令外反引号转义混淆".into());
         }
 
-        // Reject PS 7+ pipeline chains (`&&`, `||`) and call/background operator (`&`).
+        // Reject PS 7 pipeline chains (`&&`, `||`) and call/background operator (`&`) to preserve single-step auditing.
         if ch == '&' {
             if *i + 1 < chars.len() && chars[*i + 1] == '&' {
-                return Err("Windows PowerShell 5.1 不支持 && 管道链，请拆分为独立步骤".into());
+                return Err("命令清单单步禁止使用 && 管道链，请拆分为独立步骤".into());
             }
             return Err("禁用调用运算符或后台运算符 &".into());
         }
         if ch == '|' {
             if *i + 1 < chars.len() && chars[*i + 1] == '|' {
-                return Err("Windows PowerShell 5.1 不支持 || 管道链，请拆分为独立步骤".into());
+                return Err("命令清单单步禁止使用 || 管道链，请拆分为独立步骤".into());
             }
             out.push(Token::Pipe);
             *i += 1;
             continue;
         }
         if ch == '?' && *i + 1 < chars.len() && chars[*i + 1] == '?' {
-            return Err("Windows PowerShell 5.1 不支持 ?? 空合并运算符".into());
+            return Err("命令清单单步禁止使用 ?? / ??= 空合并运算符".into());
         }
 
         if ch == ';' {
@@ -705,9 +705,9 @@ fn inspect_stage(
         return Err("命令缺少可执行主体".into());
     }
 
-    // Reject PS 7+ ternary operator `? ... : ...` within a stage (unless `?` is the piped-in Where-Object alias).
+    // Reject ternary operator `? ... : ...` within a stage to preserve static path auditing.
     if has_ternary_operator(&cleaned, is_piped_in) {
-        return Err("Windows PowerShell 5.1 不支持三元运算符 ? :".into());
+        return Err("命令清单单步禁止使用三元运算符 ? :".into());
     }
 
     let head = cleaned[0];
@@ -757,16 +757,16 @@ fn inspect_stage(
     let stem = basename.strip_suffix(".exe").unwrap_or(basename);
     let args = &cleaned[1..];
 
-    // Enforce PS 5.1 compatibility on cmdlet flags.
+    // Reject parallel runspace flags on cmdlets to preserve single-step auditing.
     for arg in args {
         if let Token::Word { value, .. } = arg {
             let lower = value.to_ascii_lowercase();
             let flag = lower.trim_start_matches(is_ps_dash);
-            if lower.starts_with(is_ps_dash) && flag == "parallel" {
-                return Err("Windows PowerShell 5.1 不支持 ForEach-Object -Parallel".into());
+            if lower.starts_with(is_ps_dash) && matches!(flag, "parallel" | "throttlelimit") {
+                return Err("命令清单单步禁止使用 ForEach-Object -Parallel 并行参数".into());
             }
             if lower.starts_with(is_ps_dash) && flag == "asbytestream" {
-                return Err("Windows PowerShell 5.1 不支持 -AsByteStream 参数".into());
+                return Err("命令清单禁止使用 -AsByteStream 二进制流写入参数".into());
             }
         }
     }
@@ -2921,7 +2921,7 @@ mod tests {
 
         let plan_err = validate_plan_item(&legacy_cmd, Level::Low, None)
             .expect_err("new runbook plan must reject cmd steps");
-        assert!(plan_err.contains("PowerShell 5.1"));
+        assert!(plan_err.contains("内置 PowerShell 7"));
         assert!(!inspect_for_execution(&legacy_cmd, Level::Low, None).is_allowed());
     }
 

@@ -254,6 +254,30 @@ impl Kit {
         self.layout.config_dir()
     }
 
+    /// Evaluates shared PowerShell 7 runtime integrity and per-entry availability (sandbox/runbook/shell).
+    pub fn pwsh_capabilities(
+        &self,
+        runbook_exec_disabled: bool,
+        shell_blocked_reason: Option<String>,
+        is_admin: bool,
+    ) -> crate::pwsh::PwshCapabilities {
+        let pwsh_enabled = read_pwsh_enabled(&self.config_dir().join("settings.json"));
+        let degraded = self.root_state.pwsh.degraded_reason();
+        crate::pwsh::PwshCapabilities::evaluate(
+            self.root(),
+            pwsh_enabled,
+            runbook_exec_disabled,
+            degraded,
+            shell_blocked_reason,
+            is_admin,
+        )
+    }
+
+    /// Shuts down the persistent read-only PowerShell sandbox worker if running.
+    pub async fn shutdown_pwsh_worker(&self) {
+        self.root_state.pwsh.shutdown().await;
+    }
+
     /// Names of bundled skills exposed by the current tool configuration.
     pub fn enabled_skill_names(&self) -> impl Iterator<Item = &'static str> {
         let pwsh_enabled = read_pwsh_enabled(&self.config_dir().join("settings.json"));

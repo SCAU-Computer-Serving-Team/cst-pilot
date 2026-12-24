@@ -41,8 +41,21 @@ internal static class Program
 
     internal static string GetBundledModulesRoot()
     {
-        var baseDir = AppContext.BaseDirectory;
+        var baseDir = StripWindowsVerbatimPrefix(AppContext.BaseDirectory);
         return Path.GetFullPath(Path.Combine(baseDir, "Modules"));
+    }
+
+    internal static string StripWindowsVerbatimPrefix(string path)
+    {
+        if (path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+        {
+            return @"\\" + path[8..];
+        }
+        if (path.StartsWith(@"\\?\", StringComparison.Ordinal))
+        {
+            return path[4..];
+        }
+        return path;
     }
 
     internal static string GetSystem32ModulesRoot()

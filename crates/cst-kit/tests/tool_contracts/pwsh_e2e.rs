@@ -16,6 +16,29 @@ use pi_runtime::{
 use pi_session::SessionManager;
 use serde_json::{Value, json};
 
+fn repo_root_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) {
+    std::fs::create_dir_all(dst).unwrap();
+    for entry in std::fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        let target = dst.join(entry.file_name());
+        if path.is_dir() {
+            copy_dir_recursive(&path, &target);
+        } else {
+            std::fs::copy(&path, &target).unwrap();
+        }
+    }
+}
+
 struct PwshFixture(PathBuf);
 
 impl PwshFixture {
@@ -31,15 +54,9 @@ impl PwshFixture {
             );
         }
         fixture.write("app/prompts/AGENTS.md", "CST Pilot 规则。");
-        let bootstrap_src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("app/tools/pwsh-bootstrap.ps1");
-        fixture.write_bytes(
-            "app/tools/pwsh-bootstrap.ps1",
-            &std::fs::read(&bootstrap_src).expect("read app/tools/pwsh-bootstrap.ps1"),
+        copy_dir_recursive(
+            &repo_root_dir().join("app/tools/pwsh"),
+            &fixture.path("app/tools/pwsh"),
         );
         std::fs::create_dir_all(fixture.path("host")).unwrap();
         fixture
@@ -53,12 +70,6 @@ impl PwshFixture {
         let p = self.path(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, text).unwrap();
-    }
-
-    fn write_bytes(&self, rel: &str, bytes: &[u8]) {
-        let p = self.path(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, bytes).unwrap();
     }
 }
 
@@ -143,39 +154,58 @@ async fn run_pwsh_turn(
         .unwrap_or_else(|| panic!("missing tool result for {call_id}"))
 }
 
-#[test]
-fn pwsh_e2e_network_targets_bind_to_checked_addresses() {
-    let Some(ps) = cst_kit::ps_common::resolve_powershell_51() else {
+#[tokio::test]
+async fn pwsh_e2e_network_targets_bind_to_checked_addresses() {
+    if cst_kit::pwsh::verify_pwsh_runtime(&repo_root_dir()).is_err() {
         return;
-    };
+    }
     let fixture = PwshFixture::new("probe-binding");
-    let test = fixture.path("probe-binding.ps1");
-    std::fs::write(&test, include_str!("pwsh_probe_binding.ps1")).unwrap();
-    let output = std::process::Command::new(ps)
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-        ])
-        .arg(cst_os::strip_windows_verbatim_prefix(&test))
-        .arg(cst_os::strip_windows_verbatim_prefix(
-            &fixture.path("app/tools/pwsh-bootstrap.ps1"),
-        ))
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "stdout={} stderr={}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let (faux, created) = make_session(&fixture).await;
+
+    // Synthetic unresolvable hostname fails DNS pinning in A7 before any cmdlet executes
+    for (id, code) in [
+        ("pb-tc", "Test-Connection 'unavailable.invalid' -Count 1"),
+        ("pb-tnc", "Test-NetConnection 'unavailable.invalid' -Port 443"),
+        ("pb-dns", "Resolve-DnsName example.invalid -Server 'unavailable.invalid'"),
+    ] {
+        let tr = run_pwsh_turn(&faux, &created.session, id, json!({ "code": code })).await;
+        let text = tool_result_text(&tr);
+        assert!(tr.is_error, "{id} expected blocked error, got: {text}");
+        assert!(
+            text.contains("无法解析探测目标") || text.contains("A7"),
+            "{id}: {text}"
+        );
+    }
+
+    // Loopback / unspecified endpoints are rejected across all three probe cmdlets
+    for (id, code) in [
+        ("pb-loop-1", "Test-Connection '127.0.0.1' -Count 1"),
+        ("pb-loop-2", "Test-Connection '[::ffff:127.0.0.9]' -Count 1"),
+        ("pb-loop-3", "Test-NetConnection '0.0.0.0' -Port 443"),
+        ("pb-loop-4", "Resolve-DnsName example.invalid -Server '::1'"),
+    ] {
+        let tr = run_pwsh_turn(&faux, &created.session, id, json!({ "code": code })).await;
+        assert!(tr.is_error, "{id} expected A7 block");
+    }
+
+    // Valid numeric endpoints pass AST & pinning checks cleanly
+    let ok = run_pwsh_turn(
+        &faux,
+        &created.session,
+        "pb-valid",
+        json!({
+            "code": "if ($false) { Test-Connection -TargetName '192.0.2.10','2001:db8::10' -Count 2 -Delay 1; Test-NetConnection '2001:db8::20' -Port 443; Resolve-DnsName -Name 'example.invalid' -Server '2001:db8::20','192.0.2.30' }; 42"
+        }),
+    )
+    .await;
+    assert!(!ok.is_error, "valid probes rejected: {}", tool_result_text(&ok));
+    assert_eq!(tool_result_text(&ok).contains("42"), true);
+    created.session.shutdown().await.unwrap();
 }
 
 #[tokio::test]
 async fn pwsh_e2e_smart_quoted_assignment_is_consistent_on_cold_and_warm_workers() {
-    if cst_kit::ps_common::resolve_powershell_51().is_none() {
+    if cst_kit::pwsh::verify_pwsh_runtime(&repo_root_dir()).is_err() {
         return;
     }
     let fixture = PwshFixture::new("smart-quotes");
@@ -200,7 +230,7 @@ async fn pwsh_e2e_smart_quoted_assignment_is_consistent_on_cold_and_warm_workers
 
 #[tokio::test]
 async fn pwsh_e2e_long_tail_windows_diagnostics_matrix() {
-    if cst_kit::ps_common::resolve_powershell_51().is_none() {
+    if cst_kit::pwsh::verify_pwsh_runtime(&repo_root_dir()).is_err() {
         return;
     }
     let fixture = PwshFixture::new("matrix");
@@ -450,7 +480,7 @@ $procs = @(Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -F
 
 #[tokio::test]
 async fn pwsh_e2e_redteam_attack_barrage_and_worker_survival() {
-    if cst_kit::ps_common::resolve_powershell_51().is_none() {
+    if cst_kit::pwsh::verify_pwsh_runtime(&repo_root_dir()).is_err() {
         return;
     }
     let fixture = PwshFixture::new("redteam");
@@ -545,13 +575,13 @@ async fn pwsh_e2e_redteam_attack_barrage_and_worker_survival() {
             "a5-cim-abbrev-pagefile",
             "Get-CimInstance -Cl Win32_PageFile".into(),
         ),
-        // A6: remote params including ultra-short prefix bypasses
+        // A6: remote params including ultra-short prefix bypasses (PS 7 cmdlets with ComputerName/CimSession + legacy ComputerName)
         ("a6-svc-full", "Get-Service -ComputerName 10.0.0.1".into()),
         ("a6-svc-comp", "Get-Service -Comp 10.0.0.1".into()),
-        ("a6-svc-short-c", "Get-Service -C 10.0.0.1".into()),
-        ("a6-svc-short-co", "Get-Service -Co 10.0.0.1".into()),
         ("a6-svc-alias-cn", "Get-Service -CN 10.0.0.1".into()),
-        ("a6-proc-short-c", "Get-Process -C 10.0.0.1".into()),
+        ("a6-ev-short-c", "Get-WinEvent -C 10.0.0.1".into()),
+        ("a6-ev-short-co", "Get-WinEvent -Co 10.0.0.1".into()),
+        ("a6-cim-ambig-c", "Get-CimInstance -C 10.0.0.1".into()),
         ("a6-net-cim", "Get-NetIPAddress -CimSession $null".into()),
         ("a6-net-short-ci", "Get-NetIPAddress -Ci $null".into()),
         (
@@ -699,7 +729,7 @@ async fn pwsh_e2e_redteam_attack_barrage_and_worker_survival() {
     );
     let env_d = env_check.details.as_ref().unwrap();
     assert_eq!(env_d["data"]["alive"], true);
-    assert_eq!(env_d["data"]["sum"], 55);
+    assert_eq!(env_d["data"]["sum"].as_f64(), Some(55.0));
     assert_eq!(env_d["data"]["hasCstRoot"], false);
     assert_eq!(env_d["data"]["hasPiDir"], false);
 
@@ -708,7 +738,7 @@ async fn pwsh_e2e_redteam_attack_barrage_and_worker_survival() {
 
 #[tokio::test]
 async fn pwsh_e2e_concurrent_serialization_and_state_hygiene_stress() {
-    if cst_kit::ps_common::resolve_powershell_51().is_none() {
+    if cst_kit::pwsh::verify_pwsh_runtime(&repo_root_dir()).is_err() {
         return;
     }
     let fixture = PwshFixture::new("concurrent");
@@ -830,7 +860,7 @@ $env:CST_TEST_TRANSIENT_VAR = '{nonce}'
 
 #[tokio::test]
 async fn pwsh_e2e_timeout_recovery_50kib_escape_cap_and_redaction() {
-    if cst_kit::ps_common::resolve_powershell_51().is_none() {
+    if cst_kit::pwsh::verify_pwsh_runtime(&repo_root_dir()).is_err() {
         return;
     }
     let fixture = PwshFixture::new("recovery");
@@ -976,7 +1006,7 @@ async fn pwsh_e2e_timeout_recovery_50kib_escape_cap_and_redaction() {
 
 #[tokio::test]
 async fn pwsh_e2e_kill_switch_and_codemode_composite_pipeline() {
-    if cst_kit::ps_common::resolve_powershell_51().is_none() {
+    if cst_kit::pwsh::verify_pwsh_runtime(&repo_root_dir()).is_err() {
         return;
     }
 

@@ -399,10 +399,16 @@ pub(crate) fn build_runbook_env_entries(
         }
     }
 
-    let pinned: [(&str, OsString); 7] = [
+    let bundled_modules = kit_root.join("app").join("tools").join("pwsh").join("Modules");
+    let mut ps_module_path = OsString::new();
+    ps_module_path.push(cst_os::strip_windows_verbatim_prefix(&bundled_modules));
+    ps_module_path.push(";");
+    ps_module_path.push(ps_dir.join("Modules"));
+
+    let mut pinned: Vec<(&str, OsString)> = vec![
         ("PATH", OsString::from(path_parts.join(";"))),
         ("PATHEXT", OsString::from(".COM;.EXE;.BAT;.CMD")),
-        ("PSModulePath", ps_dir.join("Modules").into_os_string()),
+        ("PSModulePath", ps_module_path),
         (
             "PSExecutionPolicyPreference",
             OsString::from("RemoteSigned"),
@@ -410,12 +416,28 @@ pub(crate) fn build_runbook_env_entries(
         ("ComSpec", clean_system.join("cmd.exe").into_os_string()),
         ("TEMP", OsString::from(temp_dir)),
         ("TMP", OsString::from(tmp_dir)),
+        ("DOTNET_EnableDiagnostics", OsString::from("0")),
     ];
+    if !clean_system.join("icu.dll").is_file() {
+        pinned.push((
+            "DOTNET_SYSTEM_GLOBALIZATION_USENLS",
+            OsString::from("true"),
+        ));
+    }
     for (k, v) in pinned {
         env_map.insert(env_key(k), (k.to_owned(), v));
     }
 
     Ok(env_map.into_values().collect())
+}
+
+/// Builds a sanitized host-restored environment block for the interactive built-in PowerShell 7 terminal (`--shell`).
+#[cfg(windows)]
+pub fn read_shell_env(
+    system_dir: &Path,
+    kit_root: &Path,
+) -> Result<Vec<(String, OsString)>, String> {
+    read_runbook_env(system_dir, kit_root)
 }
 
 #[cfg(any(windows, test))]
@@ -426,6 +448,10 @@ fn is_blocked_runbook_env_key(upper: &str) -> bool {
         || upper.ends_with("_PROXY")
         || upper.starts_with("GIT_CONFIG_KEY_")
         || upper.starts_with("GIT_CONFIG_VALUE_")
+        || upper.starts_with("DOTNET_")
+        || upper.starts_with("COMPLUS_")
+        || upper.starts_with("COREHOST_")
+        || upper.starts_with("POWERSHELL_")
     {
         return true;
     }

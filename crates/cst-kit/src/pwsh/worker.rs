@@ -1,8 +1,8 @@
-//! Single persistent read-only PowerShell 5.1 Worker per `kit_root`.
+//! Single persistent read-only built-in PowerShell 7.6 LTS Worker per `kit_root`.
 //!
 //! Lifecycle state machine:
-//! - Cold -> Starting (SHA-256 + `FILE_SHARE_READ` lock held until `ready` frame) -> Ready
-//! - Starting -> Degraded (WDAC / missing PS 5.1 / 45s startup timeout -> 60s backoff)
+//! - Cold -> Starting (Ed25519整目录验签 -> `cst-pwsh.exe --sandbox` -> versioned `ready` handshake) -> Ready
+//! - Starting -> Degraded (WDAC / runtime verify failure / 45s startup timeout -> 60s backoff)
 //! - Ready -> Busy (serialized via `tokio::sync::Mutex`) -> Ready
 //! - Busy -> Recycling (timeout / cancel / pipe EOF / >4 MiB frame -> `TerminateJobObject`) -> Cold
 //! - Ready -> Recycling (5-minute idle timer -> graceful `exit` frame -> teardown) -> Cold
@@ -16,20 +16,22 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use cst_updater::pwsh_runtime::{PWSH_PROTOCOL_VERSION, VerifiedPwshRuntime};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
-use super::module_index::{DEFAULT_RUNSPACE_MODULES, PRELOADED_FAST_MODULES};
-use super::sandbox::{self, LockedReadFile, SandboxConfig, SandboxProcess};
+use super::sandbox::{SandboxConfig, SandboxProcess};
 
-pub(crate) const BOOTSTRAP_REL_PATH: &str = "app/tools/pwsh-bootstrap.ps1";
-// Read-only PE marker consumed by xtask; its trailing 32 bytes are the runtime digest.
-static BOOTSTRAP_MARKER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pwsh-bootstrap.sha256"));
+// Read-only PE marker consumed by xtask/release to verify runtime trust root & protocol pairing.
+static PWSH_RUNTIME_MARKER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pwsh-runtime.marker"));
 
-const MAX_BOOTSTRAP_FILE_BYTES: usize = 512 * 1024;
+const REQUIRED_CORE_MODULES: &[&str] = &[
+    "Microsoft.PowerShell.Core",
+    "Microsoft.PowerShell.Management",
+    "Microsoft.PowerShell.Utility",
+];
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(45);
 pub(crate) const DEFAULT_IDLE_TTL: Duration = Duration::from_secs(300);
 const DEGRADED_BACKOFF: Duration = Duration::from_secs(60);
@@ -81,11 +83,15 @@ struct ReadyOrInitFrame {
     #[serde(rename = "type")]
     frame_type: String,
     #[serde(default)]
+    protocol_version: u32,
+    #[serde(default)]
     init_ms: u64,
     #[serde(default)]
     pid: u32,
     #[serde(default)]
     lang_mode: String,
+    #[serde(default)]
+    loaded_modules: Vec<String>,
     #[serde(default)]
     reason: Option<String>,
 }
@@ -109,46 +115,15 @@ struct QueryResponseFrame {
     stderr: String,
 }
 
-fn check_bootstrap_digest(bytes: &[u8]) -> Result<(), String> {
-    let marker = std::hint::black_box(BOOTSTRAP_MARKER);
-    let expected = &marker[BOOTSTRAP_MARKER.len() - 32..];
-    if Sha256::digest(bytes).as_slice() != expected {
-        return Err("PowerShell 引导脚本完整性校验失败（SHA-256 与构建摘要不一致）。".into());
-    }
-    Ok(())
+/// Verifies the bundled PowerShell 7 runtime directory (`app/tools/pwsh/`) without spawning PowerShell.
+pub fn verify_pwsh_runtime(kit_root: &Path) -> Result<VerifiedPwshRuntime, String> {
+    let _ = std::hint::black_box(PWSH_RUNTIME_MARKER);
+    cst_updater::pwsh_runtime::verify_pwsh_runtime(kit_root)
 }
 
-/// Verify the on-disk PowerShell bootstrap against this build, without starting PowerShell.
+/// Backward-compatible health-check entry verifying the bundled PowerShell 7 runtime.
 pub fn verify_bootstrap_asset(kit_root: &Path) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        let _tools =
-            cst_os::Storage::new(kit_root)?.pin_directory(Path::new("app/tools"), false)?;
-        open_verified_bootstrap(kit_root).map(|_| ())
-    }
-    #[cfg(not(windows))]
-    {
-        let storage = cst_os::Storage::new(kit_root)?;
-        let _tools = storage.pin_directory(Path::new("app/tools"), false)?;
-        let bytes = storage
-            .read_limited(
-                &storage.root.join(BOOTSTRAP_REL_PATH),
-                MAX_BOOTSTRAP_FILE_BYTES,
-            )?
-            .ok_or("工具包缺少 PowerShell 引导脚本。")?;
-        check_bootstrap_digest(&bytes)
-    }
-}
-
-fn open_verified_bootstrap(kit_root: &Path) -> Result<(LockedReadFile, PathBuf), String> {
-    let (locked_file, canonical_script, bytes) = sandbox::open_locked_readonly_file(
-        &kit_root.join(BOOTSTRAP_REL_PATH),
-        Some(&kit_root.join("app/tools")),
-        MAX_BOOTSTRAP_FILE_BYTES,
-    )
-    .map_err(|e| format!("无法加载受信任 PowerShell 引导脚本（{BOOTSTRAP_REL_PATH}）：{e}"))?;
-    check_bootstrap_digest(&bytes)?;
-    Ok((locked_file, canonical_script))
+    verify_pwsh_runtime(kit_root).map(|_| ())
 }
 
 struct LiveWorker {
@@ -513,6 +488,13 @@ impl PwshRuntime {
         })
     }
 
+    /// Returns the active 60-second degraded cooldown reason if currently degraded (non-blocking).
+    pub(crate) fn degraded_reason(&self) -> Option<String> {
+        let guard = self.slot.try_lock().ok()?;
+        let deg = guard.degraded.as_ref()?;
+        (Instant::now() < deg.until).then(|| deg.reason.clone())
+    }
+
     /// Cancel this root's active and queued requests before waiting on the slot.
     pub(crate) async fn shutdown(&self) {
         self.shutdown_epoch.send_replace(());
@@ -589,58 +571,35 @@ async fn spawn_live_worker(kit_root: &Path, generation: u64) -> Result<LiveWorke
             message: "pwsh 只读诊断沙箱仅支持 Windows。".to_owned(),
         });
     }
-    let Some(ps_exe) = crate::ps_common::resolve_powershell_51() else {
-        return Err(PwshExecError {
-            kind: PwshErrorKind::Unavailable,
-            rule: None,
-            message: "当前系统未检测到 Windows PowerShell 5.1（System32\\WindowsPowerShell\\v1.0\\powershell.exe）。".to_owned(),
-        });
-    };
+    let verified = verify_pwsh_runtime(kit_root).map_err(|message| PwshExecError {
+        kind: PwshErrorKind::Unavailable,
+        rule: None,
+        message,
+    })?;
     let sys_dir = cst_os::system_directory().map_err(|e| PwshExecError {
         kind: PwshErrorKind::Unavailable,
         rule: None,
         message: e,
     })?;
 
-    // Pin the parent directory and the script through startup, until the Worker reports ready.
-    let _tools_lease = cst_os::Storage::new(kit_root)
-        .and_then(|storage| storage.pin_directory(Path::new("app/tools"), false))
-        .map_err(|message| PwshExecError {
-            kind: PwshErrorKind::Unavailable,
-            rule: None,
-            message,
-        })?;
-    let (script_lock, canonical_script) =
-        open_verified_bootstrap(kit_root).map_err(|message| PwshExecError {
-            kind: PwshErrorKind::Unavailable,
-            rule: None,
-            message,
-        })?;
+    let exe_path = cst_os::strip_windows_verbatim_prefix(&verified.exe_path);
+    let runtime_root = cst_os::strip_windows_verbatim_prefix(&verified.root_dir);
     let mut cfg = SandboxConfig::new(
-        ps_exe,
-        vec![
-            OsString::from("-NoProfile"),
-            OsString::from("-NonInteractive"),
-            OsString::from("-NoLogo"),
-            OsString::from("-ExecutionPolicy"),
-            OsString::from("Bypass"),
-            OsString::from("-InputFormat"),
-            OsString::from("None"),
-            OsString::from("-OutputFormat"),
-            OsString::from("Text"),
-            OsString::from("-File"),
-            canonical_script.into_os_string(),
-        ],
+        exe_path,
+        vec![OsString::from("--sandbox")],
         sys_dir.clone(),
     );
-    cfg.extra_env.push((
-        "PSModulePath".to_owned(),
+    let mut ps_module_path = OsString::new();
+    ps_module_path.push(runtime_root.join("Modules"));
+    ps_module_path.push(";");
+    ps_module_path.push(
         sys_dir
             .join("WindowsPowerShell")
             .join("v1.0")
-            .join("Modules")
-            .into_os_string(),
-    ));
+            .join("Modules"),
+    );
+    cfg.extra_env
+        .push(("PSModulePath".to_owned(), ps_module_path));
 
     let mut proc = SandboxProcess::spawn(&cfg).map_err(|e| PwshExecError {
         kind: PwshErrorKind::Unavailable,
@@ -703,7 +662,6 @@ async fn spawn_live_worker(kit_root: &Path, generation: u64) -> Result<LiveWorke
         () = tokio::time::sleep(STARTUP_TIMEOUT) => {
             let exit_before_kill = proc.wait_exit(0);
             proc.terminate_and_wait(200);
-            drop(script_lock);
             return Err(PwshExecError {
                 kind: PwshErrorKind::Unavailable,
                 rule: None,
@@ -716,9 +674,6 @@ async fn spawn_live_worker(kit_root: &Path, generation: u64) -> Result<LiveWorke
         }
         msg = resp_rx.recv() => msg,
     };
-
-    // Release script read-only lock once initialization frame (or failure) arrives
-    drop(script_lock);
 
     let ready_line = match ready_res {
         Some(Ok(l)) => l,
@@ -737,7 +692,7 @@ async fn spawn_live_worker(kit_root: &Path, generation: u64) -> Result<LiveWorke
                 kind: PwshErrorKind::Unavailable,
                 rule: None,
                 message: describe_worker_exit(
-                    "PowerShell 沙箱在就绪前意外退出（可能受系统安全策略或 WDAC 拦截）。",
+                    "PowerShell 沙箱在就绪前意外退出（可能受系统安全策略或杀软拦截）。",
                     exit_before_kill,
                     had_stderr.load(Ordering::Relaxed),
                 ),
@@ -770,6 +725,17 @@ async fn spawn_live_worker(kit_root: &Path, generation: u64) -> Result<LiveWorke
             message: format!("PowerShell 沙箱初始化降级：{reason}"),
         });
     }
+    if ready.protocol_version != PWSH_PROTOCOL_VERSION {
+        proc.terminate_and_wait(200);
+        return Err(PwshExecError {
+            kind: PwshErrorKind::Unavailable,
+            rule: None,
+            message: format!(
+                "PowerShell 沙箱协议版本不兼容（期望 {}，实际 {}），已拒绝使用。",
+                PWSH_PROTOCOL_VERSION, ready.protocol_version
+            ),
+        });
+    }
     if ready.pid != proc.pid()
         || ready.frame_type != "ready"
         || !ready.lang_mode.eq_ignore_ascii_case("ConstrainedLanguage")
@@ -786,12 +752,21 @@ async fn spawn_live_worker(kit_root: &Path, generation: u64) -> Result<LiveWorke
     }
     let _ = ready.init_ms;
 
-    let mut loaded_modules = HashSet::new();
-    for m in PRELOADED_FAST_MODULES
+    // Populate loaded module set strictly from host-reported `ready.loadedModules`.
+    let loaded_modules: HashSet<String> = ready
+        .loaded_modules
         .iter()
-        .chain(DEFAULT_RUNSPACE_MODULES.iter())
-    {
-        loaded_modules.insert(m.to_ascii_lowercase());
+        .map(|m| m.to_ascii_lowercase())
+        .collect();
+    for required in REQUIRED_CORE_MODULES {
+        if !loaded_modules.contains(&required.to_ascii_lowercase()) {
+            proc.terminate_and_wait(200);
+            return Err(PwshExecError {
+                kind: PwshErrorKind::Unavailable,
+                rule: None,
+                message: format!("PowerShell 沙箱缺少必需核心模块 {required}，已拒绝使用。"),
+            });
+        }
     }
 
     Ok(LiveWorker {
@@ -890,5 +865,30 @@ mod tests {
             Some("{}")
         );
         assert!(read_bounded_json_line(&mut reader, 4).unwrap().is_none());
+    }
+
+    #[test]
+    fn shared_protocol_samples_deserialize_cleanly() {
+        let samples = include_str!("../../../../tools/cst-pwsh/protocol-samples.jsonl");
+        let lines: Vec<&str> = samples.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert_eq!(lines.len(), 7);
+        let ready: ReadyOrInitFrame = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(ready.frame_type, "ready");
+        assert_eq!(ready.protocol_version, PWSH_PROTOCOL_VERSION);
+        assert!(ready.loaded_modules.iter().any(|m| m == "Microsoft.PowerShell.Core"));
+
+        let init_err: ReadyOrInitFrame = serde_json::from_str(lines[1]).unwrap();
+        assert_eq!(init_err.frame_type, "init_error");
+
+        let query: serde_json::Value = serde_json::from_str(lines[2]).unwrap();
+        assert!(query.get("code").is_some());
+        assert!(query.get("id").and_then(|v| v.as_u64()).is_some());
+
+        for line in &lines[3..=5] {
+            let resp: QueryResponseFrame = serde_json::from_str(line).unwrap();
+            assert!(resp.id >= 1);
+        }
+        let exit: serde_json::Value = serde_json::from_str(lines[6]).unwrap();
+        assert_eq!(exit["type"], "exit");
     }
 }

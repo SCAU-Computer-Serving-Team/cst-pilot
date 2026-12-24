@@ -293,7 +293,7 @@ async fn validation_rejects_multiline_out_of_range_and_mismatched_action_fields(
         .plan(decode(cmd_plan), CancellationToken::new())
         .await
         .expect_err("new runbook plan must reject shell=cmd");
-    assert!(cmd_err.contains("PowerShell 5.1"));
+    assert!(cmd_err.contains("内置 PowerShell 7"));
     assert!(
         serde_json::from_value::<RunbookToolInput>(json!({
             "action": "plan",
@@ -392,6 +392,7 @@ async fn unified_runbook_encoding_sequence_and_version_naming() {
     insta::assert_snapshot!(body, @r"
     清理缓存（安全） [时间]
     清单 ID：[清单 ID]
+    运行环境：请在 CST Pilot 命令清单卡片运行，或打开内置 PowerShell 终端运行（勿粘贴到系统自带终端）
 
     环境：PowerShell（管理员）
     说明：清理指定测试目录的缓存，已打开的文件可能无法删除。

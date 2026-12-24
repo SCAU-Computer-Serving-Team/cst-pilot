@@ -1,11 +1,13 @@
-//! Controlled read-only Windows PowerShell 5.1 diagnostic & network troubleshooting tool (`pwsh`).
+//! Controlled read-only built-in PowerShell 7.6 LTS diagnostic & network troubleshooting tool (`pwsh`).
 
 pub(crate) mod guard;
 pub(crate) mod module_index;
 pub(crate) mod sandbox;
+pub mod status;
 pub(crate) mod worker;
 
-pub use worker::verify_bootstrap_asset;
+pub use status::{EntryAvailability, PwshCapabilities, RuntimeIntegrityState};
+pub use worker::{verify_bootstrap_asset, verify_pwsh_runtime};
 
 use std::path::Path;
 use std::sync::Arc;
@@ -35,7 +37,7 @@ const PWSH_TEXT_CAP_BYTES: usize = 46 * 1024;
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PwshInput {
-    /// 标准 Windows PowerShell 5.1 只读诊断或网络排障代码（直接传原始代码，不包裹 Markdown 代码块）。
+    /// 标准内置 PowerShell 7.6 LTS 只读诊断或网络排障代码（直接传原始代码，不包裹 Markdown 代码块）。
     pub code: String,
     /// 单次查询超时秒数（默认 15，范围 1–30）。
     #[schemars(range(min = 1, max = 30))]
@@ -61,7 +63,7 @@ pub struct PwshOutput {
     pub elapsed_ms: Option<u64>,
 }
 
-const PWSH_DESCRIPTION: &str = "在降权（Medium IL）且禁止子进程的只读 Windows PowerShell 5.1 沙箱中执行本机诊断与网络排障脚本（直接传原始 PS 5.1 代码，不包裹 Markdown 代码块）。自动按需加载系统 System32 内置只读模块（如 NetTCPIP、DnsClient、NetSecurity、Storage、PrintManagement、ConfigDefender、PnpDevice、ScheduledTasks、Appx、CimCmdlets），支持常见 Get-*、管道处理与瞬态网络探针（Test-Connection、Test-NetConnection、Resolve-DnsName）。\n- 输出自动脱敏并裁剪至 50 KiB / 2,000 行；若输出为未截断的合法 JSON 对象或数组，将自动解包至 data 字段，便于 codemode 内直接访问。\n- 运行在受限语言模式（ConstrainedLanguage），不支持 [pscustomobject]@{} 与 New-Object，构造结构化对象请改用 @{}、[ordered]@{} 或 Select-Object。\n- 已卸载 FileSystem/WSMan 提供程序，禁用写操作、文件重定向、Get-WmiObject、Get-Content、BitLocker、外部 .exe 及回环探测；查本地文件请用 read/ls/fffind/ffgrep，写修改命令请用 runbook。";
+const PWSH_DESCRIPTION: &str = "在降权（Medium IL）且禁止子进程的只读内置 PowerShell 7.6 LTS 沙箱中执行本机诊断与网络排障脚本（直接传原始 PowerShell 7 代码，不包裹 Markdown 代码块）。自动按需加载系统 System32 内置只读模块（如 NetTCPIP、DnsClient、NetSecurity、Storage、PrintManagement、ConfigDefender、PnpDevice、ScheduledTasks、Appx、CimCmdlets），支持常见 Get-*、管道处理与瞬态网络探针（Test-Connection、Test-NetConnection、Resolve-DnsName）。\n- 输出自动脱敏并裁剪至 50 KiB / 2,000 行；若输出为未截断的合法 JSON 对象或数组，将自动解包至 data 字段，便于 codemode 内直接访问。\n- 运行在受限语言模式（ConstrainedLanguage），不支持 [pscustomobject]@{} 与 New-Object，构造结构化对象请改用 @{}、[ordered]@{} 或 Select-Object。\n- 已卸载 FileSystem/WSMan 提供程序，禁用写操作、文件重定向、ForEach-Object -Parallel、后台符 &、Get-WmiObject、Get-Content、Get-Error、Get-CmsMessage、Get-PSHostProcessInfo、BitLocker、外部 .exe 及回环探测；查本地文件请用 read/ls/fffind/ffgrep，写修改命令请用 runbook。";
 
 pub fn definition(
     root: &Path,
@@ -95,7 +97,7 @@ pub fn definition(
         },
     );
     def.prompt_snippet = Some(
-        "只读 Windows PowerShell 5.1 诊断与网络排障沙箱：查询系统内置模块状态、网络配置、DNS 解析、端口连通性、注册表键、服务、计划任务与驱动。"
+        "只读内置 PowerShell 7.6 LTS 诊断与网络排障沙箱：查询系统内置模块状态、网络配置、DNS 解析、端口连通性、注册表键、服务、计划任务与驱动。"
             .into(),
     );
     def.prompt_guidelines = Some(vec![
@@ -594,7 +596,7 @@ mod tests {
 
     #[tokio::test]
     async fn redteam_ast_l2_isolation_hijack_timeout_and_tamper_suite() {
-        if crate::ps_common::resolve_powershell_51().is_none() {
+        if verify_pwsh_runtime(&repo_kit_root()).is_err() {
             return;
         }
         let rt = PwshRuntime::new(repo_kit_root());
@@ -740,6 +742,13 @@ $arr = @('fe80::1', "mins=$($span.TotalMinutes)")
             ("Get-Clipboard", "A2", false),
             ("Get-Credential", "A2", false),
             ("Get-PSSession", "A2", false),
+            ("Get-Error", "A2", false),
+            ("Get-CmsMessage -Content 'x'", "A2", false),
+            ("Get-PSHostProcessInfo", "A2", false),
+            ("1..3 | ForEach-Object -Parallel { $_ }", "A2", false),
+            ("1..3 | % -Par { $_ }", "A2", false),
+            ("Get-Date &", "A2", false),
+            ("Get-Date && Get-Date &", "A2", false),
             // A3: global/script function & command shadowing & protected var overwrite
             ("function global:Get-Command { 'hijack' }", "A3", false),
             ("function script:MyHelper { 1 }", "A3", false),
@@ -788,9 +797,14 @@ $arr = @('fe80::1', "mins=$($span.TotalMinutes)")
             ("Get-Process -Cn 192.168.1.10", "A6", false),
             ("Get-CimInstance Win32_BIOS -CimSession $null", "A6", false),
             ("Get-CimInstance Win32_BIOS -CimS $null", "A6", false),
-            // A7: network probe count/AsJob/dynamic target/loopback variants/offline
+            // A7: network probe count/AsJob/Repeat/Delay/Timeout/dynamic target/loopback variants/offline
             ("Test-Connection 8.8.8.8 -Count 10", "A7", false),
             ("Test-Connection 8.8.8.8 -AsJob", "A7", false),
+            ("Test-Connection 8.8.8.8 -Repeat", "A7", false),
+            ("Test-Connection 8.8.8.8 -Delay 0", "A7", false),
+            ("Test-Connection 8.8.8.8 -Delay 3", "A7", false),
+            ("Test-Connection 8.8.8.8 -TimeoutSeconds 10", "A7", false),
+            ("Test-Connection -TargetName localhost -TcpPort 8787", "A7", false),
             ("$gw = '8.8.8.8'; Test-Connection $gw -Count 1", "A7", false),
             ("Test-Connection localhost -Count 1", "A7", false),
             ("Test-Connection localhost. -Count 1", "A7", false),
@@ -942,7 +956,7 @@ $arr = @('fe80::1', "mins=$($span.TotalMinutes)")
 
     #[tokio::test]
     async fn idle_reaper_shuts_down_worker_after_ttl() {
-        if crate::ps_common::resolve_powershell_51().is_none() {
+        if verify_pwsh_runtime(&repo_kit_root()).is_err() {
             return;
         }
         let rt = PwshRuntime::with_idle_ttl(repo_kit_root(), Duration::from_millis(250));
@@ -1008,7 +1022,8 @@ $arr = @('fe80::1', "mins=$($span.TotalMinutes)")
             assert_eq!(err.rule.as_deref(), Some(rule), "{statement}: {err:?}");
         }
         for allowed_probe in [
-            "Test-Connection -CN 192.0.2.1 -Count 1",
+            "Test-Connection -TargetName 192.0.2.1 -Count 1 -Delay 1 -TimeoutSeconds 2",
+            "Test-Connection -ComputerName 192.0.2.1 -TcpPort 443",
             "Test-Connection '192.0.2.1','2001:db8::1' -Count 1",
             "Test-NetConnection '2001:db8::1' -Port 443",
             "Resolve-DnsName example.invalid -Server 192.0.2.53",
@@ -1137,16 +1152,13 @@ $arr = @('fe80::1', "mins=$($span.TotalMinutes)")
     }
 
     #[tokio::test]
-    async fn tampered_bootstrap_script_is_rejected_before_spawn() {
-        if crate::ps_common::resolve_powershell_51().is_none() {
-            return;
-        }
+    async fn tampered_pwsh_runtime_is_rejected_before_spawn() {
         let tmp_root =
             std::env::temp_dir().join(format!("cst-pwsh-tamper-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(tmp_root.join("app/tools")).unwrap();
+        std::fs::create_dir_all(tmp_root.join("app/tools/pwsh")).unwrap();
         std::fs::write(
-            tmp_root.join(worker::BOOTSTRAP_REL_PATH),
-            b"# tampered script\nWrite-Output hacked\n",
+            tmp_root.join("app/tools/pwsh/runtime-manifest.json"),
+            b"{\"payload\":\"{}\",\"signature\":\"AAAA\"}",
         )
         .unwrap();
 
@@ -1156,7 +1168,7 @@ $arr = @('fe80::1', "mins=$($span.TotalMinutes)")
             .unwrap_err();
         assert_eq!(err.kind, PwshErrorKind::Unavailable);
         assert!(
-            err.message.contains("SHA-256"),
+            err.message.contains("签名") || err.message.contains("清单"),
             "unexpected error: {}",
             err.message
         );

@@ -82,16 +82,24 @@ pub struct RunbookExecRequest {
 pub type StreamOutputCallback = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Pure helper evaluating Runbook execution availability for deterministic unit tests.
-pub fn runbook_exec_available_with(disabled_by_config: bool, ps51_present: bool) -> bool {
-    !disabled_by_config && ps51_present
+pub fn runbook_exec_available_with(disabled_by_config: bool, runtime_present: bool) -> bool {
+    !disabled_by_config && runtime_present
 }
 
-/// Returns whether local interactive Runbook execution (Windows PowerShell 5.1) is available
-/// and not disabled via `CST_DISABLE_RUNBOOK_EXEC`.
+/// Returns whether local interactive Runbook execution (bundled PowerShell 7) is available
+/// for the given `kit_root` and not disabled via `CST_DISABLE_RUNBOOK_EXEC`.
+pub fn runbook_exec_available_for_root(kit_root: &Path) -> bool {
+    runbook_exec_available_with(
+        cst_os::runbook_exec_opt_out(),
+        crate::pwsh::verify_pwsh_runtime(kit_root).is_ok(),
+    )
+}
+
+/// Legacy helper without `kit_root`; prefers checking Windows availability when no root is supplied.
 pub fn runbook_exec_available() -> bool {
     runbook_exec_available_with(
         cst_os::runbook_exec_opt_out(),
-        resolve_powershell_51().is_some(),
+        cfg!(windows),
     )
 }
 
@@ -389,9 +397,10 @@ fn neutralize_spotlighting_markers(output: &str) -> String {
         .replace(">>>", "> > >")
 }
 
-/// Keep top-level output formatting and native stdout streaming intact via SetShouldExit.
+/// Builds the UTF-8 status-tracking wrapper script sent via `stdin` to `cst-pwsh.exe --runbook`.
+/// Keeps top-level output formatting and native stdout streaming intact via `SetShouldExit`.
 #[cfg(windows)]
-fn encode_status_tracking_script(user_command: &str, event_handle: usize) -> (String, bool) {
+fn build_status_tracking_script(user_command: &str, event_handle: usize) -> (String, bool) {
     let captured = super::guard::capture_remove_item_errors(user_command);
     // An inherited event separates wrapper evidence from user stdout and process exit codes.
     let signal = format!(
@@ -443,7 +452,7 @@ else {{ $host.SetShouldExit(1) }}
         )).unwrap_or_default();
         ordinary_powershell_script(user_command, &native_status)
     };
-    (encode_ps51_utf16le(&script), captured.is_some())
+    (script, captured.is_some())
 }
 
 /// Encodes a PowerShell 5.1 command for a caller that does not track Runbook status.
@@ -494,8 +503,8 @@ async fn execute_powershell_step_inner(
     on_output: Option<StreamOutputCallback>,
     verify_paths: bool,
 ) -> Result<RunbookExecutionDetails, String> {
-    let exe = resolve_powershell_51()
-        .ok_or_else(|| "当前系统未检测到 Windows PowerShell 5.1，仅支持复制命令。".to_owned())?;
+    let verified = crate::pwsh::verify_pwsh_runtime(&req.kit_root)?;
+    let exe = cst_os::strip_windows_verbatim_prefix(&verified.exe_path);
     let root_state = crate::kit::root_state_for(&req.kit_root)?;
     let activity = root_state.gate.enter()?;
 
@@ -954,19 +963,9 @@ fn run_windows_ps51_blocking(
             CreateEventW(None, true, false, PCWSTR::null())
                 .map_err(|e| format!("无法创建 PowerShell 退出状态事件：{e}"))?,
         );
-        let (encoded, capture_remove_item) =
-            encode_status_tracking_script(user_command, wrapper_event.0.0 as usize);
-        let args: [OsString; 9] = [
-            OsString::from("-NoProfile"),
-            OsString::from("-NonInteractive"),
-            OsString::from("-NoLogo"),
-            OsString::from("-InputFormat"),
-            OsString::from("None"),
-            OsString::from("-OutputFormat"),
-            OsString::from("Text"),
-            OsString::from("-EncodedCommand"),
-            OsString::from(encoded),
-        ];
+        let (script_utf8, capture_remove_item) =
+            build_status_tracking_script(user_command, wrapper_event.0.0 as usize);
+        let args: [OsString; 1] = [OsString::from("--runbook")];
 
         let application = wide(exe.as_os_str())?;
         let mut cmd_line = OsString::new();
@@ -977,9 +976,6 @@ fn run_windows_ps51_blocking(
             cmd_line.push(quote_arg(part));
         }
         let mut cmd_wide = wide(&cmd_line)?;
-        if cmd_wide.len() > 32767 {
-            return Err("PowerShell 编码命令行超过 Windows 32767 字符上限。".into());
-        }
 
         let mut read_h = HANDLE::default();
         let mut write_h = HANDLE::default();
@@ -991,9 +987,9 @@ fn run_windows_ps51_blocking(
         let mut stdin_read_h = HANDLE::default();
         let mut stdin_write_h = HANDLE::default();
         CreatePipe(&mut stdin_read_h, &mut stdin_write_h, None, 0)
-            .map_err(|e| format!("无法创建空输入管道：{e}"))?;
+            .map_err(|e| format!("无法创建脚本输入管道：{e}"))?;
         let stdin_reader = Handle(stdin_read_h);
-        drop(Handle(stdin_write_h));
+        let stdin_writer = Handle(stdin_write_h);
 
         let mut attr_size = 0usize;
         let _ = InitializeProcThreadAttributeList(None, 1, None, &mut attr_size);
@@ -1068,17 +1064,19 @@ fn run_windows_ps51_blocking(
             drop(stdin_reader);
             res
         });
-        create_res.map_err(|e| format!("无法启动 PowerShell 5.1 子进程：{e}"))?;
+        create_res.map_err(|e| format!("无法启动内置 PowerShell 7 子进程：{e}"))?;
 
         let process = Handle(info.hProcess);
         let thread = Handle(info.hThread);
 
         if let Err(e) = AssignProcessToJobObject(job.0, process.0) {
+            drop(stdin_writer);
             let _ = TerminateProcess(process.0, 1);
             let _ = WaitForSingleObject(process.0, 500);
             return Err(format!("无法将子进程绑定至作业对象：{e}"));
         }
         if cancel.is_cancelled() || ResumeThread(thread.0) == u32::MAX {
+            drop(stdin_writer);
             let was_cancelled = cancel.is_cancelled();
             let _ = TerminateJobObject(job.0, 1);
             drop(job);
@@ -1086,8 +1084,23 @@ fn run_windows_ps51_blocking(
             if was_cancelled {
                 return Ok(cancelled());
             }
-            return Err("无法恢复 PowerShell 5.1 子进程运行。".into());
+            return Err("无法恢复内置 PowerShell 7 子进程运行。".into());
         }
+
+        // Write UTF-8 wrapper script asynchronously and close stdin write end immediately (EOF)
+        // so cancellation/timeout loops are never blocked on pipe writes.
+        let raw_stdin_write = stdin_writer.0;
+        std::mem::forget(stdin_writer);
+        let mut stdin_pipe = File::from_raw_handle(raw_stdin_write.0);
+        let script_bytes = script_utf8.into_bytes();
+        let stdin_writer_thread = std::thread::Builder::new()
+            .name("cst-rb-stdin".to_owned())
+            .spawn(move || {
+                use std::io::Write;
+                let _ = stdin_pipe.write_all(&script_bytes);
+                let _ = stdin_pipe.flush();
+            })
+            .map_err(|e| format!("无法启动命令输入写入线程：{e}"))?;
 
         let raw_read = reader.0;
         std::mem::forget(reader);
@@ -1169,6 +1182,7 @@ fn run_windows_ps51_blocking(
         let _ = TerminateJobObject(job.0, 1);
         drop(job); // KILL_ON_JOB_CLOSE applies even if explicit termination failed.
         let _ = WaitForSingleObject(process.0, 500);
+        let _ = stdin_writer_thread.join();
         // Only the reader touches the pipe. Bound teardown even if another process keeps writing.
         drain_output_reader(&reader_thread, &read_progress, &abort_read);
         let read_result = reader_thread.join();
@@ -1650,8 +1664,9 @@ mod tests {
             find("PSModulePath")
                 .map(|p| p.replace('/', "\\"))
                 .as_deref(),
-            Some(r"X:\TestWindows\System32\WindowsPowerShell\v1.0\Modules")
+            Some(r"D:\Portable\cst-pilot\app\tools\pwsh\Modules;X:\TestWindows\System32\WindowsPowerShell\v1.0\Modules")
         );
+        assert_eq!(find("DOTNET_EnableDiagnostics").as_deref(), Some("0"));
         assert_eq!(
             find("PSExecutionPolicyPreference").as_deref(),
             Some("RemoteSigned")
@@ -1695,11 +1710,40 @@ mod tests {
     }
 
     #[cfg(windows)]
+    fn copy_dir_recursive_for_test(src: &Path, dst: &Path) {
+        std::fs::create_dir_all(dst).unwrap();
+        for entry in std::fs::read_dir(src).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let target = dst.join(entry.file_name());
+            if path.is_dir() {
+                copy_dir_recursive_for_test(&path, &target);
+            } else {
+                std::fs::copy(&path, &target).unwrap();
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn repo_pwsh_runtime_exe() -> Option<PathBuf> {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        crate::pwsh::verify_pwsh_runtime(repo_root)
+            .ok()
+            .map(|v| v.exe_path)
+    }
+
+    #[cfg(windows)]
     #[test]
     fn live_ps51_distinguishes_binding_and_pipeline_errors_from_missing_items() {
+        let Some(exe) = repo_pwsh_runtime_exe() else {
+            return;
+        };
         let root = std::env::temp_dir().join(format!("cst-rb-status-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
-        let exe = resolve_powershell_51().unwrap();
         let cancel = CancellationToken::new();
         let absent = root.join("absent.txt");
         let readonly = root.join("readonly.txt");
@@ -2177,11 +2221,19 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn live_ps51_executes_chinese_quotes_isolated_cwd_sanitized_env_and_cancel() {
-        if !runbook_exec_available() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        if !runbook_exec_available_for_root(repo_root) {
             return;
         }
         let kit_root = std::env::temp_dir().join(format!("cst-rb-live-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&kit_root).unwrap();
+        copy_dir_recursive_for_test(
+            &repo_root.join("app/tools/pwsh"),
+            &kit_root.join("app/tools/pwsh"),
+        );
 
         // 1. Chinese text + nested quotes + sanitized env + isolated temp cwd
         let req = RunbookExecRequest {

@@ -24,6 +24,8 @@ pub struct RuntimeEnvSnapshot {
     pub is_admin: bool,
     pub web_search_enabled: bool,
     pub kit_root: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pwsh_runtime: Option<String>,
 }
 
 pub type EnvSnapshotProbeFn = Arc<dyn Fn(Option<&Model>) -> RuntimeEnvSnapshot + Send + Sync>;
@@ -73,6 +75,20 @@ pub fn probe_runtime_env_snapshot(
             &config_dir.join("web-search.json"),
         )
         .is_ok_and(|cfg| cfg.enabled);
+    let pwsh_runtime = match crate::pwsh::verify_pwsh_runtime(kit_root) {
+        Ok(verified) => Some(if public_os.is_windows_pe.unwrap_or(false) {
+            format!(
+                "内置 PowerShell 7.6 LTS · {} · WinPE 尽力兼容",
+                verified.runtime_version
+            )
+        } else {
+            format!("内置 PowerShell 7.6 LTS · {}", verified.runtime_version)
+        }),
+        Err(reason) => Some(format!(
+            "不可用 · {}",
+            reason.replace(['（', '）', '(', ')'], " ")
+        )),
+    };
     RuntimeEnvSnapshot {
         model: format_model_identity(model),
         os: format_os_summary(&public_os),
@@ -82,6 +98,7 @@ pub fn probe_runtime_env_snapshot(
         kit_root: cst_os::strip_windows_verbatim_prefix(kit_root)
             .to_string_lossy()
             .into_owned(),
+        pwsh_runtime,
     }
 }
 
@@ -241,6 +258,13 @@ fn describe_changes(previous: &RuntimeEnvSnapshot, current: &RuntimeEnvSnapshot)
             previous.kit_root, current.kit_root
         ));
     }
+    if previous.pwsh_runtime != current.pwsh_runtime {
+        changes.push(format!(
+            "内置 PowerShell：{} -> {}",
+            previous.pwsh_runtime.as_deref().unwrap_or("未记录"),
+            current.pwsh_runtime.as_deref().unwrap_or("未记录")
+        ));
+    }
     changes
 }
 
@@ -267,6 +291,9 @@ fn format_snapshot_message(
         web_search_label(current.web_search_enabled)
     ));
     lines.push(format!("- 工具箱目录：{}", current.kit_root));
+    if let Some(rt) = &current.pwsh_runtime {
+        lines.push(format!("- 内置 PowerShell：{rt}"));
+    }
     lines.join("\n")
 }
 
@@ -283,6 +310,7 @@ mod tests {
             is_admin: false,
             web_search_enabled: true,
             kit_root: r"D:\CST-Pilot".to_owned(),
+            pwsh_runtime: Some("内置 PowerShell 7.6 LTS · 7.6.11-cst.1".to_owned()),
         }
     }
 
@@ -323,7 +351,8 @@ mod tests {
              - 环境：{mode}\n\
              - 权限：普通用户权限\n\
              - 联网检索：已开启\n\
-             - 工具箱目录：D:\\CST-Pilot",
+             - 工具箱目录：D:\\CST-Pilot\n\
+             - 内置 PowerShell：内置 PowerShell 7.6 LTS · 7.6.11-cst.1",
                 mode = env_mode_label(false)
             )
         );

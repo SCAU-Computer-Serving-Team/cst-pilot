@@ -3,6 +3,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub const MAX_RUNBOOK_ITEMS: usize = 20;
+/// Engine identifier stamped on newly generated bundled PowerShell 7 runbook plans.
+pub const BUNDLED_PWSH7_ENGINE: &str = "bundled-pwsh7";
 
 /// 风险等级："safe" 安全（仅清理可再生缓存、刷新无害状态）、"low" 较安全（可回退配置或软件调整）、"confirm" 需确认（删除文件、修改服务/注册表/网络等不可逆操作；高危破坏系统或只读诊断采集禁止写入清单）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -118,6 +120,9 @@ pub struct Plan {
     pub level_label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine_fingerprint: Option<String>,
+    /// Execution engine identity (`Some("bundled-pwsh7")` for new plans; `None` for legacy 5.1/cmd plans).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
     pub commands: Vec<RunbookItem>,
 }
 
