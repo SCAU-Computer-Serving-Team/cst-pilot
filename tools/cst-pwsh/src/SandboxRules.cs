@@ -202,7 +202,28 @@ internal sealed class SandboxRules
             }
         }
 
-        // A3 & A4: Inspect nested assignment targets, foreach loop variable, and ++/-- operands
+        // A4: Restrict every $PSDefaultParameterValues reference strictly to direct whitelisted indexed assignment LHS.
+        // Reject aliasing (`$d = $PSDefaultParameterValues`), method calls (`.Add(...)`), or reading the live dictionary.
+        foreach (var varAst in ast.FindAll(static n => n is VariableExpressionAst, searchNestedScriptBlocks: true).OfType<VariableExpressionAst>())
+        {
+            if (PsDefaultParamVarRegex.IsMatch(varAst.VariablePath.UserPath))
+            {
+                var allowedDefaultWrite =
+                    varAst.Parent is IndexExpressionAst idxExpr &&
+                    ReferenceEquals(idxExpr.Target, varAst) &&
+                    idxExpr.Parent is AssignmentStatementAst assign &&
+                    ReferenceEquals(assign.Left, idxExpr) &&
+                    assign.Operator == TokenKind.Equals &&
+                    idxExpr.Index is StringConstantExpressionAst keyStr &&
+                    AllowedDefaultParamKeyRegex.IsMatch(keyStr.Value);
+                if (!allowedDefaultWrite)
+                {
+                    return AstCheckResult.Block("A4", "禁止引用、别称化、调用方法或越权覆写 $PSDefaultParameterValues，请直接在对应命令中显式传参。");
+                }
+            }
+        }
+
+        // A3: Inspect nested assignment targets, foreach loop variable, and ++/-- operands
         foreach (var write in ast.FindAll(static n =>
             n is AssignmentStatementAst
             or ForEachStatementAst
@@ -220,15 +241,6 @@ internal sealed class SandboxRules
             foreach (var varAst in lhs.FindAll(static n => n is VariableExpressionAst, searchNestedScriptBlocks: true).OfType<VariableExpressionAst>())
             {
                 var vp = varAst.VariablePath.UserPath;
-                if (PsDefaultParamVarRegex.IsMatch(vp))
-                {
-                    if (lhs is not IndexExpressionAst idxExpr ||
-                        idxExpr.Index is not StringConstantExpressionAst keyStr ||
-                        !AllowedDefaultParamKeyRegex.IsMatch(keyStr.Value))
-                    {
-                        return AstCheckResult.Block("A4", "禁止通过 $PSDefaultParameterValues 预设或整表覆盖受检参数，请直接在对应命令中显式传参。");
-                    }
-                }
                 if (vp.Equals("env:PSModulePath", StringComparison.OrdinalIgnoreCase) ||
                     (varAst.VariablePath.IsDriveQualified && !vp.StartsWith("env:", StringComparison.OrdinalIgnoreCase)))
                 {
@@ -273,6 +285,26 @@ internal sealed class SandboxRules
             if (DeniedGet.Contains(normName))
             {
                 return AstCheckResult.Block("A2", GetDeniedGetHint(normName));
+            }
+
+            // A4: Block indirect retrieval of live session variable objects (e.g. $PSDefaultParameterValues)
+            if (normName.Equals("Get-Variable", StringComparison.OrdinalIgnoreCase) ||
+                rawName.Equals("gv", StringComparison.OrdinalIgnoreCase))
+            {
+                return AstCheckResult.Block("A4", "禁止通过 Get-Variable 读取受保护会话变量（如 $PSDefaultParameterValues）。");
+            }
+            if (normName.Equals("Get-Item", StringComparison.OrdinalIgnoreCase) ||
+                normName.Equals("Get-ChildItem", StringComparison.OrdinalIgnoreCase) ||
+                normName.Equals("Get-ItemProperty", StringComparison.OrdinalIgnoreCase) ||
+                normName.Equals("Get-ItemPropertyValue", StringComparison.OrdinalIgnoreCase))
+            {
+                for (var i = 1; i < elements.Count; i++)
+                {
+                    if (elements[i].Extent.Text.Contains("variable:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return AstCheckResult.Block("A4", "禁止通过 Variable: 驱动器读取受保护会话变量。");
+                    }
+                }
             }
 
             if (!localFunctions.Contains(rawName) &&
@@ -409,7 +441,8 @@ internal sealed class SandboxRules
             // A5: CIM static class/association/query validation
             if (isCimCmd)
             {
-                var cimErr = ValidateCimCommand(normName, namedParams, positionals);
+                var hasPipelineInput = cmd.Parent is PipelineAst pipeAst && pipeAst.PipelineElements.IndexOf(cmd) > 0;
+                var cimErr = ValidateCimCommand(normName, namedParams, positionals, hasPipelineInput);
                 if (cimErr is not null)
                 {
                     return cimErr;
@@ -450,7 +483,8 @@ internal sealed class SandboxRules
     private AstCheckResult? ValidateCimCommand(
         string normName,
         List<(string? CanonicalName, string RawName, CommandElementAst? Arg)> namedParams,
-        List<CommandElementAst> positionals)
+        List<CommandElementAst> positionals,
+        bool hasPipelineInput)
     {
         var hasClassName = false;
         var hasResultClassName = false;
@@ -539,8 +573,16 @@ internal sealed class SandboxRules
         }
 
         if (normName.Equals("Get-CimInstance", StringComparison.OrdinalIgnoreCase) &&
-            !hasClassName && !hasQuery && !hasInputObject && positionals.Count > 0)
+            !hasClassName && !hasQuery && !hasInputObject)
         {
+            if (positionals.Count == 0)
+            {
+                if (!hasPipelineInput)
+                {
+                    return AstCheckResult.Block("A5", "Get-CimInstance 必须显式指定静态字面量类名或 -Query。");
+                }
+                return null;
+            }
             if (positionals[0] is not StringConstantExpressionAst pos0)
             {
                 return AstCheckResult.Block("A5", "Get-CimInstance 类名必须为静态字面量，禁止动态拼接或变量传参。");
@@ -566,12 +608,22 @@ internal sealed class SandboxRules
         {
             var targetAsts = new List<CommandElementAst?>();
             var hasNamedTarget = false;
+            var wantIPv4 = false;
+            var wantIPv6 = false;
 
             foreach (var (resolved, _, arg) in namedParams)
             {
                 if (resolved is null)
                 {
                     continue;
+                }
+                if (resolved.Equals("IPv4", StringComparison.OrdinalIgnoreCase) && !IsExplicitFalseSwitch(arg))
+                {
+                    wantIPv4 = true;
+                }
+                if (resolved.Equals("IPv6", StringComparison.OrdinalIgnoreCase) && !IsExplicitFalseSwitch(arg))
+                {
+                    wantIPv6 = true;
                 }
                 if (resolved.Equals("AsJob", StringComparison.OrdinalIgnoreCase))
                 {
@@ -641,6 +693,16 @@ internal sealed class SandboxRules
                 return AstCheckResult.Block("A7", "Test-Connection 必须指定静态字面量目标主机（网关、域名或公网地址）。");
             }
 
+            if (wantIPv4 && wantIPv6)
+            {
+                return AstCheckResult.Block("A7", "Test-Connection 不能同时指定 -IPv4 与 -IPv6。");
+            }
+            AddressFamily? requiredFamily = wantIPv4
+                ? AddressFamily.InterNetwork
+                : wantIPv6
+                    ? AddressFamily.InterNetworkV6
+                    : null;
+
             const string reason = "禁止探测本机、回环或未指定地址，仅允许探测网关与外部目标。";
             foreach (var tAst in targetAsts)
             {
@@ -656,7 +718,7 @@ internal sealed class SandboxRules
                         return AstCheckResult.Block("A7", reason);
                     }
                 }
-                probeTargets.Add(new ProbeTarget(tAst!, vals, reason));
+                probeTargets.Add(new ProbeTarget(tAst!, vals, reason, requiredFamily));
             }
         }
         else if (normName.Equals("Test-NetConnection", StringComparison.OrdinalIgnoreCase))
@@ -771,7 +833,7 @@ internal sealed class SandboxRules
                 string? bound;
                 try
                 {
-                    bound = ResolveProbeEndpoint(value, localNetwork, resolver);
+                    bound = ResolveProbeEndpoint(value, localNetwork, resolver, entry.RequiredFamily);
                 }
                 catch (Exception ex)
                 {
@@ -795,7 +857,8 @@ internal sealed class SandboxRules
     private static string? ResolveProbeEndpoint(
         string target,
         HashSet<string> localNetwork,
-        Func<string, IPAddress[]>? resolver)
+        Func<string, IPAddress[]>? resolver,
+        AddressFamily? requiredFamily)
     {
         var clean = target.Trim();
         if (clean.StartsWith('[') && clean.EndsWith(']') && clean.Length >= 2)
@@ -832,7 +895,32 @@ internal sealed class SandboxRules
             }
         }
 
+        if (requiredFamily is { } family)
+        {
+            var matched = addresses.FirstOrDefault(a => a.AddressFamily == family);
+            if (matched is null)
+            {
+                var famName = family == AddressFamily.InterNetwork ? "IPv4" : "IPv6";
+                throw new InvalidOperationException($"探测目标「{target}」缺少匹配的 {famName} 解析地址。");
+            }
+            return matched.ToString();
+        }
+
         return addresses[0].ToString();
+    }
+
+    private static bool IsExplicitFalseSwitch(CommandElementAst? arg)
+    {
+        if (arg is VariableExpressionAst v &&
+            v.VariablePath.UserPath.Equals("false", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        if (arg is ConstantExpressionAst c)
+        {
+            return c.Value is false or 0 or 0L;
+        }
+        return false;
     }
 
     private static HashSet<string> GetLocalNetworkAddresses()
@@ -1140,5 +1228,5 @@ internal sealed class SandboxRules
         _ => $"命令 {normName} 在只读诊断沙箱中被禁用；查本地文件请改用 read/ls/fffind/ffgrep。",
     };
 
-    private sealed record ProbeTarget(Ast Ast, List<string> Values, string Reason);
+    private sealed record ProbeTarget(Ast Ast, List<string> Values, string Reason, AddressFamily? RequiredFamily = null);
 }

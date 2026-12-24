@@ -98,6 +98,11 @@ internal static class RunbookHost
         {
             return host.ExitCode;
         }
+        var nativeCode = rs.SessionStateProxy.GetVariable("LASTEXITCODE");
+        if (nativeCode is int code && code != 0)
+        {
+            return code;
+        }
         return ps.HadErrors ? 1 : 0;
     }
 

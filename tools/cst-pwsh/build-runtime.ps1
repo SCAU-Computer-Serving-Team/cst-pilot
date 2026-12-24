@@ -172,8 +172,7 @@ $dotnet = Resolve-Dotnet10 -Explicit $DotnetExe -ProjectDir $projDir
 Write-Information -MessageData "[build-runtime] Using dotnet $($dotnet.Version) at $($dotnet.Exe)" -InformationAction Continue
 
 if (-not $OutDir) {
-    $today = Get-Date -Format 'yyyy-MM-dd'
-    $OutDir = "E:\tmp\$today\cst-pwsh-build\$TrimProfile"
+    $OutDir = Join-Path ([System.IO.Path]::GetTempPath()) "cst-pwsh-build\$TrimProfile"
 }
 if (-not [System.IO.Path]::IsPathRooted($OutDir)) {
     $OutDir = Join-Path (Get-Location).Path $OutDir
@@ -251,7 +250,7 @@ try {
     foreach ($m in $lock.moduleFiles) { [void]$expectedSet.Add($m.path) }
 
     $actualFiles = Get-ChildItem -LiteralPath $OutDir -Recurse -File | ForEach-Object {
-        $_.FullName.Substring($OutDir.Length + 1).Replace('\', '/')
+        [System.IO.Path]::GetRelativePath($OutDir, $_.FullName).Replace('\', '/')
     }
     $actualSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($a in $actualFiles) { [void]$actualSet.Add($a) }

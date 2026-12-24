@@ -32,18 +32,25 @@ function Test-Check {
     }
 }
 
-function Invoke-RunbookProcess {
+function ConvertTo-PsSingleQuoteBody {
+    param([string]$Value)
+    return $Value.Replace("'", "''")
+}
+
+function Invoke-BoundedHostProcess {
     param(
-        [string]$ScriptText,
+        [string[]]$Arguments,
+        [string]$StdinText = '',
+        [bool]$SendStdin = $false,
         [hashtable]$ExtraEnv = @{},
         [int]$TimeoutMs = 30000
     )
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $ExePath
-    $psi.Arguments = '--runbook'
     $psi.CreateNoWindow = $true
+    foreach ($a in $Arguments) { $psi.ArgumentList.Add($a) }
     $psi.UseShellExecute = $false
-    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardInput = $SendStdin
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -54,27 +61,49 @@ function Invoke-RunbookProcess {
 
     $p = [System.Diagnostics.Process]::new()
     $p.StartInfo = $psi
-    [void]$p.Start()
-
-    $utf8 = [System.Text.UTF8Encoding]::new($false)
-    $writer = [System.IO.StreamWriter]::new($p.StandardInput.BaseStream, $utf8)
-    $writer.Write($ScriptText)
-    $writer.Flush()
-    $writer.Close()
-
-    $outTask = $p.StandardOutput.ReadToEndAsync()
-    $errTask = $p.StandardError.ReadToEndAsync()
-    $exited = $p.WaitForExit($TimeoutMs)
-    if (-not $exited) {
-        try { $p.Kill($true) } catch { Write-Verbose $_.Exception.Message }
-        return @{ TimedOut = $true; ExitCode = -1; Stdout = ''; Stderr = '' }
+    try {
+        [void]$p.Start()
+        $cts = [System.Threading.CancellationTokenSource]::new($TimeoutMs)
+        try {
+            $outTask = $p.StandardOutput.ReadToEndAsync($cts.Token)
+            $errTask = $p.StandardError.ReadToEndAsync($cts.Token)
+            $exitTask = $p.WaitForExitAsync($cts.Token)
+            try {
+                if ($SendStdin) {
+                    $bytes = [System.Text.UTF8Encoding]::new($false).GetBytes($StdinText)
+                    [void]$p.StandardInput.BaseStream.WriteAsync($bytes, 0, $bytes.Length, $cts.Token).GetAwaiter().GetResult()
+                    [void]$p.StandardInput.BaseStream.FlushAsync($cts.Token).GetAwaiter().GetResult()
+                    $p.StandardInput.Close()
+                }
+                [void]$exitTask.WaitAsync($cts.Token).GetAwaiter().GetResult()
+                $stdout = $outTask.WaitAsync($cts.Token).GetAwaiter().GetResult()
+                $stderr = $errTask.WaitAsync($cts.Token).GetAwaiter().GetResult()
+            } catch {
+                try { if (-not $p.HasExited) { $p.Kill($true) } } catch { Write-Verbose $_.Exception.Message }
+                return @{ TimedOut = $true; ExitCode = -1; Stdout = ''; Stderr = $_.Exception.Message }
+            }
+            return @{
+                TimedOut = $false
+                ExitCode = $p.ExitCode
+                Stdout   = $stdout
+                Stderr   = $stderr
+            }
+        } finally {
+            $cts.Dispose()
+        }
+    } finally {
+        try { if (-not $p.HasExited) { $p.Kill($true) } } catch { Write-Verbose $_.Exception.Message }
+        $p.Dispose()
     }
-    return @{
-        TimedOut = $false
-        ExitCode = $p.ExitCode
-        Stdout   = $outTask.GetAwaiter().GetResult()
-        Stderr   = $errTask.GetAwaiter().GetResult()
-    }
+}
+
+function Invoke-RunbookProcess {
+    param(
+        [string]$ScriptText,
+        [hashtable]$ExtraEnv = @{},
+        [int]$TimeoutMs = 30000
+    )
+    return Invoke-BoundedHostProcess -Arguments @('--runbook') -StdinText $ScriptText -SendStdin $true -ExtraEnv $ExtraEnv -TimeoutMs $TimeoutMs
 }
 
 # ============================================================================
@@ -88,18 +117,8 @@ foreach ($case in @(
     @{ Name = 'sandbox-extra-arg'; Args = @('--sandbox', 'extra') },
     @{ Name = 'runbook-extra-arg'; Args = @('--runbook', '-Command', '1') }
 )) {
-    $psi = [System.Diagnostics.ProcessStartInfo]::new()
-    $psi.FileName = $ExePath
-    $psi.CreateNoWindow = $true
-    foreach ($a in $case.Args) { $psi.ArgumentList.Add($a) }
-    $psi.UseShellExecute = $false
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $p = [System.Diagnostics.Process]::Start($psi)
-    $null = $p.StandardOutput.ReadToEnd()
-    $err = $p.StandardError.ReadToEnd()
-    [void]$p.WaitForExit(5000)
-    Test-Check ($p.ExitCode -eq 2) "CLI reject: $($case.Name)" "exit=$($p.ExitCode) err=$err"
+    $res = Invoke-BoundedHostProcess -Arguments $case.Args -TimeoutMs 5000
+    Test-Check ((-not $res.TimedOut) -and $res.ExitCode -eq 2) "CLI reject: $($case.Name)" "timedOut=$($res.TimedOut) exit=$($res.ExitCode) err=$($res.Stderr)"
 }
 
 # ============================================================================
@@ -579,6 +598,8 @@ try {
     # Allowed PS 7.6.11 probes inside inactive if ($false) branch
     foreach ($allowedProbe in @(
         "Test-Connection -TargetName 192.0.2.1 -Count 1 -Delay 1 -TimeoutSeconds 2",
+        "Test-Connection -TargetName 192.0.2.1 -IPv4 -Count 1",
+        "Test-Connection -TargetName '2001:db8::1' -IPv6 -Count 1",
         "Test-Connection -ComputerName 192.0.2.1 -TcpPort 443",
         "Test-Connection '192.0.2.1','2001:db8::1' -Count 1",
         "Test-NetConnection '2001:db8::1' -Port 443",
@@ -620,6 +641,11 @@ try {
         @("`$env:PSModulePath = 'C:\Temp'", 'A3', $false),
         @("`$p = @{ ClassName = 'CIM_DataFile' }; Get-CimInstance @p", 'A4', $false),
         @("if (`$false) { `$PSDefaultParameterValues['Test-Connection:Count'] = 1 }", 'A4', $false),
+        @("`$d = `$PSDefaultParameterValues; `$d['Get-CimInstance:ClassName'] = 'CIM_DataFile'", 'A4', $false),
+        @("`$PSDefaultParameterValues.Add('Get-CimInstance:ClassName', 'CIM_DataFile')", 'A4', $false),
+        @("Get-Variable PSDefaultParameterValues -ValueOnly", 'A4', $false),
+        @("Get-Item Variable:\PSDefaultParameterValues", 'A4', $false),
+        @("Get-CimInstance", 'A5', $false),
         @("Get-CimInstance CIM_DataFile", 'A5', $false),
         @("Get-CimInstance -Cl CIM_Directory", 'A5', $false),
         @("Get-CimInstance -Query 'SELECT * FROM Win32_Directory'", 'A5', $false),
@@ -630,6 +656,8 @@ try {
         @("Get-CimInstance Win32_BIOS -CimS `$null", 'A6', $false),
         @("if (`$false) { Test-Connection -TargetName example.invalid -Source other.invalid }", 'A6', $false),
         @("if (`$false) { Test-Connection example.invalid extra.invalid }", 'A6', $false),
+        @("Test-Connection -TargetName 192.0.2.1 -IPv6 -Count 1", 'A7', $false),
+        @("Test-Connection -TargetName 192.0.2.1 -IPv4 -IPv6 -Count 1", 'A7', $false),
         @("Test-Connection -TargetName 127.0.0.1 -Count 1", 'A7', $false),
         @("Test-Connection -ComputerName localhost -Count 1", 'A7', $false),
         @("Test-Connection 8.8.8.8 -Repeat", 'A7', $false),
@@ -667,9 +695,9 @@ try {
     }
 
     # 5-item cross-turn cleanup test
-    $null = Send-SandboxQuery -Code "function MyTempOnlyFn { 'ok' }; `$global:LeakySecret = 'abc'; `$env:CST_POLLUTED = '1'; `$PSDefaultParameterValues['*:Verbose'] = `$true; `$global:VerbosePreference = 'Continue'; Write-Output (MyTempOnlyFn)"
-    $rClean = Send-SandboxQuery -Code "Write-Output `"VAR=`$(`$global:LeakySecret)|ENV=`$(`$env:CST_POLLUTED)|DPV=`$(`$PSDefaultParameterValues.Count)|FN=`$(Test-Path Function:\MyTempOnlyFn)|VP=`$(`$VerbosePreference)`""
-    Test-Check ($rClean.Obj.ok -and $rClean.Obj.stdout.Trim() -eq 'VAR=|ENV=|DPV=0|FN=False|VP=SilentlyContinue') 'sandbox 5-item state cleanup' $rClean.Obj.stdout
+    $null = Send-SandboxQuery -Code "function MyTempOnlyFn { 'ok' }; `$global:LeakySecret = 'abc'; `$env:CST_POLLUTED = '1'; `$PSDefaultParameterValues['*:WarningAction'] = 'SilentlyContinue'; `$global:VerbosePreference = 'Continue'; Write-Output (MyTempOnlyFn)"
+    $rClean = Send-SandboxQuery -Code "Write-Warning 'dpv-cleared'; Write-Output `"VAR=`$(`$global:LeakySecret)|ENV=`$(`$env:CST_POLLUTED)|FN=`$(Test-Path Function:\MyTempOnlyFn)|VP=`$(`$VerbosePreference)`""
+    Test-Check ($rClean.Obj.ok -and $rClean.Obj.stdout.Trim() -eq 'VAR=|ENV=|FN=False|VP=SilentlyContinue' -and $rClean.Obj.stderr.Contains('dpv-cleared')) 'sandbox 5-item state cleanup' "out=$($rClean.Obj.stdout) err=$($rClean.Obj.stderr)"
 
     $before = Send-SandboxQuery -Code '$global:MaximumHistoryCount'
     $changed = Send-SandboxQuery -Code '$global:MaximumHistoryCount = 321; $global:MaximumHistoryCount'
@@ -706,7 +734,8 @@ try {
 # ============================================================================
 Write-LogLine "`n=== 3. --runbook Full Acceptance ==="
 
-# 3a. 40 KB in-memory script + empty PSCommandPath + Defender CommandNotFoundAction + 0 WinPSCompatSessions
+# 3a. 40 KB in-memory script + empty PSCommandPath + System32 CommandNotFoundAction + 0 WinPSCompatSessions
+$hasDefenderModule = Test-Path -LiteralPath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules\Defender\Defender.psd1')
 $padding = ('# ' + ('a' * 100) + "`n") * 380
 $rbScript1 = $padding + @"
 Write-Output ("PSCommandPath_Empty=" + [string]::IsNullOrEmpty(`$PSCommandPath))
@@ -723,8 +752,14 @@ Write-Output ("NativeExit=" + `$LASTEXITCODE)
 $rb1 = Invoke-RunbookProcess -ScriptText $rbScript1
 Test-Check ((-not $rb1.TimedOut) -and $rb1.ExitCode -eq 5) 'runbook 40KB stdin + SetShouldExit(5)' "exit=$($rb1.ExitCode) err=$($rb1.Stderr)"
 Test-Check ($rb1.Stdout.Contains('PSCommandPath_Empty=True')) 'runbook zero temp file (PSCommandPath empty)' $rb1.Stdout
-Test-Check ($rb1.Stdout.Contains('DefenderAutoLoad=True|NetAutoLoad=True') -and $rb1.Stdout.Contains('WinPSCompatSessions=0')) 'runbook CommandNotFoundAction + 0 WinPSCompat' $rb1.Stdout
+$defOk = (-not $hasDefenderModule) -or $rb1.Stdout.Contains('DefenderAutoLoad=True')
+Test-Check ($defOk -and $rb1.Stdout.Contains('NetAutoLoad=True') -and $rb1.Stdout.Contains('WinPSCompatSessions=0')) 'runbook CommandNotFoundAction + 0 WinPSCompat' "hasDefender=$hasDefenderModule out=$($rb1.Stdout)"
 Test-Check ($rb1.Stdout.Contains('中文原样输出') -and $rb1.Stdout.Contains('NativeExit=5')) 'runbook native UTF-8 Chinese + exit code' $rb1.Stdout
+
+# 3a2. Direct --runbook propagates native $LASTEXITCODE without explicit SetShouldExit
+$rbNativeOk = Invoke-RunbookProcess -ScriptText 'cmd.exe /c "exit /b 0"' -TimeoutMs 15000
+$rbNativeFail = Invoke-RunbookProcess -ScriptText 'cmd.exe /c "exit /b 7"' -TimeoutMs 15000
+Test-Check ((-not $rbNativeOk.TimedOut) -and $rbNativeOk.ExitCode -eq 0 -and (-not $rbNativeFail.TimedOut) -and $rbNativeFail.ExitCode -eq 7) 'runbook direct invocation propagates native LASTEXITCODE' "okExit=$($rbNativeOk.ExitCode) failExit=$($rbNativeFail.ExitCode)"
 
 # 3b. Real-time streaming latency (first ping line arrives well before process exits)
 $psiStream = [System.Diagnostics.ProcessStartInfo]::new()
@@ -736,19 +771,47 @@ $psiStream.RedirectStandardInput = $true
 $psiStream.RedirectStandardOutput = $true
 $psiStream.RedirectStandardError = $true
 $pStream = [System.Diagnostics.Process]::Start($psiStream)
-$swStream = [System.Diagnostics.Stopwatch]::StartNew()
-$wStream = [System.IO.StreamWriter]::new($pStream.StandardInput.BaseStream, [System.Text.UTF8Encoding]::new($false))
-$wStream.Write("ping -n 3 127.0.0.1")
-$wStream.Close()
 $timestamps = @()
-while ($null -ne ($ln = $pStream.StandardOutput.ReadLine())) {
-    if ($ln -match '127\.0\.0\.1|TTL=|ms') {
-        $timestamps += $swStream.ElapsedMilliseconds
+$streamTimedOut = $false
+try {
+    $swStream = [System.Diagnostics.Stopwatch]::StartNew()
+    $streamBudgetMs = 15000
+    $wStream = [System.IO.StreamWriter]::new($pStream.StandardInput.BaseStream, [System.Text.UTF8Encoding]::new($false))
+    try {
+        [void]$wStream.WriteAsync("ping -n 3 127.0.0.1").WaitAsync([TimeSpan]::FromMilliseconds($streamBudgetMs)).GetAwaiter().GetResult()
+        [void]$wStream.FlushAsync().WaitAsync([TimeSpan]::FromMilliseconds($streamBudgetMs)).GetAwaiter().GetResult()
+    } finally {
+        $wStream.Dispose()
     }
+    $errDrain = $pStream.StandardError.ReadToEndAsync()
+    while ($true) {
+        $remMs = $streamBudgetMs - [int]$swStream.ElapsedMilliseconds
+        if ($remMs -le 0) {
+            $streamTimedOut = $true
+            break
+        }
+        try {
+            $ln = $pStream.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromMilliseconds($remMs)).GetAwaiter().GetResult()
+        } catch [System.TimeoutException] {
+            $streamTimedOut = $true
+            break
+        }
+        if ($null -eq $ln) { break }
+        if ($ln -match '127\.0\.0\.1|TTL=|ms') {
+            $timestamps += $swStream.ElapsedMilliseconds
+        }
+    }
+    if (-not $streamTimedOut) {
+        $remExit = [Math]::Max(500, $streamBudgetMs - [int]$swStream.ElapsedMilliseconds)
+        if (-not $pStream.WaitForExit($remExit)) { $streamTimedOut = $true }
+        else { [void]$errDrain.WaitAsync([TimeSpan]::FromMilliseconds(1000)).GetAwaiter().GetResult() }
+    }
+} finally {
+    try { if (-not $pStream.HasExited) { $pStream.Kill($true) } } catch { Write-Verbose $_.Exception.Message }
+    $pStream.Dispose()
 }
-[void]$pStream.WaitForExit(15000)
 $spreadMs = if ($timestamps.Count -ge 2) { $timestamps[-1] - $timestamps[0] } else { 0 }
-Test-Check ($timestamps.Count -ge 2 -and $spreadMs -ge 800) 'runbook real-time native streaming (not buffered to exit)' "count=$($timestamps.Count) spreadMs=$spreadMs"
+Test-Check ((-not $streamTimedOut) -and $timestamps.Count -ge 2 -and $spreadMs -ge 800) 'runbook real-time native streaming (not buffered to exit)' "timedOut=$streamTimedOut count=$($timestamps.Count) spreadMs=$spreadMs"
 
 # 3c. Non-interactive prompt fast-fail (Read-Host must NOT hang)
 $swPrompt = [System.Diagnostics.Stopwatch]::StartNew()
@@ -774,9 +837,11 @@ $lockedFile = Join-Path $tmpDir 'locked.tmp'
 $missingFile = Join-Path $tmpDir 'missing.tmp'
 $fsLock = [System.IO.File]::Open($lockedFile, [System.IO.FileMode]::Create, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
 try {
+    $qMissing = ConvertTo-PsSingleQuoteBody $missingFile
+    $qLocked = ConvertTo-PsSingleQuoteBody $lockedFile
     $rbRm = Invoke-RunbookProcess -ScriptText @"
-Remove-Item -LiteralPath '$missingFile' -ErrorAction SilentlyContinue -ErrorVariable e1
-Remove-Item -LiteralPath '$lockedFile' -ErrorAction SilentlyContinue -ErrorVariable e2
+Remove-Item -LiteralPath '$qMissing' -ErrorAction SilentlyContinue -ErrorVariable e1
+Remove-Item -LiteralPath '$qLocked' -ErrorAction SilentlyContinue -ErrorVariable e2
 Write-Output ("E1=" + `$e1[0].FullyQualifiedErrorId)
 Write-Output ("E2=" + `$e2[0].FullyQualifiedErrorId + "|" + `$e2[0].Exception.HResult)
 "@
@@ -794,19 +859,26 @@ Write-Output ("E2=" + `$e2[0].FullyQualifiedErrorId + "|" + `$e2[0].Exception.HR
     $realDir = New-Item -ItemType Directory -Path (Join-Path $tmpDir 'real')
     Set-Content -LiteralPath (Join-Path $realDir 'sample.psd1') -Value '@{}'
     New-Item -ItemType Junction -Path $linkedDir -Target $realDir.FullName | Out-Null
+    $qRealSample = ConvertTo-PsSingleQuoteBody (Join-Path $realDir.FullName 'sample.psd1')
+    $qLinkedSample = ConvertTo-PsSingleQuoteBody (Join-Path $linkedDir 'sample.psd1')
     $rbPath = Invoke-RunbookProcess -ScriptText @"
 `$test = [CstPwsh.ModuleCatalog].GetMethod('IsTrustedFile',[Reflection.BindingFlags]'NonPublic,Static')
-`$real = `$test.Invoke(`$null, @('$realDir\sample.psd1'))
-`$linked = `$test.Invoke(`$null, @('$linkedDir\sample.psd1'))
+`$real = `$test.Invoke(`$null, @('$qRealSample'))
+`$linked = `$test.Invoke(`$null, @('$qLinkedSample'))
 Write-Output "`$real|`$linked"
 "@
     Test-Check ($rbPath.ExitCode -eq 0 -and $rbPath.Stdout.Trim() -eq 'True|False') 'module file recheck includes directory chain' "$($rbPath.Stdout) $($rbPath.Stderr)"
+    $qValidSrc = ConvertTo-PsSingleQuoteBody $validSrc
+    $qValidZip = ConvertTo-PsSingleQuoteBody $validZip
+    $qExpandDir = ConvertTo-PsSingleQuoteBody $expandDir
+    $qCorruptZip = ConvertTo-PsSingleQuoteBody $corruptZip
+    $qTmpDir = ConvertTo-PsSingleQuoteBody $tmpDir
     $rbZip = Invoke-RunbookProcess -ScriptText @"
-Compress-Archive -LiteralPath '$validSrc' -DestinationPath '$validZip' -Force
-Expand-Archive -LiteralPath '$validZip' -DestinationPath '$expandDir' -Force
-Write-Output ("ZIP_OK=" + (Get-Content -Raw -LiteralPath (Join-Path '$expandDir' 'sample.txt')).Trim())
+Compress-Archive -LiteralPath '$qValidSrc' -DestinationPath '$qValidZip' -Force
+Expand-Archive -LiteralPath '$qValidZip' -DestinationPath '$qExpandDir' -Force
+Write-Output ("ZIP_OK=" + (Get-Content -Raw -LiteralPath (Join-Path '$qExpandDir' 'sample.txt')).Trim())
 try {
-    Expand-Archive -LiteralPath '$corruptZip' -DestinationPath (Join-Path '$tmpDir' 'badout') -Force -ErrorAction Stop
+    Expand-Archive -LiteralPath '$qCorruptZip' -DestinationPath (Join-Path '$qTmpDir' 'badout') -Force -ErrorAction Stop
     Write-Output 'CORRUPT_UNEXPECTED_OK'
 } catch {
     Write-Output ("CORRUPT_CAUGHT=" + `$_.Exception.GetType().FullName + "|" + `$_.Exception.Message)
@@ -836,28 +908,11 @@ Write-LogLine "`n=== 4. --shell Zero-History + NLS + SecretScan ==="
 $histPath = Join-Path $env:APPDATA 'Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt'
 $histBefore = if (Test-Path -LiteralPath $histPath) { (Get-Item -LiteralPath $histPath).LastWriteTimeUtc.Ticks } else { -1 }
 
-$psiShell = [System.Diagnostics.ProcessStartInfo]::new()
-$psiShell.FileName = $ExePath
-$psiShell.Arguments = '--shell'
-$psiShell.CreateNoWindow = $true
-$psiShell.UseShellExecute = $false
-$psiShell.RedirectStandardInput = $true
-$psiShell.RedirectStandardOutput = $true
-$psiShell.RedirectStandardError = $true
-$psiShell.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)
-$psiShell.StandardErrorEncoding = [System.Text.UTF8Encoding]::new($false)
-$pShell = [System.Diagnostics.Process]::Start($psiShell)
-$wShell = [System.IO.StreamWriter]::new($pShell.StandardInput.BaseStream, [System.Text.UTF8Encoding]::new($false))
-$wShell.WriteLine("Write-Output ('SHELL_CHECK=' + (Get-PSReadLineOption).HistorySaveStyle + '|COMPAT=' + @(Get-PSSession | Where-Object Name -eq 'WinPSCompatSession').Count)")
-$wShell.WriteLine("exit")
-$wShell.Flush()
-$wShell.Close()
-$shellOut = $pShell.StandardOutput.ReadToEnd()
-$shellErr = $pShell.StandardError.ReadToEnd()
-[void]$pShell.WaitForExit(15000)
+$shellInput = "Write-Output ('SHELL_CHECK=' + (Get-PSReadLineOption).HistorySaveStyle + '|COMPAT=' + @(Get-PSSession | Where-Object Name -eq 'WinPSCompatSession').Count)`nexit`n"
+$shellRes = Invoke-BoundedHostProcess -Arguments @('--shell') -StdinText $shellInput -SendStdin $true -TimeoutMs 15000
 $histAfter = if (Test-Path -LiteralPath $histPath) { (Get-Item -LiteralPath $histPath).LastWriteTimeUtc.Ticks } else { -1 }
 
-Test-Check ($pShell.ExitCode -eq 0 -and $shellOut.Contains('SHELL_CHECK=SaveNothing|COMPAT=0')) 'shell PSReadLine SaveNothing + 0 WinPSCompatSessions' "exit=$($pShell.ExitCode) out=$shellOut err=$shellErr"
+Test-Check ((-not $shellRes.TimedOut) -and $shellRes.ExitCode -eq 0 -and $shellRes.Stdout.Contains('SHELL_CHECK=SaveNothing|COMPAT=0')) 'shell PSReadLine SaveNothing + 0 WinPSCompatSessions' "timedOut=$($shellRes.TimedOut) exit=$($shellRes.ExitCode) out=$($shellRes.Stdout) err=$($shellRes.Stderr)"
 Test-Check ($histBefore -eq $histAfter) 'shell zero host ConsoleHost_history.txt modification' "before=$histBefore after=$histAfter"
 
 # NLS fallback check (no icu.dll)

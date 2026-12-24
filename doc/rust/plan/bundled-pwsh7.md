@@ -70,7 +70,7 @@ flowchart TB
 | 核心托管包（纯 IL） | `System.Management.Automation`、`Commands.Utility`、`Commands.Management`、`Commands.Diagnostics`、`Security`、`CoreCLR.Eventing`、`CimCmdlets`、`ConsoleHost`、`System.Diagnostics.PerformanceCounter`（`10.0.16`） | 直接引用 9 个必需包，避开 `Microsoft.PowerShell.SDK` 元包带入的 Roslyn 与 `ref/`；显式补齐 `Commands.Diagnostics` 依赖的 `PerformanceCounter` |
 | 随包内置模块 | 6 份核心磁盘模块清单（`Utility`、`Management`、`Diagnostics`、`Security`、`Host`、`CimCmdlets`；`Core` 由引擎内建） + `Microsoft.PowerShell.Archive` + `PSReadLine 2.4.5` | 满足只读查询、压缩解压与现代交互终端体验；剔除依赖 `Add-Type` 动态编译的 `PSDiagnostics` |
 | 序列化与编码 | 宿主协议用源生成 `System.Text.Json` + `UnsafeRelaxedJsonEscaping`；内部保留 `Newtonsoft.Json` | 协议层零反射且直接输出未转义 UTF-8 中文；内部保留后者保证 `ConvertTo-Json` 一致 |
-| 可复现构建 | 固定 `global.json`、`packages.lock.json` 与 `dotnet restore --locked-mode`；模块资产由独立装配脚本按来源哈希校验并复制 | 锁定全部 SDK、NuGet 传递依赖与模块文件，避免干净 CI 产出缺模块包 |
+| 可复现构建 | 固定 `global.json`（`10.0.405` + `latestPatch` 补丁带内滚进）、`packages.lock.json` 与 `dotnet restore --locked-mode`；模块资产由独立装配脚本按来源哈希校验并复制 | 锁定 SDK 特性带、NuGet 传递依赖与模块文件，避免干净 CI 产出缺模块包 |
 
 ### 3.2 编译与裁剪策略
 
