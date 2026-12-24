@@ -91,9 +91,6 @@ function Copy-VerifiedModuleSet {
     if (-not $resolvedSource -and $env:CST_PWSH_MODULES_SOURCE -and (Test-Path -LiteralPath $env:CST_PWSH_MODULES_SOURCE)) {
         $resolvedSource = $env:CST_PWSH_MODULES_SOURCE
     }
-    if (-not $resolvedSource -and -not $ZipPath -and (Test-Path 'E:\tmp\2026-12-23\cst-pwsh-proto\Modules')) {
-        $resolvedSource = 'E:\tmp\2026-12-23\cst-pwsh-proto\Modules'
-    }
 
     if ($resolvedSource) {
         Write-Information -MessageData "[build-runtime] Copying and verifying 25 module files from: $resolvedSource" -InformationAction Continue
@@ -175,8 +172,7 @@ $dotnet = Resolve-Dotnet10 -Explicit $DotnetExe -ProjectDir $projDir
 Write-Information -MessageData "[build-runtime] Using dotnet $($dotnet.Version) at $($dotnet.Exe)" -InformationAction Continue
 
 if (-not $OutDir) {
-    $today = Get-Date -Format 'yyyy-MM-dd'
-    $OutDir = "E:\tmp\$today\cst-pwsh-build\$TrimProfile"
+    $OutDir = Join-Path ([System.IO.Path]::GetTempPath()) "cst-pwsh-build\$TrimProfile"
 }
 if (-not [System.IO.Path]::IsPathRooted($OutDir)) {
     $OutDir = Join-Path (Get-Location).Path $OutDir
@@ -254,7 +250,7 @@ try {
     foreach ($m in $lock.moduleFiles) { [void]$expectedSet.Add($m.path) }
 
     $actualFiles = Get-ChildItem -LiteralPath $OutDir -Recurse -File | ForEach-Object {
-        $_.FullName.Substring($OutDir.Length + 1).Replace('\', '/')
+        [System.IO.Path]::GetRelativePath($OutDir, $_.FullName).Replace('\', '/')
     }
     $actualSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($a in $actualFiles) { [void]$actualSet.Add($a) }
