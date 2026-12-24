@@ -486,8 +486,8 @@ $global:LASTEXITCODE = $null
 $Error.Clear()
 "#;
 
-/// Executes a validated Windows PowerShell 5.1 command in an isolated temp directory,
-/// sanitized environment, closed stdin pipe, and dedicated `KILL_ON_JOB_CLOSE` Job Object.
+/// Runs an audited PowerShell 7 step in an isolated temp directory with a sanitized
+/// environment, a UTF-8 script pipe and a dedicated `KILL_ON_JOB_CLOSE` Job Object.
 pub async fn execute_powershell_step(
     req: RunbookExecRequest,
     on_output: Option<StreamOutputCallback>,
@@ -590,6 +590,23 @@ enum ProcessOutcome {
     Cancelled,
 }
 
+#[cfg(any(windows, test))]
+fn check_script_delivery(
+    outcome: &ProcessOutcome,
+    write: std::thread::Result<std::io::Result<()>>,
+) -> Result<(), String> {
+    // Killing the job intentionally breaks the input pipe.
+    if matches!(
+        outcome,
+        ProcessOutcome::Cancelled | ProcessOutcome::TimedOut
+    ) {
+        return Ok(());
+    }
+    write
+        .map_err(|_| "命令输入写入线程异常退出。".to_owned())?
+        .map_err(|e| format!("写入命令清单脚本失败：{e}"))
+}
+
 struct BlockingExecResult {
     outcome: ProcessOutcome,
     raw_output: Vec<u8>,
@@ -686,6 +703,12 @@ fn summarize_failure(code: i32, output: &str) -> String {
 /// the preview window start.
 #[cfg(any(windows, test))]
 fn build_streaming_preview(raw: &[u8]) -> String {
+    // A preview may end in the middle of a UTF-8 character. Wait for the next read
+    // instead of decoding the whole otherwise valid line as GB18030.
+    let raw = match std::str::from_utf8(raw) {
+        Err(e) if e.error_len().is_none() && !raw.contains(&0) => &raw[..e.valid_up_to()],
+        _ => raw,
+    };
     let redacted = redact_output(
         &normalize_console_output(&decode_console_bytes(raw), true),
         true,
@@ -1090,12 +1113,13 @@ fn run_windows_ps51_blocking(
         std::mem::forget(stdin_writer);
         let mut stdin_pipe = File::from_raw_handle(raw_stdin_write.0);
         let script_bytes = script_utf8.into_bytes();
+        let start_time = Instant::now();
         let stdin_writer_thread = std::thread::Builder::new()
             .name("cst-rb-stdin".to_owned())
             .spawn(move || {
                 use std::io::Write;
-                let _ = stdin_pipe.write_all(&script_bytes);
-                let _ = stdin_pipe.flush();
+                stdin_pipe.write_all(&script_bytes)?;
+                stdin_pipe.flush()
             })
             .map_err(|e| format!("无法启动命令输入写入线程：{e}"))?;
 
@@ -1113,7 +1137,6 @@ fn run_windows_ps51_blocking(
         )
         .map_err(|e| format!("无法启动输出读取线程：{e}"))?;
 
-        let start_time = Instant::now();
         let throttle = Duration::from_millis(STREAM_THROTTLE_MS);
         let mut last_emit = None::<Instant>;
         let outcome = loop {
@@ -1150,6 +1173,10 @@ fn run_windows_ps51_blocking(
                 break Ok(ProcessOutcome::TimedOut);
             }
             match WaitForSingleObject(process.0, 30) {
+                WAIT_OBJECT_0 if cancel.is_cancelled() => break Ok(ProcessOutcome::Cancelled),
+                WAIT_OBJECT_0 if start_time.elapsed() >= timeout => {
+                    break Ok(ProcessOutcome::TimedOut);
+                }
                 WAIT_OBJECT_0 => {
                     let mut code = 0u32;
                     break GetExitCodeProcess(process.0, &mut code)
@@ -1179,11 +1206,12 @@ fn run_windows_ps51_blocking(
         let _ = TerminateJobObject(job.0, 1);
         drop(job); // KILL_ON_JOB_CLOSE applies even if explicit termination failed.
         let _ = WaitForSingleObject(process.0, 500);
-        let _ = stdin_writer_thread.join();
+        let write_result = stdin_writer_thread.join();
         // Only the reader touches the pipe. Bound teardown even if another process keeps writing.
         drain_output_reader(&reader_thread, &read_progress, &abort_read);
         let read_result = reader_thread.join();
         let outcome = outcome?;
+        check_script_delivery(&outcome, write_result)?;
         read_result
             .map_err(|_| "输出读取线程异常退出。".to_owned())?
             .map_err(|e| format!("读取命令输出失败：{e}"))?;
@@ -1303,7 +1331,7 @@ fn run_windows_ps51_blocking(
     _: Option<&StreamOutputCallback>,
     _: bool,
 ) -> Result<BlockingExecResult, String> {
-    Err("交互式 Runbook 仅支持 Windows PowerShell 5.1。".into())
+    Err("交互式 Runbook 仅支持 Windows 上的内置 PowerShell 7。".into())
 }
 
 struct SpillOutput {
@@ -2014,6 +2042,36 @@ mod tests {
     }
 
     #[test]
+    fn broken_stdin_never_reports_success_or_masks_an_interruption() {
+        let broken = || Ok(Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe)));
+        for outcome in [
+            ProcessOutcome::Exited(0),
+            ProcessOutcome::NativeSuccess(1),
+            ProcessOutcome::RemoveItemSkipped,
+        ] {
+            assert!(check_script_delivery(&outcome, broken()).is_err());
+        }
+        for outcome in [ProcessOutcome::Cancelled, ProcessOutcome::TimedOut] {
+            assert!(check_script_delivery(&outcome, broken()).is_ok());
+        }
+    }
+
+    #[test]
+    fn preview_preserves_chinese_across_split_utf8_and_ansi_sequences() {
+        let line = "输出中文".as_bytes();
+        assert_eq!(build_streaming_preview(&line[..line.len() - 1]), "输出中");
+        assert_eq!(build_streaming_preview(b"ok\x1b[3"), "ok");
+        assert_eq!(
+            build_streaming_preview("前\x1b[31m红\x1b[0m\x1b]0;title\x07尾".as_bytes()),
+            "前红尾"
+        );
+        assert_eq!(
+            normalize_console_output("前\x1b]8;;url\x1b\\正文\x1b]8;;\x1b\\尾", false),
+            "前正文尾"
+        );
+    }
+
+    #[test]
     fn preview_and_overflow_require_a_known_line_boundary() {
         let long = format!("Key Content: {}", "测试".repeat(STREAM_PREVIEW_BYTES));
         assert!(!build_streaming_preview(long.as_bytes()).contains("测试"));
@@ -2275,6 +2333,11 @@ mod tests {
             .unwrap();
         assert_eq!(res_compound.status, "failed");
         assert_eq!(res_compound.exit_code, Some(1));
+        assert!(
+            res_compound.output.contains("__cst_nonexistent_path_xyz__"),
+            "{}",
+            res_compound.output
+        );
 
         // 3. `sfc /?` UTF-16LE output decoded cleanly without garbled NULs
         let req_sfc = RunbookExecRequest {

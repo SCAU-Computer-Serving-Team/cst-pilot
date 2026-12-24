@@ -755,9 +755,8 @@ async fn codemode_calls_pwsh_unpacks_json_data_and_forwards_truncation_warning()
         .parent()
         .unwrap()
         .to_path_buf();
-    if cst_kit::pwsh::verify_pwsh_runtime(&repo_root).is_err() {
-        return;
-    }
+    cst_kit::pwsh::verify_pwsh_runtime(&repo_root)
+        .expect("codemode pwsh test requires a verified Windows runtime");
     let fixture = Fixture::new();
     fixture.write(
         "data/config/settings.json",

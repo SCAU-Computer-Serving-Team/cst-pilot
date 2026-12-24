@@ -22,6 +22,26 @@ export function runbookExecutionMatchesCard(
 	);
 }
 
+export function runbookShellLabel(shell: string, legacy?: boolean): string {
+	const lower = shell.trim().toLowerCase();
+	if (lower === "powershell" || lower === "pwsh") return legacy ? "Windows PowerShell 5.1" : "内置 PowerShell 7";
+	return lower === "cmd" ? "cmd" : "环境未知";
+}
+
+export function canStartRunbookStep(view: Extract<SpecialToolView, { kind: "runbook" }>, index: number): boolean {
+	const policy = view.stepPolicies[index];
+	return (
+		view.status === "success" &&
+		!view.deprecated &&
+		!view.execDisabled &&
+		!view.legacyEngine &&
+		view.execAvailable &&
+		view.machineMatched &&
+		policy?.executable === true &&
+		!policy.blockedReason
+	);
+}
+
 export class RunbookConfirmStack {
 	private entries: { card: symbol; step: number }[] = [];
 

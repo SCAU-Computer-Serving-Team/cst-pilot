@@ -27,10 +27,9 @@ pub async fn handle_lifecycle_route(
     raw_body: &[u8],
 ) -> Result<Option<Response<SseOrBytesBody>>, ApiError> {
     if pathname == "/api/health" && (*method == Method::GET || *method == Method::HEAD) {
-        let runbook_exec_available = state.is_runbook_exec_available();
         let machine_fingerprint = cst_kit::runbook::exec::current_machine_fingerprint();
-        let active_shells = state.pwsh_shells.active_count();
-        let pwsh_capabilities = state.pwsh_capabilities();
+        let (active_shells, pwsh_capabilities) = state.pwsh_snapshot();
+        let runbook_exec_available = pwsh_capabilities.runbook.is_ready();
         let payload = match caller {
             CallerIdentity::App => json!({
                 "connected": true,
@@ -61,6 +60,7 @@ pub async fn handle_lifecycle_route(
 
     if pathname == "/api/state" && (*method == Method::GET || *method == Method::HEAD) {
         let mode_snap = state.mode.mode_snapshot().await;
+        let (active_shells, pwsh_capabilities) = state.pwsh_snapshot();
         let is_browser_in_app_mode = matches!(caller, CallerIdentity::Web { .. })
             && mode_snap.mode == ChannelMode::AppActive;
         let (sessions_json, stage) = if is_browser_in_app_mode {
@@ -80,9 +80,9 @@ pub async fn handle_lifecycle_route(
                 "multiplexStream": true,
                 "connected": true,
                 "elevated": state.is_elevated(),
-                "runbookExecAvailable": state.is_runbook_exec_available(),
-                "activeShells": state.pwsh_shells.active_count(),
-                "pwshCapabilities": state.pwsh_capabilities(),
+                "runbookExecAvailable": pwsh_capabilities.runbook.is_ready(),
+                "activeShells": active_shells,
+                "pwshCapabilities": pwsh_capabilities,
                 "commands": state_commands(state.host.kit()),
             }),
             method,
@@ -109,25 +109,34 @@ pub async fn handle_lifecycle_route(
         )));
     }
 
-    if pathname == "/api/pwsh/shell" && *method == Method::POST {
-        if query.is_some_and(|q| !q.is_empty()) {
+    if matches!(pathname, "/api/pwsh/shell" | "/api/pwsh/shell/close-all")
+        && *method == Method::POST
+    {
+        if query.is_some() || !raw_body.is_empty() {
             return Err(ApiError::new(
                 StatusCode::BAD_REQUEST,
                 "invalid_request",
-                "内置 PowerShell 终端入口不接受查询参数",
-            ));
-        }
-        if !raw_body.iter().all(|b| b.is_ascii_whitespace()) {
-            return Err(ApiError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                "内置 PowerShell 终端入口不接受请求体参数",
+                "内置 PowerShell 终端入口不接受查询参数或请求体",
             ));
         }
         let _admission = state
             .mode
             .admit_write(caller, Some(state.host.kit().activity_gate()))
             .await?;
+        if pathname == "/api/pwsh/shell/close-all" {
+            let closed = state.pwsh_shells.close_all().map_err(|remaining| {
+                ApiError::new(
+                    StatusCode::CONFLICT,
+                    "pwsh_shell_close_failed",
+                    format!("仍有 {remaining} 个内置 PowerShell 终端未退出，请关闭后重试。"),
+                )
+            })?;
+            return Ok(Some(json_response(
+                StatusCode::OK,
+                &json!({ "closed": closed, "activeShells": 0 }),
+                method,
+            )));
+        }
         let launched = state
             .pwsh_shells
             .launch(state.kit_root(), state.is_elevated())
@@ -138,36 +147,6 @@ pub async fn handle_lifecycle_route(
                 "pid": launched.pid,
                 "activeShells": launched.active_shells,
                 "elevated": launched.elevated,
-            }),
-            method,
-        )));
-    }
-
-    if pathname == "/api/pwsh/shell/close-all" && *method == Method::POST {
-        if query.is_some_and(|q| !q.is_empty()) {
-            return Err(ApiError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                "关闭内置终端入口不接受查询参数",
-            ));
-        }
-        if !raw_body.iter().all(|b| b.is_ascii_whitespace()) {
-            return Err(ApiError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                "关闭内置终端入口不接受请求体参数",
-            ));
-        }
-        let _admission = state
-            .mode
-            .admit_write(caller, Some(state.host.kit().activity_gate()))
-            .await?;
-        let closed = state.pwsh_shells.close_all();
-        return Ok(Some(json_response(
-            StatusCode::OK,
-            &json!({
-                "closed": closed,
-                "activeShells": state.pwsh_shells.active_count(),
             }),
             method,
         )));

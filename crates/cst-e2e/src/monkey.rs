@@ -283,11 +283,20 @@ pub mod sandbox {
             bitlocker_executor: Some(Executor::new(Arc::new(FakeBitLockerVolume::default()))),
             open_runbook: Some(Arc::new(|_| Box::pin(async { Ok(()) }))),
             runbook_executor: Some(runbook_executor),
+            // Keyboard activation and slash commands also reach this endpoint.
+            pwsh_shell_launcher: Some(Arc::new(|_| Ok(40_001))),
             export_renderer: Some(Arc::new(FakeExportRenderer)),
             open_export_directory: Some(Arc::new(|_| Box::pin(async { Ok(()) }))),
             ..Default::default()
         };
         (options, log)
+    }
+
+    #[test]
+    fn monkey_never_opens_a_real_console() {
+        let (options, _) = fake_monkey_server_options();
+        let launch = options.pwsh_shell_launcher.expect("isolated launcher");
+        assert_eq!(launch(Path::new(".")).unwrap(), 40_001);
     }
 
     /// Seeds MockLLM with safe read-only tool calls, a scary-looking confirm-gated fake runbook,

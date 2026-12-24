@@ -925,6 +925,33 @@ fn independent_process_update_lock_is_released_after_termination() {
 }
 
 #[test]
+fn pwsh_runtime_is_restored_on_health_failure() {
+    let f = Fixture::new();
+    let exe = cst_updater::pwsh_runtime::PWSH_EXE_REL_PATH;
+    let manifest = cst_updater::pwsh_runtime::PWSH_MANIFEST_REL_PATH;
+    f.write(exe, b"old pwsh");
+    f.write(manifest, b"old manifest");
+    let host = Host {
+        fail: true,
+        ..Host::default()
+    };
+    assert_eq!(
+        Applier::new(&f.root, key())
+            .unwrap()
+            .apply(f.package(), &host, &CancellationToken::new())
+            .unwrap(),
+        ApplyOutcome::RolledBack
+    );
+    assert_eq!(f.read(exe), b"old pwsh");
+    assert_eq!(f.read(manifest), b"old manifest");
+    assert!(
+        !f.root
+            .join(cst_updater::pwsh_runtime::PWSH_CONFIG_REL_PATH)
+            .exists()
+    );
+}
+
+#[test]
 fn transient_windows_file_occupancy_is_retried_without_losing_the_old_program() {
     struct Hold(PathBuf);
     impl ApplyObserver for Hold {
@@ -945,6 +972,8 @@ fn transient_windows_file_occupancy_is_retried_without_losing_the_old_program() 
         }
     }
     let f = Fixture::new();
+    let runtime_host = cst_updater::pwsh_runtime::PWSH_EXE_REL_PATH;
+    f.write(runtime_host, b"old pwsh");
     let mut package = f.package();
     assert_eq!(
         Applier::new(&f.root, key())
@@ -952,7 +981,7 @@ fn transient_windows_file_occupancy_is_retried_without_losing_the_old_program() 
             .apply_observed(
                 &mut package,
                 &Host::default(),
-                &Hold(f.root.join("app/BUILD-INFO.json")),
+                &Hold(f.root.join(runtime_host)),
                 &CancellationToken::new()
             )
             .unwrap(),

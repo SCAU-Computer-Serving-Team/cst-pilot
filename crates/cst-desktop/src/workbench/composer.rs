@@ -231,6 +231,14 @@ pub const SLASH_CATALOG: &[SlashEntrySpec] = &[
     },
 ];
 
+fn shell_submission(draft: &ComposerDraft) -> Option<bool> {
+    let mut words = draft.text.split_whitespace();
+    if !words.next()?.eq_ignore_ascii_case("/shell") {
+        return None;
+    }
+    Some(words.next().is_none() && draft.images.is_empty() && draft.tokens.is_empty())
+}
+
 fn icon_for_token_key(key: &str) -> IconName {
     if key.starts_with("file:") {
         return IconName::FileText;
@@ -1773,12 +1781,16 @@ impl ComposerView {
         self.push_to_workspace(cx);
 
         // Handle direct `/shell` submission (typed or pasted without selecting from slash popup)
-        let is_direct_shell = self.client.with_workspace(|ws| {
-            ws.draft(&self.draft_key).is_some_and(|d| {
-                d.images.is_empty() && d.tokens.is_empty() && d.text.trim() == "/shell"
-            })
-        });
-        if is_direct_shell {
+        let shell = self
+            .client
+            .with_workspace(|ws| ws.draft(&self.draft_key).and_then(shell_submission));
+        if let Some(valid) = shell {
+            if !valid {
+                cx.emit(ComposerHostEvent::ErrorMessage(
+                    "`/shell` 不接受参数，请直接输入 `/shell` 打开内置 PowerShell 终端。".into(),
+                ));
+                return;
+            }
             let key = self.draft_key.clone();
             self.cancel_voice_all_inner(cx);
             self.client.with_workspace_mut(|ws| {
@@ -6300,6 +6312,25 @@ fn drain_pcm16_buffer(buf: &Arc<Mutex<Vec<u8>>>, min_bytes: usize) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_is_a_local_command_and_rejects_extra_draft_content() {
+        let mut draft = ComposerDraft {
+            text: " /SHELL ".into(),
+            ..Default::default()
+        };
+        assert_eq!(shell_submission(&draft), Some(true));
+        draft.text = "/shell extra".into();
+        assert_eq!(shell_submission(&draft), Some(false));
+        draft.text = "/shells".into();
+        assert_eq!(shell_submission(&draft), None);
+        draft.text = "/shell".into();
+        draft.tokens.push(DraftToken::FileRef {
+            path: "note".into(),
+            display_name: "note".into(),
+        });
+        assert_eq!(shell_submission(&draft), Some(false));
+    }
 
     #[test]
     fn probe_and_cached_voice_pack_use_the_same_wait_state() {

@@ -232,7 +232,23 @@ export async function openPwshShell(): Promise<PwshShellLaunchResult> {
 				code,
 			);
 		}
-		return data as PwshShellLaunchResult;
+		if (
+			!data ||
+			typeof data !== "object" ||
+			!("pid" in data) ||
+			typeof data.pid !== "number" ||
+			!Number.isSafeInteger(data.pid) ||
+			data.pid <= 0 ||
+			!("activeShells" in data) ||
+			typeof data.activeShells !== "number" ||
+			!Number.isSafeInteger(data.activeShells) ||
+			data.activeShells <= 0 ||
+			!("elevated" in data) ||
+			typeof data.elevated !== "boolean"
+		) {
+			throw new ApiFailure("无法确认内置 PowerShell 终端是否已打开。", response.status, "invalid_response");
+		}
+		return { pid: data.pid, activeShells: data.activeShells, elevated: data.elevated };
 	} finally {
 		releaseForeground();
 	}

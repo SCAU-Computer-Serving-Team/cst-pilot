@@ -7,7 +7,7 @@ pub mod status;
 pub(crate) mod worker;
 
 pub use status::{EntryAvailability, PwshCapabilities, RuntimeIntegrityState};
-pub use worker::{verify_bootstrap_asset, verify_pwsh_runtime};
+pub use worker::{runtime_snapshot, verify_bootstrap_asset, verify_pwsh_runtime};
 
 use std::path::Path;
 use std::sync::Arc;
@@ -1153,6 +1153,45 @@ $arr = @('fe80::1', "mins=$($span.TotalMinutes)")
             ok_assoc.stdout
         );
         rt.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn shared_integrity_failure_retires_warm_worker_until_repaired() {
+        let root = std::env::temp_dir().join(format!("pwsh-warm-{}", uuid::Uuid::new_v4()));
+        let source = repo_kit_root().join("app/tools/pwsh");
+        let target = root.join("app/tools/pwsh");
+        for rel in cst_updater::pwsh_runtime::scan_runtime_files(&source)
+            .unwrap()
+            .keys()
+        {
+            let path = target.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::copy(source.join(rel), path).unwrap();
+        }
+        if source.join("runtime-manifest.json").is_file() {
+            std::fs::copy(
+                source.join("runtime-manifest.json"),
+                target.join("runtime-manifest.json"),
+            )
+            .unwrap();
+        }
+        let kit = crate::kit::Kit::new(&root).unwrap();
+        let state = crate::kit::root_state_for(&root).unwrap();
+        let rt = &state.pwsh;
+        run_live(rt, "1", true, 10).await.unwrap();
+        assert!(rt.live_pid().await.is_some());
+        let config = target.join("powershell.config.json");
+        std::fs::remove_file(&config).unwrap();
+        let caps = kit.pwsh_capabilities(false, None, false);
+        assert!(!caps.shell.is_ready() && !caps.runbook.is_ready() && !caps.sandbox.is_ready());
+        assert!(runtime_snapshot(&root).is_err());
+        assert!(rt.live_pid().await.is_none());
+        std::fs::copy(source.join("powershell.config.json"), config).unwrap();
+        assert!(verify_pwsh_runtime(&root).is_ok());
+        assert!(runtime_snapshot(&root).is_ok());
+        assert_eq!(run_live(rt, "2", true, 10).await.unwrap().stdout, "2");
+        rt.shutdown().await;
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

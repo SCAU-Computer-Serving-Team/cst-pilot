@@ -3049,8 +3049,19 @@ impl RunbookSafetyTier {
     }
 }
 
-fn format_runbook_shell_name(shell: &str) -> String {
+#[test]
+fn runbook_legacy_identity_does_not_recommend_the_bundled_engine() {
+    assert!(format_runbook_shell_name("powershell", true).contains("重新生成"));
+    assert_eq!(format_runbook_shell_name("cmd", true), "cmd");
+    assert_eq!(
+        format_runbook_shell_name("pwsh", false),
+        "内置 PowerShell 7"
+    );
+}
+
+fn format_runbook_shell_name(shell: &str, legacy: bool) -> String {
     match shell.trim().to_ascii_lowercase().as_str() {
+        "" | "powershell" | "pwsh" if legacy => "历史 5.1 清单 · 请重新生成后运行".to_owned(),
         "" | "powershell" | "pwsh" => "内置 PowerShell 7".to_owned(),
         "cmd" => "cmd".to_owned(),
         _ => shell.trim().to_owned(),
@@ -3250,6 +3261,7 @@ fn render_standalone_runbook_block(
         version,
         planned: _,
         delivery,
+        legacy_engine,
         errors,
         ..
     }) = projected
@@ -3513,11 +3525,12 @@ fn render_standalone_runbook_block(
             }
 
             // Environment + per-step icon-only copy action (`环境与动作行`)
-            let shell_name = format_runbook_shell_name(&cmd.shell);
-            let is_ps_step = matches!(
-                cmd.shell.trim().to_ascii_lowercase().as_str(),
-                "" | "powershell" | "pwsh"
-            );
+            let shell_name = format_runbook_shell_name(&cmd.shell, legacy_engine);
+            let is_ps_step = !legacy_engine
+                && matches!(
+                    cmd.shell.trim().to_ascii_lowercase().as_str(),
+                    "" | "powershell" | "pwsh"
+                );
             let copy_key = format!("{block_id}-cmd-{ci}");
             let (copy_glyph, copy_fg) = copy_icon_for(
                 active_copied_key,

@@ -852,8 +852,7 @@ fn enrich_runbook_details_in_object(
     };
     let exec_disabled = disable_runbook_exec || cst_os::runbook_exec_opt_out();
     let exec_available = !exec_disabled
-        && (has_custom_runbook_executor
-            || cst_kit::runbook::exec::runbook_exec_available_for_root(kit_root));
+        && (has_custom_runbook_executor || cst_kit::pwsh::runtime_snapshot(kit_root).is_ok());
     let machine_matched = cst_kit::runbook::exec::plan_matches_current_machine(
         rb.get("machineFingerprint").and_then(Value::as_str),
     );

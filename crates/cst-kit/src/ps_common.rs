@@ -1094,7 +1094,18 @@ fn looks_like_utf16le_slice(bytes: &[u8]) -> bool {
 
 /// Strips PowerShell 5.1 `#< CLIXML` progress/stderr XML noise and normalizes CR/LF.
 pub fn normalize_console_output(text: &str, streaming: bool) -> String {
-    let stripped = strip_clixml(text, streaming);
+    // Native tools and direct console writes can bypass the PowerShell host UI.
+    // Strip CSI and OSC after reassembly, including an unfinished preview suffix.
+    static ANSI: OnceLock<Regex> = OnceLock::new();
+    let plain = ANSI
+        .get_or_init(|| {
+            Regex::new(
+                r"\x1b(?:\[[0-?]*[ -/]*(?:[@-~]|\z)|\][^\x07\x1b\r\n]*(?:\x07|\x1b\\|\z)|\z)",
+            )
+            .expect("ANSI terminal sequences")
+        })
+        .replace_all(text, "");
+    let stripped = strip_clixml(&plain, streaming);
     let normalized = stripped.replace("\r\n", "\n");
     let mut lines = Vec::new();
     for raw_line in normalized.split('\n') {

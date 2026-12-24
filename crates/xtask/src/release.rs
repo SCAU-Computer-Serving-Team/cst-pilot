@@ -23,12 +23,11 @@ use cst_updater::manifest::{
     validate_release_url,
 };
 use cst_updater::pwsh_runtime::{
-    MAX_RUNTIME_FILE_BYTES, MAX_RUNTIME_MANIFEST_BYTES, OFFICIAL_RUNTIME_PUBLIC_KEY_B64,
-    PWSH_CONFIG_REL_PATH, PWSH_EXE_REL_PATH, PWSH_MANIFEST_REL_PATH, PWSH_PROTOCOL_VERSION,
-    PWSH_RUNTIME_DIR, PWSH_RUNTIME_DOMAIN, PWSH_RUNTIME_PLATFORM, RuntimeManifestPayload,
-    SignedRuntimeManifest, build_signed_runtime_manifest, compiled_runtime_key_from_opt,
-    extract_single_runtime_marker, scan_runtime_files, validate_manifest_payload,
-    verify_pwsh_runtime_with_options,
+    MAX_RUNTIME_FILE_BYTES, MAX_RUNTIME_MANIFEST_BYTES, PWSH_CONFIG_REL_PATH, PWSH_EXE_REL_PATH,
+    PWSH_MANIFEST_REL_PATH, PWSH_PROTOCOL_VERSION, PWSH_RUNTIME_DIR, PWSH_RUNTIME_DOMAIN,
+    PWSH_RUNTIME_PLATFORM, RuntimeFileEntry, RuntimeManifestPayload, SignedRuntimeManifest,
+    build_signed_runtime_manifest, compiled_runtime_key_from_opt, extract_single_runtime_marker,
+    parse_manifest_payload, scan_runtime_files, verify_pwsh_runtime_with_options,
 };
 #[cfg(windows)]
 use cst_updater::verify::VerifiedPackage;
@@ -1302,9 +1301,16 @@ fn extract_server_runtime_marker(
     Ok(marker)
 }
 
+fn configured_runtime_key() -> Result<ReleaseKey, String> {
+    #[cfg(not(test))]
+    let configured = env::var(ENV_PWSH_RUNTIME_PUBLIC_KEY).ok();
+    #[cfg(test)]
+    let configured = Some(STANDARD.encode(tests::runtime_signer().verifying_key().as_bytes()));
+    compiled_runtime_key_from_opt(configured.as_deref())
+}
+
 pub fn verify_pwsh_runtime_pair(kit_dir: &Path) -> Result<(), String> {
-    let runtime_key =
-        compiled_runtime_key_from_opt(env::var(ENV_PWSH_RUNTIME_PUBLIC_KEY).ok().as_deref())?;
+    let runtime_key = configured_runtime_key()?;
     verify_pwsh_runtime_pair_with_key(kit_dir, &runtime_key)
 }
 
@@ -1351,45 +1357,17 @@ pub fn verify_pwsh_runtime_pair_with_key(
     Ok(())
 }
 
-fn resolve_zip_runtime_verifying_key(
-    marker_fp: &str,
-    fallback_release_pub_b64: Option<&str>,
-) -> Result<ReleaseKey, String> {
-    if let Ok(env_key_raw) = env::var(ENV_PWSH_RUNTIME_PUBLIC_KEY)
-        && !env_key_raw.trim().is_empty()
-    {
-        let key = compiled_runtime_key_from_opt(Some(&env_key_raw))?;
-        if key.fingerprint() != marker_fp {
-            return Err(format!(
-                "服务端内嵌 PowerShell 运行时公钥指纹（{marker_fp}）与 {ENV_PWSH_RUNTIME_PUBLIC_KEY}（{}）不一致。",
-                key.fingerprint()
-            ));
-        }
-        return Ok(key);
-    }
-    let official = compiled_runtime_key_from_opt(Some(OFFICIAL_RUNTIME_PUBLIC_KEY_B64))?;
-    if official.fingerprint() == marker_fp {
-        return Ok(official);
-    }
-    if let Some(raw_b64) = fallback_release_pub_b64 {
-        let rel_key = compiled_runtime_key_from_opt(Some(raw_b64))?;
-        if rel_key.fingerprint() == marker_fp {
-            return Ok(rel_key);
-        }
-    }
-    Err(format!(
-        "服务端内嵌 PowerShell 运行时公钥指纹（{marker_fp}）与受信任运行时公钥不匹配。"
-    ))
-}
-
 fn verify_pwsh_runtime_in_zip(
     archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
     server_bin: &[u8],
-    fallback_release_pub_b64: Option<&str>,
 ) -> Result<(), String> {
     let marker = extract_server_runtime_marker(server_bin)?;
-    let runtime_key =
-        resolve_zip_runtime_verifying_key(&marker.key_fingerprint, fallback_release_pub_b64)?;
+    let runtime_key = configured_runtime_key()?;
+    if marker.key_fingerprint != runtime_key.fingerprint() {
+        return Err(format!(
+            "服务端内嵌 PowerShell 运行时公钥指纹不匹配，请检查 {ENV_PWSH_RUNTIME_PUBLIC_KEY}。"
+        ));
+    }
 
     let read_entry = |arch: &mut zip::ZipArchive<Cursor<&[u8]>>,
                       rel: &str,
@@ -1434,9 +1412,7 @@ fn verify_pwsh_runtime_in_zip(
             &signed.signature,
         )
         .map_err(|_| "发行 ZIP 内 PowerShell 运行时 Ed25519 签名验证失败。".to_owned())?;
-    let payload: RuntimeManifestPayload = serde_json::from_str(&signed.payload)
-        .map_err(|_| "发行 ZIP 内 PowerShell 运行时清单载荷字段无效。".to_owned())?;
-    validate_manifest_payload(&payload, marker.protocol_version)?;
+    let payload = parse_manifest_payload(&signed.payload, marker.protocol_version)?;
 
     let pwsh_exe = read_entry(archive, PWSH_EXE_REL_PATH, MAX_RUNTIME_FILE_BYTES)?;
     verify_pe64_windows_cui_binary(&pwsh_exe, PWSH_EXE_REL_PATH)?;
@@ -1457,11 +1433,17 @@ fn verify_pwsh_runtime_in_zip(
         let Some(sub) = name.strip_prefix(&rt_zip_prefix) else {
             continue;
         };
-        if sub.eq_ignore_ascii_case("runtime-manifest.json") {
+        if sub == "runtime-manifest.json" {
             continue;
         }
-        if entry.size() > MAX_RUNTIME_FILE_BYTES {
-            return Err(format!("发行 ZIP 内 PowerShell 运行时文件超限：{sub}。"));
+        if payload
+            .files
+            .get(sub)
+            .is_none_or(|f| f.bytes != entry.size())
+        {
+            return Err(format!(
+                "发行 ZIP 内 PowerShell 运行时文件与签名清单不符：{sub}。"
+            ));
         }
         let mut hasher = Sha256::new();
         let mut buf = [0u8; 64 * 1024];
@@ -1474,7 +1456,7 @@ fn verify_pwsh_runtime_in_zip(
                 break;
             }
             read_total = read_total.saturating_add(n as u64);
-            if read_total > MAX_RUNTIME_FILE_BYTES {
+            if read_total > entry.size() {
                 return Err(format!("发行 ZIP 内 PowerShell 运行时文件超限：{sub}。"));
             }
             hasher.update(&buf[..n]);
@@ -1608,14 +1590,17 @@ fn verify_no_key_leak_in_dir(
                 "安全阻断：运行时目录内 {rel} 与私钥文件为同一文件。"
             ));
         }
-        if len > 4 * 1024 * 1024 {
-            continue;
+        if len > MAX_RUNTIME_FILE_BYTES {
+            return Err(format!("运行时文件 {rel} 超出允许大小。"));
         }
-        let mut buf = Vec::with_capacity(len as usize);
+        let mut buf = Zeroizing::new(Vec::with_capacity(len as usize));
         (&mut f)
-            .take(4 * 1024 * 1024 + 1)
+            .take(len + 1)
             .read_to_end(&mut buf)
             .map_err(|e| format!("扫描运行时文件 {rel} 失败：{e}"))?;
+        if buf.len() as u64 != len {
+            return Err(format!("扫描期间运行时文件 {rel} 发生变化。"));
+        }
         let needles: &[&[u8]] = &[
             seed.as_slice(),
             std_b64.as_bytes(),
@@ -1638,8 +1623,49 @@ fn verify_no_key_leak_in_dir(
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RuntimeLock {
+    expected_root_files: Vec<String>,
+    module_files: Vec<LockedModule>,
+}
+
+#[derive(Deserialize)]
+struct LockedModule {
+    path: String,
+    #[serde(flatten)]
+    entry: RuntimeFileEntry,
+}
+
+impl RuntimeLock {
+    fn validate(
+        &self,
+        files: &std::collections::BTreeMap<String, RuntimeFileEntry>,
+    ) -> Result<(), String> {
+        let mut remaining = files.clone();
+        for path in &self.expected_root_files {
+            if remaining.remove(path).is_none_or(|entry| entry.bytes == 0) {
+                return Err(format!("运行时缺少非空根文件：{path}。"));
+            }
+        }
+        for module in &self.module_files {
+            if remaining.remove(&module.path).as_ref() != Some(&module.entry) {
+                return Err(format!(
+                    "运行时模块与 runtime.lock.json 不一致：{}。",
+                    module.path
+                ));
+            }
+        }
+        if let Some((path, _)) = remaining.first_key_value() {
+            return Err(format!("运行时包含 runtime.lock.json 未登记文件：{path}。"));
+        }
+        Ok(())
+    }
+}
+
 fn sign_pwsh_runtime_dir(
     args: &SignPwshRuntimeArgs,
+    lock: &RuntimeLock,
 ) -> Result<(usize, u64, String, PathBuf), String> {
     let (signing_key, release_key, _pub_b64, signing_seed, key_id) =
         load_signing_key(&args.private_key_file)?;
@@ -1657,6 +1683,7 @@ fn sign_pwsh_runtime_dir(
     verify_pwsh_config_bytes(&cfg_bytes)?;
 
     let files = scan_runtime_files(&args.dir)?;
+    lock.validate(&files)?;
     verify_no_key_leak_in_dir(&args.dir, &files, &signing_seed, &key_id)?;
     let total_bytes: u64 = files.values().map(|e| e.bytes).sum();
     let file_count = files.len();
@@ -1671,8 +1698,12 @@ fn sign_pwsh_runtime_dir(
     };
     let manifest_bytes = build_signed_runtime_manifest(&payload, &signing_key)?;
     let manifest_path = args.dir.join("runtime-manifest.json");
-    fs::write(&manifest_path, &manifest_bytes)
-        .map_err(|e| format!("写入 {} 失败：{e}", manifest_path.display()))?;
+    write_manifest_file_atomic(
+        &manifest_path,
+        None,
+        &[&args.private_key_file],
+        &manifest_bytes,
+    )?;
 
     let read_back = read_bounded_regular_file(
         &manifest_path,
@@ -1688,9 +1719,7 @@ fn sign_pwsh_runtime_dir(
             &signed.signature,
         )
         .map_err(|_| "runtime-manifest.json 自检验签失败。".to_owned())?;
-    let verified_payload: RuntimeManifestPayload = serde_json::from_str(&signed.payload)
-        .map_err(|_| "runtime-manifest.json 自检载荷解析失败。".to_owned())?;
-    validate_manifest_payload(&verified_payload, args.protocol_version)?;
+    let verified_payload = parse_manifest_payload(&signed.payload, args.protocol_version)?;
     let rescan = scan_runtime_files(&args.dir)?;
     if rescan != verified_payload.files {
         return Err("签名期间 PowerShell 运行时目录内容发生变化，自检失败。".into());
@@ -1706,7 +1735,10 @@ fn sign_pwsh_runtime_dir(
 
 pub fn run_sign_pwsh_runtime(raw_args: impl Iterator<Item = String>) -> Result<(), String> {
     let args = parse_sign_pwsh_runtime_args(raw_args)?;
-    let (count, total_bytes, fp, manifest_path) = sign_pwsh_runtime_dir(&args)?;
+    let lock: RuntimeLock =
+        serde_json::from_str(include_str!("../../../tools/cst-pwsh/runtime.lock.json"))
+            .map_err(|e| format!("runtime.lock.json 格式无效：{e}"))?;
+    let (count, total_bytes, fp, manifest_path) = sign_pwsh_runtime_dir(&args, &lock)?;
     println!(
         "[xtask] sign-pwsh-runtime PASS: version={} files={} bytes={} keyFingerprint={} manifest={}",
         args.runtime_version,
@@ -2622,7 +2654,7 @@ fn verify_in_memory_zip_release_invariants(
         SERVER_EXE_PATH,
         expected_channel_url,
     )?;
-    verify_pwsh_runtime_in_zip(&mut archive, &server_bin, Some(expected_public_key_b64))?;
+    verify_pwsh_runtime_in_zip(&mut archive, &server_bin)?;
     let server_exe_sha256 = format!("{:x}", Sha256::digest(&server_bin));
 
     let updater_bin = read_zip_entry(&mut archive, UPDATER_EXE_PATH, MAX_SERVER_ARCHIVE_BYTES)?;
@@ -4835,6 +4867,33 @@ mod tests {
     use tokio::net::TcpListener;
     use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
+    pub(super) fn runtime_signer() -> SigningKey {
+        SigningKey::from_bytes(&[42; 32])
+    }
+
+    #[test]
+    fn runtime_zip_rejects_an_unconfigured_release_key() {
+        let ota = SigningKey::from_bytes(&[15; 32]);
+        let key = ReleaseKey::from_bytes(ota.verifying_key().as_bytes()).unwrap();
+        let marker = cst_updater::pwsh_runtime::format_runtime_marker(
+            &key.fingerprint(),
+            PWSH_RUNTIME_PLATFORM,
+            PWSH_PROTOCOL_VERSION,
+            false,
+        );
+        let server = mock_pe64_gui_with_marker(2, &marker);
+        let bytes = ZipWriter::new(Cursor::new(Vec::new()))
+            .finish()
+            .unwrap()
+            .into_inner();
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes.as_slice())).unwrap();
+        assert!(
+            verify_pwsh_runtime_in_zip(&mut archive, &server)
+                .unwrap_err()
+                .contains("公钥指纹")
+        );
+    }
+
     fn mock_sfnt(magic: &[u8; 4]) -> Vec<u8> {
         let tables = [*b"cmap", *b"name"];
         let header_len = 12 + tables.len() * 16;
@@ -4983,14 +5042,48 @@ mod tests {
         )
         .unwrap();
         fs::remove_file(kit.join(PWSH_MANIFEST_REL_PATH)).unwrap();
-        let (count, _bytes, signed_fp, _) = sign_pwsh_runtime_dir(&SignPwshRuntimeArgs {
+        let module = "Modules/CimCmdlets/CimCmdlets.psd1";
+        let files = scan_runtime_files(&kit.join(PWSH_RUNTIME_DIR)).unwrap();
+        let lock = RuntimeLock {
+            expected_root_files: vec!["cst-pwsh.exe".into(), "powershell.config.json".into()],
+            module_files: vec![LockedModule {
+                path: module.into(),
+                entry: files[module].clone(),
+            }],
+        };
+        let real: RuntimeLock =
+            serde_json::from_str(include_str!("../../../tools/cst-pwsh/runtime.lock.json"))
+                .unwrap();
+        assert!(real.validate(&files).is_err());
+        let args = SignPwshRuntimeArgs {
             dir: kit.join(PWSH_RUNTIME_DIR),
             runtime_version: "7.6.11-cst.1".into(),
             trim_profile: "balanced".into(),
             protocol_version: PWSH_PROTOCOL_VERSION,
             private_key_file: key_file.clone(),
-        })
-        .unwrap();
+        };
+        let extra = args.dir.join("extra.dll");
+        fs::write(&extra, b"extra").unwrap();
+        assert!(sign_pwsh_runtime_dir(&args, &lock).is_err());
+        fs::remove_file(extra).unwrap();
+        let (count, _bytes, signed_fp, manifest) = sign_pwsh_runtime_dir(&args, &lock).unwrap();
+        let original = fs::read(&manifest).unwrap();
+        assert!(sign_pwsh_runtime_dir(&args, &lock).is_err());
+        assert_eq!(fs::read(&manifest).unwrap(), original);
+        let mut buf = vec![0u8; 4 * 1024 * 1024 + 1];
+        buf.extend_from_slice(&signing_key.to_bytes());
+        fs::write(args.dir.join("large.dat"), buf).unwrap();
+        let (_, _, _, seed, key_id) = load_signing_key(&key_file).unwrap();
+        assert!(
+            verify_no_key_leak_in_dir(
+                &args.dir,
+                &scan_runtime_files(&args.dir).unwrap(),
+                &seed,
+                &key_id
+            )
+            .is_err()
+        );
+        fs::remove_file(args.dir.join("large.dat")).unwrap();
         assert_eq!(count, 3);
         assert_eq!(signed_fp, fp);
         verify_pwsh_runtime_pair_with_key(&kit, &release_key).unwrap();
@@ -5006,13 +5099,11 @@ mod tests {
 
     const TEST_COMMIT_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
-    #[allow(clippy::too_many_arguments)]
     fn build_synthetic_dist_with_channel(
         root: &Path,
         version: &str,
         pub_b64: &str,
         pub_fp: &str,
-        key_file: &Path,
         manifest_url: &str,
         commit_sha: &str,
         build_info_json: Option<&str>,
@@ -5027,10 +5118,16 @@ mod tests {
                 "{{\"version\":\"{version}\",\"builtAt\":\"{built_at}\",\"platform\":\"windows-x86_64\",\"embedWeb\":true,\"updateEnabled\":true,\"updatePublicKeyFingerprint\":\"{pub_fp}\"}}\n"
             )
         });
-        let (signing_key, ..) = load_signing_key(key_file).unwrap();
+        let signing_key = runtime_signer();
+        let runtime_fp = configured_runtime_key().unwrap().fingerprint();
+        assert_ne!(runtime_fp, pub_fp);
         let marker = format_update_root_marker(manifest_url, pub_b64);
-        let rt_marker =
-            format_runtime_marker(pub_fp, PWSH_RUNTIME_PLATFORM, PWSH_PROTOCOL_VERSION, false);
+        let rt_marker = format_runtime_marker(
+            &runtime_fp,
+            PWSH_RUNTIME_PLATFORM,
+            PWSH_PROTOCOL_VERSION,
+            false,
+        );
         let bootstrap = b"# transitional placeholder\n";
         let main_bin = mock_pe64_gui_with_marker(2, b"main-gui");
         let server_bin =
@@ -5165,7 +5262,6 @@ mod tests {
         version: &str,
         pub_b64: &str,
         pub_fp: &str,
-        key_file: &Path,
         commit_sha: &str,
         build_info_json: Option<&str>,
     ) -> (PathBuf, PathBuf, PathBuf, String, u64) {
@@ -5174,7 +5270,6 @@ mod tests {
             version,
             pub_b64,
             pub_fp,
-            key_file,
             OFFICIAL_MANIFEST_URL,
             commit_sha,
             build_info_json,
@@ -5390,15 +5485,7 @@ mod tests {
         let key_file = dir.join("release.key");
         let (pub_b64, fp) = generate_keypair_file(&key_file).unwrap();
         let (dist_dir, zip_path, attestation_path, att_sha256, expected_unpacked) =
-            build_synthetic_dist(
-                &dir,
-                "v0.9.8",
-                &pub_b64,
-                &fp,
-                &key_file,
-                TEST_COMMIT_SHA,
-                None,
-            );
+            build_synthetic_dist(&dir, "v0.9.8", &pub_b64, &fp, TEST_COMMIT_SHA, None);
         let out_manifest = dir.join("manifest.signed.json");
 
         // 1. With explicit `--dist-dir`
@@ -5482,7 +5569,6 @@ mod tests {
             "v0.9.8",
             &pub_b64,
             &fp,
-            &key_file,
             TEST_COMMIT_SHA,
             Some(
                 "{\"version\":\"v0.9.8\",\"builtAt\":\"2026-11-26T12:00:00Z\",\"platform\":\"windows-x86_64\",\"embedWeb\":true,\"updateEnabled\":true}\n",
@@ -5507,15 +5593,8 @@ mod tests {
         assert!(err.contains("updatePublicKeyFingerprint"));
 
         // 2. Swapping attestation + artifacts together without matching out-of-band SHA-256 must fail.
-        let (dist_dir, zip_path, attestation_path, att_sha256, _) = build_synthetic_dist(
-            &dir,
-            "v0.9.8",
-            &pub_b64,
-            &fp,
-            &key_file,
-            TEST_COMMIT_SHA,
-            None,
-        );
+        let (dist_dir, zip_path, attestation_path, att_sha256, _) =
+            build_synthetic_dist(&dir, "v0.9.8", &pub_b64, &fp, TEST_COMMIT_SHA, None);
         let err = sign_release(&SignReleaseArgs {
             dist_dir: Some(dist_dir.clone()),
             zip_path: zip_path.clone(),
@@ -5641,15 +5720,8 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let key_file = dir.join("release.key");
         let (pub_b64, fp) = generate_keypair_file(&key_file).unwrap();
-        let (dist_dir, zip_path, _att_path, att_sha256, _) = build_synthetic_dist(
-            &dir,
-            "v0.9.9",
-            &pub_b64,
-            &fp,
-            &key_file,
-            TEST_COMMIT_SHA,
-            None,
-        );
+        let (dist_dir, zip_path, _att_path, att_sha256, _) =
+            build_synthetic_dist(&dir, "v0.9.9", &pub_b64, &fp, TEST_COMMIT_SHA, None);
         let zip_sha256 = format!("{:x}", Sha256::digest(fs::read(&zip_path).unwrap()));
 
         // 1. Formal `stable`-marked package can sync to `beta` (runtime channel switcher), while
@@ -5689,7 +5761,6 @@ mod tests {
             "v0.9.9-beta.1",
             &pub_b64,
             &fp,
-            &key_file,
             OFFICIAL_BETA_MANIFEST_URL,
             TEST_COMMIT_SHA,
             None,
@@ -5922,15 +5993,8 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let key_file = dir.join("release.key");
         let (pub_b64, fp) = generate_keypair_file(&key_file).unwrap();
-        let (_dist_dir, zip_path, att_path, att_sha256, _) = build_synthetic_dist(
-            &dir,
-            "v0.9.10",
-            &pub_b64,
-            &fp,
-            &key_file,
-            TEST_COMMIT_SHA,
-            None,
-        );
+        let (_dist_dir, zip_path, att_path, att_sha256, _) =
+            build_synthetic_dist(&dir, "v0.9.10", &pub_b64, &fp, TEST_COMMIT_SHA, None);
 
         // 1. Live `release` AND `publish-release` without explicit target must fail closed!
         let missing_target_err = parse_release_command_args(
@@ -6087,7 +6151,6 @@ mod tests {
                 "v0.9.10-beta.1",
                 &pub_b64,
                 &fp,
-                &key_file,
                 OFFICIAL_BETA_MANIFEST_URL,
                 TEST_COMMIT_SHA,
                 None,

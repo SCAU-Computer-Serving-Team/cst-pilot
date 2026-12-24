@@ -484,7 +484,21 @@ fn cst_server_health_check_cli_validates_kit_fonts_and_version_without_taking_lo
     fs::create_dir_all(bootstrap.parent().unwrap()).unwrap();
     let bootstrap_bytes = fs::read(repo_root.join("app/tools/pwsh-bootstrap.ps1")).unwrap();
     fs::write(&bootstrap, &bootstrap_bytes).unwrap();
+    #[cfg(windows)]
     crate::common::stage_pwsh_runtime(&dir);
+    #[cfg(not(windows))]
+    {
+        // The Linux job runs the same health checks without a Windows SDK or host binary.
+        let runtime = dir.join("app/tools/pwsh");
+        fs::create_dir_all(runtime.join("Modules/Test")).unwrap();
+        fs::write(runtime.join("cst-pwsh.exe"), b"fixture only").unwrap();
+        fs::write(
+            runtime.join("powershell.config.json"),
+            br#"{"DisableImplicitWinCompat":true}"#,
+        )
+        .unwrap();
+        fs::write(runtime.join("Modules/Test/Test.psd1"), b"@{}").unwrap();
+    }
 
     // Hold the server single-instance lock to prove `--health-check` runs lock-free!
     let _held_lock = ServerInstanceLock::acquire(&dir).expect("hold instance lock");

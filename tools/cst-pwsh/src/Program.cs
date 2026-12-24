@@ -1,3 +1,4 @@
+using System.Management.Automation;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -38,6 +39,25 @@ internal static class Program
         {
             // Ignore broken stderr pipe on exit
         }
+    }
+
+    internal static void Drain<T>(PSDataCollection<T> stream, Action<T>? consume = null)
+    {
+        stream.DataAdded += (_, _) =>
+        {
+            foreach (var record in stream.ReadAll())
+            {
+                consume?.Invoke(record);
+            }
+        };
+    }
+
+    internal static void DiscardAuxiliaryStreams(PowerShell ps)
+    {
+        Drain(ps.Streams.Debug);
+        Drain(ps.Streams.Progress);
+        Drain(ps.Streams.Information);
+        Drain(ps.Streams.Verbose);
     }
 
     internal static string GetBundledModulesRoot()

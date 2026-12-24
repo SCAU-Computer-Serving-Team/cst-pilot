@@ -27,13 +27,14 @@ impl TrackedShell {
         #[cfg(windows)]
         {
             use std::os::windows::io::AsRawHandle;
-            use windows::Win32::Foundation::{HANDLE, WAIT_TIMEOUT};
+            use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
             use windows::Win32::System::Threading::WaitForSingleObject;
 
             if let Some(ref handle) = self.handle {
                 let raw = HANDLE(handle.as_raw_handle());
                 // SAFETY: `handle` is an owned live process handle.
-                return unsafe { WaitForSingleObject(raw, 0) } == WAIT_TIMEOUT;
+                // Only a signalled process is known to have exited.
+                return unsafe { WaitForSingleObject(raw, 0) } != WAIT_OBJECT_0;
             }
             true
         }
@@ -44,7 +45,7 @@ impl TrackedShell {
         }
     }
 
-    fn terminate(&self) {
+    fn terminate(&self) -> bool {
         #[cfg(windows)]
         {
             use std::os::windows::io::AsRawHandle;
@@ -56,10 +57,12 @@ impl TrackedShell {
                 // SAFETY: `handle` is an owned process handle with PROCESS_TERMINATE rights.
                 unsafe {
                     let _ = TerminateProcess(raw, 0);
-                    let _ = WaitForSingleObject(raw, 500);
+                    return WaitForSingleObject(raw, 500)
+                        == windows::Win32::Foundation::WAIT_OBJECT_0;
                 }
             }
         }
+        true // Injected launchers have no process handle.
     }
 }
 
@@ -84,8 +87,8 @@ impl PwshShellTracker {
     }
 
     /// Returns a human-readable unavailability reason if the concurrency limit is reached.
-    pub fn blocked_reason(&self) -> Option<String> {
-        if self.active_count() >= MAX_CONCURRENT_SHELLS {
+    pub fn blocked_reason(active: usize) -> Option<String> {
+        if active >= MAX_CONCURRENT_SHELLS {
             Some(format!(
                 "已达到同时打开 {MAX_CONCURRENT_SHELLS} 个内置 PowerShell 终端的上限，请先关闭部分窗口。"
             ))
@@ -157,15 +160,31 @@ impl PwshShellTracker {
     }
 
     /// Closes all live tracked built-in PowerShell terminal windows.
-    pub fn close_all(&self) -> usize {
+    pub fn close_all(&self) -> Result<usize, usize> {
+        self.close_with(TrackedShell::terminate)
+    }
+
+    fn close_with(&self, terminate: impl Fn(&TrackedShell) -> bool) -> Result<usize, usize> {
         let mut guard = self.shells.lock().unwrap_or_else(|e| e.into_inner());
         guard.retain(TrackedShell::is_alive);
-        let closed = guard.len();
-        for shell in guard.drain(..) {
-            shell.terminate();
+        let active = guard.len();
+        guard.retain(|shell| !terminate(shell));
+        if guard.is_empty() {
+            Ok(active)
+        } else {
+            Err(guard.len())
         }
-        closed
     }
+}
+
+#[test]
+fn close_only_forgets_confirmed_exits() {
+    let tracker = PwshShellTracker::new(Some(Arc::new(|_| Ok(17))));
+    tracker.launch(Path::new("."), false).unwrap();
+    assert_eq!(tracker.close_with(|_| false), Err(1));
+    assert_eq!(tracker.active_count(), 1);
+    assert_eq!(tracker.close_all(), Ok(1));
+    assert_eq!(tracker.close_all(), Ok(0));
 }
 
 #[cfg(windows)]

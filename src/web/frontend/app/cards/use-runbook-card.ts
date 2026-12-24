@@ -10,6 +10,7 @@ import {
 } from "../shell/kbd-focus";
 import { hasOpenDismissiblePanel } from "../shell/panel-dismiss";
 import {
+	canStartRunbookStep,
 	RunbookConfirmStack,
 	runbookExecutionMatchesCard,
 	type SpecialToolCall,
@@ -172,11 +173,11 @@ export function useRunbookCard({
 	useEffect(() => {
 		for (const step of confirmingOrder) {
 			const status = stepExecs[step]?.status;
-			if (status === "running" || status === "blocked" || !view.stepPolicies[step]?.executable) {
+			if (status === "running" || status === "blocked" || !canStartRunbookStep(view, step)) {
 				cancelConfirm(step, false);
 			}
 		}
-	}, [cancelConfirm, confirmingOrder, stepExecs, view.stepPolicies]);
+	}, [cancelConfirm, confirmingOrder, stepExecs, view]);
 
 	// 二次确认态按 Esc 仅取消栈顶确认并在 1 帧内将焦点交回该步的 play 按钮；让位给弹窗/浮层/输入法
 	useEffect(() => {
@@ -210,7 +211,7 @@ export function useRunbookCard({
 	}, [confirmingOrder, format, deprecated, cancelConfirm, confirmCard]);
 
 	async function runStep(stepIndex: number, confirmed: boolean) {
-		if (deprecated || !sessionId || !entryId || pendingStep[stepIndex]) return;
+		if (!canStartRunbookStep(view, stepIndex) || !sessionId || !entryId || pendingStep[stepIndex]) return;
 		setPendingStep((prev) => ({ ...prev, [stepIndex]: true }));
 		cancelConfirm(stepIndex, false);
 		setFeedback("");

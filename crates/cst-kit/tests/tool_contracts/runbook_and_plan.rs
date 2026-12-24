@@ -137,6 +137,39 @@ async fn plan_creates_distinct_ephemeral_runbooks_without_writing_data_plans() {
 }
 
 #[tokio::test]
+async fn engine_less_snapshot_reexports_without_changing_the_legacy_header() {
+    let fixture = Fixture::new("legacy-export");
+    let store = fixture.store();
+    let mut planned = store
+        .plan(decode(input()), CancellationToken::new())
+        .await
+        .unwrap();
+    let rb = planned["runbook"].as_object_mut().unwrap();
+    assert_eq!(rb.remove("engine").unwrap(), "bundled-pwsh7");
+    let plan: Plan = decode(planned["runbook"].clone());
+    assert!(plan.engine.is_none());
+    let first = store
+        .export_plan_snapshot(plan.clone(), CancellationToken::new())
+        .await
+        .unwrap();
+    let bytes = fs::read(file(&first)).unwrap();
+    assert!(bytes.starts_with(b"\xef\xbb\xbf"));
+    let text = std::str::from_utf8(&bytes).unwrap();
+    assert_eq!(
+        text.split("\r\n").nth(1).unwrap(),
+        format!("清单 ID：{}", plan.runbook_id)
+    );
+    assert!(!text.contains("运行环境："));
+    let again = fixture
+        .store()
+        .export_plan_snapshot(plan, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(file(&first), file(&again));
+    assert_eq!(fs::read(file(&again)).unwrap(), bytes);
+}
+
+#[tokio::test]
 async fn repeated_export_uses_snapshot_time_and_preserves_manual_edits() {
     let fixture = Fixture::new("cst-step3");
     let store = fixture.store();

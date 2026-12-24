@@ -433,12 +433,13 @@ impl WebPage {
     }
 
     pub async fn wait_for_text(&self, text: &str) -> Result<()> {
+        self.wait_for_text_within(text, UI_TIMEOUT).await
+    }
+
+    pub async fn wait_for_text_within(&self, text: &str, timeout: Duration) -> Result<()> {
         let literal = serde_json::to_string(text)?;
-        self.wait_for(
-            text,
-            &format!("document.body.innerText.includes({literal})"),
-        )
-        .await
+        let condition = format!("document.body.innerText.includes({literal})");
+        wait_until(text, timeout, || async { self.eval_json(&condition).await }).await
     }
 
     pub async fn click(&self, selector: &str) -> Result<()> {

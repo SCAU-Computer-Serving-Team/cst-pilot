@@ -25,8 +25,24 @@ use tokio_util::sync::CancellationToken;
 use super::sandbox::{SandboxConfig, SandboxProcess};
 
 // Read-only PE marker consumed by xtask/release to verify runtime trust root & protocol pairing.
-static PWSH_RUNTIME_MARKER: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/pwsh-runtime.marker"));
+static PWSH_RUNTIME_MARKER: &[u8] = if cst_updater::pwsh_runtime::compiled_allow_unsigned_dev() {
+    include_bytes!(concat!(env!("OUT_DIR"), "/pwsh-runtime-1.marker"))
+} else {
+    include_bytes!(concat!(env!("OUT_DIR"), "/pwsh-runtime-0.marker"))
+};
+
+#[test]
+fn compiled_marker_matches_runtime_verifier() {
+    use cst_updater::pwsh_runtime as rt;
+    let marker = rt::extract_single_runtime_marker(&[PWSH_RUNTIME_MARKER]).unwrap();
+    assert_eq!(marker.dev_exempt, rt::compiled_allow_unsigned_dev());
+    assert_eq!(
+        marker.key_fingerprint,
+        rt::compiled_runtime_key().unwrap().fingerprint()
+    );
+    assert_eq!(marker.protocol_version, PWSH_PROTOCOL_VERSION);
+    assert_eq!(marker.platform, rt::PWSH_RUNTIME_PLATFORM);
+}
 
 const REQUIRED_CORE_MODULES: &[&str] = &[
     "Microsoft.PowerShell.Core",
@@ -102,24 +118,38 @@ struct ReadyOrInitFrame {
 struct QueryResponseFrame {
     id: u64,
     ok: bool,
-    #[serde(default)]
     blocked: bool,
-    #[serde(default)]
     rule: String,
-    #[serde(default)]
     ms: u64,
-    #[serde(default)]
     loaded: Vec<String>,
-    #[serde(default)]
     stdout: String,
-    #[serde(default)]
     stderr: String,
 }
 
 /// Verifies the bundled PowerShell 7 runtime directory (`app/tools/pwsh/`) without spawning PowerShell.
 pub fn verify_pwsh_runtime(kit_root: &Path) -> Result<VerifiedPwshRuntime, String> {
     let _ = std::hint::black_box(PWSH_RUNTIME_MARKER);
-    cst_updater::pwsh_runtime::verify_pwsh_runtime(kit_root)
+    let result = cst_updater::pwsh_runtime::verify_pwsh_runtime(kit_root);
+    if let Ok(state) = crate::kit::root_state_for(kit_root) {
+        state.pwsh.record_verification(&result);
+    }
+    result
+}
+
+/// Display-only snapshot for prompts and repeated card decoration. Launches always reverify.
+pub fn runtime_snapshot(kit_root: &Path) -> Result<VerifiedPwshRuntime, String> {
+    let state = crate::kit::root_state_for(kit_root)?;
+    if let Some((at, result)) = state
+        .pwsh
+        .snapshot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        && at.elapsed() < Duration::from_secs(1)
+    {
+        return result.clone();
+    }
+    verify_pwsh_runtime(kit_root)
 }
 
 /// Backward-compatible health-check entry verifying the bundled PowerShell 7 runtime.
@@ -199,12 +229,16 @@ struct WorkerSlot {
     next_generation: u64,
 }
 
+type VerificationSnapshot = (Instant, Result<VerifiedPwshRuntime, String>);
+
 /// Shared persistent PowerShell Worker runtime attached to `KitRootState`.
 pub(crate) struct PwshRuntime {
     kit_root: PathBuf,
     idle_ttl: Duration,
     slot: Arc<AsyncMutex<WorkerSlot>>,
     shutdown_epoch: watch::Sender<()>,
+    invalidated: AtomicBool,
+    snapshot: std::sync::Mutex<Option<VerificationSnapshot>>,
 }
 
 impl PwshRuntime {
@@ -218,6 +252,21 @@ impl PwshRuntime {
             idle_ttl,
             slot: Arc::new(AsyncMutex::new(WorkerSlot::default())),
             shutdown_epoch: watch::Sender::new(()),
+            invalidated: AtomicBool::new(false),
+            snapshot: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn record_verification(&self, result: &Result<VerifiedPwshRuntime, String>) {
+        *self.snapshot.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((Instant::now(), result.clone()));
+        if result.is_err() {
+            // Abort in-flight exchanges; a concurrent reply must never recache a stale worker.
+            self.invalidated.store(true, Ordering::Release);
+            self.shutdown_epoch.send_replace(());
+            if let Ok(mut slot) = self.slot.try_lock() {
+                slot.worker.take();
+            }
         }
     }
 
@@ -257,6 +306,10 @@ impl PwshRuntime {
         hub: Option<&Arc<cst_collect::CollectionHub>>,
     ) -> Result<WorkerExecSuccess, PwshExecError> {
         let mut guard = self.slot.lock().await;
+
+        if self.invalidated.swap(false, Ordering::AcqRel) {
+            guard.worker.take();
+        }
 
         // Check degraded backoff window
         if let Some(deg) = &guard.degraded {
@@ -433,7 +486,9 @@ impl PwshRuntime {
             worker.loaded_modules.insert(m.to_ascii_lowercase());
         }
 
-        guard.worker = Some(worker);
+        if !self.invalidated.load(Ordering::Acquire) {
+            guard.worker = Some(worker);
+        }
         if resp.blocked {
             let rule = (!resp.rule.is_empty()).then_some(resp.rule);
             let message = if resp.stderr.trim().is_empty() {
@@ -889,6 +944,15 @@ mod tests {
         for line in &lines[3..=5] {
             let resp: QueryResponseFrame = serde_json::from_str(line).unwrap();
             assert!(resp.id >= 1);
+        }
+        let mut partial: serde_json::Value = serde_json::from_str(lines[3]).unwrap();
+        for field in ["blocked", "rule", "ms", "loaded", "stdout", "stderr"] {
+            let removed = partial.as_object_mut().unwrap().remove(field).unwrap();
+            assert!(
+                serde_json::from_value::<QueryResponseFrame>(partial.clone()).is_err(),
+                "{field}"
+            );
+            partial[field] = removed;
         }
         let exit: serde_json::Value = serde_json::from_str(lines[6]).unwrap();
         assert_eq!(exit["type"], "exit");

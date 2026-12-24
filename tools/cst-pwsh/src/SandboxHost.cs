@@ -4,15 +4,12 @@ using System.Management.Automation;
 using System.Management.Automation.Runspaces;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Microsoft.PowerShell;
 
 namespace CstPwsh;
 
 internal static class SandboxHost
 {
-    private static readonly Regex PreferenceVarRegex = new(@"Preference$|^FormatEnumerationLimit$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
     public static int Run()
     {
         // 1. Isolate protocol stdout before any PowerShell module or native DLL can write to Console.Out
@@ -164,7 +161,7 @@ internal static class SandboxHost
         private CommandInfo _hOutString = null!;
 
         private readonly HashSet<string> _baselineVars = new(StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<string, object?> _baselinePreferences = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, object?> _baselineValues = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _baselineFunctions = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _baselineAliases = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, string> _baselineEnv = new(StringComparer.OrdinalIgnoreCase);
@@ -234,10 +231,11 @@ internal static class SandboxHost
                 if (obj.BaseObject is PSVariable v)
                 {
                     _baselineVars.Add(v.Name);
-                    if (PreferenceVarRegex.IsMatch(v.Name) &&
-                        !v.Name.Equals("PSModuleAutoLoadingPreference", StringComparison.OrdinalIgnoreCase))
+                    if ((v.Options & (ScopedItemOptions.Constant | ScopedItemOptions.ReadOnly)) == 0 &&
+                        !v.Name.Equals("PSDefaultParameterValues", StringComparison.OrdinalIgnoreCase) &&
+                        !v.Name.Equals("Error", StringComparison.OrdinalIgnoreCase))
                     {
-                        _baselinePreferences[v.Name] = v.Value;
+                        _baselineValues[v.Name] = v.Value;
                     }
                 }
             }
@@ -388,38 +386,50 @@ internal static class SandboxHost
             var sbOut = new StringBuilder();
             var approxUtf8Bytes = 0;
             var oversize = false;
+            var warnings = new StringBuilder();
+            var errors = new StringBuilder();
             var firstLine = true;
 
-            using var outputCollection = new PSDataCollection<PSObject>();
-            outputCollection.DataAdded += (sender, e) =>
+            void AppendLine(StringBuilder buffer, string line)
             {
-                if (sender is not PSDataCollection<PSObject> col)
+                if (oversize)
                 {
                     return;
                 }
-                var item = col[e.Index];
-                // Release consumed item promptly to keep managed heap bounded
-                col[e.Index] = null!;
-                if (oversize || item is null)
-                {
-                    return;
-                }
-                var s = item.ToString() ?? string.Empty;
-                var addBytes = Program.Utf8NoBom.GetByteCount(s) + (firstLine ? 0 : 1);
-                if (approxUtf8Bytes + addBytes > Protocol.MaxFrameLineBytes)
+                var separator = buffer == sbOut ? !firstLine : buffer.Length > 0;
+                var addBytes = Program.Utf8NoBom.GetByteCount(line) + (separator ? 1 : 0);
+                if (addBytes > Protocol.MaxFrameLineBytes - approxUtf8Bytes)
                 {
                     oversize = true;
-                    sbOut.Clear();
                     return;
                 }
-                if (!firstLine)
+                if (separator)
                 {
-                    sbOut.Append('\n');
+                    buffer.Append('\n');
                 }
-                firstLine = false;
-                sbOut.Append(s);
+                buffer.Append(line);
                 approxUtf8Bytes += addBytes;
-            };
+            }
+
+            // Drain every collection as records arrive, including after the shared limit.
+            using var outputCollection = new PSDataCollection<PSObject>();
+            Program.Drain(outputCollection, item =>
+            {
+                if (!oversize)
+                {
+                    AppendLine(sbOut, item.ToString() ?? string.Empty);
+                    firstLine = false;
+                }
+            });
+            Program.Drain(ps.Streams.Warning, warning =>
+            {
+                if (!oversize) AppendLine(warnings, $"WARNING: {warning.Message}");
+            });
+            Program.Drain(ps.Streams.Error, error =>
+            {
+                if (!oversize) AppendLine(errors, error.ToString());
+            });
+            Program.DiscardAuxiliaryStreams(ps);
 
             ps.Invoke<PSObject, PSObject>(null, outputCollection, settings: null);
 
@@ -431,21 +441,10 @@ internal static class SandboxHost
                 return;
             }
 
-            var diagLines = new List<string>();
-            foreach (var w in ps.Streams.Warning)
-            {
-                diagLines.Add($"WARNING: {w.Message}");
-            }
-            var errorCount = 0;
-            foreach (var err in ps.Streams.Error)
-            {
-                errorCount++;
-                diagLines.Add(err.ToString());
-            }
-
             outText = Program.StripAnsi(sbOut.ToString()).TrimEnd();
-            errText = diagLines.Count > 0 ? Program.StripAnsi(string.Join('\n', diagLines)).TrimEnd() : string.Empty;
-            ok = !(errorCount > 0 && string.IsNullOrEmpty(outText));
+            var separator = warnings.Length > 0 && errors.Length > 0 ? "\n" : string.Empty;
+            errText = Program.StripAnsi($"{warnings}{separator}{errors}").TrimEnd();
+            ok = errors.Length == 0 || outText.Length != 0;
         }
 
         private bool ImportTrustedSystem32Module(string moduleName)
@@ -471,7 +470,7 @@ internal static class SandboxHost
             {
                 var imported = InvokeHandle(_hImportModule, new Dictionary<string, object?>
                 {
-                    ["Name"] = moduleName,
+                    ["Name"] = trustedPath,
                     ["Global"] = true,
                     ["SkipEditionCheck"] = true,
                     ["PassThru"] = true,
@@ -486,9 +485,8 @@ internal static class SandboxHost
                 }
                 var actualFull = Path.GetFullPath(loadedModuleInfo.Path);
                 var expectedDir = Path.GetDirectoryName(trustedPath) ?? _sysModulesRoot;
-                if (!actualFull.StartsWith(_sysModulesRoot, StringComparison.OrdinalIgnoreCase) ||
-                    (!actualFull.Equals(trustedPath, StringComparison.OrdinalIgnoreCase) &&
-                     !actualFull.StartsWith(expectedDir, StringComparison.OrdinalIgnoreCase)) ||
+                if (!loadedModuleInfo.Name.Equals(moduleName, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(Path.GetDirectoryName(actualFull), expectedDir, StringComparison.OrdinalIgnoreCase) ||
                     !ModuleCatalog.IsTrustedFile(actualFull))
                 {
                     throw new InvalidOperationException($"模块 {moduleName} 实际加载路径异常：{actualFull}。");
@@ -602,9 +600,12 @@ internal static class SandboxHost
         {
             // Never elevate LanguageMode during cleanup while previous turn state is present.
             _rs.SessionStateProxy.SetVariable("PSDefaultParameterValues", new DefaultParameterDictionary());
-            foreach (var (key, val) in _baselinePreferences)
+            foreach (var (key, val) in _baselineValues)
             {
-                _rs.SessionStateProxy.SetVariable(key, val);
+                if (!ReferenceEquals(_rs.SessionStateProxy.GetVariable(key), val))
+                {
+                    _rs.SessionStateProxy.SetVariable(key, val);
+                }
             }
 
             try

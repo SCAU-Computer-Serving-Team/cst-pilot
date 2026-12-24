@@ -75,7 +75,7 @@ pub fn probe_runtime_env_snapshot(
             &config_dir.join("web-search.json"),
         )
         .is_ok_and(|cfg| cfg.enabled);
-    let pwsh_runtime = match crate::pwsh::verify_pwsh_runtime(kit_root) {
+    let pwsh_runtime = match crate::pwsh::runtime_snapshot(kit_root) {
         Ok(verified) => Some(if public_os.is_windows_pe.unwrap_or(false) {
             format!(
                 "内置 PowerShell 7.6 LTS · {} · WinPE 尽力兼容",

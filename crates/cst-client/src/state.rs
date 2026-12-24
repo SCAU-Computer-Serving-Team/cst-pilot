@@ -392,19 +392,25 @@ pub struct AppHealthDto {
 #[serde(rename_all = "camelCase")]
 pub struct PwshShellLaunchDto {
     pub pid: u32,
-    #[serde(default)]
     pub active_shells: usize,
-    #[serde(default)]
     pub elevated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PwshShellCloseAllDto {
-    #[serde(default)]
     pub closed: usize,
-    #[serde(default)]
     pub active_shells: usize,
+}
+
+#[test]
+fn pwsh_shell_actions_require_complete_receipts() {
+    assert!(serde_json::from_str::<PwshShellLaunchDto>(r#"{"pid":7}"#).is_err());
+    assert!(serde_json::from_str::<PwshShellCloseAllDto>("{}").is_err());
+    let opened: PwshShellLaunchDto =
+        serde_json::from_str(r#"{"pid":7,"activeShells":1,"elevated":false}"#).unwrap();
+    assert_eq!(opened.active_shells, 1);
+    assert!(!opened.elevated);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

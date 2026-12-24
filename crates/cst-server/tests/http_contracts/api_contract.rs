@@ -4046,6 +4046,30 @@ async fn pwsh_shell_routes_enforce_empty_request_strict_web_cookie_and_concurren
         .unwrap();
     assert_eq!(bad_close_body.status().as_u16(), 400);
 
+    for route in ["shell", "shell/close-all"] {
+        let url = format!("{base}/api/pwsh/{route}");
+        let whitespace = browser
+            .post(&url)
+            .header("Host", &host_header)
+            .header("Origin", &origin_header)
+            .header("X-CST-Web-Request", "1")
+            .body(" \r\n")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(whitespace.status().as_u16(), 400);
+        let no_cookie = guest
+            .post(&url)
+            .header("Host", &host_header)
+            .header("Origin", &origin_header)
+            .header("X-CST-Web-Request", "1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(no_cookie.status().as_u16(), 403);
+    }
+    assert_eq!(next_pid.load(Ordering::SeqCst), 40_000);
+
     // 3. Health, state, and lifecycle expose elevated / activeShells / pwshCapabilities
     let health_before: Value = browser
         .get(format!("{base}/api/health"))
@@ -4072,6 +4096,16 @@ async fn pwsh_shell_routes_enforce_empty_request_strict_web_cookie_and_concurren
     assert_eq!(state_before["activeShells"], 0);
     assert!(state_before["elevated"].is_boolean());
     assert!(state_before["pwshCapabilities"]["runtime"].is_object());
+    for snapshot in [&health_before, &state_before] {
+        assert_eq!(
+            snapshot["runbookExecAvailable"],
+            snapshot["pwshCapabilities"]["runbook"]["state"] == "ready"
+        );
+        assert_eq!(
+            snapshot["elevated"],
+            snapshot["pwshCapabilities"]["isAdmin"]
+        );
+    }
 
     // 4. Launch up to MAX_CONCURRENT_SHELLS (8), then hit 429
     for expected in 1..=cst_server::pwsh_shell::MAX_CONCURRENT_SHELLS {

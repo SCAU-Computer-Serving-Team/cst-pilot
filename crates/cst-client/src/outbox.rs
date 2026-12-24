@@ -681,6 +681,14 @@ pub struct ExitCheckReport {
     pub unsent_drafts: usize,
 }
 
+#[test]
+fn an_active_shell_alone_requires_exit_confirmation() {
+    let lifecycle: LifecycleReportDto = serde_json::from_str(r#"{"activeShells":1}"#).unwrap();
+    assert!(ExitCheckReport::from_sources(&lifecycle, 0, 0).requires_confirmation());
+    let legacy: LifecycleReportDto = serde_json::from_str("{}").unwrap();
+    assert!(!ExitCheckReport::from_sources(&legacy, 0, 0).requires_confirmation());
+}
+
 impl ExitCheckReport {
     pub fn from_sources(
         lifecycle: &LifecycleReportDto,

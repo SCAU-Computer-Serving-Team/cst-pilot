@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::manifest::version;
 use crate::pwsh_runtime::{
     PWSH_CONFIG_REL_PATH, PWSH_EXE_REL_PATH, PWSH_MANIFEST_REL_PATH, PWSH_PROTOCOL_VERSION,
-    PWSH_RUNTIME_DIR, RuntimeManifestPayload, SignedRuntimeManifest, validate_manifest_payload,
+    PWSH_RUNTIME_DIR, SignedRuntimeManifest, parse_manifest_payload,
 };
 
 pub const SHA256SUMS_PATH: &str = "app/SHA256SUMS";
@@ -490,8 +490,8 @@ pub fn validate_metadata(
     let pwsh_bytes = storage
         .read_limited(&root.join(PWSH_BOOTSTRAP_PATH), 512 * 1024)?
         .ok_or("升级包缺少只读 PowerShell 过渡占位脚本。")?;
-    if pwsh_bytes.is_empty() {
-        return Err("升级包只读 PowerShell 过渡占位脚本不能为空。".into());
+    if pwsh_bytes.is_empty() || pwsh_bytes.len() >= 1024 {
+        return Err("升级包只读 PowerShell 过渡占位脚本必须非空且小于 1 KiB。".into());
     }
     let _pwsh_rt_pin = storage.pin_directory(Path::new(PWSH_RUNTIME_DIR), false)?;
     let cfg_bytes = storage
@@ -513,9 +513,7 @@ pub fn validate_metadata(
     if signed_rt.signature.trim().is_empty() {
         return Err("升级包内置 PowerShell 运行时签名清单缺少签名字段。".into());
     }
-    let rt_payload: RuntimeManifestPayload = serde_json::from_str(&signed_rt.payload)
-        .map_err(|_| "升级包内置 PowerShell 运行时清单载荷无效。")?;
-    validate_manifest_payload(&rt_payload, PWSH_PROTOCOL_VERSION)?;
+    let rt_payload = parse_manifest_payload(&signed_rt.payload, PWSH_PROTOCOL_VERSION)?;
     let rt_prefix = format!("{PWSH_RUNTIME_DIR}/");
     let mut rt_files_in_sums = BTreeMap::new();
     for (rel, hash) in files {

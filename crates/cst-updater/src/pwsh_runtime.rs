@@ -128,8 +128,9 @@ pub fn compiled_runtime_key() -> Result<ReleaseKey, String> {
     compiled_runtime_key_from_opt(option_env!("CST_PWSH_RUNTIME_PUBLIC_KEY"))
 }
 
-pub fn compiled_allow_unsigned_dev() -> bool {
-    cfg!(debug_assertions) || option_env!("CST_PWSH_ALLOW_UNSIGNED_DEV") == Some("1")
+pub const fn compiled_allow_unsigned_dev() -> bool {
+    cfg!(debug_assertions)
+        || matches!(option_env!("CST_PWSH_ALLOW_UNSIGNED_DEV"), Some(v) if matches!(v.as_bytes(), b"1"))
 }
 
 /// Formats the canonical `.rdata` runtime pairing marker embedded into `cst-server.exe`.
@@ -221,11 +222,15 @@ pub fn parse_runtime_marker_body(body: &str) -> Result<CompiledRuntimeMarker, St
     let mut platform = None;
     let mut protocol_version = None;
     let mut dev_exempt = None;
+    let mut fields = BTreeSet::new();
 
     for line in body.lines() {
         let Some((k, v)) = line.split_once('=') else {
             return Err(format!("运行时编译期标记格式无效：{line}"));
         };
+        if !fields.insert(k) {
+            return Err(format!("运行时编译期标记包含重复字段：{k}"));
+        }
         match k {
             "key_fingerprint" => key_fingerprint = Some(v.to_owned()),
             "platform" => platform = Some(v.to_owned()),
@@ -331,7 +336,9 @@ pub fn verify_pwsh_runtime_with_options(
         return Err("内置 PowerShell 运行时签名清单为非法链接。".into());
     }
 
-    let has_manifest = manifest_path.exists();
+    let has_manifest = manifest_path
+        .try_exists()
+        .map_err(|e| format!("无法检查 PowerShell 运行时签名清单：{e}"))?;
     if !has_manifest {
         if !allow_unsigned_dev {
             return Err(
@@ -352,9 +359,7 @@ pub fn verify_pwsh_runtime_with_options(
     )
     .map_err(|_| "内置 PowerShell 运行时 Ed25519 签名验证失败。".to_owned())?;
 
-    let payload: RuntimeManifestPayload = serde_json::from_str(&signed.payload)
-        .map_err(|_| "内置 PowerShell 运行时清单载荷字段无效。".to_owned())?;
-    validate_manifest_payload(&payload, expected_protocol)?;
+    let payload = parse_manifest_payload(&signed.payload, expected_protocol)?;
 
     let actual_files = scan_runtime_files(&runtime_dir)?;
     if actual_files.len() != payload.files.len() {
@@ -425,6 +430,16 @@ fn verify_unsigned_dev_runtime(
     })
 }
 
+pub fn parse_manifest_payload(
+    raw: &str,
+    expected_protocol: u32,
+) -> Result<RuntimeManifestPayload, String> {
+    let payload = serde_json::from_value(cst_os::parse_strict_json(raw.as_bytes())?)
+        .map_err(|_| "内置 PowerShell 运行时清单载荷字段无效。".to_owned())?;
+    validate_manifest_payload(&payload, expected_protocol)?;
+    Ok(payload)
+}
+
 pub fn validate_manifest_payload(
     payload: &RuntimeManifestPayload,
     expected_protocol: u32,
@@ -464,14 +479,14 @@ pub fn validate_manifest_payload(
             return Err(format!("PowerShell 运行时清单缺少必需文件：{req}。"));
         }
     }
-    if payload.files.contains_key("runtime-manifest.json") {
-        return Err("PowerShell 运行时清单不得自引用 runtime-manifest.json。".into());
+    if !payload.files.keys().any(|p| p.starts_with("Modules/")) {
+        return Err("PowerShell 运行时清单缺少 Modules 目录。".into());
     }
     let mut lower_seen = BTreeSet::new();
     let mut total_bytes = 0u64;
     for (rel, entry) in &payload.files {
         validate_relative_runtime_path(rel)?;
-        if !lower_seen.insert(rel.to_ascii_lowercase()) {
+        if !lower_seen.insert(rel.to_lowercase()) {
             return Err(format!("PowerShell 运行时清单存在大小写冲突路径：{rel}。"));
         }
         if entry.bytes > MAX_RUNTIME_FILE_BYTES {
@@ -556,11 +571,11 @@ fn walk_runtime_dir(
             .map_err(|_| "运行时文件路径越界。".to_owned())?
             .to_string_lossy()
             .replace('\\', "/");
-        if rel.eq_ignore_ascii_case("runtime-manifest.json") {
+        if rel == "runtime-manifest.json" {
             continue;
         }
         validate_relative_runtime_path(&rel)?;
-        if !lower_seen.insert(rel.to_ascii_lowercase()) {
+        if !lower_seen.insert(rel.to_lowercase()) {
             return Err(format!("PowerShell 运行时存在大小写冲突文件：{rel}。"));
         }
         if out.len() >= MAX_RUNTIME_FILES {
@@ -581,14 +596,9 @@ fn walk_runtime_dir(
 }
 
 fn validate_relative_runtime_path(rel: &str) -> Result<(), String> {
-    if rel.is_empty()
-        || rel.starts_with('/')
-        || rel.ends_with('/')
-        || rel.contains('\\')
-        || rel.contains(':')
-        || rel
-            .split('/')
-            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    if rel.eq_ignore_ascii_case("runtime-manifest.json")
+        || rel.matches('/').count() > MAX_RUNTIME_DIR_DEPTH
+        || crate::layout::classify(&format!("{PWSH_RUNTIME_DIR}/{rel}")).is_err()
     {
         return Err(format!("PowerShell 运行时相对路径非法：{rel}。"));
     }
@@ -719,7 +729,34 @@ mod tests {
     }
 
     #[test]
+    fn runtime_file_paths_use_the_same_rules_as_release_packages() {
+        for invalid in [
+            "Modules/../a",
+            "Modules/AUX.txt",
+            "Modules/module. ",
+            "Modules/名.",
+            "runtime-MANIFEST.json",
+            "a/b/c/d/e/f/g/h",
+            "Modules/ab:cd",
+        ] {
+            assert!(
+                validate_relative_runtime_path(invalid).is_err(),
+                "{invalid}"
+            );
+        }
+        assert!(validate_relative_runtime_path("Modules/PSReadLine/.signature.p7s").is_ok());
+        assert!(
+            parse_manifest_payload(r#"{"files":{"a":1,"a":2}}"#, 1)
+                .unwrap_err()
+                .contains("重复")
+        );
+    }
+
+    #[test]
     fn runtime_marker_roundtrips_and_rejects_duplicates() {
+        assert!(parse_runtime_marker_body(
+            "key_fingerprint=146afb5bf759af97\nplatform=win-x64\nprotocol=1\ndev_exempt=1\ndev_exempt=0"
+        ).is_err());
         let marker = format!(
             "{}key_fingerprint=146afb5bf759af97\nplatform=win-x64\nprotocol=1\ndev_exempt=0{}",
             std::str::from_utf8(PWSH_RUNTIME_MARKER_PREFIX).unwrap(),

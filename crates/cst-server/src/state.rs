@@ -339,17 +339,23 @@ impl ServerState {
                 || cst_kit::runbook::exec::runbook_exec_available_for_root(self.kit_root()))
     }
 
-    pub fn pwsh_capabilities(&self) -> cst_kit::pwsh::PwshCapabilities {
+    pub(crate) fn pwsh_snapshot(&self) -> (usize, cst_kit::pwsh::PwshCapabilities) {
+        let kit = self.host.kit();
+        let active = self.pwsh_shells.active_count();
         let shell_blocked = if self.mode.is_stopping() {
             Some("服务正在关闭，无法打开新终端。".to_owned())
         } else {
-            self.pwsh_shells.blocked_reason()
+            kit.activity_gate()
+                .check()
+                .err()
+                .or_else(|| PwshShellTracker::blocked_reason(active))
         };
-        self.host.kit().pwsh_capabilities(
-            self.is_runbook_exec_disabled(),
-            shell_blocked,
-            self.is_elevated(),
-        )
+        let disabled = self.is_runbook_exec_disabled();
+        let mut capabilities = kit.pwsh_capabilities(disabled, shell_blocked, self.is_elevated());
+        if !disabled && self.runbook_executor.is_some() {
+            capabilities.runbook = cst_kit::pwsh::EntryAvailability::Ready;
+        }
+        (active, capabilities)
     }
 
     pub fn static_dir(&self) -> Option<&Path> {

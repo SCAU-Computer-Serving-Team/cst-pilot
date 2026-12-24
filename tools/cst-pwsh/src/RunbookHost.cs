@@ -75,6 +75,10 @@ internal static class RunbookHost
 
         using var ps = PowerShell.Create();
         ps.Runspace = rs;
+        // Out-Default formats success output. Non-terminating errors use a separate stream.
+        Program.Drain(ps.Streams.Error, record => host.UI.WriteErrorLine(record.ToString()));
+        Program.Drain(ps.Streams.Warning); // Warnings already reach the host UI.
+        Program.DiscardAuxiliaryStreams(ps);
         ps.AddScript(script).AddCommand("Out-Default");
 
         try

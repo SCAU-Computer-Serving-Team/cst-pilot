@@ -41,6 +41,7 @@ function Invoke-RunbookProcess {
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $ExePath
     $psi.Arguments = '--runbook'
+    $psi.CreateNoWindow = $true
     $psi.UseShellExecute = $false
     $psi.RedirectStandardInput = $true
     $psi.RedirectStandardOutput = $true
@@ -89,6 +90,7 @@ foreach ($case in @(
 )) {
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $ExePath
+    $psi.CreateNoWindow = $true
     foreach ($a in $case.Args) { $psi.ArgumentList.Add($a) }
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
@@ -244,12 +246,21 @@ public static class SandboxVerifierWin32 {
         }
 
         public void Dispose() {
+            if (Job != IntPtr.Zero) { TerminateJobObject(Job, 0); CloseHandle(Job); Job = IntPtr.Zero; }
             try { Stdin?.Dispose(); } catch {}
             try { Stdout?.Dispose(); } catch {}
             try { Stderr?.Dispose(); } catch {}
-            if (Job != IntPtr.Zero) { TerminateJobObject(Job, 0); CloseHandle(Job); Job = IntPtr.Zero; }
             if (Process != IntPtr.Zero) { CloseHandle(Process); Process = IntPtr.Zero; }
         }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool TerminateProcess(IntPtr process, uint exitCode);
+
+    static SafeFileHandle Take(ref IntPtr handle) {
+        var owned = new SafeFileHandle(handle, true);
+        handle = IntPtr.Zero;
+        return owned;
     }
 
     public static SandboxedWorker Spawn(string exePath, string workDir) {
@@ -257,6 +268,9 @@ public static class SandboxVerifierWin32 {
             throw new InvalidOperationException("OpenProcessToken failed: " + Marshal.GetLastWin32Error());
         IntPtr restricted = IntPtr.Zero;
         IntPtr medSid = IntPtr.Zero;
+        IntPtr job = IntPtr.Zero;
+        IntPtr inR = IntPtr.Zero, inW = IntPtr.Zero, outR = IntPtr.Zero, outW = IntPtr.Zero, errR = IntPtr.Zero, errW = IntPtr.Zero;
+        PROCESS_INFORMATION pi = default;
         try {
             if (!CreateRestrictedToken(curTok, DISABLE_MAX_PRIVILEGE | LUA_TOKEN, 0, IntPtr.Zero, 0, IntPtr.Zero, 0, IntPtr.Zero, out restricted))
                 throw new InvalidOperationException("CreateRestrictedToken failed: " + Marshal.GetLastWin32Error());
@@ -271,7 +285,7 @@ public static class SandboxVerifierWin32 {
                     throw new InvalidOperationException("SetTokenInformation(Medium IL) failed: " + Marshal.GetLastWin32Error());
             } finally { Marshal.FreeHGlobal(tmlPtr); }
 
-            IntPtr job = CreateJobObject(IntPtr.Zero, null);
+            job = CreateJobObject(IntPtr.Zero, null);
             if (job == IntPtr.Zero) throw new InvalidOperationException("CreateJobObject failed");
             var lim = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
             lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_JOB_MEMORY | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -281,9 +295,9 @@ public static class SandboxVerifierWin32 {
                 throw new InvalidOperationException("SetInformationJobObject failed: " + Marshal.GetLastWin32Error());
 
             var sa = new SECURITY_ATTRIBUTES { nLength = Marshal.SizeOf<SECURITY_ATTRIBUTES>(), bInheritHandle = true };
-            if (!CreatePipe(out var inR, out var inW, ref sa, 0)) throw new InvalidOperationException("CreatePipe stdin failed");
-            if (!CreatePipe(out var outR, out var outW, ref sa, 0)) throw new InvalidOperationException("CreatePipe stdout failed");
-            if (!CreatePipe(out var errR, out var errW, ref sa, 0)) throw new InvalidOperationException("CreatePipe stderr failed");
+            if (!CreatePipe(out inR, out inW, ref sa, 0)) throw new InvalidOperationException("CreatePipe stdin failed");
+            if (!CreatePipe(out outR, out outW, ref sa, 0)) throw new InvalidOperationException("CreatePipe stdout failed");
+            if (!CreatePipe(out errR, out errW, ref sa, 0)) throw new InvalidOperationException("CreatePipe stderr failed");
             if (!SetHandleInformation(inW, HANDLE_FLAG_INHERIT, 0)) throw new InvalidOperationException("SetHandleInformation inW failed");
             if (!SetHandleInformation(outR, HANDLE_FLAG_INHERIT, 0)) throw new InvalidOperationException("SetHandleInformation outR failed");
             if (!SetHandleInformation(errR, HANDLE_FLAG_INHERIT, 0)) throw new InvalidOperationException("SetHandleInformation errR failed");
@@ -296,26 +310,33 @@ public static class SandboxVerifierWin32 {
                 hStdError = errW,
             };
             var cmd = new StringBuilder("\"" + exePath + "\" --sandbox");
-            if (!CreateProcessAsUser(restricted, exePath, cmd, IntPtr.Zero, IntPtr.Zero, true, CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, IntPtr.Zero, workDir, ref si, out var pi))
+            if (!CreateProcessAsUser(restricted, exePath, cmd, IntPtr.Zero, IntPtr.Zero, true, CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, IntPtr.Zero, workDir, ref si, out pi))
                 throw new InvalidOperationException("CreateProcessAsUser failed: " + Marshal.GetLastWin32Error());
             CloseHandle(inR); CloseHandle(outW); CloseHandle(errW);
+            inR = outW = errW = IntPtr.Zero;
 
             if (!AssignProcessToJobObject(job, pi.hProcess))
                 throw new InvalidOperationException("AssignProcessToJobObject failed: " + Marshal.GetLastWin32Error());
             if (ResumeThread(pi.hThread) == uint.MaxValue)
                 throw new InvalidOperationException("ResumeThread failed: " + Marshal.GetLastWin32Error());
             CloseHandle(pi.hThread);
+            pi.hThread = IntPtr.Zero;
 
             var utf8 = new UTF8Encoding(false);
-            return new SandboxedWorker {
+            var worker = new SandboxedWorker {
                 Job = job,
                 Process = pi.hProcess,
                 Pid = pi.dwProcessId,
-                Stdin = new StreamWriter(new FileStream(new SafeFileHandle(inW, true), FileAccess.Write), utf8) { AutoFlush = true },
-                Stdout = new StreamReader(new FileStream(new SafeFileHandle(outR, true), FileAccess.Read), utf8),
-                Stderr = new StreamReader(new FileStream(new SafeFileHandle(errR, true), FileAccess.Read), utf8),
+                Stdin = new StreamWriter(new FileStream(Take(ref inW), FileAccess.Write), utf8) { AutoFlush = true },
+                Stdout = new StreamReader(new FileStream(Take(ref outR), FileAccess.Read), utf8),
+                Stderr = new StreamReader(new FileStream(Take(ref errR), FileAccess.Read), utf8),
             };
+            job = pi.hProcess = IntPtr.Zero;
+            return worker;
         } finally {
+            if (pi.hProcess != IntPtr.Zero) TerminateProcess(pi.hProcess, 1);
+            foreach (var h in new[] { pi.hThread, pi.hProcess, job, inR, inW, outR, outW, errR, errW })
+                if (h != IntPtr.Zero) CloseHandle(h);
             if (medSid != IntPtr.Zero) LocalFree(medSid);
             if (restricted != IntPtr.Zero) CloseHandle(restricted);
             CloseHandle(curTok);
@@ -324,13 +345,25 @@ public static class SandboxVerifierWin32 {
 }
 "@
 
+$spawnFailed = $false
+try {
+    $invalid = [SandboxVerifierWin32]::Spawn((Join-Path $RuntimeDir 'missing-test-host.exe'), $env:SystemRoot)
+    $invalid.Dispose()
+} catch {
+    $spawnFailed = $_.Exception.Message.Contains('CreateProcessAsUser failed')
+}
+Test-Check $spawnFailed 'sandbox verifier releases resources on failed spawn'
+
 $prevGc = $env:DOTNET_GCHeapHardLimit
 $env:DOTNET_GCHeapHardLimit = '0x18000000'
-$worker = [SandboxVerifierWin32]::Spawn($ExePath, $env:SystemRoot)
-$env:DOTNET_GCHeapHardLimit = $prevGc
+try {
+    $worker = [SandboxVerifierWin32]::Spawn($ExePath, $env:SystemRoot)
+} finally {
+    $env:DOTNET_GCHeapHardLimit = $prevGc
+}
 
 try {
-    $readyRaw = $worker.Stdout.ReadLine()
+    $readyRaw = $worker.Stdout.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(30)).GetAwaiter().GetResult()
     Test-Check (-not [string]::IsNullOrWhiteSpace($readyRaw)) 'sandbox ready frame received' "raw=$readyRaw"
     $ready = $readyRaw | ConvertFrom-Json
     Test-Check ($ready.type -eq 'ready') 'ready.type == ready' "got=$($ready.type)"
@@ -348,7 +381,8 @@ try {
         $id = $script:reqId++
         $payload = @{ id = $id; offline = $Offline; needModules = $NeedModules; code = $Code } | ConvertTo-Json -Compress -Depth 4
         $worker.Stdin.WriteLine($payload)
-        $line = $worker.Stdout.ReadLine()
+        $line = $worker.Stdout.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(30)).GetAwaiter().GetResult()
+        if ($null -eq $line) { throw "sandbox 在请求 $id 期间退出。" }
         return @{ Raw = $line; Obj = ($line | ConvertFrom-Json); Id = $id }
     }
 
@@ -373,6 +407,10 @@ try {
     # On-demand System32 NetTCPIP & Storage
     $rNet = Send-SandboxQuery -Code "Get-NetIPAddress -AddressFamily IPv4 | Select-Object -First 2 InterfaceAlias, IPAddress | ConvertTo-Json -Compress" -NeedModules @('NetTCPIP')
     Test-Check ($rNet.Obj.ok -and ($rNet.Obj.loaded -contains 'NetTCPIP') -and $rNet.Obj.stdout.Length -gt 5) 'sandbox on-demand NetTCPIP load + query' "$($rNet.Obj.stderr) loaded=$($rNet.Obj.loaded -join ',')"
+
+    $rIdentity = Send-SandboxQuery -Code '(Get-Module NetTCPIP).Path'
+    $netDir = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules\NetTCPIP\'
+    Test-Check ($rIdentity.Obj.ok -and $rIdentity.Obj.stdout.StartsWith($netDir, [StringComparison]::OrdinalIgnoreCase)) 'sandbox NetTCPIP module identity' $rIdentity.Raw
 
     $rDisk = Send-SandboxQuery -Code "Get-Disk | Select-Object -First 1 Number, FriendlyName" -NeedModules @('Storage')
     Test-Check ($rDisk.Obj.ok -and $rDisk.Obj.stdout.Contains('FriendlyName')) 'sandbox on-demand Storage Get-Disk' $rDisk.Obj.stderr
@@ -483,6 +521,16 @@ try {
     $rClean = Send-SandboxQuery -Code "Write-Output `"VAR=`$(`$global:LeakySecret)|ENV=`$(`$env:CST_POLLUTED)|DPV=`$(`$PSDefaultParameterValues.Count)|FN=`$(Test-Path Function:\MyTempOnlyFn)|VP=`$(`$VerbosePreference)`""
     Test-Check ($rClean.Obj.ok -and $rClean.Obj.stdout.Trim() -eq 'VAR=|ENV=|DPV=0|FN=False|VP=SilentlyContinue') 'sandbox 5-item state cleanup' $rClean.Obj.stdout
 
+    $before = Send-SandboxQuery -Code '$global:MaximumHistoryCount'
+    $changed = Send-SandboxQuery -Code '$global:MaximumHistoryCount = 321; $global:MaximumHistoryCount'
+    $after = Send-SandboxQuery -Code '$global:MaximumHistoryCount'
+    Test-Check ($before.Obj.ok -and $changed.Obj.ok -and $changed.Obj.stdout -eq '321' -and $before.Obj.stdout -ne '321' -and $after.Obj.ok -and $after.Obj.stdout -eq $before.Obj.stdout) 'sandbox restores existing writable globals' $after.Raw
+
+    $mixed = Send-SandboxQuery -Code '1..3; Write-Warning "甲"; Write-Error "乙"; 4'
+    Test-Check ($mixed.Obj.ok -and $mixed.Obj.stdout -eq "1`n2`n3`n4" -and $mixed.Obj.stderr -eq "WARNING: 甲`n乙") 'sandbox drains output, warning and error in order' $mixed.Raw
+    $largeDiag = Send-SandboxQuery -Code '1..25 | ForEach-Object { Write-Warning ("中" * 65536) }'
+    Test-Check (-not $largeDiag.Obj.ok -and $largeDiag.Obj.stderr.Contains('4 MiB') -and $largeDiag.Raw.Length -lt 1024) 'sandbox diagnostic overflow returns small frame'
+
     # 4 MiB serialized line oversize keeps worker alive
     $rBig = Send-SandboxQuery -Code "Write-Output ('中' * 1500000)" -Offline $true
     Test-Check ((-not $rBig.Obj.ok) -and (-not $rBig.Obj.blocked) -and $rBig.Obj.stderr.Contains('4 MiB')) 'sandbox 4 MiB oversize returns small error frame' $rBig.Obj.stderr
@@ -529,6 +577,7 @@ Test-Check ($rb1.Stdout.Contains('中文原样输出') -and $rb1.Stdout.Contains
 $psiStream = [System.Diagnostics.ProcessStartInfo]::new()
 $psiStream.FileName = $ExePath
 $psiStream.Arguments = '--runbook'
+$psiStream.CreateNoWindow = $true
 $psiStream.UseShellExecute = $false
 $psiStream.RedirectStandardInput = $true
 $psiStream.RedirectStandardOutput = $true
@@ -554,6 +603,9 @@ $rbPrompt = Invoke-RunbookProcess -ScriptText "Read-Host 'Enter value'" -Timeout
 $swPrompt.Stop()
 Test-Check ((-not $rbPrompt.TimedOut) -and $rbPrompt.ExitCode -ne 0 -and $swPrompt.ElapsedMilliseconds -lt 8000) 'runbook Read-Host fails fast without hanging' "timedOut=$($rbPrompt.TimedOut) exit=$($rbPrompt.ExitCode) ms=$($swPrompt.ElapsedMilliseconds) err=$($rbPrompt.Stderr)"
 
+$rbErr = Invoke-RunbookProcess -ScriptText 'Write-Error "`e[31m诊断错误`e[0m"; Write-Output "完成"'
+Test-Check ($rbErr.ExitCode -eq 1 -and $rbErr.Stderr.Trim() -eq '诊断错误' -and $rbErr.Stdout.Trim() -eq '完成') 'runbook non-terminating error reaches stderr once without ANSI' "$($rbErr.Stdout) $($rbErr.Stderr)"
+
 # 3d. Remove-Item missing & locked file with exact FQID + HResult -2147024864
 $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("cst-rb-test-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
@@ -577,6 +629,17 @@ Write-Output ("E2=" + `$e2[0].FullyQualifiedErrorId + "|" + `$e2[0].Exception.HR
     $expandDir = Join-Path $tmpDir 'out'
     $corruptZip = Join-Path $tmpDir 'bad.zip'
     [System.IO.File]::WriteAllBytes($corruptZip, [byte[]](0x50, 0x4B, 0x03, 0x04, 0xFF, 0xFF))
+    $linkedDir = Join-Path $tmpDir 'alias'
+    $realDir = New-Item -ItemType Directory -Path (Join-Path $tmpDir 'real')
+    Set-Content -LiteralPath (Join-Path $realDir 'sample.psd1') -Value '@{}'
+    New-Item -ItemType Junction -Path $linkedDir -Target $realDir.FullName | Out-Null
+    $rbPath = Invoke-RunbookProcess -ScriptText @"
+`$test = [CstPwsh.ModuleCatalog].GetMethod('IsTrustedFile',[Reflection.BindingFlags]'NonPublic,Static')
+`$real = `$test.Invoke(`$null, @('$realDir\sample.psd1'))
+`$linked = `$test.Invoke(`$null, @('$linkedDir\sample.psd1'))
+Write-Output "`$real|`$linked"
+"@
+    Test-Check ($rbPath.ExitCode -eq 0 -and $rbPath.Stdout.Trim() -eq 'True|False') 'module file recheck includes directory chain' "$($rbPath.Stdout) $($rbPath.Stderr)"
     $rbZip = Invoke-RunbookProcess -ScriptText @"
 Compress-Archive -LiteralPath '$validSrc' -DestinationPath '$validZip' -Force
 Expand-Archive -LiteralPath '$validZip' -DestinationPath '$expandDir' -Force
@@ -615,6 +678,7 @@ $histBefore = if (Test-Path -LiteralPath $histPath) { (Get-Item -LiteralPath $hi
 $psiShell = [System.Diagnostics.ProcessStartInfo]::new()
 $psiShell.FileName = $ExePath
 $psiShell.Arguments = '--shell'
+$psiShell.CreateNoWindow = $true
 $psiShell.UseShellExecute = $false
 $psiShell.RedirectStandardInput = $true
 $psiShell.RedirectStandardOutput = $true

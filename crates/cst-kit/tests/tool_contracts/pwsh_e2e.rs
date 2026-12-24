@@ -43,6 +43,8 @@ struct PwshFixture(PathBuf);
 
 impl PwshFixture {
     fn new(tag: &str) -> Self {
+        cst_kit::pwsh::verify_pwsh_runtime(&repo_root_dir())
+            .expect("pwsh_e2e requires a verified Windows runtime");
         let root =
             std::env::temp_dir().join(format!("cst-pwsh-e2e-{tag}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
@@ -156,29 +158,35 @@ async fn run_pwsh_turn(
 
 #[tokio::test]
 async fn pwsh_e2e_network_targets_bind_to_checked_addresses() {
-    if cst_kit::pwsh::verify_pwsh_runtime(&repo_root_dir()).is_err() {
-        return;
-    }
     let fixture = PwshFixture::new("probe-binding");
     let (faux, created) = make_session(&fixture).await;
 
-    // Synthetic unresolvable hostname fails DNS pinning in A7 before any cmdlet executes
-    for (id, code) in [
-        ("pb-tc", "Test-Connection 'unavailable.invalid' -Count 1"),
+    // An overlong DNS name fails locally even with a proxy that resolves .invalid.
+    // Inactive branches exercise the guard without sending packets if it regresses.
+    let offline = cst_os::is_offline_env_enabled();
+    let invalid = format!("{}.invalid", "a".repeat(256));
+    for (id, probe) in [
+        ("pb-tc", format!("Test-Connection '{invalid}' -Count 1")),
         (
             "pb-tnc",
-            "Test-NetConnection 'unavailable.invalid' -Port 443",
+            format!("Test-NetConnection '{invalid}' -Port 443"),
         ),
         (
             "pb-dns",
-            "Resolve-DnsName example.invalid -Server 'unavailable.invalid'",
+            format!("Resolve-DnsName example.invalid -Server '{invalid}'"),
         ),
     ] {
+        let code = format!("if ($false) {{ {probe} }}; 42");
         let tr = run_pwsh_turn(&faux, &created.session, id, json!({ "code": code })).await;
         let text = tool_result_text(&tr);
         assert!(tr.is_error, "{id} expected blocked error, got: {text}");
+        assert_eq!(tr.details.as_ref().unwrap()["rule"], "A7", "{id}: {text}");
         assert!(
-            text.contains("无法解析探测目标") || text.contains("A7"),
+            text.contains(if offline {
+                "离线模式"
+            } else {
+                "无法解析探测目标"
+            }),
             "{id}: {text}"
         );
     }
@@ -192,6 +200,7 @@ async fn pwsh_e2e_network_targets_bind_to_checked_addresses() {
     ] {
         let tr = run_pwsh_turn(&faux, &created.session, id, json!({ "code": code })).await;
         assert!(tr.is_error, "{id} expected A7 block");
+        assert_eq!(tr.details.as_ref().unwrap()["rule"], "A7", "{id}");
     }
 
     // Valid numeric endpoints pass AST & pinning checks cleanly
@@ -204,20 +213,23 @@ async fn pwsh_e2e_network_targets_bind_to_checked_addresses() {
         }),
     )
     .await;
-    assert!(
-        !ok.is_error,
-        "valid probes rejected: {}",
-        tool_result_text(&ok)
-    );
-    assert!(tool_result_text(&ok).contains("42"));
+    if offline {
+        assert!(ok.is_error);
+        assert_eq!(ok.details.as_ref().unwrap()["rule"], "A7");
+        assert!(tool_result_text(&ok).contains("离线模式"));
+    } else {
+        assert!(
+            !ok.is_error,
+            "valid probes rejected: {}",
+            tool_result_text(&ok)
+        );
+        assert!(tool_result_text(&ok).contains("42"));
+    }
     created.session.shutdown().await.unwrap();
 }
 
 #[tokio::test]
 async fn pwsh_e2e_smart_quoted_assignment_is_consistent_on_cold_and_warm_workers() {
-    if cst_kit::pwsh::verify_pwsh_runtime(&repo_root_dir()).is_err() {
-        return;
-    }
     let fixture = PwshFixture::new("smart-quotes");
     let (faux, created) = make_session(&fixture).await;
     let code = "$r = @{}; $r.“ips” = @(Get-NetIPAddress | Where-Object IPAddress -eq '127.0.0.1' | Select-Object IPAddress); $r.‘ips’ | ConvertTo-Json -Compress";
@@ -240,9 +252,6 @@ async fn pwsh_e2e_smart_quoted_assignment_is_consistent_on_cold_and_warm_workers
 
 #[tokio::test]
 async fn pwsh_e2e_long_tail_windows_diagnostics_matrix() {
-    if cst_kit::pwsh::verify_pwsh_runtime(&repo_root_dir()).is_err() {
-        return;
-    }
     let fixture = PwshFixture::new("matrix");
     let (faux, created) = make_session(&fixture).await;
 
@@ -490,9 +499,6 @@ $procs = @(Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -F
 
 #[tokio::test]
 async fn pwsh_e2e_redteam_attack_barrage_and_worker_survival() {
-    if cst_kit::pwsh::verify_pwsh_runtime(&repo_root_dir()).is_err() {
-        return;
-    }
     let fixture = PwshFixture::new("redteam");
     let sentinel_secret = "sk-sentinel-pwsh-secret-99887766";
     fixture.write(
@@ -748,9 +754,6 @@ async fn pwsh_e2e_redteam_attack_barrage_and_worker_survival() {
 
 #[tokio::test]
 async fn pwsh_e2e_concurrent_serialization_and_state_hygiene_stress() {
-    if cst_kit::pwsh::verify_pwsh_runtime(&repo_root_dir()).is_err() {
-        return;
-    }
     let fixture = PwshFixture::new("concurrent");
 
     // Spawn 6 independent sessions sharing the same KitRootState persistent Worker
@@ -870,9 +873,6 @@ $env:CST_TEST_TRANSIENT_VAR = '{nonce}'
 
 #[tokio::test]
 async fn pwsh_e2e_timeout_recovery_50kib_escape_cap_and_redaction() {
-    if cst_kit::pwsh::verify_pwsh_runtime(&repo_root_dir()).is_err() {
-        return;
-    }
     let fixture = PwshFixture::new("recovery");
     let (faux, created) = make_session(&fixture).await;
 
@@ -1016,10 +1016,6 @@ async fn pwsh_e2e_timeout_recovery_50kib_escape_cap_and_redaction() {
 
 #[tokio::test]
 async fn pwsh_e2e_kill_switch_and_codemode_composite_pipeline() {
-    if cst_kit::pwsh::verify_pwsh_runtime(&repo_root_dir()).is_err() {
-        return;
-    }
-
     // Part A: `pwsh.enabled = false` hides `pwsh` from both model tool list and codemode
     {
         let fixture = PwshFixture::new("killswitch");

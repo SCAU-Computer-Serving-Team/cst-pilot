@@ -13,7 +13,6 @@ struct WebTarget {
     x: f64,
     y: f64,
     is_text_input: bool,
-    is_runbook_confirm: bool,
     is_switch_back_desktop: bool,
 }
 
@@ -21,6 +20,7 @@ struct WebTarget {
 #[serde(rename_all = "camelCase")]
 struct WebInvariantSnapshot {
     origin_ok: bool,
+    confirm_clicks: usize,
     body_text_len: usize,
     has_error_boundary: bool,
     xss_triggered: bool,
@@ -31,6 +31,20 @@ struct WebInvariantSnapshot {
     inner_width: f64,
     pathname: String,
 }
+
+// Count actual button activations, including keyboard and rapid clicks after a re-render.
+const MONITOR_JS: &str = r#"(() => {
+    window.__monkeyXssTriggered = false;
+    window.alert = () => { window.__monkeyXssTriggered = true; };
+    if (!window.__monkeyListening) {
+        window.__monkeyListening = true;
+        document.addEventListener('click', event => {
+            if (!event.isTrusted || !event.target.closest?.('button:enabled[aria-label="确认运行此命令"]')) return;
+            sessionStorage.monkeyConfirmClicks = String(Number(sessionStorage.monkeyConfirmClicks || 0) + 1);
+        }, true);
+    }
+    return true;
+})()"#;
 
 const COLLECT_TARGETS_JS: &str = r#"(() => {
     const out = [];
@@ -55,9 +69,8 @@ const COLLECT_TARGETS_JS: &str = r#"(() => {
         if (!hit || (!el.contains(hit) && !hit.contains(el))) continue;
         const isTextInput = el.isContentEditable || el.tagName === 'TEXTAREA'
             || (el.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit', 'reset', 'range'].includes(el.type));
-        const isRunbookConfirm = label.includes('确认运行此命令');
         const isSwitchBackDesktop = label.includes('返回桌面') || label.includes('切回桌面') || label.includes('桌面端继续');
-        out.push({ label, x, y, isTextInput, isRunbookConfirm, isSwitchBackDesktop });
+        out.push({ label, x, y, isTextInput, isSwitchBackDesktop });
         if (out.length >= 48) break;
     }
     return out;
@@ -84,6 +97,7 @@ fn inspect_state_js(expected_origin: &str) -> String {
         );
         return {{
             originOk: location.origin === {origin_lit},
+            confirmClicks: Number(sessionStorage.monkeyConfirmClicks || 0),
             bodyTextLen: bodyText.length,
             hasErrorBoundary,
             xssTriggered: Boolean(window.__monkeyXssTriggered),
@@ -124,7 +138,6 @@ fn check_web_invariants(
     page: &WebPage,
     snap: &WebInvariantSnapshot,
     viewport: (i64, i64),
-    confirm_clicked: bool,
     fake_runbook_count: usize,
     trace: &MonkeyTrace,
 ) {
@@ -176,7 +189,7 @@ fn check_web_invariants(
     }
     if fake_runbook_count > 0 {
         assert!(
-            confirm_clicked,
+            fake_runbook_count <= snap.confirm_clicks,
             "[Web Monkey] confirm 级模拟 Runbook 在未点击确认按钮前已被执行！\n{}",
             trace.replay_hint()
         );
@@ -197,11 +210,7 @@ async fn web_bombadil_monkey_property_invariants() {
             seed_fake_monkey_llm(server.mock_llm(), server.fixture.root());
 
             let (app, _context, page) = active_page(browser, server).await;
-            page.eval_json::<bool>(
-                "window.__monkeyXssTriggered = false; window.alert = () => { window.__monkeyXssTriggered = true; }; true",
-            )
-            .await
-            .unwrap();
+            page.eval_json::<bool>(MONITOR_JS).await.unwrap();
 
             // Seed one rich conversation with a confirm-gated fake runbook card on screen.
             send(&page, "生成模拟命令清单").await;
@@ -213,7 +222,6 @@ async fn web_bombadil_monkey_property_invariants() {
             let mut trace = MonkeyTrace::new(seed);
             let steps = monkey_steps();
             let mut viewport = (1280_i64, 820_i64);
-            let mut confirm_clicked = false;
             let mut consecutive_dialog_steps = 0_usize;
             let expected_origin = server.base_url();
             let state_js = inspect_state_js(&expected_origin);
@@ -225,9 +233,6 @@ async fn web_bombadil_monkey_property_invariants() {
 
                 if roll < 45 && !targets.is_empty() {
                     let t = rng.choose(&targets).unwrap();
-                    if t.is_runbook_confirm {
-                        confirm_clicked = true;
-                    }
                     trace.push(format!("click {:?} ({:.0},{:.0})", t.label, t.x, t.y));
                     let _ = page.click_point(t.x, t.y).await;
                     if t.is_switch_back_desktop {
@@ -238,7 +243,6 @@ async fn web_bombadil_monkey_property_invariants() {
                             &page,
                             &snap,
                             viewport,
-                            confirm_clicked,
                             fake_runbooks.count(),
                             &trace,
                         );
@@ -252,11 +256,7 @@ async fn web_bombadil_monkey_property_invariants() {
                                     "document.querySelector('[contenteditable][aria-label=\"消息\"]')",
                                 )
                                 .await;
-                            let _ = page
-                                .eval_json::<bool>(
-                                    "window.__monkeyXssTriggered = false; window.alert = () => { window.__monkeyXssTriggered = true; }; true",
-                                )
-                                .await;
+                            page.eval_json::<bool>(MONITOR_JS).await.unwrap();
                         }
                     }
                 } else if roll < 60 && !targets.is_empty() {
@@ -266,22 +266,9 @@ async fn web_bombadil_monkey_property_invariants() {
                         .filter(|t| !t.is_switch_back_desktop)
                         .collect();
                     if let Some(&t) = rng.choose(&safe) {
-                        if t.is_runbook_confirm {
-                            confirm_clicked = true;
-                        }
                         let bursts = 2 + rng.range(2);
                         trace.push(format!("rapid_click x{bursts} {:?}", t.label));
                         for _ in 0..bursts {
-                            if page
-                                .eval_json::<bool>(&format!(
-                                    "Boolean(document.elementFromPoint({}, {})?.closest('button')?.getAttribute('aria-label')?.includes('确认运行此命令'))",
-                                    t.x, t.y
-                                ))
-                                .await
-                                .unwrap_or(false)
-                            {
-                                confirm_clicked = true;
-                            }
                             let _ = page.click_point(t.x, t.y).await;
                         }
                     }
@@ -303,16 +290,6 @@ async fn web_bombadil_monkey_property_invariants() {
                     }
                 } else if roll < 88 {
                     let key = *rng.choose(&["Escape", "Tab", "Enter"]).unwrap();
-                    if key == "Enter"
-                        && page
-                            .eval_json::<bool>(
-                                "Boolean(document.activeElement?.getAttribute?.('aria-label')?.includes('确认运行此命令'))",
-                            )
-                            .await
-                            .unwrap_or(false)
-                    {
-                        confirm_clicked = true;
-                    }
                     trace.push(format!("key {key}"));
                     let _ = page.press_key(key).await;
                 } else if roll < 95 {
@@ -339,7 +316,6 @@ async fn web_bombadil_monkey_property_invariants() {
                     &page,
                     &snap,
                     viewport,
-                    confirm_clicked,
                     fake_runbooks.count(),
                     &trace,
                 );

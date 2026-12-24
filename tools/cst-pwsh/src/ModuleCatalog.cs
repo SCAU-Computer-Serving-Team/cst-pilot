@@ -79,8 +79,14 @@ public static class ModuleCatalog
     {
         try
         {
-            var info = new DirectoryInfo(path);
-            return info.Exists && (info.Attributes & FileAttributes.ReparsePoint) == 0;
+            for (var dir = new DirectoryInfo(path); dir is not null; dir = dir.Parent)
+            {
+                if (!dir.Exists || (dir.Attributes & FileAttributes.ReparsePoint) != 0)
+                {
+                    return false;
+                }
+            }
+            return true;
         }
         catch
         {
@@ -93,7 +99,8 @@ public static class ModuleCatalog
         try
         {
             var info = new FileInfo(path);
-            return info.Exists && (info.Attributes & FileAttributes.ReparsePoint) == 0;
+            return info.Exists && (info.Attributes & FileAttributes.ReparsePoint) == 0 &&
+                info.DirectoryName is { } parent && IsNotReparsePointDir(parent);
         }
         catch
         {

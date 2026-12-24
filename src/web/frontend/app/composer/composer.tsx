@@ -37,6 +37,7 @@ import {
 	parseEditor,
 	readEditorContent,
 	replaceTrailingFileQuery,
+	shellIntent,
 } from "./composer-editor";
 import { ContextMeter } from "./context-meter";
 import {
@@ -166,7 +167,7 @@ export function Composer({
 	const fileItemRefs = useRef<Map<string, HTMLElement>>(new Map());
 	const suggestions =
 		chipCount === 0 && suggestionsVisible && /^\/[\w:-]*$/.test(text)
-			? commands.filter((item) => item.startsWith(text))
+			? commands.filter((item) => item.startsWith(text) && !(summaryTag && item === "/shell"))
 			: [];
 	// `@` 文件引用：光标位于行尾的 @query 时列出项目文件。
 	const fileMatch = filesVisible ? /(?:^|\s)@([^\s@]*)$/.exec(text) : null;
@@ -326,9 +327,13 @@ export function Composer({
 		};
 	}, [filesOpen, files.length, fileScope, sessionId]);
 	// 视图类命令（/tree、/fork）在补全面板里选中即执行，不折叠成标记，也不等回车。
-	function selectCommand(name: string) {
+	function selectCommand(name: string, activate = true) {
 		setSuggestionsVisible(false);
 		setCommandIndex(0);
+		if (name === "/shell" && activate) {
+			void submit(true);
+			return;
+		}
 		if (name === "/fork" || name === "/tree") {
 			if (!sessionId) {
 				renderEditor("");
@@ -482,7 +487,7 @@ export function Composer({
 	} = useComposerModel({ sessionId, canSend: !!onSend, refreshUsage, setError });
 	const usage = sessionUsage ? sessionUsage.contextUsage : sessionId ? (contextUsage ?? null) : null;
 	const cacheHitRate = sessionUsage?.usage?.cacheHitRate ?? null;
-	async function submit() {
+	async function submit(shellSelected = false) {
 		if (
 			voiceBlocksInput ||
 			busyRef.current ||
@@ -524,7 +529,14 @@ export function Composer({
 			return;
 		}
 		const serialized = readEditor(true);
-		const { command, body } = extractPayload(serialized, knownCommands);
+		if (shellSelected && !/^\/\w*$/u.test(serialized)) return;
+		const input = shellSelected ? "/shell" : serialized;
+		const intent = shellIntent(input, images.length);
+		if (intent === "invalid") {
+			setError("`/shell` 不接受参数，请直接输入 `/shell` 打开内置 PowerShell 终端。");
+			return;
+		}
+		const { command, body } = extractPayload(input, knownCommands);
 		if (!body.trim() && !images.length && !command && running) {
 			if (onStop) {
 				setSending(true);
@@ -547,7 +559,7 @@ export function Composer({
 		setSending(true);
 		setError("");
 		try {
-			if (command === "/shell") {
+			if (intent === "open") {
 				await openPwshShell();
 			} else if (command === "/tree") {
 				if (!sessionId) throw new Error("请先进入会话，再使用此命令。");
@@ -669,7 +681,7 @@ export function Composer({
 				setCompKbdActive(true);
 				setCommandIndex((value) => (value + 1) % suggestions.length);
 			} else if (event.key === "Escape") setSuggestionsVisible(false);
-			else selectCommand(suggestions[commandIndex] ?? suggestions[0]);
+			else selectCommand(suggestions[commandIndex] ?? suggestions[0], event.key !== "Tab");
 			return;
 		}
 		if (event.key === "Escape") {

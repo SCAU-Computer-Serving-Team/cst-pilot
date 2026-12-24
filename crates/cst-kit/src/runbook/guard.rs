@@ -20,7 +20,7 @@ impl GuardDecision {
 }
 
 /// Plan-time safety check applied before saving a runbook version.
-/// New runbook plans accept Windows PowerShell 5.1 only (`Shell::Powershell`) and undergo
+/// New runbook plans accept only the bundled PowerShell 7 host (`Shell::Powershell`) and undergo
 /// full fail-closed structural inspection; `Shell::Cmd` is rejected at plan time and retained
 /// only for historical session replay and export compatibility.
 pub fn validate_plan_item(
@@ -41,7 +41,7 @@ pub fn validate_plan_item(
 }
 
 /// Execution-time safety check (second stage). Enforces Option A (`PowerShell` only)
-/// and runs full fail-closed Windows PowerShell 5.1 structural inspection.
+/// and runs the fail-closed structural checks for bundled PowerShell.
 pub fn inspect_for_execution(
     item: &RunbookItem,
     plan_level: Level,
@@ -207,7 +207,7 @@ fn runtime_path_rules_check_the_same_environment_the_child_receives() {
     assert!(!inspect_with_runbook_environment(command, kit, &[]).is_allowed());
 }
 
-/// Pure-Rust fail-closed Windows PowerShell 5.1 lexer and structural safety guard.
+/// Pure-Rust lexer and structural guard for single-step PowerShell commands.
 pub fn inspect_powershell(
     command: &str,
     plan_level: Level,
@@ -583,7 +583,7 @@ fn read_bare_word(chars: &[char], i: &mut usize, closing: Option<char>) -> Resul
             return Err("禁用子表达式求值 $() 语法".into());
         }
         if c == '?' && *i + 1 < chars.len() && chars[*i + 1] == '?' {
-            return Err("Windows PowerShell 5.1 不支持 ?? 空合并运算符".into());
+            return Err("命令清单单步禁止使用 ?? / ??= 空合并运算符".into());
         }
         if is_ps_dash(c)
             && *i + 2 < chars.len()
@@ -759,13 +759,25 @@ fn inspect_stage(
 
     // Reject parallel runspace flags on cmdlets to preserve single-step auditing.
     for arg in args {
-        if let Token::Word { value, .. } = arg {
+        if let Token::Word {
+            value,
+            quoted: QuoteKind::Unquoted,
+            ..
+        } = arg
+        {
             let lower = value.to_ascii_lowercase();
-            let flag = lower.trim_start_matches(is_ps_dash);
-            if lower.starts_with(is_ps_dash) && matches!(flag, "parallel" | "throttlelimit") {
+            let Some(name) = lower.strip_prefix(is_ps_dash) else {
+                continue;
+            };
+            let flag = name.split(':').next().unwrap_or_default();
+            if matches!(flag, "parallel" | "throttlelimit")
+                || (matches!(stem, "foreach-object" | "foreach" | "%")
+                    && flag.len() >= 2
+                    && ("parallel".starts_with(flag) || "throttlelimit".starts_with(flag)))
+            {
                 return Err("命令清单单步禁止使用 ForEach-Object -Parallel 并行参数".into());
             }
-            if lower.starts_with(is_ps_dash) && flag == "asbytestream" {
+            if flag == "asbytestream" {
                 return Err("命令清单禁止使用 -AsByteStream 二进制流写入参数".into());
             }
         }
@@ -819,9 +831,10 @@ fn inspect_stage(
         }
 
         // Nested shells & script hosts (`wsl` is handled separately so official management commands pass)
-        "powershell" | "powershell_ise" | "pwsh" | "cmd" | "conhost" | "bash" | "wscript"
-        | "cscript" | "mshta" | "rundll32" | "regsvr32" | "forfiles" | "pcalua" | "cmstp"
-        | "installutil" | "regasm" | "regsvcs" | "msbuild" | "csc" | "vbc" | "hh" | "regedit" => {
+        "powershell" | "powershell_ise" | "pwsh" | "cst-pwsh" | "cmd" | "conhost" | "bash"
+        | "wscript" | "cscript" | "mshta" | "rundll32" | "regsvr32" | "forfiles" | "pcalua"
+        | "cmstp" | "installutil" | "regasm" | "regsvcs" | "msbuild" | "csc" | "vbc" | "hh"
+        | "regedit" => {
             return Err(format!("禁止嵌套调用外部解释器或脚本宿主（{head_val}）"));
         }
 
@@ -1319,7 +1332,7 @@ fn inspect_paren_expression(
         for (stage_idx, stage) in stages.iter().enumerate() {
             let stage_refs: Vec<&Token> = stage.iter().collect();
             if has_ternary_operator(&stage_refs, stage_idx > 0) {
-                return Err("Windows PowerShell 5.1 不支持三元运算符 ? :".into());
+                return Err("命令清单单步禁止使用三元运算符 ? :".into());
             }
             let treat_as_value = stage_idx == 0 && is_pure_value_stage(stage);
             if treat_as_value {
@@ -2806,6 +2819,22 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn parallel_flags_cover_foreach_prefixes_and_respect_quoted_literals() {
+        for cmd in [
+            "ForEach-Object -Par { $_ }",
+            "1 | % -Parallel: { $_ }",
+            "1 | foreach -ThrottleLimit:2 { $_ }",
+            "cst-pwsh.exe --shell",
+            "Get-NetAdapter -ThrottleLimit 2",
+        ] {
+            assert!(!ps(cmd, Level::Safe).is_allowed(), "{cmd}");
+        }
+        for cmd in ["Write-Output '-Parallel'", "Write-Output '-ThrottleLimit'"] {
+            assert!(ps(cmd, Level::Safe).is_allowed(), "{cmd}");
+        }
     }
 
     #[test]

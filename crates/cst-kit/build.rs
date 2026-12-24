@@ -9,8 +9,6 @@ const PWSH_RUNTIME_PLATFORM: &str = "win-x64";
 
 fn main() {
     println!("cargo:rerun-if-env-changed=CST_PWSH_RUNTIME_PUBLIC_KEY");
-    println!("cargo:rerun-if-env-changed=CST_PWSH_ALLOW_UNSIGNED_DEV");
-    println!("cargo:rerun-if-env-changed=PROFILE");
 
     let key_b64 = std::env::var("CST_PWSH_RUNTIME_PUBLIC_KEY")
         .ok()
@@ -27,14 +25,14 @@ fn main() {
     );
     let fingerprint = format!("{:x}", Sha256::digest(&key_bytes))[..16].to_owned();
 
-    let is_debug = std::env::var("PROFILE").as_deref() == Ok("debug");
-    let dev_exempt = is_debug || std::env::var("CST_PWSH_ALLOW_UNSIGNED_DEV").as_deref() == Ok("1");
-
-    let marker = format!(
-        "CST_PWSH_RUNTIME_V1\nkey_fingerprint={fingerprint}\nplatform={PWSH_RUNTIME_PLATFORM}\nprotocol={PWSH_PROTOCOL_VERSION}\ndev_exempt={}\nEND_CST_PWSH_RUNTIME_V1\n",
-        if dev_exempt { 1 } else { 0 }
-    );
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
-    std::fs::write(out_dir.join("pwsh-runtime.marker"), marker.as_bytes())
-        .expect("write pwsh runtime marker");
+    // The target's verifier selects the matching marker. Cargo profile names do not
+    // determine debug_assertions for a dependency with a package override.
+    for dev in [0, 1] {
+        let marker = format!(
+            "CST_PWSH_RUNTIME_V1\nkey_fingerprint={fingerprint}\nplatform={PWSH_RUNTIME_PLATFORM}\nprotocol={PWSH_PROTOCOL_VERSION}\ndev_exempt={dev}\nEND_CST_PWSH_RUNTIME_V1\n",
+        );
+        std::fs::write(out_dir.join(format!("pwsh-runtime-{dev}.marker")), marker)
+            .expect("write pwsh runtime marker");
+    }
 }

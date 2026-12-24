@@ -122,12 +122,47 @@ fn risk_tier_plain_label(level: &str) -> &'static str {
     }
 }
 
-fn format_shell_plain(shell: &str) -> &'static str {
+fn format_shell_plain(shell: &str, legacy: bool) -> &'static str {
     match shell.trim().to_ascii_lowercase().as_str() {
+        "powershell" | "pwsh" if legacy => "Windows PowerShell 5.1",
         "powershell" | "pwsh" => "内置 PowerShell 7",
         "cmd" => "cmd",
         _ => "环境未知",
     }
+}
+
+fn step_visual_state(status: Option<&str>, blocked: bool, confirming: bool) -> StepVisualState {
+    match status {
+        Some("running") => StepVisualState::Running,
+        Some("blocked") => StepVisualState::Blocked,
+        None if blocked => StepVisualState::Blocked,
+        _ if confirming => StepVisualState::Confirming,
+        Some("succeeded") => StepVisualState::Succeeded,
+        Some("failed" | "timed_out" | "cancelled") => StepVisualState::Failed,
+        _ => StepVisualState::Idle,
+    }
+}
+
+#[test]
+fn runbook_state_preserves_cancellation_and_legacy_shell_identity() {
+    assert_eq!(
+        format_shell_plain("powershell", true),
+        "Windows PowerShell 5.1"
+    );
+    assert_eq!(format_shell_plain("powershell", false), "内置 PowerShell 7");
+    assert_eq!(format_shell_plain("cmd", true), "cmd");
+    assert!(matches!(
+        step_visual_state(Some("running"), true, true),
+        StepVisualState::Running
+    ));
+    assert!(matches!(
+        step_visual_state(None, true, true),
+        StepVisualState::Blocked
+    ));
+    assert!(matches!(
+        step_visual_state(Some("failed"), false, false),
+        StepVisualState::Failed
+    ));
 }
 
 fn is_powershell_shell(shell: &str) -> bool {
@@ -1019,46 +1054,29 @@ pub fn render_runbook_card<V: 'static>(
             let default_step = RunbookStepUi::default();
             let step_ui = props.step_states.get(idx).unwrap_or(&default_step);
             let is_ps = is_powershell_shell(&item.shell);
-            let env_label = format_shell_plain(&item.shell);
+            let env_label = format_shell_plain(&item.shell, props.legacy_engine);
             let exec = step_ui.execution;
             let static_blocked_reason = step_ui
                 .policy
                 .and_then(|p| p.blocked_reason.as_deref())
                 .filter(|s| !s.is_empty());
 
-            let visual_state = if let Some(ex) = exec {
-                match ex.status.as_str() {
-                    "running" => StepVisualState::Running,
-                    "blocked" => StepVisualState::Blocked,
-                    "succeeded" => {
-                        if step_ui.confirming {
-                            StepVisualState::Confirming
-                        } else {
-                            StepVisualState::Succeeded
-                        }
-                    }
-                    "failed" | "timed_out" | "cancelled" => {
-                        if step_ui.confirming {
-                            StepVisualState::Confirming
-                        } else {
-                            StepVisualState::Failed
-                        }
-                    }
-                    _ => {
-                        if step_ui.confirming {
-                            StepVisualState::Confirming
-                        } else {
-                            StepVisualState::Idle
-                        }
-                    }
-                }
-            } else if static_blocked_reason.is_some() {
-                StepVisualState::Blocked
-            } else if step_ui.confirming {
-                StepVisualState::Confirming
-            } else {
-                StepVisualState::Idle
-            };
+            let can_execute = is_ps
+                && props.status == SpecialStatus::Success
+                && !props.export_mode
+                && !deprecated
+                && !props.exec_disabled
+                && !props.legacy_engine
+                && props.exec_available
+                && props.machine_matched
+                && !props.entry_id.is_empty()
+                && static_blocked_reason.is_none()
+                && step_ui.policy.is_some_and(|p| p.executable);
+            let visual_state = step_visual_state(
+                exec.map(|ex| ex.status.as_str()),
+                static_blocked_reason.is_some(),
+                can_execute && step_ui.confirming,
+            );
 
             let requires_confirm =
                 step_ui
@@ -1067,15 +1085,6 @@ pub fn render_runbook_card<V: 'static>(
                     .unwrap_or_else(|| {
                         props.level.eq_ignore_ascii_case("confirm") || props.level == "需确认"
                     });
-            let can_execute = is_ps
-                && props.status == SpecialStatus::Success
-                && !props.exec_disabled
-                && !props.legacy_engine
-                && props.exec_available
-                && props.machine_matched
-                && visual_state != StepVisualState::Blocked
-                && step_ui.policy.map(|p| p.executable).unwrap_or(true);
-
             let copy_id = SharedString::from(format!("runbook-cmd-copy-{}-{}", props.call_id, idx));
             let copied = is_copied_fn(copy_id.as_ref());
             let desc_str = if item.summary.trim().is_empty() {
@@ -1152,7 +1161,7 @@ pub fn render_runbook_card<V: 'static>(
                 };
                 let left_a11y = if is_confirming {
                     SharedString::from("取消确认")
-                } else if is_ps {
+                } else if is_ps && !props.legacy_engine {
                     SharedString::from(format!("复制命令（仅兼容内置 PowerShell 7）：{desc_str}"))
                 } else {
                     SharedString::from(format!("复制命令：{desc_str}"))
@@ -1326,7 +1335,7 @@ pub fn render_runbook_card<V: 'static>(
                         cx,
                     );
 
-                    let enabled = !step_ui.pending && (is_confirming || is_running || can_execute);
+                    let enabled = !step_ui.pending && (is_running || (can_execute && !is_blocked));
                     let mut right_btn = div()
                         .id(run_btn_id.clone())
                         .test_support()

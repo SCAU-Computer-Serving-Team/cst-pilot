@@ -26,7 +26,13 @@ import { KbdFocusOverlay, type KeyboardFocusTone, type KeyboardRailPlacement } f
 import { useCopyFeedback } from "../shell/use-copy-feedback";
 import { AnimatedCollapse } from "./animated-collapse";
 import { CopyButton, StateIcon, ToolDetails } from "./special-tool-controls";
-import type { SpecialStatus, SpecialToolCall, SpecialToolView } from "./special-tool-data";
+import {
+	canStartRunbookStep,
+	runbookShellLabel,
+	type SpecialStatus,
+	type SpecialToolCall,
+	type SpecialToolView,
+} from "./special-tool-data";
 import { useRunbookCard } from "./use-runbook-card";
 
 type RunbookVisualState = "idle" | "confirming" | "running" | "succeeded" | "failed" | "blocked";
@@ -34,13 +40,6 @@ type RunbookVisualState = "idle" | "confirming" | "running" | "succeeded" | "fai
 function isPowerShell(shell: string): boolean {
 	const lower = shell.trim().toLowerCase();
 	return lower === "powershell" || lower === "pwsh";
-}
-
-function plainShellLabel(shell: string): string {
-	const lower = shell.trim().toLowerCase();
-	if (lower === "powershell" || lower === "pwsh") return "内置 PowerShell 7";
-	if (lower === "cmd") return "cmd";
-	return "环境未知";
 }
 
 function TriIconSwap<K extends string>({
@@ -524,12 +523,12 @@ export function RunbookCard({
 					const policy = view.stepPolicies[index];
 					const exec = stepExecs[index];
 					const staticBlockedReason = policy?.blockedReason;
+					const allowed = !format && isPs && Boolean(sessionId && entryId) && canStartRunbookStep(view, index);
 					const isConfirming =
-						!format &&
-						!isDeprecated &&
-						policy?.executable === true &&
+						allowed &&
 						confirmingOrder.includes(index) &&
-						exec?.status !== "running";
+						exec?.status !== "running" &&
+						exec?.status !== "blocked";
 
 					let visualState: RunbookVisualState = "idle";
 					if (isDeprecated) visualState = "idle";
@@ -541,18 +540,7 @@ export function RunbookCard({
 
 					const requiresConfirm =
 						policy?.requiresConfirm ?? (view.level.toLowerCase() === "confirm" || view.level === "需确认");
-					const canExecute =
-						!format &&
-						!isDeprecated &&
-						isPs &&
-						view.status === "success" &&
-						!view.execDisabled &&
-						!view.legacyEngine &&
-						view.execAvailable &&
-						view.machineMatched &&
-						visualState !== "blocked" &&
-						policy?.executable === true &&
-						Boolean(sessionId && entryId);
+					const canExecute = allowed && visualState !== "blocked";
 
 					const isRunning = !isDeprecated && visualState === "running";
 					const isBlocked = !isDeprecated
@@ -626,7 +614,7 @@ export function RunbookCard({
 						<li key={`${index}-${command.command}`}>
 							<div className="special-tool-command-heading">
 								<strong>{command.summary || `步骤 ${index + 1}`}</strong>
-								<small>{plainShellLabel(command.shell)}</small>
+								<small>{runbookShellLabel(command.shell, view.legacyEngine)}</small>
 							</div>
 							<RunbookCommandLine
 								command={command.command}
@@ -637,7 +625,7 @@ export function RunbookCard({
 									<div className="rb-cmd-actions">
 										<RunbookStepLeftAction
 											command={command.command}
-											isPs={isPs}
+											isPs={isPs && !view.legacyEngine}
 											index={index}
 											confirming={isConfirming}
 											onCancel={() => cancelConfirm(index, true)}

@@ -135,6 +135,14 @@ export function presentError(
 			action: "",
 			detail,
 		};
+	if (/^`\/shell`\s*不接受参数|无法确认内置 PowerShell 终端是否已打开|内置 PowerShell 终端.*上限/.test(message))
+		return {
+			kind: "general",
+			title: message,
+			description: input ? "已保留当前输入草稿。" : "",
+			action: "",
+			detail,
+		};
 	if (/\b429\b|rate.limit|resource[ _-]?exhausted/i.test(message))
 		return {
 			kind: "rate",

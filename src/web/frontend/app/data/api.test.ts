@@ -1,6 +1,22 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { apiJson, cancelOauthLogin, runBackgroundRequest } from "./api.ts";
+import { apiJson, cancelOauthLogin, hasActiveForegroundRequests, openPwshShell, runBackgroundRequest } from "./api.ts";
+
+test("打开内置终端只发同源空体 POST，拒绝不完整的启动回执", async (t) => {
+	const receipt = { pid: 17, activeShells: 1, elevated: false };
+	const replies = [Response.json(receipt), new Response('{"pid":'), Response.json({ pid: 17 })];
+	t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+		assert.equal(input, "/api/pwsh/shell");
+		assert.equal(init.method, "POST");
+		assert.equal(init.body, undefined);
+		assert.equal(init.credentials, "same-origin");
+		assert.equal(new Headers(init.headers).get("X-CST-Web-Request"), "1");
+		return replies.shift();
+	});
+	assert.deepEqual(await openPwshShell(), receipt);
+	for (let i = 0; i < 2; i++) await assert.rejects(openPwshShell(), { code: "invalid_response" });
+	assert.equal(hasActiveForegroundRequests(), false);
+});
 
 test("取消授权只针对已知的流程，不发送空取消请求", async (t) => {
 	const send = t.mock.method(globalThis, "fetch", async () => Response.json({ cancelled: true }));
