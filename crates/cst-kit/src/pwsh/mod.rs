@@ -804,7 +804,11 @@ $arr = @('fe80::1', "mins=$($span.TotalMinutes)")
             ("Test-Connection 8.8.8.8 -Delay 0", "A7", false),
             ("Test-Connection 8.8.8.8 -Delay 3", "A7", false),
             ("Test-Connection 8.8.8.8 -TimeoutSeconds 10", "A7", false),
-            ("Test-Connection -TargetName localhost -TcpPort 8787", "A7", false),
+            (
+                "Test-Connection -TargetName localhost -TcpPort 8787",
+                "A7",
+                false,
+            ),
             ("$gw = '8.8.8.8'; Test-Connection $gw -Count 1", "A7", false),
             ("Test-Connection localhost -Count 1", "A7", false),
             ("Test-Connection localhost. -Count 1", "A7", false),

@@ -32,7 +32,7 @@ pub(crate) const NETWORK_PROBE_COMMANDS: &[&str] = &[
 ];
 
 /// 41 explicit non-`Get` commands allowed inside the read-only PowerShell sandbox.
-/// Kept 1:1 identical with `app/tools/pwsh-bootstrap.ps1`.
+/// Kept 1:1 identical with `tools/cst-pwsh/rules.json`.
 pub(crate) const ALLOWED_NON_GET_COMMANDS: &[&str] = &[
     // Pipeline & object processing (28)
     "ForEach-Object",
@@ -583,7 +583,10 @@ mod tests {
         let rust_denied_mods: Vec<String> =
             DENIED_MODULES.iter().map(|s| (*s).to_owned()).collect();
         assert_eq!(rust_denied_mods.len(), 6);
-        assert_eq!(json_denied_mods, rust_denied_mods, "DENIED_MODULES mismatch");
+        assert_eq!(
+            json_denied_mods, rust_denied_mods,
+            "DENIED_MODULES mismatch"
+        );
 
         let json_denied_get = json_string_array(&rules, "deniedGet");
         let rust_denied_get: Vec<String> = DENIED_GET_COMMANDS
@@ -616,7 +619,10 @@ mod tests {
             .iter()
             .map(|s| (*s).to_owned())
             .collect();
-        assert_eq!(json_default, rust_default, "DEFAULT_RUNSPACE_MODULES mismatch");
+        assert_eq!(
+            json_default, rust_default,
+            "DEFAULT_RUNSPACE_MODULES mismatch"
+        );
     }
 
     #[test]

@@ -380,7 +380,7 @@ async fn real_read_only_tools_render_a_collapsed_group_and_structured_cards(
 async fn pwsh_real_execution_truncation_and_block_render_across_gui_and_tui(
     cx: &mut TestAppContext,
 ) {
-    if cst_kit::ps_common::resolve_powershell_51().is_none() {
+    if cst_kit::pwsh::verify_pwsh_runtime(&cst_e2e::fixture::repo_root()).is_err() {
         return;
     }
     let mut app = DesktopHarness::launch(cx, "desktop_pwsh_e2e").unwrap();

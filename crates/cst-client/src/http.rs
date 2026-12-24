@@ -313,7 +313,14 @@ impl AppHttpClient {
         let dur_ms = started.elapsed().as_millis() as u64;
         if !(200..300).contains(&status) {
             let err = ClientError::from_http_response(status, parsed.as_ref());
-            self.emit_http_roundtrip("POST", path, &req_id, Some(status), dur_ms, Some(&err.to_string()));
+            self.emit_http_roundtrip(
+                "POST",
+                path,
+                &req_id,
+                Some(status),
+                dur_ms,
+                Some(&err.to_string()),
+            );
             return Err(err);
         }
         self.emit_http_roundtrip("POST", path, &req_id, Some(status), dur_ms, None);

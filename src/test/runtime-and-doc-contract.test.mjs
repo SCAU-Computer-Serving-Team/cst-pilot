@@ -33,11 +33,17 @@ test("REQUIRED_SKILL_NAMES 与 app/skills/*/SKILL.md 严格 1:1 匹配", () => {
   }
 });
 
-test("隔离桌面工具包复制只读 PowerShell 引导脚本", () => {
+test("隔离桌面工具包复制内置 PowerShell 7 运行时与过渡占位脚本", () => {
   const script = readText("scripts/dev/desktop-ux-e2e.ps1");
   assert.match(script, /\$toolsDir = Join-Path \$KitRoot 'app\\tools'/);
   assert.match(script, /New-Item -ItemType Directory[^\r\n]+\$toolsDir/);
   assert.match(script, /Copy-Item -LiteralPath \(Join-Path \$repoRoot 'app\\tools\\pwsh-bootstrap\.ps1'\) -Destination \$toolsDir/);
+  assert.match(script, /Join-Path \$repoRoot 'app\\tools\\pwsh'/);
+
+  const placeholderBytes = fs.readFileSync(path.join(root, "app/tools/pwsh-bootstrap.ps1"));
+  assert.ok(placeholderBytes.length > 0 && placeholderBytes.length < 1024, "过渡占位脚本必须非空且小于 1024 字节");
+  assert.ok(fs.existsSync(path.join(root, "tools/cst-pwsh/rules.json")), "缺少 tools/cst-pwsh/rules.json");
+  assert.ok(fs.existsSync(path.join(root, "tools/cst-pwsh/runtime.lock.json")), "缺少 tools/cst-pwsh/runtime.lock.json");
 });
 
 test("OPEN_TOOL_NAMES 唯一无重且为 16 个受控开放工具", () => {

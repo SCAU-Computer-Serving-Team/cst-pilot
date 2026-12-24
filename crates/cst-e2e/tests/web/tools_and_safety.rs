@@ -370,7 +370,7 @@ fn persisted(server: &E2eServerHarness, text: &str) -> bool {
 #[cfg(windows)]
 #[tokio::test]
 async fn web_pwsh_readonly_diagnostics_and_guard_rejection() {
-    if cst_kit::ps_common::resolve_powershell_51().is_none() {
+    if cst_kit::pwsh::verify_pwsh_runtime(&cst_e2e::fixture::repo_root()).is_err() {
         return;
     }
     WebBrowser::run(
@@ -381,7 +381,7 @@ async fn web_pwsh_readonly_diagnostics_and_guard_rejection() {
 
             browser.step("verify /skill:pwsh autocomplete in Web composer");
             page.fill(COMPOSER, "/skill:pw").await.unwrap();
-            page.wait_for_text("只读 PowerShell 诊断与网络排障")
+            page.wait_for_text("只读内置 PowerShell 7 诊断与网络排障")
                 .await
                 .unwrap();
 

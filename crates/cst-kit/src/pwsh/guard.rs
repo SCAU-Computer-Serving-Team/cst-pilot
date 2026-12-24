@@ -264,7 +264,8 @@ fn scan_segment<'a>(src: &'a str, out: &mut Vec<&'a str>, pending: &mut Vec<&'a 
                 continue;
             }
             let prev_ws = pos > 0 && matches!(bytes[pos - 1], b' ' | b'\t' | b')');
-            let next_ws = pos + 1 < bytes.len() && matches!(bytes[pos + 1], b' ' | b'\t' | b'\r' | b'\n');
+            let next_ws =
+                pos + 1 < bytes.len() && matches!(bytes[pos + 1], b' ' | b'\t' | b'\r' | b'\n');
             if prev_ws && next_ws {
                 expect_cmd = true;
                 pending_assign_lhs = false;
@@ -274,7 +275,8 @@ fn scan_segment<'a>(src: &'a str, out: &mut Vec<&'a str>, pending: &mut Vec<&'a 
         }
         if b == b':' {
             let prev_ws = pos > 0 && matches!(bytes[pos - 1], b' ' | b'\t' | b')');
-            let next_ws = pos + 1 < bytes.len() && matches!(bytes[pos + 1], b' ' | b'\t' | b'\r' | b'\n');
+            let next_ws =
+                pos + 1 < bytes.len() && matches!(bytes[pos + 1], b' ' | b'\t' | b'\r' | b'\n');
             if prev_ws && next_ws {
                 expect_cmd = true;
                 pending_assign_lhs = false;

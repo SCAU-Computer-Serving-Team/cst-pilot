@@ -2507,7 +2507,9 @@ pub fn map_special_tool(
                 .and_then(|s| s.get("execDisabled"))
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let elevated = source.and_then(|s| s.get("elevated")).and_then(Value::as_bool);
+            let elevated = source
+                .and_then(|s| s.get("elevated"))
+                .and_then(Value::as_bool);
             let legacy_engine = source
                 .and_then(|s| s.get("legacyEngine"))
                 .and_then(Value::as_bool)

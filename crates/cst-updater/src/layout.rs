@@ -5,6 +5,10 @@ use cst_os::Storage;
 use serde_json::Value;
 
 use crate::manifest::version;
+use crate::pwsh_runtime::{
+    PWSH_CONFIG_REL_PATH, PWSH_EXE_REL_PATH, PWSH_MANIFEST_REL_PATH, PWSH_PROTOCOL_VERSION,
+    PWSH_RUNTIME_DIR, RuntimeManifestPayload, SignedRuntimeManifest, validate_manifest_payload,
+};
 
 pub const SHA256SUMS_PATH: &str = "app/SHA256SUMS";
 pub const BUILD_INFO_PATH: &str = "app/BUILD-INFO.json";
@@ -32,6 +36,9 @@ pub const REQUIRED_APP_LICENSES: &[&str] = &[
     "app/licenses/ntfs-ng-LICENSE.txt",
     "app/licenses/pi-LICENSE.txt",
     "app/licenses/puppeteer-LICENSE.txt",
+    "app/licenses/powershell-LICENSE.txt",
+    "app/licenses/dotnet-LICENSE.txt",
+    "app/licenses/psreadline-LICENSE.txt",
 ];
 
 pub const DEFAULT_CONFIG_FILES: &[&str] = &[
@@ -411,12 +418,21 @@ pub fn validate_metadata(
         LICENSE_PATH,
         THIRD_PARTY_NOTICES_PATH,
         PWSH_BOOTSTRAP_PATH,
+        PWSH_EXE_REL_PATH,
+        PWSH_CONFIG_REL_PATH,
+        PWSH_MANIFEST_REL_PATH,
         "app/telemetry/timserver_1.crt",
         "app/telemetry/currency.json",
     ] {
         if !files.contains_key(path) {
             return Err("升级包缺少必需的程序、版本或许可文件。".into());
         }
+    }
+    if !files
+        .keys()
+        .any(|p| p.starts_with(&format!("{PWSH_RUNTIME_DIR}/Modules/")))
+    {
+        return Err("升级包缺少内置 PowerShell 7 运行时模块目录。".into());
     }
     if !files.contains_key(SYSTEM_PROMPT_REL_PATH)
         && !files.contains_key(LEGACY_SYSTEM_PROMPT_REL_PATH)
@@ -473,9 +489,51 @@ pub fn validate_metadata(
     let _tools_pin = storage.pin_directory(Path::new("app/tools"), false)?;
     let pwsh_bytes = storage
         .read_limited(&root.join(PWSH_BOOTSTRAP_PATH), 512 * 1024)?
-        .ok_or("升级包缺少只读 PowerShell 引导脚本。")?;
+        .ok_or("升级包缺少只读 PowerShell 过渡占位脚本。")?;
     if pwsh_bytes.is_empty() {
-        return Err("升级包只读 PowerShell 引导脚本不能为空。".into());
+        return Err("升级包只读 PowerShell 过渡占位脚本不能为空。".into());
+    }
+    let _pwsh_rt_pin = storage.pin_directory(Path::new(PWSH_RUNTIME_DIR), false)?;
+    let cfg_bytes = storage
+        .read_limited(&root.join(PWSH_CONFIG_REL_PATH), 64 * 1024)?
+        .ok_or("升级包缺少内置 PowerShell 配置文件。")?;
+    let cfg_val = crate::json::parse(&cfg_bytes)?;
+    if cfg_val
+        .get("DisableImplicitWinCompat")
+        .and_then(Value::as_bool)
+        != Some(true)
+    {
+        return Err("升级包内置 PowerShell 配置缺少 DisableImplicitWinCompat=true。".into());
+    }
+    let rt_manifest_bytes = storage
+        .read_limited(&root.join(PWSH_MANIFEST_REL_PATH), 256 * 1024)?
+        .ok_or("升级包缺少内置 PowerShell 运行时签名清单。")?;
+    let signed_rt: SignedRuntimeManifest = serde_json::from_slice(&rt_manifest_bytes)
+        .map_err(|_| "升级包内置 PowerShell 运行时签名清单格式无效。")?;
+    if signed_rt.signature.trim().is_empty() {
+        return Err("升级包内置 PowerShell 运行时签名清单缺少签名字段。".into());
+    }
+    let rt_payload: RuntimeManifestPayload = serde_json::from_str(&signed_rt.payload)
+        .map_err(|_| "升级包内置 PowerShell 运行时清单载荷无效。")?;
+    validate_manifest_payload(&rt_payload, PWSH_PROTOCOL_VERSION)?;
+    let rt_prefix = format!("{PWSH_RUNTIME_DIR}/");
+    let mut rt_files_in_sums = BTreeMap::new();
+    for (rel, hash) in files {
+        if let Some(sub) = rel.strip_prefix(&rt_prefix)
+            && sub != "runtime-manifest.json"
+        {
+            rt_files_in_sums.insert(sub.to_owned(), hash.clone());
+        }
+    }
+    if rt_files_in_sums.len() != rt_payload.files.len()
+        || rt_payload
+            .files
+            .iter()
+            .any(|(sub, entry)| rt_files_in_sums.get(sub) != Some(&entry.sha256))
+    {
+        return Err(
+            "升级包内置 PowerShell 运行时文件集合或摘要与 runtime-manifest.json 不一致。".into(),
+        );
     }
     let _defaults_pin = storage.pin_directory(Path::new("app/defaults"), false)?;
     for default_cfg in DEFAULT_CONFIG_FILES {
@@ -545,5 +603,39 @@ mod tests {
         assert!(classify("app/AGENTS.md").is_err());
         assert!(classify("docs/AGENTS.md").is_err());
         assert!(classify("app/prompts/agents.md").is_err());
+    }
+
+    #[test]
+    fn classify_accepts_all_locked_pwsh7_runtime_paths() {
+        let lock_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/cst-pwsh/runtime.lock.json");
+        let lock: Value =
+            serde_json::from_slice(&std::fs::read(&lock_path).expect("read runtime.lock.json"))
+                .expect("parse runtime.lock.json");
+        for root_file in lock["expectedRootFiles"].as_array().unwrap() {
+            let rel = format!(
+                "{PWSH_RUNTIME_DIR}/{}",
+                root_file.as_str().expect("root file str")
+            );
+            assert_eq!(classify(&rel), Ok(Area::Program), "classify {rel}");
+        }
+        for mod_file in lock["moduleFiles"].as_array().unwrap() {
+            let sub = mod_file["path"].as_str().expect("module file path");
+            let rel = format!("{PWSH_RUNTIME_DIR}/{sub}");
+            assert_eq!(classify(&rel), Ok(Area::Program), "classify {rel}");
+            let mut parent = Path::new(&rel).parent();
+            while let Some(dir) = parent {
+                let s = dir.to_string_lossy().replace('\\', "/");
+                if s.is_empty() {
+                    break;
+                }
+                assert!(
+                    validate_release_dir_path(&s).is_ok(),
+                    "validate_release_dir_path {s}"
+                );
+                parent = dir.parent();
+            }
+        }
+        assert_eq!(classify(PWSH_MANIFEST_REL_PATH), Ok(Area::Program));
     }
 }

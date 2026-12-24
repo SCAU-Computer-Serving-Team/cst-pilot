@@ -4196,7 +4196,10 @@ async fn legacy_pwsh51_runbook_plan_is_marked_legacy_and_rejected_with_regenerat
             let msg = faux_assistant_message(
                 vec![faux_tool_call(
                     "runbook",
-                    json!({"title": "历史 5.1 清单"}).as_object().unwrap().clone(),
+                    json!({"title": "历史 5.1 清单"})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
                     Some("tc-rb-legacy".to_owned()),
                 )],
                 Some(StopReason::ToolUse),

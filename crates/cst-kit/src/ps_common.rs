@@ -399,7 +399,11 @@ pub(crate) fn build_runbook_env_entries(
         }
     }
 
-    let bundled_modules = kit_root.join("app").join("tools").join("pwsh").join("Modules");
+    let bundled_modules = kit_root
+        .join("app")
+        .join("tools")
+        .join("pwsh")
+        .join("Modules");
     let mut ps_module_path = OsString::new();
     ps_module_path.push(cst_os::strip_windows_verbatim_prefix(&bundled_modules));
     ps_module_path.push(";");
@@ -419,10 +423,7 @@ pub(crate) fn build_runbook_env_entries(
         ("DOTNET_EnableDiagnostics", OsString::from("0")),
     ];
     if !clean_system.join("icu.dll").is_file() {
-        pinned.push((
-            "DOTNET_SYSTEM_GLOBALIZATION_USENLS",
-            OsString::from("true"),
-        ));
+        pinned.push(("DOTNET_SYSTEM_GLOBALIZATION_USENLS", OsString::from("true")));
     }
     for (k, v) in pinned {
         env_map.insert(env_key(k), (k.to_owned(), v));

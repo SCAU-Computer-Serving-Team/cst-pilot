@@ -165,8 +165,14 @@ async fn pwsh_e2e_network_targets_bind_to_checked_addresses() {
     // Synthetic unresolvable hostname fails DNS pinning in A7 before any cmdlet executes
     for (id, code) in [
         ("pb-tc", "Test-Connection 'unavailable.invalid' -Count 1"),
-        ("pb-tnc", "Test-NetConnection 'unavailable.invalid' -Port 443"),
-        ("pb-dns", "Resolve-DnsName example.invalid -Server 'unavailable.invalid'"),
+        (
+            "pb-tnc",
+            "Test-NetConnection 'unavailable.invalid' -Port 443",
+        ),
+        (
+            "pb-dns",
+            "Resolve-DnsName example.invalid -Server 'unavailable.invalid'",
+        ),
     ] {
         let tr = run_pwsh_turn(&faux, &created.session, id, json!({ "code": code })).await;
         let text = tool_result_text(&tr);
@@ -198,8 +204,12 @@ async fn pwsh_e2e_network_targets_bind_to_checked_addresses() {
         }),
     )
     .await;
-    assert!(!ok.is_error, "valid probes rejected: {}", tool_result_text(&ok));
-    assert_eq!(tool_result_text(&ok).contains("42"), true);
+    assert!(
+        !ok.is_error,
+        "valid probes rejected: {}",
+        tool_result_text(&ok)
+    );
+    assert!(tool_result_text(&ok).contains("42"));
     created.session.shutdown().await.unwrap();
 }
 

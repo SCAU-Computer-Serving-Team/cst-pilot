@@ -1856,7 +1856,8 @@ pub fn render_runbook_card<V: 'static>(
                     .size(px(12.0))
                     .text_color(palette.accent_ink),
             );
-        let shell_btn = shell_footer_btn(&kbd_state, &kbd_tracker, &mut active_kbd_spec, window, cx);
+        let shell_btn =
+            shell_footer_btn(&kbd_state, &kbd_tracker, &mut active_kbd_spec, window, cx);
         Some(
             div()
                 .flex_1()
@@ -1940,7 +1941,8 @@ pub fn render_runbook_card<V: 'static>(
                     .size(px(12.0))
                     .text_color(palette.accent_ink),
             );
-        let shell_btn = shell_footer_btn(&kbd_state, &kbd_tracker, &mut active_kbd_spec, window, cx);
+        let shell_btn =
+            shell_footer_btn(&kbd_state, &kbd_tracker, &mut active_kbd_spec, window, cx);
         Some(
             div()
                 .flex_1()

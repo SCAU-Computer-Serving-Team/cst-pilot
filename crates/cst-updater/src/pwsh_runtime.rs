@@ -8,12 +8,11 @@ use std::path::{Path, PathBuf};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use cst_os::is_reparse_or_symlink;
+use ed25519_dalek::{Signer, SigningKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::manifest::{
-    MAX_COMPILED_PUBLIC_KEY_BYTES, OFFICIAL_PUBLIC_KEY_B64, ReleaseKey,
-};
+use crate::manifest::{MAX_COMPILED_PUBLIC_KEY_BYTES, OFFICIAL_PUBLIC_KEY_B64, ReleaseKey};
 
 /// Relative directory of the bundled PowerShell 7 runtime inside the kit root.
 pub const PWSH_RUNTIME_DIR: &str = "app/tools/pwsh";
@@ -131,6 +130,89 @@ pub fn compiled_runtime_key() -> Result<ReleaseKey, String> {
 
 pub fn compiled_allow_unsigned_dev() -> bool {
     cfg!(debug_assertions) || option_env!("CST_PWSH_ALLOW_UNSIGNED_DEV") == Some("1")
+}
+
+/// Formats the canonical `.rdata` runtime pairing marker embedded into `cst-server.exe`.
+pub fn format_runtime_marker(
+    key_fingerprint: &str,
+    platform: &str,
+    protocol_version: u32,
+    dev_exempt: bool,
+) -> Vec<u8> {
+    let dev = if dev_exempt { 1 } else { 0 };
+    format!(
+        "{}key_fingerprint={key_fingerprint}\nplatform={platform}\nprotocol={protocol_version}\ndev_exempt={dev}{}",
+        std::str::from_utf8(PWSH_RUNTIME_MARKER_PREFIX).unwrap(),
+        std::str::from_utf8(PWSH_RUNTIME_MARKER_END).unwrap(),
+    )
+    .into_bytes()
+}
+
+/// Signs a validated [`RuntimeManifestPayload`] with `PWSH_RUNTIME_DOMAIN`, returning formatted JSON bytes.
+pub fn build_signed_runtime_manifest(
+    payload: &RuntimeManifestPayload,
+    signing_key: &SigningKey,
+) -> Result<Vec<u8>, String> {
+    validate_manifest_payload(payload, payload.protocol_version)?;
+    let payload_str =
+        serde_json::to_string(payload).map_err(|_| "运行时清单载荷序列化失败。".to_owned())?;
+    let mut message = Vec::with_capacity(PWSH_RUNTIME_DOMAIN.len() + payload_str.len());
+    message.extend_from_slice(PWSH_RUNTIME_DOMAIN);
+    message.extend_from_slice(payload_str.as_bytes());
+    let sig = signing_key.sign(&message);
+    let envelope = SignedRuntimeManifest {
+        payload: payload_str,
+        signature: STANDARD.encode(sig.to_bytes()),
+    };
+    let mut bytes = serde_json::to_vec_pretty(&envelope)
+        .map_err(|_| "运行时签名清单序列化失败。".to_owned())?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+/// Builds a minimal valid set of `app/tools/pwsh/*` files (with signed `runtime-manifest.json`)
+/// for synthetic update-package integration tests.
+pub fn synthetic_pwsh_runtime_files(
+    exe_bytes: Vec<u8>,
+    signing_key: &SigningKey,
+) -> BTreeMap<String, Vec<u8>> {
+    let config_bytes = br#"{"DisableImplicitWinCompat":true}
+"#
+    .to_vec();
+    let mod_bytes = b"@{ ModuleVersion = '1.0.0' }\n".to_vec();
+    let raw = BTreeMap::from([
+        ("cst-pwsh.exe".to_owned(), exe_bytes),
+        ("powershell.config.json".to_owned(), config_bytes),
+        ("Modules/CimCmdlets/CimCmdlets.psd1".to_owned(), mod_bytes),
+    ]);
+    let manifest_files: BTreeMap<String, RuntimeFileEntry> = raw
+        .iter()
+        .map(|(rel, bytes)| {
+            (
+                rel.clone(),
+                RuntimeFileEntry {
+                    bytes: bytes.len() as u64,
+                    sha256: format!("{:x}", Sha256::digest(bytes)),
+                },
+            )
+        })
+        .collect();
+    let payload = RuntimeManifestPayload {
+        schema_version: 1,
+        runtime_version: "7.6.11-test".to_owned(),
+        platform: PWSH_RUNTIME_PLATFORM.to_owned(),
+        protocol_version: PWSH_PROTOCOL_VERSION,
+        trim_profile: "balanced".to_owned(),
+        files: manifest_files,
+    };
+    let manifest_bytes =
+        build_signed_runtime_manifest(&payload, signing_key).expect("sign synthetic runtime");
+    let mut out = BTreeMap::new();
+    for (rel, bytes) in raw {
+        out.insert(format!("{PWSH_RUNTIME_DIR}/{rel}"), bytes);
+    }
+    out.insert(PWSH_MANIFEST_REL_PATH.to_owned(), manifest_bytes);
+    out
 }
 
 /// Parses a `CST_PWSH_RUNTIME_V1` `.rdata` marker payload (excluding prefix and end delimiter).
@@ -252,7 +334,10 @@ pub fn verify_pwsh_runtime_with_options(
     let has_manifest = manifest_path.exists();
     if !has_manifest {
         if !allow_unsigned_dev {
-            return Err("内置 PowerShell 运行时缺少签名清单（app/tools/pwsh/runtime-manifest.json）。".into());
+            return Err(
+                "内置 PowerShell 运行时缺少签名清单（app/tools/pwsh/runtime-manifest.json）。"
+                    .into(),
+            );
         }
         return verify_unsigned_dev_runtime(&runtime_dir, expected_protocol);
     }
@@ -392,7 +477,12 @@ pub fn validate_manifest_payload(
         if entry.bytes > MAX_RUNTIME_FILE_BYTES {
             return Err(format!("PowerShell 运行时文件体积超限：{rel}。"));
         }
-        if entry.sha256.len() != 64 || !entry.sha256.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        if entry.sha256.len() != 64
+            || !entry
+                .sha256
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
             return Err(format!("PowerShell 运行时文件摘要格式无效：{rel}。"));
         }
         total_bytes = total_bytes.saturating_add(entry.bytes);
@@ -406,7 +496,9 @@ pub fn validate_manifest_payload(
 /// Recursively scans `runtime_dir`, computing exact byte size and lowercase SHA-256 for every
 /// regular file (excluding `runtime-manifest.json`), while rejecting links, path traversal,
 /// case collisions, and oversized files.
-pub fn scan_runtime_files(runtime_dir: &Path) -> Result<BTreeMap<String, RuntimeFileEntry>, String> {
+pub fn scan_runtime_files(
+    runtime_dir: &Path,
+) -> Result<BTreeMap<String, RuntimeFileEntry>, String> {
     if path_is_reparse(runtime_dir) || !runtime_dir.is_dir() {
         return Err("PowerShell 运行时目录无效或包含重解析点。".into());
     }
@@ -440,8 +532,8 @@ fn walk_runtime_dir(
     for entry in entries {
         let entry = entry.map_err(|e| format!("读取运行时目录项失败：{e}"))?;
         let path = entry.path();
-        let meta = fs::symlink_metadata(&path)
-            .map_err(|e| format!("读取运行时文件元数据失败：{e}"))?;
+        let meta =
+            fs::symlink_metadata(&path).map_err(|e| format!("读取运行时文件元数据失败：{e}"))?;
         if is_reparse_or_symlink(&meta) {
             return Err(format!(
                 "PowerShell 运行时目录包含禁止的符号链接或重解析点：{}。",
@@ -453,7 +545,10 @@ fn walk_runtime_dir(
             continue;
         }
         if !meta.is_file() {
-            return Err(format!("PowerShell 运行时包含非普通文件：{}。", path.display()));
+            return Err(format!(
+                "PowerShell 运行时包含非普通文件：{}。",
+                path.display()
+            ));
         }
 
         let rel = path
@@ -491,7 +586,9 @@ fn validate_relative_runtime_path(rel: &str) -> Result<(), String> {
         || rel.ends_with('/')
         || rel.contains('\\')
         || rel.contains(':')
-        || rel.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..")
+        || rel
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
     {
         return Err(format!("PowerShell 运行时相对路径非法：{rel}。"));
     }
@@ -499,8 +596,8 @@ fn validate_relative_runtime_path(rel: &str) -> Result<(), String> {
 }
 
 fn read_bounded_file(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
-    let meta = fs::symlink_metadata(path)
-        .map_err(|e| format!("无法读取文件 {}：{e}", path.display()))?;
+    let meta =
+        fs::symlink_metadata(path).map_err(|e| format!("无法读取文件 {}：{e}", path.display()))?;
     if !meta.is_file() || meta.len() > max_bytes {
         return Err(format!("文件 {} 不存在或超过大小上限。", path.display()));
     }
@@ -517,8 +614,8 @@ fn read_bounded_file(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
 }
 
 fn hash_regular_file(path: &Path, expected_len: u64) -> Result<String, String> {
-    let mut file = File::open(path)
-        .map_err(|e| format!("无法打开运行时文件 {}：{e}", path.display()))?;
+    let mut file =
+        File::open(path).map_err(|e| format!("无法打开运行时文件 {}：{e}", path.display()))?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     let mut read_total = 0u64;
@@ -536,7 +633,10 @@ fn hash_regular_file(path: &Path, expected_len: u64) -> Result<String, String> {
         hasher.update(&buf[..n]);
     }
     if read_total != expected_len {
-        return Err(format!("运行时文件 {} 在校验期间发生变化。", path.display()));
+        return Err(format!(
+            "运行时文件 {} 在校验期间发生变化。",
+            path.display()
+        ));
     }
     Ok(format!("{:x}", hasher.finalize()))
 }
@@ -544,7 +644,6 @@ fn hash_regular_file(path: &Path, expected_len: u64) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::{Signer, SigningKey};
 
     fn test_keypair(seed: u8) -> (SigningKey, ReleaseKey) {
         let sk = SigningKey::from_bytes(&[seed; 32]);

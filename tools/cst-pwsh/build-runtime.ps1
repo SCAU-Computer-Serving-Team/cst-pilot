@@ -51,7 +51,7 @@ function Get-FileSha256Lower {
     return (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
 }
 
-function Stage-VerifiedModules {
+function Copy-VerifiedModuleSet {
     param(
         [object]$LockObj,
         [string]$TargetModulesDir,
@@ -73,7 +73,7 @@ function Stage-VerifiedModules {
     }
 
     if ($resolvedSource) {
-        Write-Host "[build-runtime] Copying and verifying 25 module files from: $resolvedSource"
+        Write-Information -MessageData "[build-runtime] Copying and verifying 25 module files from: $resolvedSource" -InformationAction Continue
         foreach ($entry in $LockObj.moduleFiles) {
             $subRel = $entry.path -replace '^Modules/', ''
             $srcFile = Join-Path $resolvedSource ($subRel -replace '/', '\')
@@ -99,7 +99,7 @@ function Stage-VerifiedModules {
         New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
         $archivePath = Join-Path $cacheDir $LockObj.officialReleaseArchive.fileName
         if (-not (Test-Path -LiteralPath $archivePath)) {
-            Write-Host "[build-runtime] Downloading $($LockObj.officialReleaseArchive.url)..."
+            Write-Information -MessageData "[build-runtime] Downloading $($LockObj.officialReleaseArchive.url)..." -InformationAction Continue
             Invoke-WebRequest -Uri $LockObj.officialReleaseArchive.url -OutFile $archivePath -UseBasicParsing
         }
     }
@@ -130,7 +130,7 @@ function Stage-VerifiedModules {
     }
 }
 
-function Assert-Pe64Cui {
+function Test-Pe64Cui {
     param([string]$ExePath)
     $bytes = [System.IO.File]::ReadAllBytes($ExePath)
     if ($bytes.Length -lt 0x100 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) {
@@ -149,7 +149,7 @@ function Assert-Pe64Cui {
 }
 
 $dotnet = Resolve-Dotnet10 -Explicit $DotnetExe
-Write-Host "[build-runtime] Using dotnet $($dotnet.Version) at $($dotnet.Exe)"
+Write-Information -MessageData "[build-runtime] Using dotnet $($dotnet.Version) at $($dotnet.Exe)" -InformationAction Continue
 
 if (-not $OutDir) {
     $today = Get-Date -Format 'yyyy-MM-dd'
@@ -161,7 +161,7 @@ $OutDir = [System.IO.Path]::GetFullPath($OutDir)
 $stageRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("cst-pwsh-stage-" + [Guid]::NewGuid().ToString('N'))
 $stageModules = Join-Path $stageRoot 'Modules'
 try {
-    Stage-VerifiedModules -LockObj $lock -TargetModulesDir $stageModules -SourceModulesDir $ModulesSourceDir -ZipPath $OfficialZip
+    Copy-VerifiedModuleSet -LockObj $lock -TargetModulesDir $stageModules -SourceModulesDir $ModulesSourceDir -ZipPath $OfficialZip
     $psrlDir = Join-Path $stageModules 'PSReadLine'
 
     if (Test-Path -LiteralPath $OutDir) {
@@ -188,7 +188,7 @@ try {
             $restoreArgs += '--force-evaluate'
         }
 
-        Write-Host "[build-runtime] Running dotnet restore ($TrimProfile)..."
+        Write-Information -MessageData "[build-runtime] Running dotnet restore ($TrimProfile)..." -InformationAction Continue
         & $dotnet.Exe @restoreArgs
         if ($LASTEXITCODE -ne 0) { throw "dotnet restore 失败（exit=$LASTEXITCODE）。" }
 
@@ -205,7 +205,7 @@ try {
             $pubArgs += '-p:AuditTrimWarnings=true'
         }
 
-        Write-Host "[build-runtime] Running dotnet publish ($TrimProfile) -> $OutDir"
+        Write-Information -MessageData "[build-runtime] Running dotnet publish ($TrimProfile) -> $OutDir" -InformationAction Continue
         & $dotnet.Exe @pubArgs
         if ($LASTEXITCODE -ne 0) { throw "dotnet publish 失败（exit=$LASTEXITCODE）。" }
     } finally {
@@ -231,16 +231,16 @@ try {
     $missing = @($expectedSet | Where-Object { -not $actualSet.Contains($_) })
     $extra = @($actualSet | Where-Object { -not $expectedSet.Contains($_) })
     if ($missing.Count -gt 0 -or $extra.Count -gt 0) {
-        throw "输出文件集合不匹配！缺失=[$($missing -join ', ')] 多余=[$($extra -join ', ')]"
+        throw "输出文件集合不匹配。缺失=[$($missing -join ', ')] 多余=[$($extra -join ', ')]"
     }
 
-    Assert-Pe64Cui -ExePath (Join-Path $OutDir 'cst-pwsh.exe')
+    Test-Pe64Cui -ExePath (Join-Path $OutDir 'cst-pwsh.exe')
 
     $totalBytes = (Get-ChildItem -LiteralPath $OutDir -Recurse -File | Measure-Object -Property Length -Sum).Sum
     $exeBytes = (Get-Item -LiteralPath (Join-Path $OutDir 'cst-pwsh.exe')).Length
     $exeHash = Get-FileSha256Lower -Path (Join-Path $OutDir 'cst-pwsh.exe')
-    Write-Host ("[build-runtime] OK: {0} files, total={1:N2} MB, cst-pwsh.exe={2:N2} MB, sha256={3}" -f `
-        $actualSet.Count, ($totalBytes / 1MB), ($exeBytes / 1MB), $exeHash)
+    Write-Information -MessageData ("[build-runtime] OK: {0} files, total={1:N2} MB, cst-pwsh.exe={2:N2} MB, sha256={3}" -f `
+        $actualSet.Count, ($totalBytes / 1MB), ($exeBytes / 1MB), $exeHash) -InformationAction Continue
 } finally {
     if (Test-Path -LiteralPath $stageRoot) {
         Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue

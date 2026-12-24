@@ -97,10 +97,7 @@ pub fn runbook_exec_available_for_root(kit_root: &Path) -> bool {
 
 /// Legacy helper without `kit_root`; prefers checking Windows availability when no root is supplied.
 pub fn runbook_exec_available() -> bool {
-    runbook_exec_available_with(
-        cst_os::runbook_exec_opt_out(),
-        cfg!(windows),
-    )
+    runbook_exec_available_with(cst_os::runbook_exec_opt_out(), cfg!(windows))
 }
 
 /// Returns a deterministic SHA-256 fingerprint of the current Windows host (`MachineGuid`),
@@ -1664,7 +1661,9 @@ mod tests {
             find("PSModulePath")
                 .map(|p| p.replace('/', "\\"))
                 .as_deref(),
-            Some(r"D:\Portable\cst-pilot\app\tools\pwsh\Modules;X:\TestWindows\System32\WindowsPowerShell\v1.0\Modules")
+            Some(
+                r"D:\Portable\cst-pilot\app\tools\pwsh\Modules;X:\TestWindows\System32\WindowsPowerShell\v1.0\Modules"
+            )
         );
         assert_eq!(find("DOTNET_EnableDiagnostics").as_deref(), Some("0"));
         assert_eq!(

@@ -263,6 +263,10 @@ function Expand-IsolatedKit {
     Copy-Item -LiteralPath (Join-Path $repoRoot 'app\prompts\AGENTS.md') -Destination (Join-Path $promptsDir 'AGENTS.md') -Force
     Copy-Item -Path (Join-Path $repoRoot 'app\skills\*') -Destination $skillsDir -Recurse -Force
     Copy-Item -LiteralPath (Join-Path $repoRoot 'app\tools\pwsh-bootstrap.ps1') -Destination $toolsDir -Force
+    $pwshRuntimeSrc = Join-Path $repoRoot 'app\tools\pwsh'
+    if (Test-Path -LiteralPath $pwshRuntimeSrc -PathType Container) {
+        Copy-Item -LiteralPath $pwshRuntimeSrc -Destination (Join-Path $toolsDir 'pwsh') -Recurse -Force
+    }
 
     # 1. Generate F-AuthAndModels + F-IconWall + F-LargeModels (400 enabled models catalog)
     $modelItems = for ($i = 1; $i -le $fixtureModelCount; $i++) {

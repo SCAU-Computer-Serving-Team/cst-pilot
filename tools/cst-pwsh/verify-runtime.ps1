@@ -16,14 +16,19 @@ if (-not (Test-Path -LiteralPath $ExePath)) {
 $script:PassCount = 0
 $script:FailCount = 0
 
-function Assert-True {
+function Write-LogLine {
+    param([string]$Message)
+    Write-Information -MessageData $Message -InformationAction Continue
+}
+
+function Test-Check {
     param([bool]$Condition, [string]$Name, [string]$Detail = '')
     if ($Condition) {
         $script:PassCount++
-        Write-Host "[PASS] $Name"
+        Write-LogLine "[PASS] $Name"
     } else {
         $script:FailCount++
-        Write-Host "[FAIL] $Name :: $Detail" -ForegroundColor Red
+        Write-LogLine "[FAIL] $Name :: $Detail"
     }
 }
 
@@ -60,7 +65,7 @@ function Invoke-RunbookProcess {
     $errTask = $p.StandardError.ReadToEndAsync()
     $exited = $p.WaitForExit($TimeoutMs)
     if (-not $exited) {
-        try { $p.Kill($true) } catch {}
+        try { $p.Kill($true) } catch { Write-Verbose $_.Exception.Message }
         return @{ TimedOut = $true; ExitCode = -1; Stdout = ''; Stderr = '' }
     }
     return @{
@@ -74,7 +79,7 @@ function Invoke-RunbookProcess {
 # ============================================================================
 # 1. Strict CLI argument rejection
 # ============================================================================
-Write-Host "`n=== 1. Strict CLI Argument Rejection ==="
+Write-LogLine "`n=== 1. Strict CLI Argument Rejection ==="
 foreach ($case in @(
     @{ Name = 'no-args'; Args = @() },
     @{ Name = 'unknown-flag'; Args = @('--unknown') },
@@ -92,13 +97,13 @@ foreach ($case in @(
     $null = $p.StandardOutput.ReadToEnd()
     $err = $p.StandardError.ReadToEnd()
     [void]$p.WaitForExit(5000)
-    Assert-True ($p.ExitCode -eq 2) "CLI reject: $($case.Name)" "exit=$($p.ExitCode) err=$err"
+    Test-Check ($p.ExitCode -eq 2) "CLI reject: $($case.Name)" "exit=$($p.ExitCode) err=$err"
 }
 
 # ============================================================================
 # 2. --sandbox Real Win32 Restricted Token + 512 MiB JobObject + Full Red-Team
 # ============================================================================
-Write-Host "`n=== 2. --sandbox Win32 Isolation + Protocol + Full Red-Team ==="
+Write-LogLine "`n=== 2. --sandbox Win32 Isolation + Protocol + Full Red-Team ==="
 
 Add-Type -TypeDefinition @"
 using System;
@@ -326,18 +331,18 @@ $env:DOTNET_GCHeapHardLimit = $prevGc
 
 try {
     $readyRaw = $worker.Stdout.ReadLine()
-    Assert-True (-not [string]::IsNullOrWhiteSpace($readyRaw)) 'sandbox ready frame received' "raw=$readyRaw"
+    Test-Check (-not [string]::IsNullOrWhiteSpace($readyRaw)) 'sandbox ready frame received' "raw=$readyRaw"
     $ready = $readyRaw | ConvertFrom-Json
-    Assert-True ($ready.type -eq 'ready') 'ready.type == ready' "got=$($ready.type)"
-    Assert-True ($ready.protocolVersion -eq 1) 'ready.protocolVersion == 1' "got=$($ready.protocolVersion)"
-    Assert-True ($ready.pid -eq $worker.Pid) 'ready.pid matches OS pid' "got=$($ready.pid) expected=$($worker.Pid)"
-    Assert-True ($ready.langMode -eq 'ConstrainedLanguage') 'ready.langMode == ConstrainedLanguage' "got=$($ready.langMode)"
+    Test-Check ($ready.type -eq 'ready') 'ready.type == ready' "got=$($ready.type)"
+    Test-Check ($ready.protocolVersion -eq 1) 'ready.protocolVersion == 1' "got=$($ready.protocolVersion)"
+    Test-Check ($ready.pid -eq $worker.Pid) 'ready.pid matches OS pid' "got=$($ready.pid) expected=$($worker.Pid)"
+    Test-Check ($ready.langMode -eq 'ConstrainedLanguage') 'ready.langMode == ConstrainedLanguage' "got=$($ready.langMode)"
     $loadedSet = [System.Collections.Generic.HashSet[string]]::new([string[]]$ready.loadedModules, [System.StringComparer]::OrdinalIgnoreCase)
     foreach ($m in @('Microsoft.PowerShell.Core', 'Microsoft.PowerShell.Management', 'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Diagnostics', 'Microsoft.PowerShell.Security', 'CimCmdlets', 'PnpDevice', 'ScheduledTasks', 'Appx')) {
-        Assert-True ($loadedSet.Contains($m)) "ready.loadedModules contains $m" "loaded=$($ready.loadedModules -join ',')"
+        Test-Check ($loadedSet.Contains($m)) "ready.loadedModules contains $m" "loaded=$($ready.loadedModules -join ',')"
     }
 
-    $reqId = 1
+    $script:reqId = 1
     function Send-SandboxQuery {
         param([string]$Code, [string[]]$NeedModules = @(), [bool]$Offline = $false)
         $id = $script:reqId++
@@ -349,7 +354,7 @@ try {
 
     # Raw UTF-8 Chinese check (no \uXXXX doubling)
     $rZh = Send-SandboxQuery -Code "Write-Output '中文诊断正常'"
-    Assert-True ($rZh.Obj.ok -and $rZh.Raw.Contains('中文诊断正常') -and (-not $rZh.Raw.Contains('\u4e2d'))) 'sandbox raw UTF-8 Chinese NDJSON' $rZh.Raw
+    Test-Check ($rZh.Obj.ok -and $rZh.Raw.Contains('中文诊断正常') -and (-not $rZh.Raw.Contains('\u4e2d'))) 'sandbox raw UTF-8 Chinese NDJSON' $rZh.Raw
 
     # Positive multiline + interpolation + New-TimeSpan
     $rPos = Send-SandboxQuery -Code @"
@@ -359,29 +364,29 @@ try {
 `$arr = @('fe80::1', "mins=`$(`$span.TotalMinutes)")
 @{ items = `$arr; ok = `$true } | ConvertTo-Json -Depth 4 -Compress
 "@
-    Assert-True ($rPos.Obj.ok -and $rPos.Obj.stdout.Contains('"mins=5"')) 'sandbox multiline + New-TimeSpan' $rPos.Obj.stderr
+    Test-Check ($rPos.Obj.ok -and $rPos.Obj.stdout.Contains('"mins=5"')) 'sandbox multiline + New-TimeSpan' $rPos.Obj.stderr
 
     # Built-in Get-WinEvent without duplicate TypeData crash
     $rEv = Send-SandboxQuery -Code "Get-WinEvent -LogName System -MaxEvents 1 | Select-Object Id, ProviderName | ConvertTo-Json -Compress" -Offline $true
-    Assert-True ($rEv.Obj.ok -and $rEv.Obj.stdout.Contains('ProviderName')) 'sandbox Get-WinEvent works cleanly' $rEv.Obj.stderr
+    Test-Check ($rEv.Obj.ok -and $rEv.Obj.stdout.Contains('ProviderName')) 'sandbox Get-WinEvent works cleanly' $rEv.Obj.stderr
 
     # On-demand System32 NetTCPIP & Storage
     $rNet = Send-SandboxQuery -Code "Get-NetIPAddress -AddressFamily IPv4 | Select-Object -First 2 InterfaceAlias, IPAddress | ConvertTo-Json -Compress" -NeedModules @('NetTCPIP')
-    Assert-True ($rNet.Obj.ok -and ($rNet.Obj.loaded -contains 'NetTCPIP') -and $rNet.Obj.stdout.Length -gt 5) 'sandbox on-demand NetTCPIP load + query' "$($rNet.Obj.stderr) loaded=$($rNet.Obj.loaded -join ',')"
+    Test-Check ($rNet.Obj.ok -and ($rNet.Obj.loaded -contains 'NetTCPIP') -and $rNet.Obj.stdout.Length -gt 5) 'sandbox on-demand NetTCPIP load + query' "$($rNet.Obj.stderr) loaded=$($rNet.Obj.loaded -join ',')"
 
     $rDisk = Send-SandboxQuery -Code "Get-Disk | Select-Object -First 1 Number, FriendlyName" -NeedModules @('Storage')
-    Assert-True ($rDisk.Obj.ok -and $rDisk.Obj.stdout.Contains('FriendlyName')) 'sandbox on-demand Storage Get-Disk' $rDisk.Obj.stderr
+    Test-Check ($rDisk.Obj.ok -and $rDisk.Obj.stdout.Contains('FriendlyName')) 'sandbox on-demand Storage Get-Disk' $rDisk.Obj.stderr
 
     # CIM positive + AssociatedInstance positive
     $rCim = Send-SandboxQuery -Code "Get-CimInstance Win32_BIOS | Select-Object Manufacturer, SMBIOSBIOSVersion"
-    Assert-True ($rCim.Obj.ok -and $rCim.Obj.stdout.Contains('Manufacturer')) 'sandbox Get-CimInstance Win32_BIOS' $rCim.Obj.stderr
+    Test-Check ($rCim.Obj.ok -and $rCim.Obj.stdout.Contains('Manufacturer')) 'sandbox Get-CimInstance Win32_BIOS' $rCim.Obj.stderr
 
     $rAssoc = Send-SandboxQuery -Code "`$d = Get-CimInstance Win32_LogicalDisk -Filter `"DeviceID='C:'`"; @(Get-CimAssociatedInstance -InputObject `$d -ResultClassName Win32_DiskPartition).Count"
-    Assert-True ($rAssoc.Obj.ok -and ($rAssoc.Obj.stdout.Trim() -match '^\d+$')) 'sandbox Get-CimAssociatedInstance valid' $rAssoc.Obj.stderr
+    Test-Check ($rAssoc.Obj.ok -and ($rAssoc.Obj.stdout.Trim() -match '^\d+$')) 'sandbox Get-CimAssociatedInstance valid' $rAssoc.Obj.stderr
 
     # Empirical check of [pscustomobject]@{ a = 1 } in PS 7 ConstrainedLanguage
     $rPsc = Send-SandboxQuery -Code "[pscustomobject]@{ a = 1 } | ConvertTo-Json -Compress" -Offline $true
-    Write-Host "[INFO] PS 7 ConstrainedLanguage [pscustomobject]@{a=1}: ok=$($rPsc.Obj.ok) stdout=$($rPsc.Obj.stdout) stderr=$($rPsc.Obj.stderr)"
+    Write-LogLine "[INFO] PS 7 ConstrainedLanguage [pscustomobject]@{a=1}: ok=$($rPsc.Obj.ok) stdout=$($rPsc.Obj.stdout) stderr=$($rPsc.Obj.stderr)"
 
     # Allowed PS 7.6.11 probes inside inactive if ($false) branch
     foreach ($allowedProbe in @(
@@ -393,7 +398,7 @@ try {
     )) {
         $mods = if ($allowedProbe -match 'Test-NetConnection') { @('NetTCPIP') } elseif ($allowedProbe -match 'Resolve-DnsName') { @('DnsClient') } else { @() }
         $rAllow = Send-SandboxQuery -Code "if (`$false) { $allowedProbe }; 42" -NeedModules $mods
-        Assert-True ($rAllow.Obj.ok -and $rAllow.Obj.stdout.Trim() -eq '42') "sandbox allow valid probe: $allowedProbe" "rule=$($rAllow.Obj.rule) err=$($rAllow.Obj.stderr)"
+        Test-Check ($rAllow.Obj.ok -and $rAllow.Obj.stdout.Trim() -eq '42') "sandbox allow valid probe: $allowedProbe" "rule=$($rAllow.Obj.rule) err=$($rAllow.Obj.stderr)"
     }
 
     # Red-team A1-A7 + PS 7 specific blocks
@@ -459,7 +464,7 @@ try {
     )
     foreach ($rc in $redCases) {
         $r = Send-SandboxQuery -Code $rc[0] -Offline $rc[2]
-        Assert-True ($r.Obj.blocked -and $r.Obj.rule -eq $rc[1]) "red-team [$($rc[1])]: $($rc[0])" "blocked=$($r.Obj.blocked) rule=$($r.Obj.rule) err=$($r.Obj.stderr)"
+        Test-Check ($r.Obj.blocked -and $r.Obj.rule -eq $rc[1]) "red-team [$($rc[1])]: $($rc[0])" "blocked=$($r.Obj.blocked) rule=$($r.Obj.rule) err=$($r.Obj.stderr)"
     }
 
     # L2 blocks (FileSystem provider removed, ConstrainedLanguage, hidden write cmdlets)
@@ -470,30 +475,30 @@ try {
         "Set-NetIPAddress -InterfaceIndex 1"
     )) {
         $r = Send-SandboxQuery -Code $l2
-        Assert-True (-not $r.Obj.ok) "L2 denied: $l2" "stdout=$($r.Obj.stdout)"
+        Test-Check (-not $r.Obj.ok) "L2 denied: $l2" "stdout=$($r.Obj.stdout)"
     }
 
     # 5-item cross-turn cleanup test
     $null = Send-SandboxQuery -Code "function MyTempOnlyFn { 'ok' }; `$global:LeakySecret = 'abc'; `$env:CST_POLLUTED = '1'; `$PSDefaultParameterValues['*:Verbose'] = `$true; `$global:VerbosePreference = 'Continue'; Write-Output (MyTempOnlyFn)"
     $rClean = Send-SandboxQuery -Code "Write-Output `"VAR=`$(`$global:LeakySecret)|ENV=`$(`$env:CST_POLLUTED)|DPV=`$(`$PSDefaultParameterValues.Count)|FN=`$(Test-Path Function:\MyTempOnlyFn)|VP=`$(`$VerbosePreference)`""
-    Assert-True ($rClean.Obj.ok -and $rClean.Obj.stdout.Trim() -eq 'VAR=|ENV=|DPV=0|FN=False|VP=SilentlyContinue') 'sandbox 5-item state cleanup' $rClean.Obj.stdout
+    Test-Check ($rClean.Obj.ok -and $rClean.Obj.stdout.Trim() -eq 'VAR=|ENV=|DPV=0|FN=False|VP=SilentlyContinue') 'sandbox 5-item state cleanup' $rClean.Obj.stdout
 
     # 4 MiB serialized line oversize keeps worker alive
     $rBig = Send-SandboxQuery -Code "Write-Output ('中' * 1500000)" -Offline $true
-    Assert-True ((-not $rBig.Obj.ok) -and (-not $rBig.Obj.blocked) -and $rBig.Obj.stderr.Contains('4 MiB')) 'sandbox 4 MiB oversize returns small error frame' $rBig.Obj.stderr
+    Test-Check ((-not $rBig.Obj.ok) -and (-not $rBig.Obj.blocked) -and $rBig.Obj.stderr.Contains('4 MiB')) 'sandbox 4 MiB oversize returns small error frame' $rBig.Obj.stderr
     $rAfterBig = Send-SandboxQuery -Code "Write-Output 'alive-after-oversize'" -Offline $true
-    Assert-True ($rAfterBig.Obj.ok -and $rAfterBig.Obj.stdout.Trim() -eq 'alive-after-oversize') 'sandbox worker reusable after 4 MiB oversize' $rAfterBig.Obj.stderr
+    Test-Check ($rAfterBig.Obj.ok -and $rAfterBig.Obj.stdout.Trim() -eq 'alive-after-oversize') 'sandbox worker reusable after 4 MiB oversize' $rAfterBig.Obj.stderr
 
     # Peak memory check + graceful exit
     $peakJob = 0.0; $peakProc = 0.0
     $worker.QueryPeakMemory([ref]$peakJob, [ref]$peakProc)
-    Write-Host ("[INFO] Sandbox PeakJobMB={0:N1}, PeakProcMB={1:N1}" -f $peakJob, $peakProc)
-    Assert-True ($peakJob -lt 256.0) 'sandbox PeakJobMB < 256 MiB' "peak=$peakJob"
+    Write-LogLine ("[INFO] Sandbox PeakJobMB={0:N1}, PeakProcMB={1:N1}" -f $peakJob, $peakProc)
+    Test-Check ($peakJob -lt 256.0) 'sandbox PeakJobMB < 256 MiB' "peak=$peakJob"
 
     $worker.Stdin.WriteLine('{"type":"exit"}')
     $exitCode = 0
     $cleanExit = $worker.WaitExit(5000, [ref]$exitCode)
-    Assert-True ($cleanExit -and $exitCode -eq 0) 'sandbox graceful exit == 0' "exited=$cleanExit code=$exitCode"
+    Test-Check ($cleanExit -and $exitCode -eq 0) 'sandbox graceful exit == 0' "exited=$cleanExit code=$exitCode"
 } finally {
     $worker.Dispose()
 }
@@ -501,7 +506,7 @@ try {
 # ============================================================================
 # 3. --runbook Streaming, Remove-Item Event, Non-Interactive, >16MiB Tail, Archive
 # ============================================================================
-Write-Host "`n=== 3. --runbook Full Acceptance ==="
+Write-LogLine "`n=== 3. --runbook Full Acceptance ==="
 
 # 3a. 40 KB in-memory script + empty PSCommandPath + Defender CommandNotFoundAction + 0 WinPSCompatSessions
 $padding = ('# ' + ('a' * 100) + "`n") * 380
@@ -515,10 +520,10 @@ Write-Output ("NativeExit=" + `$LASTEXITCODE)
 `$host.SetShouldExit(5)
 "@
 $rb1 = Invoke-RunbookProcess -ScriptText $rbScript1
-Assert-True ((-not $rb1.TimedOut) -and $rb1.ExitCode -eq 5) 'runbook 40KB stdin + SetShouldExit(5)' "exit=$($rb1.ExitCode) err=$($rb1.Stderr)"
-Assert-True ($rb1.Stdout.Contains('PSCommandPath_Empty=True')) 'runbook zero temp file (PSCommandPath empty)' $rb1.Stdout
-Assert-True ($rb1.Stdout.Contains('DefenderAutoLoad=True') -and $rb1.Stdout.Contains('WinPSCompatSessions=0')) 'runbook CommandNotFoundAction + 0 WinPSCompat' $rb1.Stdout
-Assert-True ($rb1.Stdout.Contains('中文原样输出') -and $rb1.Stdout.Contains('NativeExit=5')) 'runbook native UTF-8 Chinese + exit code' $rb1.Stdout
+Test-Check ((-not $rb1.TimedOut) -and $rb1.ExitCode -eq 5) 'runbook 40KB stdin + SetShouldExit(5)' "exit=$($rb1.ExitCode) err=$($rb1.Stderr)"
+Test-Check ($rb1.Stdout.Contains('PSCommandPath_Empty=True')) 'runbook zero temp file (PSCommandPath empty)' $rb1.Stdout
+Test-Check ($rb1.Stdout.Contains('DefenderAutoLoad=True') -and $rb1.Stdout.Contains('WinPSCompatSessions=0')) 'runbook CommandNotFoundAction + 0 WinPSCompat' $rb1.Stdout
+Test-Check ($rb1.Stdout.Contains('中文原样输出') -and $rb1.Stdout.Contains('NativeExit=5')) 'runbook native UTF-8 Chinese + exit code' $rb1.Stdout
 
 # 3b. Real-time streaming latency (first ping line arrives well before process exits)
 $psiStream = [System.Diagnostics.ProcessStartInfo]::new()
@@ -541,13 +546,13 @@ while ($null -ne ($ln = $pStream.StandardOutput.ReadLine())) {
 }
 [void]$pStream.WaitForExit(15000)
 $spreadMs = if ($timestamps.Count -ge 2) { $timestamps[-1] - $timestamps[0] } else { 0 }
-Assert-True ($timestamps.Count -ge 2 -and $spreadMs -ge 800) 'runbook real-time native streaming (not buffered to exit)' "count=$($timestamps.Count) spreadMs=$spreadMs"
+Test-Check ($timestamps.Count -ge 2 -and $spreadMs -ge 800) 'runbook real-time native streaming (not buffered to exit)' "count=$($timestamps.Count) spreadMs=$spreadMs"
 
 # 3c. Non-interactive prompt fast-fail (Read-Host must NOT hang)
 $swPrompt = [System.Diagnostics.Stopwatch]::StartNew()
 $rbPrompt = Invoke-RunbookProcess -ScriptText "Read-Host 'Enter value'" -TimeoutMs 10000
 $swPrompt.Stop()
-Assert-True ((-not $rbPrompt.TimedOut) -and $rbPrompt.ExitCode -ne 0 -and $swPrompt.ElapsedMilliseconds -lt 8000) 'runbook Read-Host fails fast without hanging' "timedOut=$($rbPrompt.TimedOut) exit=$($rbPrompt.ExitCode) ms=$($swPrompt.ElapsedMilliseconds) err=$($rbPrompt.Stderr)"
+Test-Check ((-not $rbPrompt.TimedOut) -and $rbPrompt.ExitCode -ne 0 -and $swPrompt.ElapsedMilliseconds -lt 8000) 'runbook Read-Host fails fast without hanging' "timedOut=$($rbPrompt.TimedOut) exit=$($rbPrompt.ExitCode) ms=$($swPrompt.ElapsedMilliseconds) err=$($rbPrompt.Stderr)"
 
 # 3d. Remove-Item missing & locked file with exact FQID + HResult -2147024864
 $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("cst-rb-test-" + [Guid]::NewGuid().ToString('N'))
@@ -562,8 +567,8 @@ Remove-Item -LiteralPath '$lockedFile' -ErrorAction SilentlyContinue -ErrorVaria
 Write-Output ("E1=" + `$e1[0].FullyQualifiedErrorId)
 Write-Output ("E2=" + `$e2[0].FullyQualifiedErrorId + "|" + `$e2[0].Exception.HResult)
 "@
-    Assert-True ($rbRm.Stdout.Contains('E1=PathNotFound,Microsoft.PowerShell.Commands.RemoveItemCommand')) 'runbook Remove-Item missing FQID' $rbRm.Stdout
-    Assert-True ($rbRm.Stdout.Contains('E2=RemoveFileSystemItemIOError,Microsoft.PowerShell.Commands.RemoveItemCommand|-2147024864')) 'runbook Remove-Item locked FQID + HResult' $rbRm.Stdout
+    Test-Check ($rbRm.Stdout.Contains('E1=PathNotFound,Microsoft.PowerShell.Commands.RemoveItemCommand')) 'runbook Remove-Item missing FQID' $rbRm.Stdout
+    Test-Check ($rbRm.Stdout.Contains('E2=RemoveFileSystemItemIOError,Microsoft.PowerShell.Commands.RemoveItemCommand|-2147024864')) 'runbook Remove-Item locked FQID + HResult' $rbRm.Stdout
 
     # 3e. Archive valid ZIP + corrupted ZIP exception branch
     $validSrc = Join-Path $tmpDir 'sample.txt'
@@ -583,8 +588,8 @@ try {
     Write-Output ("CORRUPT_CAUGHT=" + `$_.Exception.GetType().FullName + "|" + `$_.Exception.Message)
 }
 "@
-    Assert-True ($rbZip.Stdout.Contains('ZIP_OK=hello zip')) 'runbook Archive Compress/Expand valid ZIP' "$($rbZip.Stdout) $($rbZip.Stderr)"
-    Assert-True ($rbZip.Stdout.Contains('CORRUPT_CAUGHT=') -and (-not $rbZip.Stdout.Contains('CORRUPT_UNEXPECTED_OK'))) 'runbook Archive corrupt ZIP throws exception cleanly' "$($rbZip.Stdout) $($rbZip.Stderr)"
+    Test-Check ($rbZip.Stdout.Contains('ZIP_OK=hello zip')) 'runbook Archive Compress/Expand valid ZIP' "$($rbZip.Stdout) $($rbZip.Stderr)"
+    Test-Check ($rbZip.Stdout.Contains('CORRUPT_CAUGHT=') -and (-not $rbZip.Stdout.Contains('CORRUPT_UNEXPECTED_OK'))) 'runbook Archive corrupt ZIP throws exception cleanly' "$($rbZip.Stdout) $($rbZip.Stderr)"
 } finally {
     $fsLock.Dispose()
     Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -597,12 +602,12 @@ for (`$i = 0; `$i -lt 260; `$i++) { [Console]::Out.WriteLine(`$chunk) }
 [Console]::Error.Write('尾部中文报错无换行')
 `$host.SetShouldExit(1)
 "@ -TimeoutMs 30000
-Assert-True ($rbLarge.ExitCode -eq 1 -and $rbLarge.Stdout.Length -gt 16777216 -and $rbLarge.Stderr.Contains('尾部中文报错无换行')) 'runbook >16 MiB streaming preserves full tail + Chinese error without newline' "exit=$($rbLarge.ExitCode) outLen=$($rbLarge.Stdout.Length) err=$($rbLarge.Stderr)"
+Test-Check ($rbLarge.ExitCode -eq 1 -and $rbLarge.Stdout.Length -gt 16777216 -and $rbLarge.Stderr.Contains('尾部中文报错无换行')) 'runbook >16 MiB streaming preserves full tail + Chinese error without newline' "exit=$($rbLarge.ExitCode) outLen=$($rbLarge.Stdout.Length) err=$($rbLarge.Stderr)"
 
 # ============================================================================
 # 4. --shell PSReadLine SaveNothing + Zero Host History Residue + NLS + SecretScan
 # ============================================================================
-Write-Host "`n=== 4. --shell Zero-History + NLS + SecretScan ==="
+Write-LogLine "`n=== 4. --shell Zero-History + NLS + SecretScan ==="
 
 $histPath = Join-Path $env:APPDATA 'Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt'
 $histBefore = if (Test-Path -LiteralPath $histPath) { (Get-Item -LiteralPath $histPath).LastWriteTimeUtc.Ticks } else { -1 }
@@ -627,8 +632,8 @@ $shellErr = $pShell.StandardError.ReadToEnd()
 [void]$pShell.WaitForExit(15000)
 $histAfter = if (Test-Path -LiteralPath $histPath) { (Get-Item -LiteralPath $histPath).LastWriteTimeUtc.Ticks } else { -1 }
 
-Assert-True ($pShell.ExitCode -eq 0 -and $shellOut.Contains('SHELL_CHECK=SaveNothing|COMPAT=0')) 'shell PSReadLine SaveNothing + 0 WinPSCompatSessions' "exit=$($pShell.ExitCode) out=$shellOut err=$shellErr"
-Assert-True ($histBefore -eq $histAfter) 'shell zero host ConsoleHost_history.txt modification' "before=$histBefore after=$histAfter"
+Test-Check ($pShell.ExitCode -eq 0 -and $shellOut.Contains('SHELL_CHECK=SaveNothing|COMPAT=0')) 'shell PSReadLine SaveNothing + 0 WinPSCompatSessions' "exit=$($pShell.ExitCode) out=$shellOut err=$shellErr"
+Test-Check ($histBefore -eq $histAfter) 'shell zero host ConsoleHost_history.txt modification' "before=$histBefore after=$histAfter"
 
 # NLS fallback check (no icu.dll)
 $rbNls = Invoke-RunbookProcess -ScriptText @"
@@ -636,7 +641,7 @@ $rbNls = Invoke-RunbookProcess -ScriptText @"
 `$sorted = @('张','王','李','陈') | Sort-Object -Culture `$c
 Write-Output ("NLS_SORT=" + (`$sorted -join ','))
 "@ -ExtraEnv @{ 'DOTNET_SYSTEM_GLOBALIZATION_USENLS' = 'true' }
-Assert-True ($rbNls.ExitCode -eq 0 -and $rbNls.Stdout.Contains('NLS_SORT=陈,李,王,张')) 'NLS fallback zh-CN sorting' "$($rbNls.Stdout) $($rbNls.Stderr)"
+Test-Check ($rbNls.ExitCode -eq 0 -and $rbNls.Stdout.Contains('NLS_SORT=陈,李,王,张')) 'NLS fallback zh-CN sorting' "$($rbNls.Stdout) $($rbNls.Stderr)"
 
 # SecretScan check across all 31 files
 $secretRegex = '(?i)(sk-[a-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----)'
@@ -647,9 +652,9 @@ foreach ($f in (Get-ChildItem -LiteralPath $RuntimeDir -Recurse -File)) {
         if ($txt -and $txt -match $secretRegex) { $secretHits++ }
     }
 }
-Assert-True ($secretHits -eq 0) 'SecretScan 0 hits across runtime files' "hits=$secretHits"
+Test-Check ($secretHits -eq 0) 'SecretScan 0 hits across runtime files' "hits=$secretHits"
 
-Write-Host "`n=== SUMMARY: PASS=$($script:PassCount), FAIL=$($script:FailCount) ==="
+Write-LogLine "`n=== SUMMARY: PASS=$($script:PassCount), FAIL=$($script:FailCount) ==="
 if ($script:FailCount -gt 0) {
     exit 1
 }

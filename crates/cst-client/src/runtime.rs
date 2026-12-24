@@ -1186,9 +1186,7 @@ impl ClientHandle {
             .map_err(|_| ClientError::Disconnected("客户端后台响应中断。".into()))?
     }
 
-    pub async fn open_pwsh_shell(
-        &self,
-    ) -> Result<crate::state::PwshShellLaunchDto, ClientError> {
+    pub async fn open_pwsh_shell(&self) -> Result<crate::state::PwshShellLaunchDto, ClientError> {
         let http = self.core.http.clone();
         self.spawn_tokio(async move { http.open_pwsh_shell().await })
             .await

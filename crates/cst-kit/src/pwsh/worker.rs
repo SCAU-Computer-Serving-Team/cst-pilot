@@ -25,7 +25,8 @@ use tokio_util::sync::CancellationToken;
 use super::sandbox::{SandboxConfig, SandboxProcess};
 
 // Read-only PE marker consumed by xtask/release to verify runtime trust root & protocol pairing.
-static PWSH_RUNTIME_MARKER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pwsh-runtime.marker"));
+static PWSH_RUNTIME_MARKER: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/pwsh-runtime.marker"));
 
 const REQUIRED_CORE_MODULES: &[&str] = &[
     "Microsoft.PowerShell.Core",
@@ -584,11 +585,7 @@ async fn spawn_live_worker(kit_root: &Path, generation: u64) -> Result<LiveWorke
 
     let exe_path = cst_os::strip_windows_verbatim_prefix(&verified.exe_path);
     let runtime_root = cst_os::strip_windows_verbatim_prefix(&verified.root_dir);
-    let mut cfg = SandboxConfig::new(
-        exe_path,
-        vec![OsString::from("--sandbox")],
-        sys_dir.clone(),
-    );
+    let mut cfg = SandboxConfig::new(exe_path, vec![OsString::from("--sandbox")], sys_dir.clone());
     let mut ps_module_path = OsString::new();
     ps_module_path.push(runtime_root.join("Modules"));
     ps_module_path.push(";");
@@ -875,7 +872,12 @@ mod tests {
         let ready: ReadyOrInitFrame = serde_json::from_str(lines[0]).unwrap();
         assert_eq!(ready.frame_type, "ready");
         assert_eq!(ready.protocol_version, PWSH_PROTOCOL_VERSION);
-        assert!(ready.loaded_modules.iter().any(|m| m == "Microsoft.PowerShell.Core"));
+        assert!(
+            ready
+                .loaded_modules
+                .iter()
+                .any(|m| m == "Microsoft.PowerShell.Core")
+        );
 
         let init_err: ReadyOrInitFrame = serde_json::from_str(lines[1]).unwrap();
         assert_eq!(init_err.frame_type, "init_error");
