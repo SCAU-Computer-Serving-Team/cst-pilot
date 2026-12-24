@@ -129,7 +129,7 @@ flowchart TB
 
 1. **内存流式执行与 `stdin` 时序**：[exec.rs](../../../crates/cst-kit/src/runbook/exec.rs) 保持挂起创建、先入作业再恢复、启动即计时，改用独立异步任务向子进程 `stdin` 写入限长 UTF-8 脚本并写完即关闭写端（不阻塞取消与超时）。C# 侧以非交互 `PSHost`（显式拒绝 `ReadLine`/`Prompt`/`PromptForChoice` 交互请求，防命令永久挂起）创建内存 `Runspace`，全程不落盘临时 `.ps1` 文件。
 2. **有界排空与 Rust 统一截尾**：C# 仅限制内存中尚未消费的队列容量，持续排空并向管道完整转发输出直至结束，不擅自丢弃内容；由 Rust 侧既有 `16 MiB` 尾缓冲统一负责脱敏、截尾与「完整输出」链接判定。统一设定 UTF-8 控制台编码并在阶段 1 对照实测原生命令（`dism`、`ping`、超过 `16 MiB` 且末尾含中文无换行错误）的输出保真度。
-3. **特殊终态回传与 `Remove-Item` 跳过机制**：沿用 [ADR-056](../../ADR.md#adr-056runbook-还原宿主环境收口纯-powershell-引导并修正跳过与输出) 的宿主环境还原、`.state/tmp` 工作目录、Rust 单条命令识别与抑错改写。延续现有继承 Win32 事件句柄（或独立结构化结果管道）把 `RemoveItemSkipped` 与 `NativeSuccess` 证据显式传回 Rust，与命令类别及退出码交叉核验，杜绝仅凭退出码 `1` 混淆跳过与真实失败：
+3. **特殊终态回传与 `Remove-Item` 跳过机制**：沿用 [ADR-056](../../ADR.md) 的宿主环境还原、`.state/tmp` 工作目录、Rust 单条命令识别与抑错改写。延续现有继承 Win32 事件句柄（或独立结构化结果管道）把 `RemoveItemSkipped` 与 `NativeSuccess` 证据显式传回 Rust，与命令类别及退出码交叉核验，杜绝仅凭退出码 `1` 混淆跳过与真实失败：
    - 仅当全部 `ErrorVariable` 均属于 `PathNotFound` 或 `RemoveFileSystemItemIOError`（`HResult` 为 `-2147024864` 共享冲突或 `-2147024863` 锁冲突）时回报 `RemoveItemSkipped`，混合其他真实错误按失败处理。
    - 仅在对应单命令且无其他错误时接受 `robocopy 1..7` 与 `dism`/`msiexec 3010`；取消与超时始终优先。
 4. **静态安全审查严守单行边界**：[runbook/guard.rs](../../../crates/cst-kit/src/runbook/guard.rs) 保持单行无控制流审查假设，继续禁止后台符 `&`、空合并 `??` / `??=`、三元运算符 `? :` 与 `-Parallel`。
