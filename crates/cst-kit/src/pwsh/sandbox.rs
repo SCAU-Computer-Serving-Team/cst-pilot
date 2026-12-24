@@ -45,12 +45,10 @@ impl SandboxConfig {
 
 /// Holds an OS-level `FILE_SHARE_READ`-only handle to a verified file until released,
 /// preventing concurrent write, rename, or deletion between hash verification and child read.
+#[cfg(windows)]
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct LockedReadFile {
-    #[cfg(windows)]
     _handle: std::os::windows::io::OwnedHandle,
-    #[cfg(not(windows))]
-    _file: File,
 }
 
 #[cfg(windows)]
@@ -62,21 +60,14 @@ const SE_GROUP_INTEGRITY: u32 = 0x0000_0020;
 /// (blocking concurrent writes/deletes), verifies it is a regular file whose final kernel
 /// path stays inside `expected_parent` (if provided), and reads its full bytes from that
 /// same handle.
+#[cfg(windows)]
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn open_locked_readonly_file(
     path: &Path,
     expected_parent: Option<&Path>,
     max_bytes: usize,
 ) -> Result<(LockedReadFile, PathBuf, Vec<u8>), String> {
-    #[cfg(windows)]
-    {
-        windows_impl::open_locked_readonly_file(path, expected_parent, max_bytes)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (path, expected_parent, max_bytes);
-        Err("Win32 进程沙箱仅支持 Windows。".to_owned())
-    }
+    windows_impl::open_locked_readonly_file(path, expected_parent, max_bytes)
 }
 
 /// A live Win32 sandboxed child process owned by a `KILL_ON_JOB_CLOSE` Job Object.

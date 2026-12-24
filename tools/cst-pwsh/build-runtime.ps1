@@ -26,22 +26,45 @@ $lockPath = Join-Path $projDir 'runtime.lock.json'
 $lock = Get-Content -Raw -Encoding UTF8 $lockPath | ConvertFrom-Json
 
 function Resolve-Dotnet10 {
-    param([string]$Explicit)
+    param([string]$Explicit, [string]$ProjectDir)
     $candidates = @()
     if ($Explicit) { $candidates += $Explicit }
     if ($env:CST_DOTNET10_EXE) { $candidates += $env:CST_DOTNET10_EXE }
+    if ($env:DOTNET_ROOT) {
+        $fromRoot = Join-Path $env:DOTNET_ROOT 'dotnet.exe'
+        if (Test-Path -LiteralPath $fromRoot) { $candidates += $fromRoot }
+    }
     $cmd = Get-Command dotnet -ErrorAction SilentlyContinue
     if ($cmd) { $candidates += $cmd.Source }
     if (Test-Path 'E:\tmp\2026-12-23\dotnet10\dotnet.exe') {
         $candidates += 'E:\tmp\2026-12-23\dotnet10\dotnet.exe'
     }
 
-    foreach ($cand in ($candidates | Select-Object -Unique)) {
-        if (-not (Test-Path -LiteralPath $cand)) { continue }
-        $ver = (& $cand --version 2>$null | Select-Object -First 1)
-        if ($ver -and $ver -match '^10\.') {
-            return @{ Exe = (Resolve-Path -LiteralPath $cand).Path; Version = $ver.Trim() }
+    $prevNoLogo = $env:DOTNET_NOLOGO
+    $prevTelemetry = $env:DOTNET_CLI_TELEMETRY_OPTOUT
+    $env:DOTNET_NOLOGO = 'true'
+    $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+    Push-Location -LiteralPath $ProjectDir
+    try {
+        foreach ($cand in ($candidates | Select-Object -Unique)) {
+            if (-not (Test-Path -LiteralPath $cand)) { continue }
+            $lines = @(& $cand --version 2>$null)
+            foreach ($line in $lines) {
+                if ($line -and $line.Trim() -match '^(10\.\d+\.\d+[^\s]*)$') {
+                    return @{ Exe = (Resolve-Path -LiteralPath $cand).Path; Version = $Matches[1] }
+                }
+            }
+            $sdks = @(& $cand --list-sdks 2>$null)
+            foreach ($sdkLine in $sdks) {
+                if ($sdkLine -and $sdkLine.Trim() -match '^(10\.\d+\.\d+[^\s]*)\s+\[') {
+                    return @{ Exe = (Resolve-Path -LiteralPath $cand).Path; Version = $Matches[1] }
+                }
+            }
         }
+    } finally {
+        Pop-Location
+        $env:DOTNET_NOLOGO = $prevNoLogo
+        $env:DOTNET_CLI_TELEMETRY_OPTOUT = $prevTelemetry
     }
     throw "未找到 .NET 10 SDK（需要 10.x）。请安装 .NET 10 SDK 或设置环境变量 CST_DOTNET10_EXE / 参数 -DotnetExe。"
 }
@@ -148,12 +171,15 @@ function Test-Pe64Cui {
     }
 }
 
-$dotnet = Resolve-Dotnet10 -Explicit $DotnetExe
+$dotnet = Resolve-Dotnet10 -Explicit $DotnetExe -ProjectDir $projDir
 Write-Information -MessageData "[build-runtime] Using dotnet $($dotnet.Version) at $($dotnet.Exe)" -InformationAction Continue
 
 if (-not $OutDir) {
     $today = Get-Date -Format 'yyyy-MM-dd'
     $OutDir = "E:\tmp\$today\cst-pwsh-build\$TrimProfile"
+}
+if (-not [System.IO.Path]::IsPathRooted($OutDir)) {
+    $OutDir = Join-Path (Get-Location).Path $OutDir
 }
 $OutDir = [System.IO.Path]::GetFullPath($OutDir)
 
@@ -188,26 +214,31 @@ try {
             $restoreArgs += '--force-evaluate'
         }
 
-        Write-Information -MessageData "[build-runtime] Running dotnet restore ($TrimProfile)..." -InformationAction Continue
-        & $dotnet.Exe @restoreArgs
-        if ($LASTEXITCODE -ne 0) { throw "dotnet restore 失败（exit=$LASTEXITCODE）。" }
+        Push-Location -LiteralPath $projDir
+        try {
+            Write-Information -MessageData "[build-runtime] Running dotnet restore ($TrimProfile)..." -InformationAction Continue
+            & $dotnet.Exe @restoreArgs
+            if ($LASTEXITCODE -ne 0) { throw "dotnet restore 失败（exit=$LASTEXITCODE）。" }
 
-        $pubArgs = @(
-            'publish', $csproj,
-            '-c', 'Release',
-            '-r', 'win-x64',
-            '--no-restore',
-            '-o', $OutDir,
-            "-p:TrimProfile=$TrimProfile",
-            "-p:PSReadLineModuleDir=$psrlDir"
-        )
-        if ($AuditTrimWarnings) {
-            $pubArgs += '-p:AuditTrimWarnings=true'
+            $pubArgs = @(
+                'publish', $csproj,
+                '-c', 'Release',
+                '-r', 'win-x64',
+                '--no-restore',
+                '-o', $OutDir,
+                "-p:TrimProfile=$TrimProfile",
+                "-p:PSReadLineModuleDir=$psrlDir"
+            )
+            if ($AuditTrimWarnings) {
+                $pubArgs += '-p:AuditTrimWarnings=true'
+            }
+
+            Write-Information -MessageData "[build-runtime] Running dotnet publish ($TrimProfile) -> $OutDir" -InformationAction Continue
+            & $dotnet.Exe @pubArgs
+            if ($LASTEXITCODE -ne 0) { throw "dotnet publish 失败（exit=$LASTEXITCODE）。" }
+        } finally {
+            Pop-Location
         }
-
-        Write-Information -MessageData "[build-runtime] Running dotnet publish ($TrimProfile) -> $OutDir" -InformationAction Continue
-        & $dotnet.Exe @pubArgs
-        if ($LASTEXITCODE -ne 0) { throw "dotnet publish 失败（exit=$LASTEXITCODE）。" }
     } finally {
         $env:NUGET_PACKAGES = $prevNuget
         $env:DOTNET_CLI_TELEMETRY_OPTOUT = $prevTelemetry
