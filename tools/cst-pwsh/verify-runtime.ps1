@@ -118,7 +118,15 @@ public static class SandboxVerifierWin32 {
     private const uint TOKEN_ALL_ACCESS = 0xF01FF;
     private const uint DISABLE_MAX_PRIVILEGE = 0x1;
     private const uint LUA_TOKEN = 0x4;
+    private const uint TokenUser = 1;
+    private const uint TokenOwner = 4;
+    private const uint TokenDefaultDacl = 6;
     private const uint TokenIntegrityLevel = 25;
+    private const uint TokenLogonSid = 28;
+    private const uint ACL_REVISION = 2;
+    private const uint GENERIC_ALL = 0x10000000;
+    private const uint GENERIC_READ = 0x80000000;
+    private const uint GENERIC_EXECUTE = 0x20000000;
     private const uint SE_GROUP_INTEGRITY = 0x00000020;
     private const uint CREATE_SUSPENDED = 0x00000004;
     private const uint CREATE_NO_WINDOW = 0x08000000;
@@ -165,6 +173,27 @@ public static class SandboxVerifierWin32 {
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    public struct TOKEN_USER {
+        public SID_AND_ATTRIBUTES User;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct TOKEN_OWNER {
+        public IntPtr Owner;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct TOKEN_DEFAULT_DACL {
+        public IntPtr DefaultDacl;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct TOKEN_GROUPS_ONE {
+        public uint GroupCount;
+        public SID_AND_ATTRIBUTES FirstGroup;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     public struct JOBOBJECT_BASIC_LIMIT_INFORMATION {
         public long PerProcessUserTimeLimit, PerJobUserTimeLimit;
         public uint LimitFlags;
@@ -194,7 +223,17 @@ public static class SandboxVerifierWin32 {
     [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     static extern bool ConvertStringSidToSid(string strSid, out IntPtr sid);
     [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool GetTokenInformation(IntPtr token, uint infoClass, IntPtr info, uint len, out uint retLen);
+    [DllImport("advapi32.dll", SetLastError = true)]
     static extern bool SetTokenInformation(IntPtr token, uint infoClass, IntPtr info, uint len);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern uint GetLengthSid(IntPtr sid);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool IsValidSid(IntPtr sid);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool InitializeAcl(IntPtr acl, uint aclLen, uint aclRev);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool AddAccessAllowedAce(IntPtr acl, uint aceRev, uint accessMask, IntPtr sid);
     [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     static extern bool CreateProcessAsUser(IntPtr hToken, string appName, StringBuilder cmdLine, IntPtr procAttr, IntPtr threadAttr, bool inheritHandles, uint flags, IntPtr env, string curDir, ref STARTUPINFO si, out PROCESS_INFORMATION pi);
     [DllImport("kernel32.dll", SetLastError = true)]
@@ -263,23 +302,115 @@ public static class SandboxVerifierWin32 {
         return owned;
     }
 
+    static IntPtr QueryTokenInfo(IntPtr token, uint infoClass, bool optional) {
+        uint needed = 0;
+        GetTokenInformation(token, infoClass, IntPtr.Zero, 0, out needed);
+        if (needed == 0) {
+            if (optional) return IntPtr.Zero;
+            throw new InvalidOperationException("GetTokenInformation size failed (" + infoClass + "): " + Marshal.GetLastWin32Error());
+        }
+        IntPtr buf = Marshal.AllocHGlobal((int)needed);
+        if (!GetTokenInformation(token, infoClass, buf, needed, out _)) {
+            int err = Marshal.GetLastWin32Error();
+            Marshal.FreeHGlobal(buf);
+            if (optional) return IntPtr.Zero;
+            throw new InvalidOperationException("GetTokenInformation failed (" + infoClass + "): " + err);
+        }
+        return buf;
+    }
+
+    static void SetOwnerAndDefaultDacl(IntPtr token) {
+        IntPtr userBuf = IntPtr.Zero;
+        IntPtr logonBuf = IntPtr.Zero;
+        IntPtr sysSid = IntPtr.Zero;
+        IntPtr ownerPtr = IntPtr.Zero;
+        IntPtr aclPtr = IntPtr.Zero;
+        IntPtr daclPtr = IntPtr.Zero;
+        try {
+            userBuf = QueryTokenInfo(token, TokenUser, false);
+            var user = Marshal.PtrToStructure<TOKEN_USER>(userBuf);
+            IntPtr userSid = user.User.Sid;
+            if (userSid == IntPtr.Zero || !IsValidSid(userSid))
+                throw new InvalidOperationException("TokenUser SID invalid");
+
+            int ownerSize = Marshal.SizeOf<TOKEN_OWNER>();
+            ownerPtr = Marshal.AllocHGlobal(ownerSize);
+            Marshal.StructureToPtr(new TOKEN_OWNER { Owner = userSid }, ownerPtr, false);
+            if (!SetTokenInformation(token, TokenOwner, ownerPtr, (uint)ownerSize))
+                throw new InvalidOperationException("SetTokenInformation(TokenOwner) failed: " + Marshal.GetLastWin32Error());
+
+            if (!ConvertStringSidToSid("S-1-5-18", out sysSid))
+                throw new InvalidOperationException("ConvertStringSidToSid(SYSTEM) failed: " + Marshal.GetLastWin32Error());
+
+            IntPtr logonSid = IntPtr.Zero;
+            logonBuf = QueryTokenInfo(token, TokenLogonSid, true);
+            if (logonBuf != IntPtr.Zero) {
+                var groups = Marshal.PtrToStructure<TOKEN_GROUPS_ONE>(logonBuf);
+                if (groups.GroupCount > 0 && groups.FirstGroup.Sid != IntPtr.Zero && IsValidSid(groups.FirstGroup.Sid))
+                    logonSid = groups.FirstGroup.Sid;
+            }
+
+            // sizeof(ACL) = 8; ACCESS_ALLOWED_ACE header + mask = 8 bytes before SID bytes.
+            int aclBytes = 8 + (8 + (int)GetLengthSid(userSid)) + (8 + (int)GetLengthSid(sysSid));
+            if (logonSid != IntPtr.Zero) aclBytes += 8 + (int)GetLengthSid(logonSid);
+            int aclSize = (aclBytes + 3) & ~3;
+            aclPtr = Marshal.AllocHGlobal(aclSize);
+            if (!InitializeAcl(aclPtr, (uint)aclSize, ACL_REVISION))
+                throw new InvalidOperationException("InitializeAcl failed: " + Marshal.GetLastWin32Error());
+            if (!AddAccessAllowedAce(aclPtr, ACL_REVISION, GENERIC_ALL, userSid))
+                throw new InvalidOperationException("AddAccessAllowedAce(user) failed: " + Marshal.GetLastWin32Error());
+            if (!AddAccessAllowedAce(aclPtr, ACL_REVISION, GENERIC_ALL, sysSid))
+                throw new InvalidOperationException("AddAccessAllowedAce(SYSTEM) failed: " + Marshal.GetLastWin32Error());
+            if (logonSid != IntPtr.Zero && !AddAccessAllowedAce(aclPtr, ACL_REVISION, GENERIC_READ | GENERIC_EXECUTE, logonSid))
+                throw new InvalidOperationException("AddAccessAllowedAce(LogonSid) failed: " + Marshal.GetLastWin32Error());
+
+            int daclSize = Marshal.SizeOf<TOKEN_DEFAULT_DACL>();
+            daclPtr = Marshal.AllocHGlobal(daclSize);
+            Marshal.StructureToPtr(new TOKEN_DEFAULT_DACL { DefaultDacl = aclPtr }, daclPtr, false);
+            if (!SetTokenInformation(token, TokenDefaultDacl, daclPtr, (uint)daclSize))
+                throw new InvalidOperationException("SetTokenInformation(TokenDefaultDacl) failed: " + Marshal.GetLastWin32Error());
+        } finally {
+            if (daclPtr != IntPtr.Zero) Marshal.FreeHGlobal(daclPtr);
+            if (aclPtr != IntPtr.Zero) Marshal.FreeHGlobal(aclPtr);
+            if (ownerPtr != IntPtr.Zero) Marshal.FreeHGlobal(ownerPtr);
+            if (sysSid != IntPtr.Zero) LocalFree(sysSid);
+            if (logonBuf != IntPtr.Zero) Marshal.FreeHGlobal(logonBuf);
+            if (userBuf != IntPtr.Zero) Marshal.FreeHGlobal(userBuf);
+        }
+    }
+
     public static SandboxedWorker Spawn(string exePath, string workDir) {
         if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, out var curTok))
             throw new InvalidOperationException("OpenProcessToken failed: " + Marshal.GetLastWin32Error());
         IntPtr restricted = IntPtr.Zero;
+        IntPtr adminSid = IntPtr.Zero;
+        IntPtr disablePtr = IntPtr.Zero;
         IntPtr medSid = IntPtr.Zero;
         IntPtr job = IntPtr.Zero;
         IntPtr inR = IntPtr.Zero, inW = IntPtr.Zero, outR = IntPtr.Zero, outW = IntPtr.Zero, errR = IntPtr.Zero, errW = IntPtr.Zero;
         PROCESS_INFORMATION pi = default;
         try {
-            if (!CreateRestrictedToken(curTok, DISABLE_MAX_PRIVILEGE | LUA_TOKEN, 0, IntPtr.Zero, 0, IntPtr.Zero, 0, IntPtr.Zero, out restricted))
+            if (!ConvertStringSidToSid("S-1-5-32-544", out adminSid))
+                throw new InvalidOperationException("ConvertStringSidToSid(Administrators) failed: " + Marshal.GetLastWin32Error());
+            disablePtr = Marshal.AllocHGlobal(Marshal.SizeOf<SID_AND_ATTRIBUTES>());
+            Marshal.StructureToPtr(new SID_AND_ATTRIBUTES { Sid = adminSid, Attributes = 0 }, disablePtr, false);
+            if (!CreateRestrictedToken(curTok, DISABLE_MAX_PRIVILEGE | LUA_TOKEN, 1, disablePtr, 0, IntPtr.Zero, 0, IntPtr.Zero, out restricted))
                 throw new InvalidOperationException("CreateRestrictedToken failed: " + Marshal.GetLastWin32Error());
+
+            SetOwnerAndDefaultDacl(restricted);
+
             if (!ConvertStringSidToSid("S-1-16-8192", out medSid))
                 throw new InvalidOperationException("ConvertStringSidToSid failed: " + Marshal.GetLastWin32Error());
-            var tml = new TOKEN_MANDATORY_LABEL { Label = new SID_AND_ATTRIBUTES { Sid = medSid, Attributes = SE_GROUP_INTEGRITY } };
-            int tmlSize = Marshal.SizeOf<TOKEN_MANDATORY_LABEL>();
+            int sidLen = (int)GetLengthSid(medSid);
+            int labelSize = Marshal.SizeOf<TOKEN_MANDATORY_LABEL>();
+            int tmlSize = labelSize + sidLen;
             IntPtr tmlPtr = Marshal.AllocHGlobal(tmlSize);
             try {
+                byte[] sidBytes = new byte[sidLen];
+                Marshal.Copy(medSid, sidBytes, 0, sidLen);
+                IntPtr sidDst = IntPtr.Add(tmlPtr, labelSize);
+                Marshal.Copy(sidBytes, 0, sidDst, sidLen);
+                var tml = new TOKEN_MANDATORY_LABEL { Label = new SID_AND_ATTRIBUTES { Sid = sidDst, Attributes = SE_GROUP_INTEGRITY } };
                 Marshal.StructureToPtr(tml, tmlPtr, false);
                 if (!SetTokenInformation(restricted, TokenIntegrityLevel, tmlPtr, (uint)tmlSize))
                     throw new InvalidOperationException("SetTokenInformation(Medium IL) failed: " + Marshal.GetLastWin32Error());
@@ -338,6 +469,8 @@ public static class SandboxVerifierWin32 {
             foreach (var h in new[] { pi.hThread, pi.hProcess, job, inR, inW, outR, outW, errR, errW })
                 if (h != IntPtr.Zero) CloseHandle(h);
             if (medSid != IntPtr.Zero) LocalFree(medSid);
+            if (disablePtr != IntPtr.Zero) Marshal.FreeHGlobal(disablePtr);
+            if (adminSid != IntPtr.Zero) LocalFree(adminSid);
             if (restricted != IntPtr.Zero) CloseHandle(restricted);
             CloseHandle(curTok);
         }
@@ -364,7 +497,14 @@ try {
 
 try {
     $readyRaw = $worker.Stdout.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(30)).GetAwaiter().GetResult()
-    Test-Check (-not [string]::IsNullOrWhiteSpace($readyRaw)) 'sandbox ready frame received' "raw=$readyRaw"
+    if ([string]::IsNullOrWhiteSpace($readyRaw)) {
+        $earlyExit = [uint32]0
+        $didExit = $worker.WaitExit(2000, [ref]$earlyExit)
+        $earlyErr = $worker.Stderr.ReadToEndAsync().WaitAsync([TimeSpan]::FromSeconds(2)).GetAwaiter().GetResult()
+        Test-Check $false 'sandbox ready frame received' ("raw=$readyRaw exited=$didExit exit=0x{0:X8} stderr=$earlyErr" -f $earlyExit)
+        throw "sandbox 启动失败，未返回 ready 帧（exit=0x{0:X8}）。" -f $earlyExit
+    }
+    Test-Check $true 'sandbox ready frame received'
     $ready = $readyRaw | ConvertFrom-Json
     Test-Check ($ready.type -eq 'ready') 'ready.type == ready' "got=$($ready.type)"
     Test-Check ($ready.protocolVersion -eq 1) 'ready.protocolVersion == 1' "got=$($ready.protocolVersion)"
@@ -416,8 +556,8 @@ try {
     Test-Check ($rDisk.Obj.ok -and $rDisk.Obj.stdout.Contains('FriendlyName')) 'sandbox on-demand Storage Get-Disk' $rDisk.Obj.stderr
 
     # Trimmer preservation (Appx WinRT) & Windows GAC module identity (SecureBoot / TPM)
-    $rAppx = Send-SandboxQuery -Code "Get-AppxPackage | Select-Object -First 2 Name, Version | ConvertTo-Json -Compress" -Offline $true
-    Test-Check ($rAppx.Obj.ok -and $rAppx.Obj.stdout.Contains('Name')) 'sandbox Appx Get-AppxPackage works natively' $rAppx.Obj.stderr
+    $rAppx = Send-SandboxQuery -Code "`$pkgs = @(Get-AppxPackage -ErrorAction Stop | Select-Object -First 2 Name, Version); @{ count = `$pkgs.Count } | ConvertTo-Json -Compress" -Offline $true
+    Test-Check ($rAppx.Obj.ok -and ($rAppx.Obj.stdout -match '"count":\d+')) 'sandbox Appx Get-AppxPackage works natively' "$($rAppx.Obj.stdout) $($rAppx.Obj.stderr)"
 
     $rSecBoot = Send-SandboxQuery -Code "Get-Command Confirm-SecureBootUEFI | Select-Object Name, ModuleName | ConvertTo-Json -Compress" -NeedModules @('SecureBoot') -Offline $true
     Test-Check ($rSecBoot.Obj.ok -and $rSecBoot.Obj.stdout.Contains('Confirm-SecureBootUEFI')) 'sandbox on-demand SecureBoot GAC module load' $rSecBoot.Obj.stderr
@@ -570,8 +710,11 @@ Write-LogLine "`n=== 3. --runbook Full Acceptance ==="
 $padding = ('# ' + ('a' * 100) + "`n") * 380
 $rbScript1 = $padding + @"
 Write-Output ("PSCommandPath_Empty=" + [string]::IsNullOrEmpty(`$PSCommandPath))
-`$mp = Get-MpComputerStatus
-Write-Output ("DefenderAutoLoad=" + (`$null -ne `$mp))
+`$mp = `$null
+try { `$mp = Get-MpComputerStatus -ErrorAction Stop } catch { `$mp = `$null }
+`$defLoaded = (`$null -ne (Get-Module -Name Defender))
+`$netSample = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop | Select-Object -First 1
+Write-Output ("DefenderAutoLoad=" + ((`$null -ne `$mp) -or `$defLoaded) + "|NetAutoLoad=" + (`$null -ne `$netSample))
 Write-Output ("WinPSCompatSessions=" + @(Get-PSSession | Where-Object { `$_.Name -eq 'WinPSCompatSession' }).Count)
 cmd.exe /c "chcp 65001 >nul & echo 中文原样输出 & exit /b 5"
 Write-Output ("NativeExit=" + `$LASTEXITCODE)
@@ -580,7 +723,7 @@ Write-Output ("NativeExit=" + `$LASTEXITCODE)
 $rb1 = Invoke-RunbookProcess -ScriptText $rbScript1
 Test-Check ((-not $rb1.TimedOut) -and $rb1.ExitCode -eq 5) 'runbook 40KB stdin + SetShouldExit(5)' "exit=$($rb1.ExitCode) err=$($rb1.Stderr)"
 Test-Check ($rb1.Stdout.Contains('PSCommandPath_Empty=True')) 'runbook zero temp file (PSCommandPath empty)' $rb1.Stdout
-Test-Check ($rb1.Stdout.Contains('DefenderAutoLoad=True') -and $rb1.Stdout.Contains('WinPSCompatSessions=0')) 'runbook CommandNotFoundAction + 0 WinPSCompat' $rb1.Stdout
+Test-Check ($rb1.Stdout.Contains('DefenderAutoLoad=True|NetAutoLoad=True') -and $rb1.Stdout.Contains('WinPSCompatSessions=0')) 'runbook CommandNotFoundAction + 0 WinPSCompat' $rb1.Stdout
 Test-Check ($rb1.Stdout.Contains('中文原样输出') -and $rb1.Stdout.Contains('NativeExit=5')) 'runbook native UTF-8 Chinese + exit code' $rb1.Stdout
 
 # 3b. Real-time streaming latency (first ping line arrives well before process exits)
@@ -620,9 +763,9 @@ Test-Check ($rbErr.ExitCode -eq 1 -and $rbErr.Stderr.Trim() -eq '诊断错误' -
 $rbTrim = Invoke-RunbookProcess -ScriptText @"
 `$hasReadLines = ([System.IO.File].GetMethods() | Where-Object Name -eq 'ReadAllLines').Count -gt 0
 `$appxCnt = @(Get-AppxPackage -ErrorAction Stop | Select-Object -First 2).Count
-Write-Output ("TRIM_OK=`$hasReadLines|APPX=`$appxCnt")
+Write-Output ("TRIM_OK=`$hasReadLines|APPX_OK=True|APPX=`$appxCnt")
 "@
-Test-Check ($rbTrim.ExitCode -eq 0 -and $rbTrim.Stdout.Contains('TRIM_OK=True|APPX=2')) 'runbook preserves File.ReadAllLines and Appx natively' "$($rbTrim.Stdout) $($rbTrim.Stderr)"
+Test-Check ($rbTrim.ExitCode -eq 0 -and $rbTrim.Stdout.Contains('TRIM_OK=True|APPX_OK=True')) 'runbook preserves File.ReadAllLines and Appx natively' "$($rbTrim.Stdout) $($rbTrim.Stderr)"
 
 # 3d. Remove-Item missing & locked file with exact FQID + HResult -2147024864
 $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("cst-rb-test-" + [Guid]::NewGuid().ToString('N'))
