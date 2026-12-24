@@ -1,8 +1,10 @@
 pub mod anthropic_messages;
+pub mod constrained_sampling;
 pub mod google_generative_ai;
 pub mod google_vertex;
 pub mod openai_completions;
 pub mod openai_responses;
+pub mod strict_tool_rejections;
 pub mod typesafe_system_one;
 
 use std::collections::BTreeMap;
@@ -27,6 +29,8 @@ pub const PI_AI_VERSION: &str = "1.6.0";
 pub const DEFAULT_MAX_RETRY_DELAY_MS: u64 = 60_000;
 pub const MIN_ANSWER_TOKENS: u64 = 1024;
 const CONTEXT_SAFETY_TOKENS: u64 = 4096;
+const CONTEXT_SAFETY_RATIO: f64 = 0.15;
+const MIN_OUTPUT_WITH_RATIO_MARGIN: u64 = 32_768;
 const MIN_MAX_TOKENS: u64 = 1;
 const ESTIMATED_IMAGE_CHARS: u64 = 4800;
 
@@ -261,7 +265,7 @@ fn estimate_context_tokens(context: &TranscriptContext) -> u64 {
     messages.iter().map(estimate_message_tokens).sum()
 }
 
-pub(crate) fn clamp_max_tokens_to_context(
+pub fn clamp_max_tokens_to_context(
     model: &Model,
     context: &TranscriptContext,
     max_tokens: u64,
@@ -269,12 +273,21 @@ pub(crate) fn clamp_max_tokens_to_context(
     if model.context_window == 0 {
         return max_tokens.max(MIN_MAX_TOKENS);
     }
-    let available = model
+    let input = estimate_context_tokens(context);
+    let ratio_margin = ((input as f64) * CONTEXT_SAFETY_RATIO).ceil() as u64;
+    let margin = CONTEXT_SAFETY_TOKENS.max(ratio_margin);
+    let mut room = model
         .context_window
-        .saturating_sub(estimate_context_tokens(context))
-        .saturating_sub(CONTEXT_SAFETY_TOKENS)
-        .max(MIN_MAX_TOKENS);
-    max_tokens.min(available)
+        .saturating_sub(input)
+        .saturating_sub(margin);
+    if room < MIN_OUTPUT_WITH_RATIO_MARGIN {
+        let fixed_room = model
+            .context_window
+            .saturating_sub(input)
+            .saturating_sub(CONTEXT_SAFETY_TOKENS);
+        room = MIN_OUTPUT_WITH_RATIO_MARGIN.min(fixed_room);
+    }
+    max_tokens.min(room.max(MIN_MAX_TOKENS))
 }
 
 pub fn build_base_options(
@@ -1076,6 +1089,24 @@ async fn panicking_retry_observer_does_not_interrupt_provider_task() {
     with_retry_attempt_observer(observer, provider).await;
 }
 
+/// HTTP 发送失败时的结构化错误（供协议层区分 400 回退与普通失败）。
+#[derive(Debug, Clone)]
+pub struct HttpSendError {
+    pub status: Option<u16>,
+    pub body: Option<String>,
+    pub message: String,
+}
+
+impl HttpSendError {
+    fn plain(message: String) -> Self {
+        Self {
+            status: None,
+            body: None,
+            message,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn send_with_retry(
     client: &reqwest::Client,
@@ -1087,13 +1118,43 @@ pub async fn send_with_retry(
     max_retry_delay_ms: Option<u64>,
     cancel_token: Option<&CancellationToken>,
 ) -> Result<reqwest::Response, String> {
+    send_with_retry_observed(
+        client,
+        url,
+        headers,
+        payload,
+        timeout_ms,
+        max_retries,
+        max_retry_delay_ms,
+        cancel_token,
+        None,
+        None,
+    )
+    .await
+    .map_err(|err| err.message)
+}
+
+/// 带 `on_response` 观测的 HTTP 重试发送：对 2xx、4xx/5xx 以及每次重试响应都会触发 `on_response`（对照 `#12376`）。
+#[allow(clippy::too_many_arguments)]
+pub async fn send_with_retry_observed(
+    client: &reqwest::Client,
+    url: &str,
+    headers: HeaderMap,
+    payload: &Value,
+    timeout_ms: Option<u64>,
+    max_retries: u32,
+    max_retry_delay_ms: Option<u64>,
+    cancel_token: Option<&CancellationToken>,
+    stream_options: Option<&StreamOptions>,
+    model: Option<&Model>,
+) -> Result<reqwest::Response, HttpSendError> {
     let mut retries_remaining = max_retries;
     let max_delay = max_retry_delay_ms.unwrap_or(DEFAULT_MAX_RETRY_DELAY_MS);
     let mut attempt_index: u32 = 0;
 
     loop {
         if cancel_token.is_some_and(|t| t.is_cancelled()) {
-            return Err("Request was aborted".to_owned());
+            return Err(HttpSendError::plain("Request was aborted".to_owned()));
         }
 
         let mut req = client.post(url).json(payload);
@@ -1102,7 +1163,7 @@ pub async fn send_with_retry(
         }
         let mut request = req
             .build()
-            .map_err(|e| format!("Request build error: {e}"))?;
+            .map_err(|e| HttpSendError::plain(format!("Request build error: {e}")))?;
         // JSON serialization inserts content-type. Restore the final hook result
         // afterwards so an explicit deletion is not silently undone by reqwest.
         *request.headers_mut() = headers.clone();
@@ -1110,7 +1171,7 @@ pub async fn send_with_retry(
         let send_fut = client.execute(request);
         let response_res = if let Some(token) = cancel_token {
             tokio::select! {
-                _ = token.cancelled() => return Err("Request was aborted".to_owned()),
+                _ = token.cancelled() => return Err(HttpSendError::plain("Request was aborted".to_owned())),
                 res = send_fut => res,
             }
         } else {
@@ -1119,6 +1180,17 @@ pub async fn send_with_retry(
 
         match response_res {
             Ok(resp) => {
+                if let Some(m) = model {
+                    let observe = invoke_on_response(stream_options, &resp, m);
+                    if let Some(token) = cancel_token {
+                        tokio::select! {
+                            _ = token.cancelled() => return Err(HttpSendError::plain("Request was aborted".to_owned())),
+                            result = observe => result,
+                        }
+                    } else {
+                        observe.await
+                    }.map_err(HttpSendError::plain)?;
+                }
                 let status = resp.status().as_u16();
                 if resp.status().is_success() {
                     if attempt_index > 0 {
@@ -1153,7 +1225,7 @@ pub async fn send_with_retry(
                 let body_text = match read_response_text_cancellable(resp, cancel_token).await {
                     Ok(t) => t,
                     Err(err) if cancel_token.is_some_and(|t| t.is_cancelled()) => {
-                        return Err(err);
+                        return Err(HttpSendError::plain(err));
                     }
                     Err(_) => String::new(),
                 };
@@ -1169,7 +1241,11 @@ pub async fn send_with_retry(
                         will_retry: false,
                         error_summary: Some(&formatted_err),
                     });
-                    return Err(formatted_err);
+                    return Err(HttpSendError {
+                        status: Some(status),
+                        body: Some(body_text),
+                        message: formatted_err,
+                    });
                 }
 
                 let retry_index = max_retries - retries_remaining;
@@ -1192,12 +1268,16 @@ pub async fn send_with_retry(
                         will_retry: false,
                         error_summary: Some(&formatted_err),
                     });
-                    return Err(format!(
-                        "Server requested {}s retry delay (max: {}s). {}",
-                        delay_ms.div_ceil(1000),
-                        max_delay.div_ceil(1000),
-                        formatted_err
-                    ));
+                    return Err(HttpSendError {
+                        status: Some(status),
+                        body: Some(body_text),
+                        message: format!(
+                            "Server requested {}s retry delay (max: {}s). {}",
+                            delay_ms.div_ceil(1000),
+                            max_delay.div_ceil(1000),
+                            formatted_err
+                        ),
+                    });
                 }
 
                 notify_retry_observer(RetryAttemptReport {
@@ -1212,7 +1292,7 @@ pub async fn send_with_retry(
 
                 if let Some(token) = cancel_token {
                     tokio::select! {
-                        _ = token.cancelled() => return Err("Request was aborted".to_owned()),
+                        _ = token.cancelled() => return Err(HttpSendError::plain("Request was aborted".to_owned())),
                         _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
                     }
                 } else {
@@ -1221,7 +1301,7 @@ pub async fn send_with_retry(
             }
             Err(err) => {
                 if cancel_token.is_some_and(|t| t.is_cancelled()) {
-                    return Err("Request was aborted".to_owned());
+                    return Err(HttpSendError::plain("Request was aborted".to_owned()));
                 }
                 let err_text = format!("Request error: {err}");
                 if retries_remaining == 0 {
@@ -1233,7 +1313,7 @@ pub async fn send_with_retry(
                         will_retry: false,
                         error_summary: Some(&err_text),
                     });
-                    return Err(err_text);
+                    return Err(HttpSendError::plain(err_text));
                 }
                 let retry_index = max_retries - retries_remaining;
                 retries_remaining -= 1;
@@ -1249,7 +1329,7 @@ pub async fn send_with_retry(
                 attempt_index = attempt_index.saturating_add(1);
                 if let Some(token) = cancel_token {
                     tokio::select! {
-                        _ = token.cancelled() => return Err("Request was aborted".to_owned()),
+                        _ = token.cancelled() => return Err(HttpSendError::plain("Request was aborted".to_owned())),
                         _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
                     }
                 } else {

@@ -208,16 +208,22 @@ fn best_fuzzy_match(matches: &[Model]) -> Option<Model> {
     if matches.is_empty() {
         return None;
     }
-    let aliases: Vec<Model> = matches
+    let lowest_rank = matches
+        .iter()
+        .map(|m| m.rank.unwrap_or(0))
+        .min()
+        .unwrap_or(0);
+    let ranked: Vec<Model> = matches
+        .iter()
+        .filter(|m| m.rank.unwrap_or(0) == lowest_rank)
+        .cloned()
+        .collect();
+    let aliases: Vec<Model> = ranked
         .iter()
         .filter(|m| is_alias_id(&m.id))
         .cloned()
         .collect();
-    let mut pool = if aliases.is_empty() {
-        matches.to_vec()
-    } else {
-        aliases
-    };
+    let mut pool = if aliases.is_empty() { ranked } else { aliases };
     pool.sort_by(|a, b| b.id.cmp(&a.id));
     pool.into_iter().next()
 }
@@ -740,6 +746,30 @@ pub struct InitialModelResult {
     pub fallback_message: Option<String>,
 }
 
+/// 查找服务商的默认模型：优先读取 `Provider::default_model_id()` 动态推荐，不可用时回退至内置映射表（对照 `findProviderDefault`）。
+pub fn find_provider_default(
+    runtime: &ModelRuntime,
+    provider: &str,
+    available: &[Model],
+) -> Option<Model> {
+    if let Some(recommended) = runtime
+        .models()
+        .get_provider(provider)
+        .and_then(|p| p.default_model_id())
+        && let Some(found) = available
+            .iter()
+            .find(|m| m.provider == provider && m.id == recommended)
+    {
+        return Some(found.clone());
+    }
+    default_model_for_provider(provider).and_then(|def_id| {
+        available
+            .iter()
+            .find(|m| m.provider == provider && m.id == def_id)
+            .cloned()
+    })
+}
+
 pub fn find_initial_model(options: FindInitialModelOptions<'_>) -> InitialModelResult {
     // 1. Scoped models first (if not continuing)
     if !options.scoped_models.is_empty() && !options.is_continuing {
@@ -797,31 +827,36 @@ pub fn find_initial_model(options: FindInitialModelOptions<'_>) -> InitialModelR
         };
     }
 
-    // 4. First available model with configured auth (preferring default_model_for_provider)
+    // 4. First available model with configured auth (preferring Provider::default_model_id then default_model_for_provider)
     let available = options.model_runtime.get_available_models();
     if !available.is_empty() {
-        for &prov in DEFAULT_PROVIDER_PRIORITY {
-            if let Some(def_id) = default_model_for_provider(prov)
-                && let Some(m) = available
-                    .iter()
-                    .find(|m| m.provider == prov && m.id == def_id)
-            {
-                return InitialModelResult {
-                    model: Some(m.clone()),
-                    thinking_level: options
-                        .default_thinking_level
-                        .unwrap_or(DEFAULT_THINKING_LEVEL),
-                    fallback_message: None,
-                };
-            }
-        }
-        return InitialModelResult {
-            model: Some(available[0].clone()),
+        let selected = |model: Model| InitialModelResult {
             thinking_level: options
-                .default_thinking_level
+                .model_thinking_levels
+                .get(&format!("{}/{}", model.provider, model.id))
+                .copied()
+                .or(options.default_thinking_level)
                 .unwrap_or(DEFAULT_THINKING_LEVEL),
+            model: Some(model),
             fallback_message: None,
         };
+        for &prov in DEFAULT_PROVIDER_PRIORITY {
+            if let Some(m) = find_provider_default(options.model_runtime, prov, &available) {
+                return selected(m);
+            }
+        }
+        // Check any custom/non-priority provider that declares a dynamic default_model_id.
+        let mut seen_providers = BTreeSet::new();
+        for model in &available {
+            if seen_providers.insert(model.provider.as_str())
+                && !DEFAULT_PROVIDER_PRIORITY.contains(&model.provider.as_str())
+                && let Some(m) =
+                    find_provider_default(options.model_runtime, &model.provider, &available)
+            {
+                return selected(m);
+            }
+        }
+        return selected(available[0].clone());
     }
 
     // 5. No model available

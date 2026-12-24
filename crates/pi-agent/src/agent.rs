@@ -18,10 +18,10 @@ use crate::agent_loop::{
 use crate::types::{
     AfterToolCallFn, AgentContext, AgentEvent, AgentInitialState, AgentLoopConfig, AgentMessage,
     AgentState, AgentStreamFn, AgentTool, BeforeToolCallFn, BoxFuture, ConvertToLlmFn,
-    FinalizeMessageFn, FinishTurnFn, GetApiKeyFn, PrepareNextTurnFn, PrepareRequestFn, PromptInput,
-    QueueMode, ToolExecutionMode, TransformContextFn, create_error_assistant_message,
-    default_agent_model, default_convert_to_llm, get_agent_current_system_message,
-    get_agent_current_system_prompt,
+    FinalizeMessageFn, FinishTurnFn, GetApiKeyFn, MissingToolErrorFn, PrepareNextTurnFn,
+    PrepareRequestFn, PromptInput, QueueMode, ToolExecutionMode, TransformContextFn,
+    create_error_assistant_message, default_agent_model, default_convert_to_llm,
+    get_agent_current_system_message, get_agent_current_system_prompt,
 };
 
 #[cfg(test)]
@@ -86,6 +86,7 @@ pub struct AgentOptions {
     pub on_provider_stream_event: Option<OnProviderStreamEventFn>,
     pub before_tool_call: Option<BeforeToolCallFn>,
     pub after_tool_call: Option<AfterToolCallFn>,
+    pub missing_tool_error: Option<MissingToolErrorFn>,
     pub finalize_message: Option<FinalizeMessageFn>,
     pub finish_turn: Option<FinishTurnFn>,
     pub prepare_request: Option<PrepareRequestFn>,
@@ -120,6 +121,7 @@ impl AgentOptions {
             on_provider_stream_event: None,
             before_tool_call: None,
             after_tool_call: None,
+            missing_tool_error: None,
             finalize_message: None,
             finish_turn: None,
             prepare_request: None,
@@ -193,6 +195,7 @@ struct AgentConfigFields {
     on_provider_stream_event: Option<OnProviderStreamEventFn>,
     before_tool_call: Option<BeforeToolCallFn>,
     after_tool_call: Option<AfterToolCallFn>,
+    missing_tool_error: Option<MissingToolErrorFn>,
     finalize_message: Option<FinalizeMessageFn>,
     finish_turn: Option<FinishTurnFn>,
     prepare_request: Option<PrepareRequestFn>,
@@ -273,6 +276,7 @@ impl Agent {
             on_provider_stream_event: options.on_provider_stream_event,
             before_tool_call: options.before_tool_call,
             after_tool_call: options.after_tool_call,
+            missing_tool_error: options.missing_tool_error,
             finalize_message: options.finalize_message,
             finish_turn: options.finish_turn,
             prepare_request: options.prepare_request,
@@ -390,6 +394,11 @@ impl Agent {
     pub fn set_after_tool_call(&self, hook: Option<AfterToolCallFn>) {
         let mut guard = self.inner.config.write().expect("config lock poisoned");
         guard.after_tool_call = hook;
+    }
+
+    pub fn set_missing_tool_error(&self, hook: Option<MissingToolErrorFn>) {
+        let mut guard = self.inner.config.write().expect("config lock poisoned");
+        guard.missing_tool_error = hook;
     }
 
     pub fn set_finalize_message(&self, hook: Option<FinalizeMessageFn>) {
@@ -936,6 +945,7 @@ impl Agent {
             tool_execution: cfg.tool_execution,
             before_tool_call: cfg.before_tool_call.clone(),
             after_tool_call: cfg.after_tool_call.clone(),
+            missing_tool_error: cfg.missing_tool_error.clone(),
             finalize_message: cfg.finalize_message.clone(),
         };
 

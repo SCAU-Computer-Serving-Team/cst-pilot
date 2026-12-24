@@ -7,6 +7,7 @@ impl AgentSession {
         let s1 = w.clone();
         let s2 = w.clone();
         let s3 = w.clone();
+        let s3_usage = w.clone();
         let s4 = w.clone();
         let s5 = w.clone();
         let s6 = w.clone();
@@ -58,6 +59,27 @@ impl AgentSession {
                     s.emit(AgentSessionEvent::EntryAppended { entry });
                 }
                 Ok(id)
+            }),
+            append_usage: Arc::new(move |record| {
+                let s = s3_usage
+                    .upgrade()
+                    .ok_or_else(|| "Session dropped".to_owned())?;
+                s.ensure_external_open()?;
+                let entry = s
+                    .with_session_manager_mut(|sm| {
+                        sm.append_usage(
+                            record.kind,
+                            record.provider,
+                            record.model,
+                            record.usage,
+                            record.note,
+                        )
+                    })
+                    .map_err(|e| e.to_string())?;
+                s.emit(AgentSessionEvent::EntryAppended {
+                    entry: SessionEntry::Usage(entry.clone()),
+                });
+                Ok(entry)
             }),
             set_session_name: Arc::new(move |name| {
                 let s = s4.upgrade().ok_or_else(|| "Session dropped".to_owned())?;
@@ -478,6 +500,15 @@ impl AgentSession {
                         None => Ok(None),
                     }
                 })
+            })));
+
+        let s_missing = w.clone();
+        self.inner
+            .agent
+            .set_missing_tool_error(Some(Arc::new(move |name, declared| {
+                s_missing
+                    .upgrade()
+                    .and_then(|s| s.direct_call_error(name, declared))
             })));
 
         let s_finalize = w.clone();

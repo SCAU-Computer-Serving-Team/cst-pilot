@@ -1,5 +1,57 @@
 use super::*;
 
+/// 树导航目标解析结果（对照 `TreeNavigationTarget`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeNavigationTarget {
+    /// 导航后的新叶节点 ID，`None` 表示退回根位置。
+    pub new_leaf_id: Option<String>,
+    /// 若目标为可见用户或自定义消息，将其文本回填到编辑器。
+    pub editor_text: Option<String>,
+}
+
+/// 解析导航到指定会话条目后的新叶节点与编辑器回填文本（对照 `resolveTreeNavigationTarget`）。
+pub fn resolve_tree_navigation_target(
+    target_entry: &SessionEntry,
+    exact_leaf: bool,
+) -> TreeNavigationTarget {
+    if exact_leaf {
+        return TreeNavigationTarget {
+            new_leaf_id: Some(target_entry.id().to_owned()),
+            editor_text: None,
+        };
+    }
+    match target_entry {
+        SessionEntry::Message(m) if m.message.role() == "user" => {
+            let text = match &m.message {
+                AgentMessage::User(u) => match &u.content {
+                    UserContent::Text(s) => s.clone(),
+                    UserContent::Blocks(blocks) => blocks
+                        .iter()
+                        .filter_map(|b| match b {
+                            UserContentBlock::Text(t) => Some(t.text.as_str()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join(""),
+                },
+                _ => String::new(),
+            };
+            TreeNavigationTarget {
+                new_leaf_id: m.parent_id.clone(),
+                editor_text: Some(text),
+            }
+        }
+        SessionEntry::CustomMessage(cm) if cm.display => TreeNavigationTarget {
+            new_leaf_id: cm.parent_id.clone(),
+            editor_text: Some(cm.content.text_summary()),
+        },
+        _ => TreeNavigationTarget {
+            new_leaf_id: Some(target_entry.id().to_owned()),
+            editor_text: None,
+        },
+    }
+}
+
 impl AgentSession {
     // =========================================================================
     // Tree Navigation, Fork, NewSession, SwitchSession & ContextUsage
@@ -42,7 +94,13 @@ impl AgentSession {
                 .lock()
                 .expect("admission lock");
             self.ensure_external_open()?;
-            if self.is_streaming() {
+            if self.is_streaming()
+                || self
+                    .inner
+                    .in_flight_prompt_preflights
+                    .load(Ordering::SeqCst)
+                    > 0
+            {
                 return Err(
                     "Wait for the current response to finish before navigating the session tree."
                         .to_owned(),
@@ -98,18 +156,19 @@ impl AgentSession {
         let target_entry = self
             .with_session_manager(|sm| sm.get_entry(target_id).cloned())
             .ok_or_else(|| format!("Entry {target_id} not found"))?;
-        // Editing a user/visible custom message at the current leaf still rewinds to its parent.
-        // Hidden internal custom messages (`!cm.display`, e.g. `cst-runbook-exec`) stay as leaf
-        // nodes and never leak raw internal payloads into the user editor.
-        let rewinds_to_parent = !exact_leaf
-            && (matches!(&target_entry, SessionEntry::Message(m) if m.message.role() == "user")
-                || matches!(&target_entry, SessionEntry::CustomMessage(cm) if cm.display));
-        if old_leaf_id.as_deref() == Some(target_id) && !rewinds_to_parent {
+        let TreeNavigationTarget {
+            new_leaf_id,
+            editor_text,
+        } = resolve_tree_navigation_target(&target_entry, exact_leaf);
+        // No-op only when the selected entry is already the leaf and stays the leaf.
+        if old_leaf_id.as_deref() == Some(target_id) && new_leaf_id.as_deref() == Some(target_id) {
             return Ok(NavigateTreeResult::default());
         }
 
+        // Collect entries up to the common ancestor with `new_leaf_id` so a selected user or
+        // visible custom message (which leaves the context) is included in the summary (#12576).
         let collected = self.with_session_manager(|sm| {
-            collect_entries_for_branch_summary(sm, old_leaf_id.as_deref(), Some(target_id))
+            collect_entries_for_branch_summary(sm, old_leaf_id.as_deref(), new_leaf_id.as_deref())
         });
 
         let mut custom_instructions = options.custom_instructions.clone();
@@ -204,32 +263,6 @@ impl AgentSession {
                 ..Default::default()
             });
         }
-
-        // 若目标节点为 user 或 custom_message，将叶节点移至其 parent_id 并回填编辑器文本
-        let (new_leaf_id, editor_text): (Option<String>, Option<String>) = match &target_entry {
-            _ if exact_leaf => (Some(target_id.to_owned()), None),
-            SessionEntry::Message(m) if m.message.role() == "user" => {
-                let text = match &m.message {
-                    AgentMessage::User(u) => match &u.content {
-                        UserContent::Text(s) => s.clone(),
-                        UserContent::Blocks(blocks) => blocks
-                            .iter()
-                            .filter_map(|b| match b {
-                                UserContentBlock::Text(t) => Some(t.text.as_str()),
-                                _ => None,
-                            })
-                            .collect::<Vec<_>>()
-                            .join(""),
-                    },
-                    _ => String::new(),
-                };
-                (m.parent_id.clone(), Some(text))
-            }
-            SessionEntry::CustomMessage(cm) if cm.display => {
-                (cm.parent_id.clone(), Some(cm.content.text_summary()))
-            }
-            _ => (Some(target_id.to_owned()), None),
-        };
 
         let mut summary_entry: Option<BranchSummaryEntry> = None;
         if let Some(text) = &summary_text {
@@ -335,6 +368,8 @@ impl AgentSession {
         };
 
         let prev_file = self.session_file();
+        let prev_session_id = self.session_id();
+        self.discard_pending_inputs(None, "Session replaced");
         if let Some(leaf) = &target_leaf {
             self.with_session_manager_internal(|sm| sm.create_branched_session(leaf))
                 .map_err(|e| e.to_string())?;
@@ -359,7 +394,7 @@ impl AgentSession {
             *self.inner.session_manager.lock().expect("sm lock") = new_sm;
         }
 
-        self.rotate_extension_runner_after_session_replacement("fork", prev_file)
+        self.rotate_extension_runner_after_session_replacement("fork", prev_file, &prev_session_id)
             .await?;
         Ok(true)
     }
@@ -397,9 +432,11 @@ impl AgentSession {
         } else {
             SessionManager::in_memory(cwd, None, None).map_err(|e| e.to_string())?
         };
+        let prev_session_id = self.session_id();
+        self.discard_pending_inputs(None, "Session replaced");
         *self.inner.session_manager.lock().expect("sm lock") = new_sm;
 
-        self.rotate_extension_runner_after_session_replacement("new", prev_file)
+        self.rotate_extension_runner_after_session_replacement("new", prev_file, &prev_session_id)
             .await?;
         Ok(true)
     }
@@ -426,10 +463,16 @@ impl AgentSession {
         let dir = self.with_session_manager(|sm| sm.get_session_dir().to_path_buf());
         let new_sm = SessionManager::open(&target_path, Some(dir), Some(self.inner.cwd.clone()))
             .map_err(|e| e.to_string())?;
+        let prev_session_id = self.session_id();
+        self.discard_pending_inputs(None, "Session replaced");
         *self.inner.session_manager.lock().expect("sm lock") = new_sm;
 
-        self.rotate_extension_runner_after_session_replacement("resume", prev_file)
-            .await?;
+        self.rotate_extension_runner_after_session_replacement(
+            "resume",
+            prev_file,
+            &prev_session_id,
+        )
+        .await?;
         Ok(true)
     }
 
@@ -593,6 +636,7 @@ impl AgentSession {
         &self,
         reason: &str,
         previous_session_file: Option<PathBuf>,
+        previous_session_id: &str,
     ) -> Result<(), String> {
         // Invalidate captured handles before opening or reconciling the target log.
         self.extension_runner().invalidate(None);
@@ -630,16 +674,7 @@ impl AgentSession {
             .failed_response
             .lock()
             .expect("failed response lock") = None;
-        self.inner
-            .pending_input_correlations
-            .lock()
-            .expect("input correlations lock")
-            .clear();
-        self.inner
-            .pending_next_turn_messages
-            .lock()
-            .expect("next turn lock")
-            .clear();
+
         self.inner
             .overflow_recovery_attempted
             .store(false, Ordering::SeqCst);
@@ -675,7 +710,11 @@ impl AgentSession {
         self.refresh_tool_registry(None);
         self.restore_tools_from_transcript();
         self.refresh_finalized_context();
-        self.inner.agent.set_session_id(Some(self.session_id()));
+        let session_id = self.session_id();
+        if session_id != previous_session_id {
+            pi_ai::cleanup_session_resources(Some(previous_session_id));
+        }
+        self.inner.agent.set_session_id(Some(session_id));
 
         let _ = self
             .extension_runner()

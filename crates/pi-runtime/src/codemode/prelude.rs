@@ -190,6 +190,8 @@ pub const PRELUDE_SOURCE: &str = r#####"(function (bridge, toolsJson, globalsJso
 	function format(value) {
 		if (typeof value === "string") return value;
 		if (value instanceof ErrorCtor) return errorText(value);
+		// JSON.stringify turns NaN and Infinity into "null".
+		if (typeof value === "number") return String(value);
 		try {
 			const json = stringify(value);
 			return json === undefined ? String(value) : json;
@@ -260,6 +262,7 @@ pub const PRELUDE_SOURCE: &str = r#####"(function (bridge, toolsJson, globalsJso
 				}
 				const wanted = comparable(property);
 				const exact = names.filter((name) => comparable(name) === wanted);
+				if (exact.length === 1) return Reflect.get(object, exact[0], receiver);
 				const close = exact.length > 0 ? exact : names.filter((name) => wanted && (comparable(name).includes(wanted) || wanted.includes(comparable(name))));
 				let message = label + "." + property + " does not exist.";
 				if (close.length > 0) message += " Did you mean " + close.slice(0, 5).map((name) => label + "." + name).join(", ") + "?";
@@ -509,7 +512,7 @@ pub const PRELUDE_SOURCE: &str = r#####"(function (bridge, toolsJson, globalsJso
 		run(fn) {
 			let promise;
 			try {
-				promise = fn(toolsProxy, console);
+				promise = fn();
 			} catch (error) {
 				done(false, describeError(error));
 				return;

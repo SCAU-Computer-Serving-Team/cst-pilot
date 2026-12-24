@@ -596,12 +596,9 @@ impl CacheWarmer {
         let mut warm_opts = run_snapshot.request.options.clone();
         warm_opts.base.max_tokens = Some(1);
         warm_opts.base.max_retries = Some(0);
+        warm_opts.base.disable_continuation = Some(true);
         warm_opts.base.cancel_token = Some(run_snapshot.cancel.clone());
-        // 使用独立路由 ID 以避免重入触发 CacheWarmer::start
-        warm_opts.base.session_id = Some(format!(
-            "{}#cache_warm_{}",
-            run_snapshot.request.session_id, run_id
-        ));
+        warm_opts.base.session_id = Some(run_snapshot.request.session_id.clone());
 
         let replay = async {
             let stream = self

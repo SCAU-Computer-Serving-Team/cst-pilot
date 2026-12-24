@@ -58,7 +58,7 @@ pub const ALLOWED_NESTED_TOOLS: &[&str] = &[
     "get_search_content",
 ];
 
-const CODEMODE_DESCRIPTION: &str = "在只读 QuickJS 沙箱中执行 JavaScript 异步脚本体（直接传原始 JS 代码，不包裹 Markdown 代码块，支持顶层 await 与 return）。沙箱无原生文件系统、网络与定时器，可用于纯 JS 运算、并发调用只读诊断/检索/联网工具、聚合大日志或读取本机图片。
+const CODEMODE_DESCRIPTION: &str = "在只读 QuickJS 沙箱中执行 JavaScript 异步脚本体（直接传原始 JS 代码，不包裹 Markdown 代码块，支持顶层 await 与 return）。沙箱为纯 JavaScript 环境，无 Node 或浏览器 API（无 `process`、`require`、`fs`、`fetch` 或定时器）；文件读取、命令执行与联网均通过工具调用完成，可用于纯 JS 运算、并发调用只读诊断/检索/联网工具、聚合大日志或读取本机图片。
 - 调用子工具：`await tools.<name>({ ...args })`，JSON 输出自动解包为 JS 对象；`tools.read` 读文本上限放宽至 2 MiB / 20,000 行，读图片返回 `{ type: \"image\", data, mimeType, path, bytes, ... }` 可直接传给 `image()`。
 - 禁用子工具：`runbook`、`bitlocker`、`codemode` 不可在沙箱内调用。
 - 首行可选配置：`// @options: {\"max_output_tokens\": 6000, \"timeout_ms\": 90000}`（超时 1000–120000 ms，输出上限 0–12000 tokens）。
@@ -505,8 +505,58 @@ pub fn definition(gate: Arc<ActivityGate>) -> ToolDefinition {
     ])
     .with_exposure(ToolExposure::ModelOnly)
     .with_replay_policy(ToolReplayPolicy::Safe)
-    .with_prepare_loadout(prepare_loadout);
+    .with_prepare_loadout(prepare_loadout)
+    .with_direct_call_error(Arc::new(|name, loadout| {
+        if loadout.declared_tools.iter().any(|t| t.name == name) {
+            return None;
+        }
+        if !ALLOWED_NESTED_TOOLS.contains(&name) {
+            return None;
+        }
+        let tool = loadout.all_tools.iter().find(|tool| tool.name == name)?;
+        let callable = matches!(tool.exposure, ToolExposure::Codemode | ToolExposure::Deferred)
+            || (tool.exposure == ToolExposure::Direct && loadout.active_tool_names.iter().any(|active| active == name));
+        if !callable {
+            return None;
+        }
+        Some(format!(
+            "Tool {name} is not available as a direct tool call: call it from a {CODEMODE_TOOL_NAME} script, as `await tools.{}(args)`",
+            to_codemode_identifier(name)
+        ))
+    }));
     // Calls in the same assistant message share branch state; nested calls still run concurrently.
     definition.execution_mode = Some(ToolExecutionMode::Sequential);
     definition
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_call_hint_requires_a_callable_nested_tool() {
+        let hint = definition(ActivityGate::new()).direct_call_error.unwrap();
+        let mut read = definition(ActivityGate::new());
+        read.name = "read".into();
+        read.exposure = ToolExposure::Direct;
+        let mut loadout = ToolLoadout {
+            all_tools: vec![read],
+            active_tool_names: vec![CODEMODE_TOOL_NAME.into()],
+            declared_tools: Vec::new(),
+        };
+        assert!(hint("read", &loadout).is_none());
+        loadout.active_tool_names.push("read".into());
+        assert!(
+            hint("read", &loadout)
+                .unwrap()
+                .contains("await tools.read(args)")
+        );
+        loadout.active_tool_names.pop();
+        for exposure in [ToolExposure::Codemode, ToolExposure::Deferred] {
+            loadout.all_tools[0].exposure = exposure;
+            assert!(hint("read", &loadout).is_some());
+        }
+        loadout.all_tools[0].exposure = ToolExposure::Hidden;
+        assert!(hint("read", &loadout).is_none());
+    }
 }

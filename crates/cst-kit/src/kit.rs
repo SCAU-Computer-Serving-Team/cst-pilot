@@ -1211,6 +1211,7 @@ impl KitHost {
 
     pub async fn shutdown_with_reason(&self, reason: &str) {
         self.stop.cancel();
+        self.auth.runtime().settle_credential_writes().await;
         self.kit.root_state.pwsh.shutdown().await;
         if let Some(telemetry) = &self.telemetry {
             telemetry.close_process(reason).await;

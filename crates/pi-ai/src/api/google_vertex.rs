@@ -9,11 +9,11 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use crate::api::google_generative_ai::{GoogleStreamProcessor, build_google_params};
+use crate::api::google_generative_ai::{GoogleStreamProcessor, build_google_params_checked};
 use crate::api::{
     SseParser, build_base_options, build_header_map, clamp_thinking_level, get_provider_env,
-    invoke_on_headers, invoke_on_payload, invoke_on_provider_stream_event, invoke_on_response,
-    send_with_retry,
+    invoke_on_headers, invoke_on_payload, invoke_on_provider_stream_event,
+    send_with_retry_observed,
 };
 use crate::auth::resolve_vertex_adc_path;
 use crate::types::{
@@ -336,6 +336,7 @@ pub fn stream(
         let cancel_token = options.as_ref().and_then(|o| o.cancel_token.clone());
 
         let run: Result<(), String> = async {
+            let raw_payload = build_google_params_checked(&model, &context, options.as_ref())?;
             let env = options.as_ref().and_then(|o| o.env.as_ref());
             let explicit_key = options
                 .as_ref()
@@ -382,14 +383,13 @@ pub fn stream(
 
             let headers = invoke_on_headers(options.as_ref(), headers, &model).await?;
 
-            let raw_payload = build_google_params(&model, &context, options.as_ref());
             let payload = invoke_on_payload(options.as_ref(), raw_payload, &model).await?;
             let client = reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .map_err(|err| err.to_string())?;
 
-            let resp = send_with_retry(
+            let resp = send_with_retry_observed(
                 &client,
                 url.as_str(),
                 headers,
@@ -398,10 +398,11 @@ pub fn stream(
                 options.as_ref().and_then(|o| o.max_retries).unwrap_or(0),
                 options.as_ref().and_then(|o| o.max_retry_delay_ms),
                 cancel_token.as_ref(),
+                options.as_ref(),
+                Some(&model),
             )
-            .await?;
-
-            invoke_on_response(options.as_ref(), &resp, &model).await?;
+            .await
+            .map_err(|e| e.message)?;
 
             writer.push(AssistantMessageEvent::Start {
                 partial: output.clone(),

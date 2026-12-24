@@ -172,6 +172,8 @@ pub fn create_faux_provider() -> FauxProviderHandle {
         sampling_params: None,
         sampling_params_by_thinking_level: None,
         compat: None,
+        rank: None,
+        label: None,
     };
 
     let state = Arc::new(Mutex::new(FauxSharedState {

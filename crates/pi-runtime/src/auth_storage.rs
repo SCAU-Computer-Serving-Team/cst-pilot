@@ -831,6 +831,19 @@ impl CredentialStore for InMemoryAuthStorage {
     }
 }
 
+struct PendingModificationGuard {
+    count: Arc<std::sync::atomic::AtomicUsize>,
+    notify: Arc<tokio::sync::Notify>,
+}
+
+impl Drop for PendingModificationGuard {
+    fn drop(&mut self) {
+        if self.count.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.notify.notify_waiters();
+        }
+    }
+}
+
 /// 内存级临时 API Key 覆盖层（对照 `RuntimeCredentials`）。
 #[derive(Clone)]
 pub struct RuntimeCredentials {
@@ -838,6 +851,8 @@ pub struct RuntimeCredentials {
     overrides: Arc<RwLock<BTreeMap<String, String>>>,
     generation: Arc<AtomicU64>,
     resolver: ConfigValueResolver,
+    pending_modifications: Arc<std::sync::atomic::AtomicUsize>,
+    settled_notify: Arc<tokio::sync::Notify>,
 }
 
 impl std::fmt::Debug for RuntimeCredentials {
@@ -862,6 +877,29 @@ impl RuntimeCredentials {
             overrides: Arc::new(RwLock::new(BTreeMap::new())),
             generation: Arc::new(AtomicU64::new(0)),
             resolver,
+            pending_modifications: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            settled_notify: Arc::new(tokio::sync::Notify::new()),
+        }
+    }
+
+    fn pending_modification(&self) -> PendingModificationGuard {
+        self.pending_modifications.fetch_add(1, Ordering::SeqCst);
+        PendingModificationGuard {
+            count: self.pending_modifications.clone(),
+            notify: self.settled_notify.clone(),
+        }
+    }
+
+    /// 等待当前已启动的所有凭据修改（如后台 OAuth 刷新写盘）落盘或失败（对照 `RuntimeCredentials.settled()`）。
+    pub async fn settled(&self) {
+        loop {
+            let notified = self.settled_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.pending_modifications.load(Ordering::SeqCst) == 0 {
+                return;
+            }
+            notified.await;
         }
     }
 
@@ -1007,7 +1045,9 @@ impl CredentialStore for RuntimeCredentials {
         provider_id: &'a str,
         f: CredentialModifyFn<'a>,
     ) -> BoxFuture<'a, Result<Option<Credential>, String>> {
+        let guard = self.pending_modification();
         Box::pin(async move {
+            let _guard = guard;
             let result = self.store.modify(provider_id, f).await?;
             self.generation.fetch_add(1, Ordering::SeqCst);
             self.resolver.clear_cache();
@@ -1016,7 +1056,9 @@ impl CredentialStore for RuntimeCredentials {
     }
 
     fn delete<'a>(&'a self, provider_id: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        let guard = self.pending_modification();
         Box::pin(async move {
+            let _guard = guard;
             self.store.delete(provider_id).await?;
             self.remove_runtime_api_key(provider_id);
             Ok(())

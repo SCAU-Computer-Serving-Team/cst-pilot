@@ -3,24 +3,27 @@ use std::collections::{BTreeMap, BTreeSet};
 use futures_util::StreamExt;
 use serde_json::{Map, Value, json};
 
+use crate::api::constrained_sampling::{
+    get_json_schema_tool_parameters, resolve_json_schema_strict_sampling,
+};
 use crate::api::{
     SseEvent, SseParser, build_base_options, build_header_map, calculate_cost,
     clamp_openai_prompt_cache_key, clamp_thinking_level, inject_copilot_dynamic_headers,
-    invoke_on_payload, invoke_on_provider_stream_event, invoke_on_response, require_client_api_key,
-    resolve_cache_retention, resolve_sampling_params, send_with_retry, short_hash,
+    invoke_on_payload, invoke_on_provider_stream_event, require_client_api_key,
+    resolve_cache_retention, resolve_sampling_params, send_with_retry_observed, short_hash,
 };
 use crate::streaming_json::ToolCallArgumentsStream;
 use crate::transform_messages::{
-    TranscriptToolSupport, get_initial_system_message, get_system_message_text,
-    render_system_message_update, render_tool_removal_notice, resolve_transcript,
-    resolve_transcript_tools, transform_messages,
+    TranscriptToolSupport, get_system_message_text, render_system_message_update,
+    render_tool_removal_notice, resolve_transcript, resolve_transcript_tools, transform_messages,
 };
 use crate::types::{
-    AssistantMessage, AssistantMessageEvent, AssistantMessageEventStream, CacheRetention,
-    ContentBlock, Message, Model, ModelThinkingLevel, ProviderCompat, ProviderHeaders,
-    SessionAffinityFormat, SimpleStreamOptions, StopReason, StreamOptions, TextContent,
-    TextSignatureV1, ThinkingContent, Tool, ToolCall, ToolChoice, TranscriptContext, Usage,
-    UsageCost, UserContent, UserContentBlock, create_assistant_message_event_stream,
+    AssistantMessage, AssistantMessageDiagnostic, AssistantMessageEvent,
+    AssistantMessageEventStream, CacheRetention, ContentBlock, Message, Model, ModelThinkingLevel,
+    ProviderCompat, ProviderHeaders, SessionAffinityFormat, SimpleStreamOptions, StopReason,
+    StreamOptions, TextContent, TextSignatureV1, ThinkingContent, Tool, ToolCall, ToolChoice,
+    TranscriptContext, Usage, UsageCost, UserContent, UserContentBlock,
+    create_assistant_message_event_stream,
 };
 
 const OPENAI_TOOL_CALL_PROVIDERS: &[&str] = &[
@@ -31,6 +34,7 @@ const OPENAI_TOOL_CALL_PROVIDERS: &[&str] = &[
     "deepseek",
 ];
 const OPENAI_RESPONSES_MIN_OUTPUT_TOKENS: u64 = 16;
+const CONFIGURATION_UPDATE_REQUEST_EFFORT: &str = "medium";
 
 fn is_chatgpt_sign_in(model: &Model, api_key: Option<&str>) -> bool {
     model.provider == "openai"
@@ -183,9 +187,18 @@ fn convert_tool_result_output(model: &Model, content: &[UserContentBlock]) -> Va
 }
 
 pub fn convert_responses_tools(tools: &[Tool], supports_strict_mode: bool) -> Vec<Value> {
+    convert_responses_tools_checked(tools, supports_strict_mode).unwrap_or_default()
+}
+
+fn convert_responses_tools_checked(
+    tools: &[Tool],
+    supports_strict_mode: bool,
+) -> Result<Vec<Value>, String> {
     tools
         .iter()
         .map(|tool| {
+            let strict = resolve_json_schema_strict_sampling(tool, supports_strict_mode)?;
+            let parameters = get_json_schema_tool_parameters(tool, strict == Some(true))?;
             let mut obj = Map::new();
             obj.insert("type".to_owned(), Value::String("function".to_owned()));
             obj.insert("name".to_owned(), Value::String(tool.name.clone()));
@@ -193,16 +206,66 @@ pub fn convert_responses_tools(tools: &[Tool], supports_strict_mode: bool) -> Ve
                 "description".to_owned(),
                 Value::String(tool.description.clone()),
             );
-            obj.insert("parameters".to_owned(), tool.parameters.clone());
+            obj.insert("parameters".to_owned(), parameters);
             if supports_strict_mode {
-                obj.insert("strict".to_owned(), Value::Bool(false));
+                obj.insert("strict".to_owned(), Value::Bool(strict.unwrap_or(false)));
             }
-            Value::Object(obj)
+            Ok(Value::Object(obj))
         })
         .collect()
 }
 
+fn resolve_configuration_update_effort(
+    model: &Model,
+    options: Option<&StreamOptions>,
+) -> Option<String> {
+    if model
+        .compat
+        .as_ref()
+        .and_then(|c| c.supports_mid_convo_effort)
+        != Some(true)
+    {
+        return None;
+    }
+    let is_codex = is_codex_model(model);
+    if !is_codex && is_chatgpt_sign_in(model, options.and_then(|o| o.api_key.as_deref())) {
+        return None;
+    }
+    if let Some(level) = options.and_then(|o| o.reasoning_effort) {
+        let model_level = ModelThinkingLevel::from(level);
+        return match model
+            .thinking_level_map
+            .as_ref()
+            .and_then(|m| m.get(&model_level))
+        {
+            Some(Some(mapped)) => Some(mapped.clone()),
+            Some(None) => None,
+            None => Some(level.as_str().to_owned()),
+        };
+    }
+    if is_codex && model.reasoning {
+        return match model
+            .thinking_level_map
+            .as_ref()
+            .and_then(|m| m.get(&ModelThinkingLevel::Off))
+        {
+            Some(Some(mapped)) => Some(mapped.clone()),
+            Some(None) => None,
+            None => Some("none".to_owned()),
+        };
+    }
+    None
+}
+
 pub fn convert_responses_messages(model: &Model, context: &TranscriptContext) -> Vec<Value> {
+    convert_responses_messages_with_effort(model, context, None).0
+}
+
+fn convert_responses_messages_with_effort(
+    model: &Model,
+    context: &TranscriptContext,
+    configuration_update_effort: Option<&str>,
+) -> (Vec<Value>, Option<String>) {
     let compat = model.compat.as_ref();
     let supports_mid_convo = compat
         .and_then(|c| c.supports_mid_convo_system_messages)
@@ -248,6 +311,24 @@ pub fn convert_responses_messages(model: &Model, context: &TranscriptContext) ->
 
     let is_codex = is_codex_model(model);
     let mut messages: Vec<Value> = Vec::new();
+    let mut request_effort_baseline: Option<String> = None;
+    let mut previous_effort: Option<String> = None;
+    let mut push_configuration_update = |msgs: &mut Vec<Value>, effort: &str| {
+        if is_codex {
+            if previous_effort.as_deref() == Some(effort) {
+                return;
+            }
+            previous_effort = Some(effort.to_owned());
+            if request_effort_baseline.is_none() {
+                request_effort_baseline = Some(effort.to_owned());
+                return;
+            }
+        }
+        msgs.push(json!({
+            "type": "configuration_update",
+            "reasoning": { "effort": effort },
+        }));
+    };
     let mut msg_index = 0usize;
     let mut system_index = 0usize;
     let mut unavailable_tools: BTreeSet<String> = BTreeSet::new();
@@ -264,15 +345,11 @@ pub fn convert_responses_messages(model: &Model, context: &TranscriptContext) ->
                         unavailable_tools.remove(&t.name);
                     }
                 }
-                let mut parts = if is_leading_system && is_codex {
-                    Vec::new()
+                let mut parts = vec![if is_leading_system {
+                    get_system_message_text(sys)
                 } else {
-                    vec![if is_leading_system {
-                        get_system_message_text(sys)
-                    } else {
-                        render_system_message_update(sys)
-                    }]
-                };
+                    render_system_message_update(sys)
+                }];
 
                 if anchors_tool_changes {
                     let added_names: BTreeSet<&str> = sys
@@ -344,6 +421,7 @@ pub fn convert_responses_messages(model: &Model, context: &TranscriptContext) ->
             Message::Assistant(assistant) => {
                 let is_same_provider_and_api =
                     assistant.provider == model.provider && assistant.api == model.api;
+                let is_same_model = is_same_provider_and_api && assistant.model == model.id;
                 let is_different_model = is_same_provider_and_api && assistant.model != model.id;
                 let mut text_block_index = 0usize;
                 let mut output_items: Vec<Value> = Vec::new();
@@ -407,6 +485,11 @@ pub fn convert_responses_messages(model: &Model, context: &TranscriptContext) ->
                             }
                             fc_obj.insert("call_id".to_owned(), Value::String(call_id.to_owned()));
                             fc_obj.insert("name".to_owned(), Value::String(tc.name.clone()));
+                            fc_obj
+                                .insert("status".to_owned(), Value::String("completed".to_owned()));
+                            if is_same_model && let Some(ns) = &tc.namespace {
+                                fc_obj.insert("namespace".to_owned(), Value::String(ns.clone()));
+                            }
                             fc_obj.insert(
                                 "arguments".to_owned(),
                                 Value::String(
@@ -417,6 +500,18 @@ pub fn convert_responses_messages(model: &Model, context: &TranscriptContext) ->
                             output_items.push(Value::Object(fc_obj));
                         }
                     }
+                }
+                if output_items.is_empty() {
+                    if !is_leading_system {
+                        msg_index += 1;
+                    }
+                    continue;
+                }
+                if configuration_update_effort.is_some()
+                    && is_same_model
+                    && let Some(prev_effort) = assistant.provider_thinking_level.as_deref()
+                {
+                    push_configuration_update(&mut messages, prev_effort);
                 }
                 messages.extend(output_items);
             }
@@ -439,7 +534,11 @@ pub fn convert_responses_messages(model: &Model, context: &TranscriptContext) ->
         }
     }
 
-    messages
+    if let Some(effort) = configuration_update_effort {
+        push_configuration_update(&mut messages, effort);
+    }
+
+    (messages, request_effort_baseline)
 }
 
 pub fn build_responses_params(
@@ -447,13 +546,25 @@ pub fn build_responses_params(
     context: &TranscriptContext,
     options: Option<&StreamOptions>,
 ) -> Value {
+    build_responses_params_checked(model, context, options).unwrap_or(Value::Null)
+}
+
+fn build_responses_params_checked(
+    model: &Model,
+    context: &TranscriptContext,
+    options: Option<&StreamOptions>,
+) -> Result<Value, String> {
     let compat: ProviderCompat = model.compat.clone().unwrap_or_default();
-    let supports_strict_mode = compat.supports_strict_mode.unwrap_or(false);
     let supports_max_output_tokens = compat.supports_max_output_tokens.unwrap_or(true);
     let supports_long_cache = compat.supports_long_cache_retention.unwrap_or(true);
     let supports_explicit_cache = compat.supports_explicit_prompt_cache_mode.unwrap_or(false);
 
-    let messages = convert_responses_messages(model, context);
+    let configuration_update_effort = resolve_configuration_update_effort(model, options);
+    let (messages, request_effort_baseline) = convert_responses_messages_with_effort(
+        model,
+        context,
+        configuration_update_effort.as_deref(),
+    );
     let transcript_tools =
         resolve_transcript_tools(context.messages(), TranscriptToolSupport::None);
     let cache_retention = resolve_cache_retention(
@@ -461,8 +572,9 @@ pub fn build_responses_params(
         options.and_then(|o| o.env.as_ref()),
     );
     let is_codex = is_codex_model(model);
-    let omit_unsupported =
-        is_codex || is_chatgpt_sign_in(model, options.and_then(|o| o.api_key.as_deref()));
+    let supports_strict_mode = compat.supports_strict_mode.unwrap_or(is_codex);
+    let is_chatgpt = is_chatgpt_sign_in(model, options.and_then(|o| o.api_key.as_deref()));
+    let omit_cache_extras = is_codex || is_chatgpt;
 
     let mut params = Map::new();
     params.insert("model".to_owned(), Value::String(model.id.clone()));
@@ -471,15 +583,6 @@ pub fn build_responses_params(
     params.insert("store".to_owned(), Value::Bool(false));
 
     if is_codex {
-        let initial_sys = get_initial_system_message(context.messages())
-            .map(get_system_message_text)
-            .unwrap_or_default();
-        let instructions = if initial_sys.trim().is_empty() {
-            "You are a helpful assistant.".to_owned()
-        } else {
-            initial_sys
-        };
-        params.insert("instructions".to_owned(), Value::String(instructions));
         params.insert("text".to_owned(), json!({ "verbosity": "low" }));
         params.insert("include".to_owned(), json!(["reasoning.encrypted_content"]));
         params.insert("parallel_tool_calls".to_owned(), Value::Bool(true));
@@ -498,7 +601,7 @@ pub fn build_responses_params(
         }
     }
 
-    if !omit_unsupported {
+    if !omit_cache_extras {
         if cache_retention == CacheRetention::Long
             && supports_long_cache
             && !supports_explicit_cache
@@ -523,7 +626,7 @@ pub fn build_responses_params(
     if let Some(max_tokens) = options.and_then(|o| o.max_tokens)
         && max_tokens > 0
         && supports_max_output_tokens
-        && !omit_unsupported
+        && !is_chatgpt
     {
         params.insert(
             "max_output_tokens".to_owned(),
@@ -532,7 +635,7 @@ pub fn build_responses_params(
     }
 
     if let Some(temp) = options.and_then(|o| o.temperature)
-        && !omit_unsupported
+        && !is_chatgpt
     {
         params.insert("temperature".to_owned(), json!(temp));
     }
@@ -544,10 +647,10 @@ pub fn build_responses_params(
     if !transcript_tools.request_tools.is_empty() {
         params.insert(
             "tools".to_owned(),
-            Value::Array(convert_responses_tools(
+            Value::Array(convert_responses_tools_checked(
                 &transcript_tools.request_tools,
                 supports_strict_mode,
-            )),
+            )?),
         );
     }
 
@@ -568,7 +671,19 @@ pub fn build_responses_params(
         } else {
             None
         });
-        if let Some(level) = effective_effort {
+        if configuration_update_effort.is_some() {
+            let baseline = request_effort_baseline
+                .as_deref()
+                .unwrap_or(CONFIGURATION_UPDATE_REQUEST_EFFORT);
+            params.insert(
+                "reasoning".to_owned(),
+                json!({
+                    "effort": baseline,
+                    "summary": req_summary.unwrap_or("auto"),
+                }),
+            );
+            params.insert("include".to_owned(), json!(["reasoning.encrypted_content"]));
+        } else if let Some(level) = effective_effort {
             let model_level = ModelThinkingLevel::from(level);
             let mapped = model
                 .thinking_level_map
@@ -618,7 +733,7 @@ pub fn build_responses_params(
         }
     }
 
-    Value::Object(params)
+    Ok(Value::Object(params))
 }
 
 // =============================================================================
@@ -1144,6 +1259,39 @@ impl ResponsesStreamProcessor {
             }
         }
 
+        if let Some(transformations) = resp.get("input_transformations").and_then(|v| v.as_array())
+        {
+            let removals: Vec<Value> = transformations
+                .iter()
+                .filter(|t| {
+                    t.get("type").and_then(Value::as_str) == Some("reasoning")
+                        && t.get("action").and_then(Value::as_str) == Some("removed")
+                        && t.get("reason").and_then(Value::as_str) != Some("turn_boundary")
+                })
+                .map(|t| {
+                    json!({
+                        "type": t.get("type").cloned().unwrap_or(Value::Null),
+                        "id": t.get("id").cloned().unwrap_or(Value::Null),
+                        "action": t.get("action").cloned().unwrap_or(Value::Null),
+                        "reason": t.get("reason").cloned().unwrap_or(Value::Null),
+                    })
+                })
+                .collect();
+            if !removals.is_empty() {
+                output
+                    .diagnostics
+                    .get_or_insert_with(Vec::new)
+                    .push(AssistantMessageDiagnostic {
+                        kind: "openai_input_transformations".to_owned(),
+                        message: format!(
+                            "OpenAI removed {} replayed reasoning item(s)",
+                            removals.len()
+                        ),
+                        details: Some(json!({ "transformations": removals })),
+                    });
+            }
+        }
+
         if let Some(id) = resp.get("id").and_then(|v| v.as_str()) {
             output.response_id = Some(id.to_owned());
         }
@@ -1319,7 +1467,7 @@ pub fn stream(
                     }
                     SessionAffinityFormat::OpenAi => {
                         opt_headers
-                            .entry("session_id".to_owned())
+                            .entry("session-id".to_owned())
                             .or_insert_with(|| Some(sid.to_owned()));
                         opt_headers
                             .entry("x-client-request-id".to_owned())
@@ -1376,11 +1524,14 @@ pub fn stream(
                 return Err("OpenAI Codex requires ChatGPT-Account-Id; no account ID in credentials or request headers".to_owned());
             }
 
-            let raw_payload = build_responses_params(&model, &context, options.as_ref());
+            if let Some(effort) = resolve_configuration_update_effort(&model, options.as_ref()) {
+                output.provider_thinking_level = Some(effort);
+            }
+            let raw_payload = build_responses_params_checked(&model, &context, options.as_ref())?;
             let payload = invoke_on_payload(options.as_ref(), raw_payload, &model).await?;
             let client = reqwest::Client::new();
 
-            let resp = send_with_retry(
+            let resp = send_with_retry_observed(
                 &client,
                 &url,
                 headers,
@@ -1389,10 +1540,11 @@ pub fn stream(
                 options.as_ref().and_then(|o| o.max_retries).unwrap_or(0),
                 options.as_ref().and_then(|o| o.max_retry_delay_ms),
                 cancel_token.as_ref(),
+                options.as_ref(),
+                Some(&model),
             )
-            .await?;
-
-            invoke_on_response(options.as_ref(), &resp, &model).await?;
+            .await
+            .map_err(|e| e.message)?;
 
             writer.push(AssistantMessageEvent::Start {
                 partial: output.clone(),

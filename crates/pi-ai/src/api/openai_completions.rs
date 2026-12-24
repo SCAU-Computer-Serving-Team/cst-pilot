@@ -3,11 +3,14 @@ use std::collections::BTreeMap;
 use futures_util::StreamExt;
 use serde_json::{Map, Value, json};
 
+use crate::api::constrained_sampling::{
+    get_json_schema_tool_parameters, resolve_json_schema_strict_sampling,
+};
 use crate::api::{
     SseEvent, SseParser, build_base_options, build_header_map, calculate_cost,
     clamp_openai_prompt_cache_key, clamp_thinking_level, inject_copilot_dynamic_headers,
-    invoke_on_payload, invoke_on_provider_stream_event, invoke_on_response, require_client_api_key,
-    resolve_cache_retention, resolve_sampling_params, send_with_retry, short_hash,
+    invoke_on_payload, invoke_on_provider_stream_event, require_client_api_key,
+    resolve_cache_retention, resolve_sampling_params, send_with_retry_observed, short_hash,
 };
 use crate::streaming_json::ToolCallArgumentsStream;
 use crate::transform_messages::{
@@ -45,23 +48,32 @@ fn normalize_completions_tool_call_id(id: &str, model: &Model) -> String {
 }
 
 pub fn convert_completions_tools(tools: &[Tool], supports_strict_mode: bool) -> Vec<Value> {
+    convert_completions_tools_checked(tools, supports_strict_mode).unwrap_or_default()
+}
+
+fn convert_completions_tools_checked(
+    tools: &[Tool],
+    supports_strict_mode: bool,
+) -> Result<Vec<Value>, String> {
     tools
         .iter()
         .map(|t| {
+            let strict = resolve_json_schema_strict_sampling(t, supports_strict_mode)?;
+            let parameters = get_json_schema_tool_parameters(t, strict == Some(true))?;
             let mut fn_obj = Map::new();
             fn_obj.insert("name".to_owned(), Value::String(t.name.clone()));
             fn_obj.insert(
                 "description".to_owned(),
                 Value::String(t.description.clone()),
             );
-            fn_obj.insert("parameters".to_owned(), t.parameters.clone());
+            fn_obj.insert("parameters".to_owned(), parameters);
             if supports_strict_mode {
-                fn_obj.insert("strict".to_owned(), Value::Bool(false));
+                fn_obj.insert("strict".to_owned(), Value::Bool(strict.unwrap_or(false)));
             }
-            json!({
+            Ok(json!({
                 "type": "function",
                 "function": Value::Object(fn_obj),
-            })
+            }))
         })
         .collect()
 }
@@ -231,6 +243,13 @@ pub fn convert_completions_messages(model: &Model, context: &TranscriptContext) 
                             Some(legacy)
                         }
                     });
+                let preserved_reasoning_opaque = if preserved_reasoning_details.is_none() {
+                    all_thinking_blocks.iter().rev().find_map(|b| {
+                        parse_openai_reasoning_opaque(b.thinking_signature.as_deref())
+                    })
+                } else {
+                    None
+                };
 
                 if !thinking_blocks.is_empty() {
                     if requires_thinking_as_text {
@@ -250,17 +269,23 @@ pub fn convert_completions_messages(model: &Model, context: &TranscriptContext) 
                             assistant_obj.insert("content".to_owned(), Value::String(text_joined));
                         }
                         if preserved_reasoning_details.is_none() {
-                            let mut field_name = thinking_blocks[0]
-                                .thinking_signature
-                                .as_deref()
-                                .filter(|s| {
-                                    matches!(
-                                        *s,
-                                        "reasoning_content"
-                                            | "reasoning"
-                                            | "reasoning_text"
-                                            | "thinking"
-                                    )
+                            let opaque_field = preserved_reasoning_opaque
+                                .as_ref()
+                                .and_then(|(field, _)| field.as_deref());
+                            let mut field_name = opaque_field
+                                .or_else(|| {
+                                    thinking_blocks[0]
+                                        .thinking_signature
+                                        .as_deref()
+                                        .filter(|s| {
+                                            matches!(
+                                                *s,
+                                                "reasoning_content"
+                                                    | "reasoning"
+                                                    | "reasoning_text"
+                                                    | "thinking"
+                                            )
+                                        })
                                 })
                                 .unwrap_or("reasoning_content");
                             if model.provider == "opencode-go" && field_name == "reasoning" {
@@ -298,6 +323,8 @@ pub fn convert_completions_messages(model: &Model, context: &TranscriptContext) 
 
                 if let Some(details) = preserved_reasoning_details {
                     assistant_obj.insert("reasoning_details".to_owned(), Value::Array(details));
+                } else if let Some((_, opaque)) = preserved_reasoning_opaque {
+                    assistant_obj.insert("reasoning_opaque".to_owned(), Value::String(opaque));
                 }
 
                 if requires_reasoning_content
@@ -407,6 +434,14 @@ pub fn build_completions_params(
     context: &TranscriptContext,
     options: Option<&StreamOptions>,
 ) -> Value {
+    build_completions_params_checked(model, context, options).unwrap_or(Value::Null)
+}
+
+fn build_completions_params_checked(
+    model: &Model,
+    context: &TranscriptContext,
+    options: Option<&StreamOptions>,
+) -> Result<Value, String> {
     let compat: ProviderCompat = model.compat.clone().unwrap_or_default();
     let supports_strict_mode = compat.supports_strict_mode.unwrap_or(false);
     let supports_usage_in_streaming = compat.supports_usage_in_streaming.unwrap_or(true);
@@ -465,10 +500,10 @@ pub fn build_completions_params(
     if !transcript_tools.request_tools.is_empty() {
         params.insert(
             "tools".to_owned(),
-            Value::Array(convert_completions_tools(
+            Value::Array(convert_completions_tools_checked(
                 &transcript_tools.request_tools,
                 supports_strict_mode,
-            )),
+            )?),
         );
         if compat.zai_tool_stream == Some(true) {
             params.insert("tool_stream".to_owned(), Value::Bool(true));
@@ -657,7 +692,7 @@ pub fn build_completions_params(
         }
     }
 
-    Value::Object(params)
+    Ok(Value::Object(params))
 }
 
 fn detect_default_supports_reasoning_effort(model: &Model) -> bool {
@@ -829,8 +864,76 @@ fn is_openai_reasoning_detail(val: &Value) -> bool {
     }
 }
 
+fn parse_streamed_openai_reasoning_detail(val: &Value) -> Option<Value> {
+    if is_openai_reasoning_detail(val) {
+        return Some(val.clone());
+    }
+    let obj = val.as_object()?;
+    let valid_id = obj.get("id").is_none_or(|v| v.is_null() || v.is_string());
+    let valid_format = obj.get("format").is_none_or(|v| v.is_string());
+    let valid_index = obj.get("index").is_none_or(|v| v.is_number());
+    if !valid_id || !valid_format || !valid_index {
+        return None;
+    }
+    if obj.get("type").and_then(Value::as_str) == Some("reasoning.text")
+        && obj.get("text").is_none_or(Value::is_null)
+        && obj
+            .get("signature")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+    {
+        let mut normalized = obj.clone();
+        normalized.insert("text".to_owned(), Value::String(String::new()));
+        return Some(Value::Object(normalized));
+    }
+    None
+}
+
+fn parse_openai_reasoning_opaque(signature: Option<&str>) -> Option<(Option<String>, String)> {
+    let sig = signature?;
+    if !sig.starts_with('{') {
+        return None;
+    }
+    let parsed: Value = serde_json::from_str(sig).ok()?;
+    let obj = parsed.as_object()?;
+    let opaque = obj
+        .get("reasoning_opaque")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?;
+    let field = match obj.get("field") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s))
+            if matches!(
+                s.as_str(),
+                "reasoning_content" | "reasoning" | "reasoning_text" | "thinking"
+            ) =>
+        {
+            Some(s.clone())
+        }
+        _ => return None,
+    };
+    Some((field, opaque.to_owned()))
+}
+
+fn encode_openai_reasoning_opaque(field: Option<&str>, opaque: &str) -> Option<String> {
+    let mut obj = Map::new();
+    if let Some(field) = field
+        && !field.is_empty()
+    {
+        obj.insert("field".to_owned(), Value::String(field.to_owned()));
+    }
+    obj.insert(
+        "reasoning_opaque".to_owned(),
+        Value::String(opaque.to_owned()),
+    );
+    serde_json::to_string(&Value::Object(obj)).ok()
+}
+
 fn parse_openai_reasoning_details(signature: Option<&str>) -> Option<Vec<Value>> {
     let sig = signature?;
+    if !sig.starts_with('[') {
+        return None;
+    }
     let parsed: Value = serde_json::from_str(sig).ok()?;
     let arr = parsed.as_array()?;
     if arr.is_empty() || !arr.iter().all(is_openai_reasoning_detail) {
@@ -861,11 +964,15 @@ fn parse_legacy_encrypted_reasoning_detail(signature: Option<&str>) -> Option<Va
 
 fn append_openai_reasoning_detail(details: &mut Vec<Value>, detail: &Value) {
     let detail_type = detail.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    let detail_index = detail.get("index").filter(|v| !v.is_null());
     if let Some(last) = details.last_mut()
         && let Some(last_obj) = last.as_object_mut()
     {
+        let last_index = last_obj.get("index").filter(|v| !v.is_null());
+        let same_index =
+            detail_index.is_none() || last_index.is_none() || detail_index == last_index;
         let last_type = last_obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
-        if detail_type == "reasoning.text" && last_type == "reasoning.text" {
+        if same_index && detail_type == "reasoning.text" && last_type == "reasoning.text" {
             let add_text = detail.get("text").and_then(|v| v.as_str()).unwrap_or("");
             let cur_text = last_obj
                 .get("text")
@@ -881,9 +988,12 @@ fn append_openai_reasoning_detail(details: &mut Vec<Value>, detail: &Value) {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .is_empty()
-                && let Some(sig) = detail.get("signature")
+                && let Some(sig) = detail
+                    .get("signature")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
             {
-                last_obj.insert("signature".to_owned(), sig.clone());
+                last_obj.insert("signature".to_owned(), Value::String(sig.to_owned()));
             }
             for key in ["id", "format", "index"] {
                 if last_obj.get(key).is_none_or(|v| v.is_null())
@@ -894,7 +1004,7 @@ fn append_openai_reasoning_detail(details: &mut Vec<Value>, detail: &Value) {
             }
             return;
         }
-        if detail_type == "reasoning.summary" && last_type == "reasoning.summary" {
+        if same_index && detail_type == "reasoning.summary" && last_type == "reasoning.summary" {
             let add_sum = detail.get("summary").and_then(|v| v.as_str()).unwrap_or("");
             let cur_sum = last_obj
                 .get("summary")
@@ -927,11 +1037,18 @@ struct ToolSlot {
     args_stream: ToolCallArgumentsStream,
 }
 
+fn is_openrouter_model(model: &Model) -> bool {
+    model.provider == "openrouter" || model.base_url.contains("openrouter.ai")
+}
+
 pub struct CompletionsStreamProcessor {
     thinking_index: Option<usize>,
     text_index: Option<usize>,
     tool_slots: BTreeMap<u64, ToolSlot>,
     streamed_reasoning_details: Vec<Value>,
+    streamed_reasoning_field: Option<String>,
+    streamed_reasoning_opaque: Option<String>,
+    native_finish_reason: Option<String>,
     has_finish_reason: bool,
 }
 
@@ -948,7 +1065,23 @@ impl CompletionsStreamProcessor {
             text_index: None,
             tool_slots: BTreeMap::new(),
             streamed_reasoning_details: Vec::new(),
+            streamed_reasoning_field: None,
+            streamed_reasoning_opaque: None,
+            native_finish_reason: None,
             has_finish_reason: false,
+        }
+    }
+
+    fn apply_streamed_replay_data(&self, block: &mut ThinkingContent) {
+        if !self.streamed_reasoning_details.is_empty() {
+            if let Ok(serialized) = serde_json::to_string(&self.streamed_reasoning_details) {
+                block.thinking_signature = Some(serialized);
+            }
+        } else if let Some(opaque) = self.streamed_reasoning_opaque.as_deref()
+            && let Some(serialized) =
+                encode_openai_reasoning_opaque(self.streamed_reasoning_field.as_deref(), opaque)
+        {
+            block.thinking_signature = Some(serialized);
         }
     }
 
@@ -981,11 +1114,7 @@ impl CompletionsStreamProcessor {
         if let Some(t_idx) = self.thinking_index.take() {
             let mut content = String::new();
             if let Some(ContentBlock::Thinking(t)) = output.content.get_mut(t_idx) {
-                if !self.streamed_reasoning_details.is_empty()
-                    && let Ok(serialized) = serde_json::to_string(&self.streamed_reasoning_details)
-                {
-                    t.thinking_signature = Some(serialized);
-                }
+                self.apply_streamed_replay_data(t);
                 content = t.thinking.clone();
             }
             stream.push(AssistantMessageEvent::ThinkingEnd {
@@ -1047,6 +1176,7 @@ impl CompletionsStreamProcessor {
                         } else {
                             field
                         };
+                        self.streamed_reasoning_field = Some(sig.to_owned());
                         let idx = self.ensure_thinking_block(output, stream, sig);
                         if let Some(ContentBlock::Thinking(t)) = output.content.get_mut(idx) {
                             t.thinking.push_str(r_delta);
@@ -1060,15 +1190,25 @@ impl CompletionsStreamProcessor {
                     }
                 }
 
+                if let Some(opaque) = delta
+                    .get("reasoning_opaque")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    self.ensure_thinking_block(output, stream, "");
+                    self.streamed_reasoning_opaque = Some(opaque.to_owned());
+                }
+
                 if let Some(details) = delta.get("reasoning_details").and_then(|v| v.as_array()) {
-                    for detail in details {
-                        if !is_openai_reasoning_detail(detail) {
+                    for raw_detail in details {
+                        let Some(detail) = parse_streamed_openai_reasoning_detail(raw_detail)
+                        else {
                             continue;
-                        }
+                        };
                         self.ensure_thinking_block(output, stream, "");
                         append_openai_reasoning_detail(
                             &mut self.streamed_reasoning_details,
-                            detail,
+                            &detail,
                         );
                     }
                 }
@@ -1180,6 +1320,15 @@ impl CompletionsStreamProcessor {
                 }
             }
 
+            if is_openrouter_model(model)
+                && let Some(native) = choice
+                    .get("native_finish_reason")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+            {
+                self.native_finish_reason = Some(native.to_owned());
+            }
+
             if let Some(finish_reason) = choice.get("finish_reason").and_then(|v| v.as_str()) {
                 self.has_finish_reason = true;
                 output.raw_stop_reason = Some(finish_reason.to_owned());
@@ -1201,6 +1350,16 @@ impl CompletionsStreamProcessor {
                     other => {
                         output.stop_reason = StopReason::Error;
                         output.error_message = Some(format!("Provider finish_reason: {other}"));
+                    }
+                }
+                if let Some(native) = self.native_finish_reason.as_deref()
+                    && native != finish_reason
+                {
+                    output.raw_stop_reason = Some(format!("{finish_reason}.{native}"));
+                    if output.stop_reason == StopReason::Error
+                        && let Some(msg) = output.error_message.as_mut()
+                    {
+                        msg.push_str(&format!(" (native_finish_reason: {native})"));
                     }
                 }
             }
@@ -1269,13 +1428,9 @@ impl CompletionsStreamProcessor {
         model: &Model,
     ) -> Result<(), String> {
         self.close_thinking_block(output, stream);
-        if !self.streamed_reasoning_details.is_empty()
-            && let Ok(serialized) = serde_json::to_string(&self.streamed_reasoning_details)
-        {
-            for block in &mut output.content {
-                if let ContentBlock::Thinking(t) = block {
-                    t.thinking_signature = Some(serialized.clone());
-                }
+        for block in &mut output.content {
+            if let ContentBlock::Thinking(t) = block {
+                self.apply_streamed_replay_data(t);
             }
         }
         if let Some(txt_idx) = self.text_index.take() {
@@ -1327,6 +1482,23 @@ impl CompletionsStreamProcessor {
             };
         } else if has_tool_calls && output.stop_reason == StopReason::Stop {
             output.stop_reason = StopReason::ToolUse;
+        }
+
+        if let Some(native) = self.native_finish_reason.as_deref()
+            && output.stop_reason == StopReason::Stop
+            && native.eq_ignore_ascii_case("malformed_response")
+        {
+            let has_visible_output = output.content.iter().any(|b| match b {
+                ContentBlock::ToolCall(_) => true,
+                ContentBlock::Text(t) => !t.text.trim().is_empty(),
+                ContentBlock::Thinking(_) => false,
+            });
+            if !has_visible_output {
+                output.stop_reason = StopReason::Error;
+                output.error_message = Some(format!(
+                    "OpenRouter returned an empty response (native_finish_reason: {native})"
+                ));
+            }
         }
 
         if output.stop_reason == StopReason::Error {
@@ -1416,13 +1588,13 @@ pub fn stream(
 
             let headers = super::invoke_on_headers(options.as_ref(), headers, &model).await?;
 
-            let raw_payload = build_completions_params(&model, &context, options.as_ref());
+            let raw_payload = build_completions_params_checked(&model, &context, options.as_ref())?;
             let payload = invoke_on_payload(options.as_ref(), raw_payload, &model).await?;
             let base = model.base_url.trim_end_matches('/');
             let url = format!("{base}/chat/completions");
             let client = reqwest::Client::new();
 
-            let resp = send_with_retry(
+            let resp = send_with_retry_observed(
                 &client,
                 &url,
                 headers,
@@ -1431,10 +1603,11 @@ pub fn stream(
                 options.as_ref().and_then(|o| o.max_retries).unwrap_or(0),
                 options.as_ref().and_then(|o| o.max_retry_delay_ms),
                 cancel_token.as_ref(),
+                options.as_ref(),
+                Some(&model),
             )
-            .await?;
-
-            invoke_on_response(options.as_ref(), &resp, &model).await?;
+            .await
+            .map_err(|e| e.message)?;
 
             writer.push(AssistantMessageEvent::Start {
                 partial: output.clone(),
@@ -1567,6 +1740,8 @@ mod omit_max_tokens_tests {
                 omit_max_tokens,
                 ..Default::default()
             }),
+            rank: None,
+            label: None,
         }
     }
 

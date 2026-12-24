@@ -781,7 +781,7 @@ fn spawn_vm_worker(
                 let _ = worker_tx.send(WorkerToHostMessage::Started { fingerprint });
             }
 
-            let wrapped_code = format!("(async (tools, console) => {{{}\n}})", config.code);
+            let wrapped_code = format!("(async () => {{{}\n}})", config.code);
             let mut script_opts = EvalOptions::default();
             script_opts.filename = Some("codemode.js".to_owned());
             let script_fn: Function<'_> = match ctx.eval_with_options(wrapped_code, script_opts) {

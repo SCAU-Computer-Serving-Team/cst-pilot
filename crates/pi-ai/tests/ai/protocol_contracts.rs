@@ -786,6 +786,8 @@ fn steering_preserves_byte_identical_prompt_cache_prefix_across_all_protocols() 
             sampling_params_by_thinking_level: None,
             headers: None,
             compat: None,
+            rank: None,
+            label: None,
         }
     }
 

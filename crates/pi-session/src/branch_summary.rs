@@ -96,11 +96,11 @@ impl GenerateBranchSummaryOptions {
     }
 }
 
-/// 从 `old_leaf_id` 向回收集直到与 `target_id` 的最深公共祖先为止的全部会话条目（对照 `collectEntriesForBranchSummary`）。
+/// 从 `old_leaf_id` 向回收集直到与 `new_leaf_id`（`None` 表示根节点）的最深公共祖先为止的全部会话条目（对照 `collectEntriesForBranchSummary`）。
 pub fn collect_entries_for_branch_summary(
     session: &SessionManager,
     old_leaf_id: Option<&str>,
-    target_id: Option<&str>,
+    new_leaf_id: Option<&str>,
 ) -> CollectEntriesResult {
     let Some(old_id) = old_leaf_id else {
         return CollectEntriesResult {
@@ -115,13 +115,13 @@ pub fn collect_entries_for_branch_summary(
         .map(|e| e.id().to_owned())
         .collect();
 
-    let target_path = match target_id {
+    let new_leaf_path = match new_leaf_id {
         Some(tid) => session.get_branch(Some(tid)),
         None => Vec::new(),
     };
 
     let mut common_ancestor_id: Option<String> = None;
-    for entry in target_path.iter().rev() {
+    for entry in new_leaf_path.iter().rev() {
         if old_path_ids.contains(entry.id()) {
             common_ancestor_id = Some(entry.id().to_owned());
             break;

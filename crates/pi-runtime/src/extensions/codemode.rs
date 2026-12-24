@@ -39,7 +39,7 @@ const CHARS_PER_TOKEN: usize = 4;
 pub const CODEMODE_ONLY_GUIDELINE: &str =
     "Run tools by calling the codemode tool with JavaScript that awaits tools.<name>(args)";
 
-pub const CODEMODE_DESCRIPTION: &str = "Run JavaScript that calls other tools. The input is raw JavaScript (not JSON, no code fence), run as an async function body in a QuickJS sandbox: top-level `await` and `return` work. No Node, file system, network, or timers.
+pub const CODEMODE_DESCRIPTION: &str = "Run JavaScript that calls other tools. The input is raw JavaScript (not JSON, no code fence), run as an async function body in a QuickJS sandbox: top-level `await` and `return` work. The sandbox is plain JavaScript without Node or browser APIs (no `process`, `require`, `fs`, `fetch`, or timers): reach files, commands, and the network through tools.
 - `await tools.<name>({ ...args })` resolves to a string, or an object if the tool's declaration says so, and rejects with an Error on failure. A tool whose declaration returns an object resolves on failure too when it returned that object; check its fields. Calls still running when the script ends are cancelled.
 - Optional first line: `// @options: {\"max_output_tokens\": 10000, \"timeout_ms\": 60000}`
 
@@ -922,6 +922,26 @@ pub fn create_codemode_tool_definition(options: CodemodeExtensionOptions) -> Too
     ])
     .with_exposure(ToolExposure::ModelOnly)
     .with_prepare_loadout(prepare_loadout)
+    .with_direct_call_error(Arc::new(|name, loadout| {
+        if loadout.declared_tools.iter().any(|t| t.name == name) {
+            return None;
+        }
+        let reachable = loadout.all_tools.iter().any(|t| {
+            t.name == name
+                && t.name != CODEMODE_TOOL_NAME
+                && matches!(
+                    t.exposure,
+                    ToolExposure::Codemode | ToolExposure::Deferred
+                )
+        });
+        if !reachable {
+            return None;
+        }
+        Some(format!(
+            "Tool {name} is not available as a direct tool call: call it from a {CODEMODE_TOOL_NAME} script, as `await tools.{}(args)`",
+            to_codemode_identifier(name)
+        ))
+    }))
 }
 
 pub fn create_codemode_extension(options: CodemodeExtensionOptions) -> ExtensionFactory {

@@ -236,6 +236,13 @@ pub enum ThinkingTokenBudgetField {
     ThinkingBudgetTokens,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GoogleThinkingConfig {
+    Level,
+    Budget,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnthropicAllowedFallbackModel {
@@ -336,7 +343,13 @@ pub struct ProviderCompat {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub supports_mid_convo_tool_changes: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub supports_message_threads: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub allowed_fallback_models: Option<Vec<AnthropicAllowedFallbackModel>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_config: Option<GoogleThinkingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requires_tool_call_id: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_input: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -963,6 +976,10 @@ pub struct Model {
     pub sampling_params_by_thinking_level: Option<SamplingParamsByThinkingLevel>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compat: Option<ProviderCompat>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rank: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 impl std::fmt::Debug for Model {
@@ -993,6 +1010,8 @@ impl std::fmt::Debug for Model {
                 &self.sampling_params_by_thinking_level,
             )
             .field("compat", &self.compat)
+            .field("rank", &self.rank)
+            .field("label", &self.label)
             .finish()
     }
 }
@@ -1400,6 +1419,10 @@ pub struct StreamOptions {
     pub transport: Option<Transport>,
     pub cache_retention: Option<CacheRetention>,
     pub session_id: Option<String>,
+    /// 禁止复用服务端会话线程延续（如缓存预热探测，对照 `disableContinuation`）。
+    pub disable_continuation: Option<bool>,
+    /// Anthropic OAuth 令牌下是否将工具名映射为 Claude Code 规范大小写（默认 `true`）。
+    pub claude_code_tool_names: Option<bool>,
     pub metadata: Option<BTreeMap<String, Value>>,
     /// OpenAI Responses / Completions reasoning effort
     pub reasoning_effort: Option<ThinkingLevel>,
@@ -1564,10 +1587,10 @@ impl AssistantMessageEventStream {
             }
             if guard.final_result.is_none() {
                 guard.final_result = Some(msg);
-                self.inner.result_notify.notify_waiters();
             }
         }
         guard.done = true;
+        self.inner.result_notify.notify_waiters();
         if let Some(waker) = guard.waker.take() {
             waker.wake();
         }
@@ -1589,6 +1612,23 @@ impl AssistantMessageEventStream {
             .expect("event stream lock poisoned")
             .queue
             .len()
+    }
+
+    /// 等待流结束，包括没有最终消息的流。保留未消费的事件。
+    pub async fn wait_for_end(&self) {
+        loop {
+            let notified = self.inner.result_notify.notified();
+            if self
+                .inner
+                .state
+                .lock()
+                .expect("event stream lock poisoned")
+                .done
+            {
+                return;
+            }
+            notified.await;
+        }
     }
 
     pub async fn result(&self) -> AssistantMessage {

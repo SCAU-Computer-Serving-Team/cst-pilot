@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
@@ -127,6 +127,7 @@ mod navigation;
 mod prompt;
 mod types;
 
+pub use navigation::{TreeNavigationTarget, resolve_tree_navigation_target};
 pub use types::*;
 
 type DeferredSettledAction = Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>;
@@ -223,6 +224,7 @@ struct AgentSessionInner {
     default_bash_executor: RwLock<Option<BashExecutor>>,
     active_bash_cancels: Mutex<BTreeMap<u64, CancellationToken>>,
     active_input_cancels: Mutex<BTreeMap<u64, CancellationToken>>,
+    in_flight_prompt_preflights: AtomicUsize,
     next_input_hook_id: AtomicU64,
     next_bash_id: AtomicU64,
     block_images: RwLock<Option<Arc<dyn Fn() -> bool + Send + Sync>>>,
@@ -301,11 +303,15 @@ impl Drop for AgentSessionInner {
         if let Ok(mut listeners) = self.async_listeners.lock() {
             listeners.clear();
         }
-        if let Ok(mut manager) = self.session_manager.lock() {
+        let session_id = self.session_manager.get_mut().ok().map(|manager| {
             manager.release_persistent_store();
-        }
+            manager.get_session_id().to_owned()
+        });
         if let Ok(mut log) = self.execution_log.lock() {
             log.release_persistent_store();
+        }
+        if let Some(sid) = session_id {
+            pi_ai::cleanup_session_resources(Some(&sid));
         }
         self.idle_notify.notify_waiters();
     }
@@ -332,6 +338,11 @@ impl Drop for ActiveRunGuard {
             if std::thread::panicking() {
                 session.set_fatal_runtime_error("Session run task failed");
             }
+            let _admission = session
+                .inner
+                .operation_admission
+                .lock()
+                .expect("admission lock");
             if session
                 .inner
                 .active_run_workers
@@ -694,6 +705,7 @@ impl AgentSession {
             default_bash_executor: RwLock::new(options.default_bash_executor),
             active_bash_cancels: Mutex::new(BTreeMap::new()),
             active_input_cancels: Mutex::new(BTreeMap::new()),
+            in_flight_prompt_preflights: AtomicUsize::new(0),
             next_input_hook_id: AtomicU64::new(1),
             next_bash_id: AtomicU64::new(1),
             block_images: RwLock::new(options.block_images),
@@ -1194,6 +1206,9 @@ impl AgentSession {
             .take();
         self.inner.on_reload.write().expect("reload lock").take();
 
+        let session_id = self.session_id();
+        pi_ai::cleanup_session_resources(Some(&session_id));
+
         let result = self.fatal_runtime_error().map_or(Ok(()), Err);
         self.with_session_manager_internal(SessionManager::release_persistent_store);
         self.with_execution_log_internal(ExecutionLogController::release_persistent_store);
@@ -1549,6 +1564,11 @@ impl AgentSession {
         !self.is_streaming()
             && !self.is_compacting()
             && !self.is_bash_running()
+            && self
+                .inner
+                .in_flight_prompt_preflights
+                .load(Ordering::SeqCst)
+                == 0
             && self
                 .inner
                 .active_input_cancels
@@ -2097,6 +2117,51 @@ impl AgentSession {
         self.inner.agent.set_tools(final_declared.clone());
         self.rebuild_base_system_prompt(&valid_active_names);
         final_declared
+    }
+
+    /// 当模型直接调用当前轮次未声明的工具时，依次询问当前活跃工具的 `direct_call_error` 钩子。
+    pub(super) fn direct_call_error(
+        &self,
+        tool_name: &str,
+        declared_tools: &[AgentTool],
+    ) -> Option<String> {
+        let active_tool_names = self.get_active_tool_names();
+        let defs = self.inner.tool_definitions.read().expect("defs lock");
+        let hooks: Vec<_> = active_tool_names
+            .iter()
+            .filter_map(|name| {
+                let (def, source) = defs.get(name)?;
+                Some((
+                    name.clone(),
+                    source.path.clone(),
+                    def.direct_call_error.clone()?,
+                ))
+            })
+            .collect();
+        if hooks.is_empty() {
+            return None;
+        }
+        let all_tools = defs.values().map(|(def, _)| def.clone()).collect();
+        drop(defs);
+        let loadout = ToolLoadout {
+            all_tools,
+            active_tool_names,
+            declared_tools: declared_tools.to_vec(),
+        };
+        for (name, extension_path, hook) in hooks {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                hook(tool_name, &loadout)
+            })) {
+                Ok(Some(msg)) => return Some(msg),
+                Ok(None) => {}
+                Err(_) => self.extension_runner().emit_error(ExtensionError {
+                    extension_path,
+                    event: "direct_call_error".to_owned(),
+                    error: format!("direct_call_error panicked in tool {name}"),
+                }),
+            }
+        }
+        None
     }
 
     fn rebuild_base_system_prompt(&self, active_tool_names: &[String]) {

@@ -1,20 +1,23 @@
 use futures_util::StreamExt;
 use serde_json::{Map, Value, json};
 
+use crate::api::constrained_sampling::{
+    get_json_schema_tool_parameters, resolve_json_schema_strict_sampling,
+};
 use crate::api::{
     SseEvent, SseParser, build_base_options, build_header_map, calculate_cost,
-    clamp_thinking_level, invoke_on_payload, invoke_on_provider_stream_event, invoke_on_response,
-    require_client_api_key, send_with_retry, thinking_budget_for_level,
+    clamp_thinking_level, invoke_on_payload, invoke_on_provider_stream_event,
+    require_client_api_key, send_with_retry_observed, thinking_budget_for_level,
 };
 use crate::transform_messages::{
     collapse_system_messages, get_current_tools, get_initial_system_message,
     get_system_message_text, transform_messages, without_initial_system_message,
 };
 use crate::types::{
-    AssistantMessage, AssistantMessageEvent, AssistantMessageEventStream, ContentBlock, Message,
-    Model, ModelThinkingLevel, SimpleStreamOptions, StopReason, StreamOptions, TextContent,
-    ThinkingContent, Tool, ToolCall, ToolChoice, TranscriptContext, Usage, UsageCost, UserContent,
-    UserContentBlock, create_assistant_message_event_stream,
+    AssistantMessage, AssistantMessageEvent, AssistantMessageEventStream, ContentBlock,
+    GoogleThinkingConfig, Message, Model, ModelThinkingLevel, SimpleStreamOptions, StopReason,
+    StreamOptions, TextContent, ThinkingContent, Tool, ToolCall, ToolChoice, TranscriptContext,
+    Usage, UsageCost, UserContent, UserContentBlock, create_assistant_message_event_stream,
 };
 
 fn is_valid_base64_signature(sig: Option<&str>) -> bool {
@@ -24,28 +27,74 @@ fn is_valid_base64_signature(sig: Option<&str>) -> bool {
     if s.is_empty() || !s.len().is_multiple_of(4) {
         return false;
     }
-    s.chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/' || c == '=')
+    let trimmed = s
+        .strip_suffix("==")
+        .or_else(|| s.strip_suffix('='))
+        .unwrap_or(s);
+    !trimmed.is_empty()
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'-' | b'_'))
 }
 
-fn uses_google_thinking_level(model_id: &str) -> bool {
+fn supports_google_strict_tool_sampling(model: &Model) -> bool {
+    model
+        .compat
+        .as_ref()
+        .and_then(|c| c.supports_strict_mode)
+        .unwrap_or_else(|| get_gemini_major_version(&model.id).is_some_and(|v| v >= 3))
+}
+
+fn uses_google_thinking_level_by_id(model_id: &str) -> bool {
     let lower = model_id.to_ascii_lowercase();
-    lower.starts_with("gemini-3")
-        || lower.starts_with("gemini-4")
-        || lower.starts_with("gemini-5")
+    let is_gemini3_pro_or_flash = lower.match_indices("gemini-3").any(|(idx, _)| {
+        let rest = &lower[idx + "gemini-3".len()..];
+        let after_minor = if let Some(after_dot) = rest.strip_prefix('.') {
+            let digits = after_dot.bytes().take_while(u8::is_ascii_digit).count();
+            if digits == 0 {
+                return false;
+            }
+            &after_dot[digits..]
+        } else {
+            rest
+        };
+        after_minor.starts_with("-pro") || after_minor.starts_with("-flash")
+    });
+    is_gemini3_pro_or_flash
+        || get_gemini_major_version(model_id).is_some_and(|v| v >= 4)
         || lower == "gemini-flash-latest"
         || lower == "gemini-flash-lite-latest"
         || lower.contains("gemma-4")
         || lower.contains("gemma4")
 }
 
+fn uses_google_thinking_level(model: &Model) -> bool {
+    match model.compat.as_ref().and_then(|c| c.thinking_config) {
+        Some(GoogleThinkingConfig::Level) => true,
+        Some(GoogleThinkingConfig::Budget) => false,
+        None => uses_google_thinking_level_by_id(&model.id),
+    }
+}
+
 fn get_gemini_major_version(model_id: &str) -> Option<u32> {
     let lower = model_id.to_ascii_lowercase();
-    let rest = lower
-        .strip_prefix("gemini-live-")
-        .or_else(|| lower.strip_prefix("gemini-"))?;
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    digits.parse::<u32>().ok()
+    for (idx, _) in lower.match_indices("gemini") {
+        let rest = &lower[idx + "gemini".len()..];
+        let Some(after_dash) = rest
+            .strip_prefix("-live-")
+            .or_else(|| rest.strip_prefix('-'))
+        else {
+            continue;
+        };
+        let digits: String = after_dash
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if let Ok(v) = digits.parse::<u32>() {
+            return Some(v);
+        }
+    }
+    None
 }
 
 fn supports_multimodal_function_response(model_id: &str) -> bool {
@@ -55,11 +104,14 @@ fn supports_multimodal_function_response(model_id: &str) -> bool {
     }
 }
 
-fn requires_google_tool_call_id(model_id: &str) -> bool {
-    let lower = model_id.to_ascii_lowercase();
+fn requires_google_tool_call_id(model: &Model) -> bool {
+    if let Some(flag) = model.compat.as_ref().and_then(|c| c.requires_tool_call_id) {
+        return flag;
+    }
+    let lower = model.id.to_ascii_lowercase();
     lower.starts_with("claude-")
         || lower.starts_with("gpt-oss-")
-        || get_gemini_major_version(model_id).is_some_and(|v| v >= 3)
+        || get_gemini_major_version(&model.id).is_some_and(|v| v >= 3)
 }
 
 fn rewrite_google_schema(schema: &Value, name_map: bool) -> Value {
@@ -129,20 +181,31 @@ fn rewrite_google_schema(schema: &Value, name_map: bool) -> Value {
 }
 
 pub fn convert_google_tools(tools: &[Tool]) -> Vec<Value> {
+    convert_google_tools_checked(tools, true)
+        .map(|(tools, _)| tools)
+        .unwrap_or_default()
+}
+
+fn convert_google_tools_checked(
+    tools: &[Tool],
+    supports_strict: bool,
+) -> Result<(Vec<Value>, bool), String> {
     if tools.is_empty() {
-        return Vec::new();
+        return Ok((Vec::new(), false));
     }
-    let decls: Vec<Value> = tools
-        .iter()
-        .map(|t| {
-            json!({
-                "name": t.name,
-                "description": t.description,
-                "parametersJsonSchema": rewrite_google_schema(&t.parameters, false),
-            })
-        })
-        .collect();
-    vec![json!({ "functionDeclarations": decls })]
+    let mut use_strict = false;
+    let mut decls = Vec::with_capacity(tools.len());
+    for tool in tools {
+        let strict = resolve_json_schema_strict_sampling(tool, supports_strict)? == Some(true);
+        use_strict |= strict;
+        let parameters = get_json_schema_tool_parameters(tool, strict)?;
+        decls.push(json!({
+            "name": tool.name,
+            "description": tool.description,
+            "parametersJsonSchema": rewrite_google_schema(&parameters, false),
+        }));
+    }
+    Ok((vec![json!({ "functionDeclarations": decls })], use_strict))
 }
 
 pub fn convert_google_messages(model: &Model, context: &TranscriptContext) -> Vec<Value> {
@@ -152,7 +215,7 @@ pub fn convert_google_messages(model: &Model, context: &TranscriptContext) -> Ve
         &conversation,
         model,
         Some(|id: &str, m: &Model, _a: &AssistantMessage| {
-            if !requires_google_tool_call_id(&m.id) {
+            if !requires_google_tool_call_id(m) {
                 return id.to_owned();
             }
             id.chars()
@@ -259,7 +322,7 @@ pub fn convert_google_messages(model: &Model, context: &TranscriptContext) -> Ve
                             let mut fc = Map::new();
                             fc.insert("name".to_owned(), Value::String(tc.name.clone()));
                             fc.insert("args".to_owned(), Value::Object(tc.arguments.clone()));
-                            if requires_google_tool_call_id(&model.id) && !tc.id.is_empty() {
+                            if requires_google_tool_call_id(model) && !tc.id.is_empty() {
                                 fc.insert("id".to_owned(), Value::String(tc.id.clone()));
                             }
                             let mut part = Map::new();
@@ -340,7 +403,7 @@ pub fn convert_google_messages(model: &Model, context: &TranscriptContext) -> Ve
                     } else if has_images {
                         legacy_image_parts.extend(image_parts);
                     }
-                    if requires_google_tool_call_id(&model.id) && !tr.tool_call_id.is_empty() {
+                    if requires_google_tool_call_id(model) && !tr.tool_call_id.is_empty() {
                         fr.insert("id".to_owned(), Value::String(tr.tool_call_id.clone()));
                     }
                     parts.push(json!({ "functionResponse": Value::Object(fr) }));
@@ -374,6 +437,14 @@ pub fn build_google_params(
     context: &TranscriptContext,
     options: Option<&StreamOptions>,
 ) -> Value {
+    build_google_params_checked(model, context, options).unwrap_or(Value::Null)
+}
+
+pub(super) fn build_google_params_checked(
+    model: &Model,
+    context: &TranscriptContext,
+    options: Option<&StreamOptions>,
+) -> Result<Value, String> {
     let collapsed = collapse_system_messages(context);
     let initial_sys = get_initial_system_message(collapsed.messages());
     let sys_text = initial_sys.map(get_system_message_text).unwrap_or_default();
@@ -393,15 +464,15 @@ pub fn build_google_params(
     }
 
     if !tools.is_empty() {
-        params.insert(
-            "tools".to_owned(),
-            Value::Array(convert_google_tools(&tools)),
-        );
-        if let Some(tc) = options.and_then(|o| o.tool_choice) {
-            let mode = match tc {
-                ToolChoice::Auto => "AUTO",
-                ToolChoice::None => "NONE",
-            };
+        let (decls, use_strict_mode) =
+            convert_google_tools_checked(&tools, supports_google_strict_tool_sampling(model))?;
+        params.insert("tools".to_owned(), Value::Array(decls));
+        let mode = match options.and_then(|o| o.tool_choice) {
+            Some(ToolChoice::None) => Some("NONE"),
+            Some(ToolChoice::Auto) => Some(if use_strict_mode { "VALIDATED" } else { "AUTO" }),
+            None => use_strict_mode.then_some("VALIDATED"),
+        };
+        if let Some(mode) = mode {
             params.insert(
                 "toolConfig".to_owned(),
                 json!({
@@ -423,7 +494,7 @@ pub fn build_google_params(
 
     if model.reasoning {
         if let Some(level) = options.and_then(|o| o.reasoning_effort) {
-            if uses_google_thinking_level(&model.id) {
+            if uses_google_thinking_level(model) {
                 let lvl_str = match level {
                     crate::types::ThinkingLevel::Minimal => "MINIMAL",
                     crate::types::ThinkingLevel::Low => "LOW",
@@ -451,7 +522,7 @@ pub fn build_google_params(
                     }),
                 );
             }
-        } else if uses_google_thinking_level(&model.id) {
+        } else if uses_google_thinking_level(model) {
             let fallback = clamp_thinking_level(model, ModelThinkingLevel::Off);
             if fallback == ModelThinkingLevel::Off {
                 gen_config.insert("thinkingConfig".to_owned(), json!({ "thinkingBudget": 0 }));
@@ -477,17 +548,51 @@ pub fn build_google_params(
         params.insert("generationConfig".to_owned(), Value::Object(gen_config));
     }
 
-    Value::Object(params)
+    Ok(Value::Object(params))
 }
 
 // =============================================================================
 // Google Stream Processing
 // =============================================================================
 
+fn format_google_prompt_block_error(feedback: &Value) -> Option<String> {
+    let reason = feedback.get("blockReason").and_then(|v| v.as_str())?;
+    if reason.is_empty() {
+        return None;
+    }
+    let mut details = vec![format!("Google prompt blocked: {reason}")];
+    if let Some(msg) = feedback
+        .get("blockReasonMessage")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        details.push(msg.to_owned());
+    }
+    if let Some(ratings) = feedback.get("safetyRatings").and_then(|v| v.as_array()) {
+        let formatted: Vec<String> = ratings
+            .iter()
+            .filter_map(|r| {
+                let category = r.get("category").and_then(|v| v.as_str())?;
+                match r.get("probability").and_then(|v| v.as_str()) {
+                    Some(prob) if !prob.is_empty() => Some(format!("{category} ({prob})")),
+                    _ => Some(category.to_owned()),
+                }
+            })
+            .collect();
+        if !formatted.is_empty() {
+            let plural = if formatted.len() == 1 { "" } else { "s" };
+            details.push(format!("Safety rating{plural}: {}", formatted.join(", ")));
+        }
+    }
+    Some(details.join(". "))
+}
+
 pub struct GoogleStreamProcessor {
     current_thinking_index: Option<usize>,
     current_text_index: Option<usize>,
     tool_counter: usize,
+    received_chunk_count: usize,
+    prompt_block_error: Option<String>,
 }
 
 impl Default for GoogleStreamProcessor {
@@ -502,6 +607,8 @@ impl GoogleStreamProcessor {
             current_thinking_index: None,
             current_text_index: None,
             tool_counter: 0,
+            received_chunk_count: 0,
+            prompt_block_error: None,
         }
     }
 
@@ -518,6 +625,7 @@ impl GoogleStreamProcessor {
         }
         let chunk: Value =
             serde_json::from_str(data).map_err(|e| format!("Invalid Google SSE JSON: {e}"))?;
+        self.received_chunk_count += 1;
 
         if let Some(err) = chunk.get("error") {
             let msg = err
@@ -525,6 +633,12 @@ impl GoogleStreamProcessor {
                 .and_then(|m| m.as_str())
                 .unwrap_or("Google API error");
             return Err(msg.to_owned());
+        }
+
+        if self.prompt_block_error.is_none()
+            && let Some(feedback) = chunk.get("promptFeedback")
+        {
+            self.prompt_block_error = format_google_prompt_block_error(feedback);
         }
 
         if let Some(id) = chunk.get("responseId").and_then(|v| v.as_str()) {
@@ -778,9 +892,20 @@ impl GoogleStreamProcessor {
             output.stop_reason = StopReason::ToolUse;
         }
         if output.stop_reason == StopReason::Pending {
+            let err_msg = self.prompt_block_error.clone().unwrap_or_else(|| {
+                format!(
+                    "Google stream ended without a finish reason (received {} chunk{})",
+                    self.received_chunk_count,
+                    if self.received_chunk_count == 1 {
+                        ""
+                    } else {
+                        "s"
+                    }
+                )
+            });
             output.stop_reason = StopReason::Error;
-            output.error_message = Some("Google stream ended without a finish reason".to_owned());
-            return Err("Google stream ended without a finish reason".to_owned());
+            output.error_message = Some(err_msg.clone());
+            return Err(err_msg);
         }
         if matches!(output.stop_reason, StopReason::Error | StopReason::Aborted) {
             return Err(output
@@ -855,13 +980,13 @@ pub fn stream(
 
             let headers = super::invoke_on_headers(options.as_ref(), headers, &model).await?;
 
-            let raw_payload = build_google_params(&model, &context, options.as_ref());
+            let raw_payload = build_google_params_checked(&model, &context, options.as_ref())?;
             let payload = invoke_on_payload(options.as_ref(), raw_payload, &model).await?;
             let base = model.base_url.trim_end_matches('/');
             let url = format!("{base}/models/{}:streamGenerateContent?alt=sse", model.id);
             let client = reqwest::Client::new();
 
-            let resp = send_with_retry(
+            let resp = send_with_retry_observed(
                 &client,
                 &url,
                 headers,
@@ -870,10 +995,11 @@ pub fn stream(
                 options.as_ref().and_then(|o| o.max_retries).unwrap_or(0),
                 options.as_ref().and_then(|o| o.max_retry_delay_ms),
                 cancel_token.as_ref(),
+                options.as_ref(),
+                Some(&model),
             )
-            .await?;
-
-            invoke_on_response(options.as_ref(), &resp, &model).await?;
+            .await
+            .map_err(|e| e.message)?;
 
             writer.push(AssistantMessageEvent::Start {
                 partial: output.clone(),

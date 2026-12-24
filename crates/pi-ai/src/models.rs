@@ -181,6 +181,8 @@ pub type FetchModelsFn = Arc<
 
 pub type FilterModelsFn = Arc<dyn Fn(&[Model], Option<&Credential>) -> Vec<Model> + Send + Sync>;
 
+pub type DefaultModelIdFn = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct CreateProviderOptions {
     pub id: String,
@@ -208,6 +210,7 @@ struct ProviderInner {
     filter_models: Option<FilterModelsFn>,
     api: Option<ProviderApiConfig>,
     classifiers: BTreeMap<String, ProviderClassifier>,
+    default_model_id: Option<DefaultModelIdFn>,
 }
 
 #[derive(Clone)]
@@ -234,6 +237,39 @@ impl Provider {
 
     pub fn auth(&self) -> &ProviderAuth {
         &self.inner.auth
+    }
+
+    /// 返回服务商动态推荐的默认对话模型 ID（对照 `Provider.getDefaultModelId()`）。
+    pub fn default_model_id(&self) -> Option<String> {
+        let f = self.inner.default_model_id.as_ref()?;
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f()))
+            .ok()
+            .flatten()
+    }
+
+    /// 克隆当前服务商配置并绑定默认模型 ID 回调（对照 `Provider.getDefaultModelId`）。
+    pub fn with_default_model_id(&self, f: DefaultModelIdFn) -> Self {
+        Self {
+            inner: Arc::new(ProviderInner {
+                id: self.inner.id.clone(),
+                name: self.inner.name.clone(),
+                base_url: self.inner.base_url.clone(),
+                headers: self.inner.headers.clone(),
+                auth: self.inner.auth.clone(),
+                baseline_models: self.inner.baseline_models.clone(),
+                dynamic_models: self.inner.dynamic_models.clone(),
+                chat_model_overlay: self.inner.chat_model_overlay.clone(),
+                fetch_models: self.inner.fetch_models.clone(),
+                filter_models: self.inner.filter_models.clone(),
+                api: self.inner.api.clone(),
+                classifiers: self.inner.classifiers.clone(),
+                default_model_id: Some(f),
+            }),
+        }
+    }
+
+    pub fn default_model_id_fn(&self) -> Option<DefaultModelIdFn> {
+        self.inner.default_model_id.clone()
     }
 
     pub fn to_create_options(&self) -> CreateProviderOptions {
@@ -311,6 +347,7 @@ impl Provider {
                 filter_models: Some(filter),
                 api: Some(api),
                 classifiers: self.inner.classifiers.clone(),
+                default_model_id: self.inner.default_model_id.clone(),
             }),
         }
     }
@@ -472,6 +509,7 @@ pub fn create_provider(input: CreateProviderOptions) -> Result<Provider, String>
             filter_models: input.filter_models,
             api: input.api,
             classifiers: input.classifiers.unwrap_or_default(),
+            default_model_id: None,
         }),
     })
 }
@@ -596,7 +634,11 @@ impl Models {
         }
     }
 
-    fn next_refresh_generation(&self, provider_id: &str) -> ProviderRefresh {
+    fn next_refresh_generation(
+        &self,
+        provider_id: &str,
+        cancel_token: CancellationToken,
+    ) -> ProviderRefresh {
         let mut guard = self
             .inner
             .refresh_generations
@@ -608,7 +650,7 @@ impl Models {
         });
         let refresh = ProviderRefresh {
             generation,
-            cancel_token: CancellationToken::new(),
+            cancel_token,
         };
         guard.insert(provider_id.to_owned(), refresh.clone());
         refresh
@@ -641,7 +683,7 @@ impl Models {
             .providers
             .write()
             .expect("providers lock poisoned");
-        self.next_refresh_generation(provider.id());
+        self.next_refresh_generation(provider.id(), CancellationToken::new());
         guard.insert(provider.id().to_owned(), provider);
     }
 
@@ -651,7 +693,7 @@ impl Models {
             .providers
             .write()
             .expect("providers lock poisoned");
-        self.next_refresh_generation(id);
+        self.next_refresh_generation(id, CancellationToken::new());
         guard.remove(id);
     }
 
@@ -662,7 +704,7 @@ impl Models {
             .write()
             .expect("providers lock poisoned");
         for id in guard.keys() {
-            self.next_refresh_generation(id);
+            self.next_refresh_generation(id, CancellationToken::new());
         }
         guard.clear();
     }
@@ -791,14 +833,22 @@ impl Models {
                 auth_type: AuthType::OAuth,
             }));
         }
-        let resolved = resolve_provider_auth_cancellable(
-            provider.id(),
-            provider.auth(),
-            self.inner.credentials.clone(),
-            None,
-            None,
-        )
-        .await?;
+        let Some(api_key_auth) = &provider.auth().api_key else {
+            return Ok(None);
+        };
+        let api_cred = match stored {
+            Some(Credential::ApiKey(cred)) if !api_key_auth.env_only => Some(cred),
+            _ => None,
+        };
+        let resolved = api_key_auth
+            .resolve_for_request(api_cred, None, None)
+            .await
+            .map_err(|e| {
+                ModelsError::new(
+                    ModelsErrorCode::Auth,
+                    format!("API key auth failed for provider {provider_id}: {e}"),
+                )
+            })?;
         Ok(resolved.map(|r| AuthCheck {
             source: r.source,
             auth_type: AuthType::ApiKey,
@@ -921,6 +971,21 @@ impl Models {
     }
 
     pub async fn refresh(&self, options: Option<ModelsRefreshOptions>) -> ModelsRefreshResult {
+        self.refresh_cancellable(options, &CancellationToken::new())
+            .await
+    }
+
+    pub async fn refresh_cancellable(
+        &self,
+        options: Option<ModelsRefreshOptions>,
+        cancel: &CancellationToken,
+    ) -> ModelsRefreshResult {
+        if cancel.is_cancelled() {
+            return ModelsRefreshResult {
+                aborted: true,
+                ..Default::default()
+            };
+        }
         let opts = options.unwrap_or_default();
         let allow_network = opts.allow_network.unwrap_or(true);
         let force = opts.force.unwrap_or(false);
@@ -952,7 +1017,7 @@ impl Models {
                     {
                         return None;
                     }
-                    models_self.next_refresh_generation(&pid)
+                    models_self.next_refresh_generation(&pid, cancel.child_token())
                 };
                 let generation = refresh.generation;
                 let cancel_token = refresh.cancel_token;
@@ -1077,7 +1142,7 @@ impl Models {
         let errors = results.into_iter().flatten().collect();
 
         ModelsRefreshResult {
-            aborted: false,
+            aborted: cancel.is_cancelled(),
             errors,
         }
     }
@@ -1120,7 +1185,7 @@ impl Models {
             _ => None,
         };
         let resolved = api_key_auth
-            .resolve_for_request(api_cred, None, None)
+            .resolve_for_request(api_cred, None, Some(cancel_token))
             .await
             .map_err(|e| ModelsError::new(ModelsErrorCode::Auth, e))?;
         Ok(resolved.map(|r| {
@@ -1366,9 +1431,15 @@ impl Models {
             env: options.and_then(|o| o.env.clone()),
             min_oauth_validity_ms: None,
         };
-        let resolution = match self
-            .get_auth_cancellable(&model.provider, Some(&overrides), cancel_token)
-            .await
+        // Only an explicit auth route takes precedence over the classifier's own endpoint.
+        let resolution = match resolve_provider_auth_cancellable(
+            provider.id(),
+            provider.auth(),
+            self.inner.credentials.clone(),
+            Some(&overrides),
+            cancel_token,
+        )
+        .await
         {
             Ok(Some(res)) => res,
             Ok(None) => {
@@ -1406,7 +1477,9 @@ impl Models {
         let mut req_model = model.clone();
         if let Some(base_url) = resolution.auth.base_url {
             req_model.base_url = base_url;
-        } else if let Some(p_base) = provider.base_url() {
+        } else if req_model.base_url.is_empty()
+            && let Some(p_base) = provider.base_url()
+        {
             req_model.base_url = p_base.to_owned();
         }
 
@@ -1414,9 +1487,12 @@ impl Models {
         req_options.api_key = resolution.auth.api_key;
 
         let model_hdrs = static_headers_to_provider_headers(model.headers.as_ref());
-        let with_model = merge_provider_headers(provider.headers().cloned(), model_hdrs.as_ref());
-        let with_auth = merge_provider_headers(with_model, resolution.auth.headers.as_ref());
-        req_options.headers = merge_provider_headers(with_auth, req_options.headers.as_ref());
+        let with_auth = merge_provider_headers(
+            provider.headers().cloned(),
+            resolution.auth.headers.as_ref(),
+        );
+        let with_model = merge_provider_headers(with_auth, model_hdrs.as_ref());
+        req_options.headers = merge_provider_headers(with_model, req_options.headers.as_ref());
 
         if let Some(res_env) = resolution.env {
             let mut merged = res_env;

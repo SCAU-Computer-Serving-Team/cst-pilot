@@ -1415,6 +1415,8 @@ mod live_context_tests {
                 sampling_params_by_thinking_level: None,
                 headers: None,
                 compat: None,
+                rank: None,
+                label: None,
             })
         };
         let _ = manager

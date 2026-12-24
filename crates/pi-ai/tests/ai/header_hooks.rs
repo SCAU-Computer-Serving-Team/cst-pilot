@@ -315,9 +315,9 @@ async fn provider_attribution_is_scoped_and_can_be_disabled() {
             assert!(!headers.contains_key("x-opencode-session"));
         }
         if provider == "openai" {
-            assert_eq!(headers["session_id"], "test-session");
+            assert_eq!(headers["session-id"], "test-session");
             assert_eq!(headers["x-client-request-id"], "test-session");
-            assert!(!headers.contains_key("session-id"));
+            assert!(!headers.contains_key("session_id"));
             assert!(!headers.contains_key("originator"));
             assert!(!headers.contains_key("openai-beta"));
         }
@@ -537,5 +537,87 @@ fn openai_completions_compat_respects_reasoning_effort_templates_and_off_map() {
     assert_eq!(
         alias_off["thinking"],
         serde_json::json!({ "type": "disabled" })
+    );
+
+    // 4. Google compat flags (`thinkingConfig` / `requiresToolCallId`) override model ID heuristics
+    let helium = pi_ai::builtin_models(None)
+        .get_model("google", "gemini-helium")
+        .expect("google/gemini-helium must exist");
+    let foreign_model = model_for_test("openai", known_api::OPENAI_RESPONSES);
+    let mut tool_assistant = pi_ai::AssistantMessage::new_pending(&foreign_model);
+    tool_assistant
+        .content
+        .push(pi_ai::ContentBlock::ToolCall(pi_ai::ToolCall {
+            id: "call/1:bad".to_owned(),
+            name: "ping".to_owned(),
+            arguments: serde_json::Map::new(),
+            thought_signature: None,
+            namespace: None,
+            arguments_error: None,
+        }));
+    let google_ctx = normalize_context(&Context {
+        system_prompt: None,
+        messages: vec![
+            Message::User(UserMessage::new("ping")),
+            Message::Assistant(tool_assistant),
+            Message::ToolResult(pi_ai::ToolResultMessage {
+                tool_call_id: "call/1:bad".to_owned(),
+                tool_name: "ping".to_owned(),
+                content: vec![pi_ai::UserContentBlock::text("pong")],
+                details: None,
+                usage: None,
+                nested_calls: None,
+                is_error: false,
+                timestamp: 1,
+                duration_ms: None,
+            }),
+        ],
+        tools: None,
+    });
+    let helium_body =
+        pi_ai::api::google_generative_ai::build_google_params(&helium, &google_ctx, Some(&on_opts));
+    assert_eq!(
+        helium_body["generationConfig"]["thinkingConfig"],
+        serde_json::json!({ "includeThoughts": true, "thinkingLevel": "HIGH" })
+    );
+    assert_eq!(
+        helium_body["contents"][1]["parts"][0]["functionCall"]["id"],
+        "call_1_bad"
+    );
+    assert_eq!(
+        helium_body["contents"][2]["parts"][0]["functionResponse"]["id"],
+        "call_1_bad"
+    );
+
+    let mut budget_override = helium.clone();
+    budget_override.compat = Some(ProviderCompat {
+        thinking_config: Some(pi_ai::GoogleThinkingConfig::Budget),
+        requires_tool_call_id: Some(false),
+        ..Default::default()
+    });
+    let budget_body = pi_ai::api::google_generative_ai::build_google_params(
+        &budget_override,
+        &google_ctx,
+        Some(&on_opts),
+    );
+    assert!(
+        budget_body["generationConfig"]["thinkingConfig"]
+            .get("thinkingBudget")
+            .is_some()
+    );
+    assert!(
+        budget_body["generationConfig"]["thinkingConfig"]
+            .get("thinkingLevel")
+            .is_none()
+    );
+    assert!(
+        budget_body["contents"][1]["parts"][0]["functionCall"]
+            .get("id")
+            .is_none()
+    );
+    assert!(
+        budget_body["contents"][2]["parts"][0]["functionResponse"]
+            .get("id")
+            .is_none()
     );
 }

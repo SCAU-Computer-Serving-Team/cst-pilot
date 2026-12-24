@@ -6,3 +6,4 @@ mod compaction_and_retry;
 mod extensions_runner;
 mod nested_tool_calls;
 mod projection_and_tree;
+mod prompt_admission;

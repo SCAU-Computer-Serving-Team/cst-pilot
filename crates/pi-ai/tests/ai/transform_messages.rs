@@ -41,6 +41,8 @@ fn sample_model(id: &str, provider: &str, api: &str, supports_image: bool) -> Mo
         sampling_params: None,
         sampling_params_by_thinking_level: None,
         compat: None,
+        rank: None,
+        label: None,
     }
 }
 

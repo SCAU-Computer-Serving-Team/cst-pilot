@@ -1,14 +1,24 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use futures_util::StreamExt;
 use serde_json::{Map, Value, json};
 
+use crate::api::constrained_sampling::{
+    get_json_schema_tool_parameters, prefers_json_schema_strict_sampling,
+    resolve_json_schema_strict_sampling_with,
+};
+use crate::api::strict_tool_rejections::{
+    SCHEMA_ENFORCEMENT_FAILED, StrictToolRejectionReason, have_strict_tools_been_rejected,
+    mark_strict_tools_rejected, strict_tool_rejection_reason,
+};
 use crate::api::{
     SseEvent, SseParser, adjust_max_tokens_for_thinking, build_base_options, build_header_map,
     calculate_cost, clamp_max_tokens_to_context, clamp_thinking_level,
     inject_copilot_dynamic_headers, invoke_on_payload, invoke_on_provider_stream_event,
-    invoke_on_response, require_client_api_key, resolve_cache_retention, send_with_retry,
+    require_client_api_key, resolve_cache_retention, send_with_retry_observed, short_hash,
 };
+use crate::session_resources::register_session_resource_cleanup;
 use crate::streaming_json::ToolCallArgumentsStream;
 use crate::transform_messages::{
     collapse_system_messages, get_current_tools, get_initial_system_message,
@@ -16,14 +26,270 @@ use crate::transform_messages::{
     without_initial_system_message,
 };
 use crate::types::{
-    AssistantMessage, AssistantMessageEvent, AssistantMessageEventStream, CacheRetention,
-    ContentBlock, Message, Model, ModelThinkingLevel, ProviderCompat, ProviderHeaders,
-    SimpleStreamOptions, StopReason, StreamOptions, TextContent, ThinkingContent, Tool, ToolCall,
-    ToolChoice, TranscriptContext, UserContent, UserContentBlock,
+    AssistantMessage, AssistantMessageDiagnostic, AssistantMessageEvent,
+    AssistantMessageEventStream, CacheRetention, ContentBlock, Message, Model, ModelThinkingLevel,
+    ProviderCompat, ProviderHeaders, SimpleStreamOptions, StopReason, StreamOptions, TextContent,
+    ThinkingContent, Tool, ToolCall, ToolChoice, TranscriptContext, UserContent, UserContentBlock,
     create_assistant_message_event_stream,
 };
 
 const CLAUDE_CODE_VERSION: &str = "2.1.280";
+const MESSAGE_THREADS_BETA: &str = "message-threads-2026-08-12";
+const MAX_THREAD_STATE_ENTRIES: usize = 10_000;
+const NEW_THREAD_ERROR_CODES: &[&str] = &[
+    "thread_not_found",
+    "thread_already_continued",
+    "thread_continue_in_flight",
+    "thread_fingerprint_mismatch",
+];
+
+#[derive(Clone, PartialEq)]
+enum ThreadStateEntry {
+    Active {
+        prefix_count: usize,
+        prefix_hash: String,
+        reply_id: String,
+    },
+    Off,
+}
+
+struct PreparedThreadRequest {
+    session_id: String,
+    body: Value,
+}
+
+fn thread_state_store() -> &'static Mutex<VecDeque<(String, ThreadStateEntry)>> {
+    static STORE: OnceLock<Mutex<VecDeque<(String, ThreadStateEntry)>>> = OnceLock::new();
+    STORE.get_or_init(|| {
+        let _ = register_session_resource_cleanup(Arc::new(|session_id| {
+            let mut guard = thread_state_store()
+                .lock()
+                .expect("anthropic thread state poisoned");
+            if let Some(id) = session_id {
+                guard.retain(|(k, _)| k != id);
+            } else {
+                guard.clear();
+            }
+        }));
+        Mutex::new(VecDeque::new())
+    })
+}
+
+fn get_thread_state(session_id: &str) -> Option<ThreadStateEntry> {
+    thread_state_store()
+        .lock()
+        .expect("anthropic thread state poisoned")
+        .iter()
+        .find(|(k, _)| k == session_id)
+        .map(|(_, v)| v.clone())
+}
+
+fn take_thread_state(session_id: &str, expected: &ThreadStateEntry) -> bool {
+    let mut guard = thread_state_store()
+        .lock()
+        .expect("anthropic thread state poisoned");
+    let Some(index) = guard
+        .iter()
+        .position(|(key, entry)| key == session_id && entry == expected)
+    else {
+        return false;
+    };
+    guard.remove(index);
+    true
+}
+
+fn set_thread_state(session_id: &str, entry: ThreadStateEntry) {
+    let mut guard = thread_state_store()
+        .lock()
+        .expect("anthropic thread state poisoned");
+    guard.retain(|(k, _)| k != session_id);
+    guard.push_back((session_id.to_owned(), entry));
+    while guard.len() > MAX_THREAD_STATE_ENTRIES {
+        guard.pop_front();
+    }
+}
+
+fn supports_message_threads(model: &Model) -> bool {
+    model
+        .compat
+        .as_ref()
+        .and_then(|c| c.supports_message_threads)
+        .unwrap_or_else(|| {
+            reqwest::Url::parse(&model.base_url).is_ok_and(|url| {
+                url.host_str()
+                    .is_some_and(|host| host.eq_ignore_ascii_case("api.anthropic.com"))
+            })
+        })
+}
+
+fn normalize_thread_message_value(value: &Value) -> Value {
+    fn normalize_content(message: &mut Value) {
+        match message.get_mut("content") {
+            Some(content @ Value::String(_)) => {
+                *content = json!([{ "type": "text", "text": content }]);
+            }
+            Some(Value::Array(blocks)) => {
+                for block in blocks {
+                    if let Some(obj) = block.as_object_mut() {
+                        obj.remove("cache_control");
+                    }
+                    if block.get("type").is_some_and(|kind| kind == "tool_result") {
+                        normalize_content(block);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut message = value.clone();
+    normalize_content(&mut message);
+    message
+}
+
+fn hash_thread_prefix(model: &Model, params: &Value, messages: &[Value]) -> String {
+    let settings = json!([
+        model.provider,
+        model.base_url,
+        params.get("model"),
+        params.get("system"),
+        params.get("tools"),
+        params.get("thinking"),
+        params.get("output_config"),
+        params.get("tool_choice"),
+        params.get("betas"),
+        params.get("fallbacks"),
+    ]);
+    let normalized_messages: Vec<Value> = messages
+        .iter()
+        .map(normalize_thread_message_value)
+        .collect();
+    let settings_str = serde_json::to_string(&settings).unwrap_or_default();
+    let conv_str = serde_json::to_string(&normalized_messages).unwrap_or_default();
+    short_hash(&format!("{settings_str}{conv_str}"))
+}
+
+fn create_thread_request(session_id: &str, params: &Value) -> PreparedThreadRequest {
+    let mut body = params.clone();
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("thread".to_owned(), json!({ "type": "create" }));
+    }
+    PreparedThreadRequest {
+        session_id: session_id.to_owned(),
+        body,
+    }
+}
+
+fn prepare_thread_request(
+    model: &Model,
+    session_id: &str,
+    params: &Value,
+) -> Option<PreparedThreadRequest> {
+    match get_thread_state(session_id) {
+        Some(ThreadStateEntry::Off) => None,
+        Some(
+            ref state @ ThreadStateEntry::Active {
+                prefix_count,
+                ref prefix_hash,
+                ref reply_id,
+            },
+        ) => {
+            if let Some(messages) = params.get("messages").and_then(Value::as_array)
+                && messages.len() > prefix_count
+                && hash_thread_prefix(model, params, &messages[..prefix_count]) == *prefix_hash
+                && take_thread_state(session_id, state)
+            {
+                let mut body = params.clone();
+                if let Some(obj) = body.as_object_mut() {
+                    obj.remove("system");
+                    obj.remove("tools");
+                    obj.insert(
+                        "messages".to_owned(),
+                        Value::Array(messages[prefix_count..].to_vec()),
+                    );
+                    obj.insert(
+                        "thread".to_owned(),
+                        json!({ "type": "continue", "previous_message_id": reply_id }),
+                    );
+                }
+                return Some(PreparedThreadRequest {
+                    session_id: session_id.to_owned(),
+                    body,
+                });
+            }
+            Some(create_thread_request(session_id, params))
+        }
+        None => Some(create_thread_request(session_id, params)),
+    }
+}
+
+fn thread_error_code(body: Option<&str>) -> Option<String> {
+    body.and_then(|b| serde_json::from_str::<Value>(b).ok())
+        .and_then(|v| {
+            v.get("error")
+                .and_then(|e| e.get("details"))
+                .and_then(|d| d.get("error_code"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+}
+
+fn append_thread_fallback_diagnostic(
+    output: &mut AssistantMessage,
+    reason: &str,
+    error_message: &str,
+) {
+    output
+        .diagnostics
+        .get_or_insert_with(Vec::new)
+        .push(AssistantMessageDiagnostic {
+            kind: "anthropic_thread_fallback".to_owned(),
+            message: error_message.to_owned(),
+            details: Some(json!({ "reason": reason })),
+        });
+}
+
+fn record_thread_reply(
+    model: &Model,
+    thread: &PreparedThreadRequest,
+    full_params: &Value,
+    output: &AssistantMessage,
+    claude_code_tool_names: bool,
+) {
+    if output
+        .response_model
+        .as_deref()
+        .is_some_and(|rm| rm != model.id)
+    {
+        return;
+    }
+    let Some(reply_id) = output.response_id.as_deref() else {
+        return;
+    };
+    let Some(base_messages) = full_params.get("messages").and_then(Value::as_array) else {
+        return;
+    };
+    let reply_ctx = crate::transform_messages::normalize_context(&crate::types::Context {
+        system_prompt: None,
+        messages: vec![Message::Assistant(output.clone())],
+        tools: None,
+    });
+    let reply_messages: Vec<Value> =
+        convert_anthropic_messages_with_oauth(model, &reply_ctx, claude_code_tool_names)
+            .into_iter()
+            .filter(|m| m.get("role").and_then(Value::as_str) == Some("assistant"))
+            .collect();
+    let mut prefix = base_messages.clone();
+    prefix.extend(reply_messages);
+    let prefix_hash = hash_thread_prefix(model, full_params, &prefix);
+    set_thread_state(
+        &thread.session_id,
+        ThreadStateEntry::Active {
+            prefix_count: prefix.len(),
+            prefix_hash,
+            reply_id: reply_id.to_owned(),
+        },
+    );
+}
 
 const CLAUDE_CODE_TOOLS: &[&str] = &[
     "Read",
@@ -120,31 +386,161 @@ pub fn convert_anthropic_tools_with_oauth(
     cache_control: Option<&Value>,
     is_oauth: bool,
 ) -> Vec<Value> {
+    convert_anthropic_tools_with_options(tools, cache_control, is_oauth, false, false)
+        .map(|(wire, _)| wire)
+        .unwrap_or_default()
+}
+
+const ANTHROPIC_STRICT_UNSUPPORTED_KEYWORDS: &[&str] = &[
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "multipleOf",
+    "maxItems",
+    "uniqueItems",
+    "minContains",
+    "maxContains",
+    "minProperties",
+    "maxProperties",
+];
+
+const ANTHROPIC_STRICT_STRING_FORMATS: &[&str] = &[
+    "date-time",
+    "time",
+    "date",
+    "duration",
+    "email",
+    "hostname",
+    "uri",
+    "ipv4",
+    "ipv6",
+    "uuid",
+];
+
+fn is_anthropic_strict_unsupported_keyword(key: &str, value: &Value) -> bool {
+    if ANTHROPIC_STRICT_UNSUPPORTED_KEYWORDS.contains(&key) {
+        return true;
+    }
+    if key == "minItems" {
+        return !matches!(value.as_u64(), Some(0 | 1));
+    }
+    if key == "format" {
+        return !value
+            .as_str()
+            .is_some_and(|s| ANTHROPIC_STRICT_STRING_FORMATS.contains(&s));
+    }
+    false
+}
+
+fn convert_anthropic_tools_with_options(
+    tools: &[Tool],
+    cache_control: Option<&Value>,
+    is_oauth: bool,
+    supports_strict_tools: bool,
+    disable_preferred_strict_tools: bool,
+) -> Result<(Vec<Value>, bool), String> {
     let len = tools.len();
-    tools
-        .iter()
-        .enumerate()
-        .map(|(idx, t)| {
-            let mut obj = Map::new();
-            let tool_name = if is_oauth {
-                to_claude_code_name(&t.name)
-            } else {
-                t.name.clone()
-            };
-            obj.insert("name".to_owned(), Value::String(tool_name));
-            obj.insert(
-                "description".to_owned(),
-                Value::String(t.description.clone()),
-            );
-            obj.insert("input_schema".to_owned(), t.parameters.clone());
-            if idx + 1 == len
-                && let Some(cc) = cache_control
-            {
-                obj.insert("cache_control".to_owned(), cc.clone());
+    let mut has_preferred_strict = false;
+    let mut wire = Vec::with_capacity(len);
+    for (idx, t) in tools.iter().enumerate() {
+        let mut obj = Map::new();
+        let tool_name = if is_oauth {
+            to_claude_code_name(&t.name)
+        } else {
+            t.name.clone()
+        };
+        let skip_preferred =
+            disable_preferred_strict_tools && prefers_json_schema_strict_sampling(t);
+        let strict = if skip_preferred {
+            None
+        } else {
+            resolve_json_schema_strict_sampling_with(
+                t,
+                supports_strict_tools,
+                Some(&is_anthropic_strict_unsupported_keyword),
+            )?
+        };
+        let is_strict = strict == Some(true);
+        if is_strict && prefers_json_schema_strict_sampling(t) {
+            has_preferred_strict = true;
+        }
+        let parameters = get_json_schema_tool_parameters(t, is_strict)?;
+        let schema_obj = parameters.as_object();
+        // Keep dialect ($schema), shared definitions ($defs/definitions), and additionalProperties,
+        // while keeping root anyOf/oneOf/allOf out (Anthropic rejects them with 400).
+        let mut legacy = Map::new();
+        legacy.insert("type".to_owned(), Value::String("object".to_owned()));
+        legacy.insert(
+            "properties".to_owned(),
+            schema_obj
+                .and_then(|o| o.get("properties"))
+                .cloned()
+                .unwrap_or_else(|| Value::Object(Map::new())),
+        );
+        legacy.insert(
+            "required".to_owned(),
+            schema_obj
+                .and_then(|o| o.get("required"))
+                .cloned()
+                .unwrap_or_else(|| Value::Array(Vec::new())),
+        );
+        for key in ["additionalProperties", "$schema", "$defs", "definitions"] {
+            if let Some(val) = schema_obj.and_then(|o| o.get(key)) {
+                legacy.insert(key.to_owned(), val.clone());
             }
-            Value::Object(obj)
-        })
-        .collect()
+        }
+        let input_schema = if is_strict {
+            let mut merged = schema_obj.cloned().unwrap_or_default();
+            for (k, v) in legacy {
+                merged.insert(k, v);
+            }
+            Value::Object(merged)
+        } else {
+            Value::Object(legacy)
+        };
+        obj.insert("name".to_owned(), Value::String(tool_name));
+        obj.insert(
+            "description".to_owned(),
+            Value::String(t.description.clone()),
+        );
+        obj.insert("input_schema".to_owned(), input_schema);
+        if is_strict {
+            obj.insert("strict".to_owned(), Value::Bool(true));
+        }
+        if idx + 1 == len
+            && let Some(cc) = cache_control
+        {
+            obj.insert("cache_control".to_owned(), cc.clone());
+        }
+        wire.push(Value::Object(obj));
+    }
+    Ok((wire, has_preferred_strict))
+}
+
+fn append_strict_tool_fallback_diagnostic(
+    output: &mut AssistantMessage,
+    reason: StrictToolRejectionReason,
+    error_message: Option<&str>,
+) {
+    let mut details = Map::new();
+    details.insert(
+        "reason".to_owned(),
+        Value::String(reason.as_str().to_owned()),
+    );
+    if let Some(msg) = error_message {
+        details.insert("error".to_owned(), json!({ "message": msg }));
+    }
+    output
+        .diagnostics
+        .get_or_insert_with(Vec::new)
+        .push(AssistantMessageDiagnostic {
+            kind: "anthropic_strict_tools_fallback".to_owned(),
+            message: error_message
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("Anthropic strict tools fallback: {}", reason.as_str())),
+            details: Some(Value::Object(details)),
+        });
 }
 
 pub fn convert_anthropic_messages(model: &Model, context: &TranscriptContext) -> Vec<Value> {
@@ -355,7 +751,20 @@ pub fn build_anthropic_params(
     context: &TranscriptContext,
     options: Option<&StreamOptions>,
 ) -> Value {
+    build_anthropic_params_checked(model, context, options, false)
+        .map(|(params, _)| params)
+        .unwrap_or_else(|_| Value::Object(Map::new()))
+}
+
+fn build_anthropic_params_checked(
+    model: &Model,
+    context: &TranscriptContext,
+    options: Option<&StreamOptions>,
+    disable_preferred_strict_tools: bool,
+) -> Result<(Value, bool), String> {
     let is_oauth = is_anthropic_oauth(model, options.and_then(|o| o.api_key.as_deref()));
+    let claude_code_tool_names =
+        is_oauth && options.and_then(|o| o.claude_code_tool_names) != Some(false);
     let compat: ProviderCompat = model.compat.clone().unwrap_or_default();
     let retention = resolve_cache_retention(
         options.and_then(|o| o.cache_retention),
@@ -366,7 +775,7 @@ pub fn build_anthropic_params(
     let collapsed = collapse_system_messages(context);
     let initial_sys = get_initial_system_message(collapsed.messages());
     let initial_sys_text = initial_sys.map(get_system_message_text).unwrap_or_default();
-    let messages = convert_anthropic_messages_with_oauth(model, &collapsed, is_oauth);
+    let messages = convert_anthropic_messages_with_oauth(model, &collapsed, claude_code_tool_names);
 
     let mut max_tokens = options
         .and_then(|o| o.max_tokens)
@@ -474,13 +883,22 @@ pub fn build_anthropic_params(
     }
 
     let tools = get_current_tools(collapsed.messages());
+    let mut has_preferred_strict_tools = false;
     if !tools.is_empty() {
         let tool_cc = if compat.supports_cache_control_on_tools.unwrap_or(true) {
             cache_ctrl.as_ref()
         } else {
             None
         };
-        let mut wire_tools = convert_anthropic_tools_with_oauth(&tools, tool_cc, is_oauth);
+        let supports_strict_tools = compat.supports_strict_tools.unwrap_or(false);
+        let (mut wire_tools, has_preferred) = convert_anthropic_tools_with_options(
+            &tools,
+            tool_cc,
+            claude_code_tool_names,
+            supports_strict_tools,
+            disable_preferred_strict_tools,
+        )?;
+        has_preferred_strict_tools = has_preferred;
         if compat.supports_eager_tool_input_streaming.unwrap_or(true) {
             for tool in &mut wire_tools {
                 tool["eager_input_streaming"] = Value::Bool(true);
@@ -504,7 +922,7 @@ pub fn build_anthropic_params(
         params.insert("output_config".to_owned(), oc);
     }
 
-    Value::Object(params)
+    Ok((Value::Object(params), has_preferred_strict_tools))
 }
 
 // =============================================================================
@@ -826,6 +1244,17 @@ impl AnthropicStreamProcessor {
                             output.error_message =
                                 Some("Anthropic stop_reason: refusal".to_owned());
                         }
+                        "sensitive" => {
+                            output.stop_reason = StopReason::Error;
+                            output.error_message =
+                                Some("Provider stopped with: sensitive".to_owned());
+                        }
+                        SCHEMA_ENFORCEMENT_FAILED => {
+                            output.stop_reason = StopReason::Error;
+                            output.error_message = Some(format!(
+                                "Claude's output did not match a strict schema ({SCHEMA_ENFORCEMENT_FAILED}); the request can be sent again"
+                            ));
+                        }
                         other => {
                             output.stop_reason = StopReason::Error;
                             output.error_message = Some(format!("Anthropic stop_reason: {other}"));
@@ -921,12 +1350,16 @@ fn merge_beta_features(
     model: &Model,
     payload: &Value,
     is_oauth: bool,
+    message_threads: bool,
     headers: &mut ProviderHeaders,
 ) {
     const BETA: &str = "anthropic-beta";
     let mut features = Vec::new();
     if is_oauth {
         features.extend(["claude-code-20250219", "oauth-2025-04-20"]);
+    }
+    if message_threads {
+        features.push(MESSAGE_THREADS_BETA);
     }
     if payload.get("tools").is_some()
         && model
@@ -1016,6 +1449,18 @@ pub fn stream(
                 effective_options.api_key = Some(api_key.clone());
             }
             let is_oauth = explicit_key.is_some() && is_anthropic_oauth(&model, Some(&api_key));
+            let claude_code_tool_names =
+                is_oauth && effective_options.claude_code_tool_names != Some(false);
+            let cache_retention = resolve_cache_retention(
+                effective_options.cache_retention,
+                effective_options.env.as_ref(),
+            );
+            let thread_session_id =
+                if cache_retention != CacheRetention::None && supports_message_threads(&model) {
+                    effective_options.session_id.clone()
+                } else {
+                    None
+                };
             let is_bearer = is_oauth || model.provider == "github-copilot";
             let bearer_val = format!("Bearer {api_key}");
             let claude_cli_ua = format!("claude-cli/{CLAUDE_CODE_VERSION}");
@@ -1038,44 +1483,205 @@ pub fn stream(
                 default_headers.push(("x-app", "cli"));
             }
 
-            let mut opt_headers = effective_options.headers.clone().unwrap_or_default();
-            inject_copilot_dynamic_headers(&model, context.messages(), &mut opt_headers);
-
-            let raw_payload = build_anthropic_params(&model, &context, Some(&effective_options));
-            merge_beta_features(&model, &raw_payload, is_oauth, &mut opt_headers);
-            let identity = if is_oauth {
-                None
-            } else {
-                effective_options.identity.as_ref()
-            };
-            let headers = build_header_map(
-                (&model.provider, &model.base_url),
-                identity,
-                effective_options.session_id.as_deref(),
-                &default_headers,
-                model.headers.as_ref(),
-                Some(&opt_headers),
-            );
-
-            let headers =
-                super::invoke_on_headers(Some(&effective_options), headers, &model).await?;
-            let payload = invoke_on_payload(Some(&effective_options), raw_payload, &model).await?;
             let url = anthropic_endpoint_url(&model.base_url);
             let client = reqwest::Client::new();
+            let mut disable_preferred_strict_tools =
+                have_strict_tools_been_rejected(effective_options.session_id.as_deref());
 
-            let resp = send_with_retry(
-                &client,
-                &url,
-                headers,
-                &payload,
-                effective_options.timeout_ms,
-                effective_options.max_retries.unwrap_or(0),
-                effective_options.max_retry_delay_ms,
-                cancel_token.as_ref(),
-            )
-            .await?;
+            let (resp, has_preferred_strict_tools, full_payload, active_thread) = loop {
+                if cancel_token.as_ref().is_some_and(|t| t.is_cancelled()) {
+                    return Err("Request was aborted".to_owned());
+                }
+                let mut opt_headers = effective_options.headers.clone().unwrap_or_default();
+                inject_copilot_dynamic_headers(&model, context.messages(), &mut opt_headers);
 
-            invoke_on_response(Some(&effective_options), &resp, &model).await?;
+                let (raw_payload, has_preferred_strict_tools) = build_anthropic_params_checked(
+                    &model,
+                    &context,
+                    Some(&effective_options),
+                    disable_preferred_strict_tools,
+                )?;
+                merge_beta_features(
+                    &model,
+                    &raw_payload,
+                    is_oauth,
+                    thread_session_id.is_some(),
+                    &mut opt_headers,
+                );
+                let identity = if is_oauth {
+                    None
+                } else {
+                    effective_options.identity.as_ref()
+                };
+                let headers = build_header_map(
+                    (&model.provider, &model.base_url),
+                    identity,
+                    effective_options.session_id.as_deref(),
+                    &default_headers,
+                    model.headers.as_ref(),
+                    Some(&opt_headers),
+                );
+                let headers =
+                    super::invoke_on_headers(Some(&effective_options), headers, &model).await?;
+                let payload =
+                    invoke_on_payload(Some(&effective_options), raw_payload, &model).await?;
+
+                let prepared_thread = if effective_options.disable_continuation != Some(true) {
+                    thread_session_id
+                        .as_deref()
+                        .and_then(|sid| prepare_thread_request(&model, sid, &payload))
+                } else {
+                    None
+                };
+
+                let send_result = if let Some(prepared) = prepared_thread {
+                    match send_with_retry_observed(
+                        &client,
+                        &url,
+                        headers.clone(),
+                        &prepared.body,
+                        effective_options.timeout_ms,
+                        effective_options.max_retries.unwrap_or(0),
+                        effective_options.max_retry_delay_ms,
+                        cancel_token.as_ref(),
+                        Some(&effective_options),
+                        Some(&model),
+                    )
+                    .await
+                    {
+                        Ok(resp) => Ok((resp, Some(prepared))),
+                        Err(err) => {
+                            let code = thread_error_code(err.body.as_deref());
+                            let start_new_thread = code
+                                .as_deref()
+                                .is_some_and(|c| NEW_THREAD_ERROR_CODES.contains(&c));
+                            let threads_unsupported = code.as_deref()
+                                == Some("thread_unsupported_request")
+                                || (code.is_none()
+                                    && err.status == Some(400)
+                                    && (err.message.contains("thread")
+                                        || err
+                                            .body
+                                            .as_deref()
+                                            .is_some_and(|b| b.contains("thread"))));
+                            if !cancel_token.as_ref().is_some_and(|t| t.is_cancelled())
+                                && (start_new_thread || threads_unsupported)
+                            {
+                                let reason = code
+                                    .clone()
+                                    .or_else(|| err.status.map(|s| s.to_string()))
+                                    .unwrap_or_else(|| "thread_fallback".to_owned());
+                                append_thread_fallback_diagnostic(
+                                    &mut output,
+                                    &reason,
+                                    &err.message,
+                                );
+                                if start_new_thread {
+                                    let recreated =
+                                        create_thread_request(&prepared.session_id, &payload);
+                                    send_with_retry_observed(
+                                        &client,
+                                        &url,
+                                        headers,
+                                        &recreated.body,
+                                        effective_options.timeout_ms,
+                                        effective_options.max_retries.unwrap_or(0),
+                                        effective_options.max_retry_delay_ms,
+                                        cancel_token.as_ref(),
+                                        Some(&effective_options),
+                                        Some(&model),
+                                    )
+                                    .await
+                                    .map(|r| (r, Some(recreated)))
+                                } else {
+                                    match send_with_retry_observed(
+                                        &client,
+                                        &url,
+                                        headers,
+                                        &payload,
+                                        effective_options.timeout_ms,
+                                        effective_options.max_retries.unwrap_or(0),
+                                        effective_options.max_retry_delay_ms,
+                                        cancel_token.as_ref(),
+                                        Some(&effective_options),
+                                        Some(&model),
+                                    )
+                                    .await
+                                    {
+                                        Ok(r) => {
+                                            set_thread_state(
+                                                &prepared.session_id,
+                                                ThreadStateEntry::Off,
+                                            );
+                                            Ok((r, None))
+                                        }
+                                        Err(resend_err) => Err(resend_err),
+                                    }
+                                }
+                            } else {
+                                Err(err)
+                            }
+                        }
+                    }
+                } else {
+                    send_with_retry_observed(
+                        &client,
+                        &url,
+                        headers,
+                        &payload,
+                        effective_options.timeout_ms,
+                        effective_options.max_retries.unwrap_or(0),
+                        effective_options.max_retry_delay_ms,
+                        cancel_token.as_ref(),
+                        Some(&effective_options),
+                        Some(&model),
+                    )
+                    .await
+                    .map(|r| (r, None))
+                };
+
+                match send_result {
+                    Ok((resp, thread)) => {
+                        break (resp, has_preferred_strict_tools, payload, thread);
+                    }
+                    Err(err) => {
+                        let is_invalid_request = err.status == Some(400)
+                            && err
+                                .body
+                                .as_deref()
+                                .and_then(|b| serde_json::from_str::<Value>(b).ok())
+                                .and_then(|v| {
+                                    v.get("error")
+                                        .and_then(|e| e.get("type"))
+                                        .and_then(Value::as_str)
+                                        .map(str::to_owned)
+                                })
+                                .is_none_or(|t| t == "invalid_request_error");
+                        let rejection_reason = if !disable_preferred_strict_tools
+                            && has_preferred_strict_tools
+                            && is_invalid_request
+                            && !cancel_token.as_ref().is_some_and(|t| t.is_cancelled())
+                        {
+                            strict_tool_rejection_reason(&err.message).or_else(|| {
+                                err.body.as_deref().and_then(strict_tool_rejection_reason)
+                            })
+                        } else {
+                            None
+                        };
+                        if let Some(reason) = rejection_reason {
+                            disable_preferred_strict_tools = true;
+                            mark_strict_tools_rejected(effective_options.session_id.as_deref());
+                            append_strict_tool_fallback_diagnostic(
+                                &mut output,
+                                reason,
+                                Some(&err.message),
+                            );
+                            continue;
+                        }
+                        return Err(err.message);
+                    }
+                }
+            };
 
             writer.push(AssistantMessageEvent::Start {
                 partial: output.clone(),
@@ -1085,7 +1691,7 @@ pub fn stream(
             let mut byte_stream = resp.bytes_stream();
             let mut sse_parser = SseParser::new();
             let mut processor =
-                AnthropicStreamProcessor::with_oauth_tools(is_oauth, declared_tools);
+                AnthropicStreamProcessor::with_oauth_tools(claude_code_tool_names, declared_tools);
 
             loop {
                 let next_chunk = if let Some(token) = &cancel_token {
@@ -1115,10 +1721,29 @@ pub fn stream(
             if output.stop_reason == StopReason::Pending {
                 return Err("Anthropic stream ended without a stop reason".to_owned());
             }
+            if output.raw_stop_reason.as_deref() == Some(SCHEMA_ENFORCEMENT_FAILED)
+                && has_preferred_strict_tools
+            {
+                mark_strict_tools_rejected(effective_options.session_id.as_deref());
+                append_strict_tool_fallback_diagnostic(
+                    &mut output,
+                    StrictToolRejectionReason::SchemaEnforcementFailed,
+                    None,
+                );
+            }
             if matches!(output.stop_reason, StopReason::Error | StopReason::Aborted) {
                 return Err(output.error_message.clone().unwrap_or_else(|| {
                     "Anthropic stream returned an error stop reason".to_owned()
                 }));
+            }
+            if let Some(thread) = active_thread {
+                record_thread_reply(
+                    &model,
+                    &thread,
+                    &full_payload,
+                    &output,
+                    claude_code_tool_names,
+                );
             }
 
             Ok(())
@@ -1172,4 +1797,67 @@ pub fn stream_simple(
         };
     }
     stream(model, context, Some(&base))
+}
+
+#[cfg(test)]
+mod thread_tests {
+    use super::*;
+
+    #[test]
+    fn threads_default_only_on_anthropic_host() {
+        let mut model = crate::faux::register_faux_provider(&crate::Models::default()).model;
+        model.base_url = "https://API.ANTHROPIC.COM:443/v1".into();
+        assert!(supports_message_threads(&model));
+        for url in [
+            "https://proxy.test/api.anthropic.com",
+            "https://api.anthropic.com.proxy.test",
+            "api.anthropic.com",
+        ] {
+            model.base_url = url.into();
+            assert!(!supports_message_threads(&model));
+        }
+        model.compat = Some(ProviderCompat {
+            supports_message_threads: Some(true),
+            ..Default::default()
+        });
+        assert!(supports_message_threads(&model));
+    }
+
+    #[test]
+    fn thread_snapshot_is_consumed_once_and_never_removes_a_new_reply() {
+        let sid = "atomic-thread-snapshot";
+        let entry = |reply: &str| ThreadStateEntry::Active {
+            prefix_count: 2,
+            prefix_hash: "hash".into(),
+            reply_id: reply.into(),
+        };
+        set_thread_state(sid, entry("first"));
+        let first = get_thread_state(sid).unwrap();
+        let concurrent = get_thread_state(sid).unwrap();
+        assert!(take_thread_state(sid, &first));
+        assert!(!take_thread_state(sid, &concurrent));
+        set_thread_state(sid, entry("next"));
+        assert!(!take_thread_state(sid, &concurrent));
+        assert!(take_thread_state(sid, &entry("next")));
+    }
+
+    #[test]
+    fn thread_prefix_normalizes_protocol_blocks_but_preserves_tool_input() {
+        let input = json!({"cache_control":"business","content":"raw"});
+        let message = json!({"content":[
+            {"type":"tool_use","input":input,"cache_control":{}},
+            {"type":"tool_result","content":[{"type":"text","text":"ok","cache_control":{}}]}
+        ]});
+        assert_eq!(
+            normalize_thread_message_value(&message),
+            json!({"content":[
+                {"type":"tool_use","input":input},
+                {"type":"tool_result","content":[{"type":"text","text":"ok"}]}
+            ]})
+        );
+        assert_eq!(
+            normalize_thread_message_value(&json!({"content":"hi"})),
+            json!({"content":[{"type":"text","text":"hi"}]})
+        );
+    }
 }
