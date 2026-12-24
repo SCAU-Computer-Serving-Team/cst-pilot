@@ -1,0 +1,59 @@
+using System.Text;
+
+namespace CstPwsh;
+
+internal static class Program
+{
+    internal static int Main(string[] args)
+    {
+        if (args.Length != 1)
+        {
+            WriteUsageError("参数错误：仅允许传入单一模式开关（--sandbox、--runbook 或 --shell）。");
+            return 2;
+        }
+
+        return args[0] switch
+        {
+            "--sandbox" => SandboxHost.Run(),
+            "--runbook" => RunbookHost.Run(),
+            "--shell" => ShellHost.Run(),
+            _ => RejectUnknownMode(args[0]),
+        };
+    }
+
+    private static int RejectUnknownMode(string arg)
+    {
+        WriteUsageError($"不支持的模式参数：{arg}。仅允许 --sandbox、--runbook 或 --shell。");
+        return 2;
+    }
+
+    private static void WriteUsageError(string message)
+    {
+        try
+        {
+            Console.Error.WriteLine(message);
+        }
+        catch
+        {
+            // Ignore broken stderr pipe on exit
+        }
+    }
+
+    internal static string GetBundledModulesRoot()
+    {
+        var baseDir = AppContext.BaseDirectory;
+        return Path.GetFullPath(Path.Combine(baseDir, "Modules"));
+    }
+
+    internal static string GetSystem32ModulesRoot()
+    {
+        var winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        if (string.IsNullOrWhiteSpace(winDir))
+        {
+            winDir = Environment.GetEnvironmentVariable("SystemRoot") ?? @"C:\Windows";
+        }
+        return Path.GetFullPath(Path.Combine(winDir, @"System32\WindowsPowerShell\v1.0\Modules"));
+    }
+
+    internal static UTF8Encoding Utf8NoBom { get; } = new(encoderShouldEmitUTF8Identifier: false);
+}

@@ -1,0 +1,7 @@
+{"type":"ready","protocolVersion":1,"initMs":1200,"pid":12345,"langMode":"ConstrainedLanguage","loadedModules":["Microsoft.PowerShell.Core","Microsoft.PowerShell.Management","Microsoft.PowerShell.Utility","Microsoft.PowerShell.Diagnostics","Microsoft.PowerShell.Host","Microsoft.PowerShell.Security","CimCmdlets","PnpDevice","ScheduledTasks","Appx"],"visibleCommands":140,"hiddenCommands":210}
+{"type":"init_error","protocolVersion":1,"reason":"受限运行空间初始化失败"}
+{"id":1,"offline":false,"needModules":["NetTCPIP"],"code":"Get-NetIPAddress -AddressFamily IPv4 | Select-Object -First 1"}
+{"id":1,"ok":true,"blocked":false,"rule":"","ms":24,"loaded":["NetTCPIP"],"stdout":"InterfaceAlias : Ethernet","stderr":""}
+{"id":2,"ok":false,"blocked":true,"rule":"A7","ms":2,"loaded":[],"stdout":"","stderr":"禁止探测本机、回环或未指定地址，仅允许探测网关与外部目标。"}
+{"id":3,"ok":false,"blocked":false,"rule":"","ms":85,"loaded":[],"stdout":"","stderr":"PowerShell 响应超过 4 MiB，请缩小查询范围。"}
+{"type":"exit"}
