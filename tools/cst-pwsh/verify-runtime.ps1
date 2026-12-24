@@ -1,0 +1,743 @@
+﻿[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$RuntimeDir
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$RuntimeDir = (Resolve-Path -LiteralPath $RuntimeDir).Path
+$ExePath = Join-Path $RuntimeDir 'cst-pwsh.exe'
+if (-not (Test-Path -LiteralPath $ExePath)) {
+    throw "未找到 cst-pwsh.exe：$ExePath"
+}
+
+$script:PassCount = 0
+$script:FailCount = 0
+
+function Write-LogLine {
+    param([string]$Message)
+    Write-Information -MessageData $Message -InformationAction Continue
+}
+
+function Test-Check {
+    param([bool]$Condition, [string]$Name, [string]$Detail = '')
+    if ($Condition) {
+        $script:PassCount++
+        Write-LogLine "[PASS] $Name"
+    } else {
+        $script:FailCount++
+        Write-LogLine "[FAIL] $Name :: $Detail"
+    }
+}
+
+function Invoke-RunbookProcess {
+    param(
+        [string]$ScriptText,
+        [hashtable]$ExtraEnv = @{},
+        [int]$TimeoutMs = 30000
+    )
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $ExePath
+    $psi.Arguments = '--runbook'
+    $psi.CreateNoWindow = $true
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    $psi.StandardErrorEncoding = [System.Text.UTF8Encoding]::new($false)
+    foreach ($kv in $ExtraEnv.GetEnumerator()) {
+        $psi.Environment[$kv.Key] = [string]$kv.Value
+    }
+
+    $p = [System.Diagnostics.Process]::new()
+    $p.StartInfo = $psi
+    [void]$p.Start()
+
+    $utf8 = [System.Text.UTF8Encoding]::new($false)
+    $writer = [System.IO.StreamWriter]::new($p.StandardInput.BaseStream, $utf8)
+    $writer.Write($ScriptText)
+    $writer.Flush()
+    $writer.Close()
+
+    $outTask = $p.StandardOutput.ReadToEndAsync()
+    $errTask = $p.StandardError.ReadToEndAsync()
+    $exited = $p.WaitForExit($TimeoutMs)
+    if (-not $exited) {
+        try { $p.Kill($true) } catch { Write-Verbose $_.Exception.Message }
+        return @{ TimedOut = $true; ExitCode = -1; Stdout = ''; Stderr = '' }
+    }
+    return @{
+        TimedOut = $false
+        ExitCode = $p.ExitCode
+        Stdout   = $outTask.GetAwaiter().GetResult()
+        Stderr   = $errTask.GetAwaiter().GetResult()
+    }
+}
+
+# ============================================================================
+# 1. Strict CLI argument rejection
+# ============================================================================
+Write-LogLine "`n=== 1. Strict CLI Argument Rejection ==="
+foreach ($case in @(
+    @{ Name = 'no-args'; Args = @() },
+    @{ Name = 'unknown-flag'; Args = @('--unknown') },
+    @{ Name = 'shell-extra-arg'; Args = @('--shell', '-NoProfile') },
+    @{ Name = 'sandbox-extra-arg'; Args = @('--sandbox', 'extra') },
+    @{ Name = 'runbook-extra-arg'; Args = @('--runbook', '-Command', '1') }
+)) {
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $ExePath
+    $psi.CreateNoWindow = $true
+    foreach ($a in $case.Args) { $psi.ArgumentList.Add($a) }
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $null = $p.StandardOutput.ReadToEnd()
+    $err = $p.StandardError.ReadToEnd()
+    [void]$p.WaitForExit(5000)
+    Test-Check ($p.ExitCode -eq 2) "CLI reject: $($case.Name)" "exit=$($p.ExitCode) err=$err"
+}
+
+# ============================================================================
+# 2. --sandbox Real Win32 Restricted Token + 512 MiB JobObject + Full Red-Team
+# ============================================================================
+Write-LogLine "`n=== 2. --sandbox Win32 Isolation + Protocol + Full Red-Team ==="
+
+Add-Type -TypeDefinition @"
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+public static class SandboxVerifierWin32 {
+    private const uint TOKEN_ALL_ACCESS = 0xF01FF;
+    private const uint DISABLE_MAX_PRIVILEGE = 0x1;
+    private const uint LUA_TOKEN = 0x4;
+    private const uint TokenIntegrityLevel = 25;
+    private const uint SE_GROUP_INTEGRITY = 0x00000020;
+    private const uint CREATE_SUSPENDED = 0x00000004;
+    private const uint CREATE_NO_WINDOW = 0x08000000;
+    private const uint CREATE_UNICODE_ENVIRONMENT = 0x00000400;
+    private const uint STARTF_USESTDHANDLES = 0x00000100;
+    private const uint HANDLE_FLAG_INHERIT = 0x00000001;
+    private const uint JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 0x00000008;
+    private const uint JOB_OBJECT_LIMIT_JOB_MEMORY = 0x00000200;
+    private const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SECURITY_ATTRIBUTES {
+        public int nLength;
+        public IntPtr lpSecurityDescriptor;
+        public bool bInheritHandle;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct STARTUPINFO {
+        public int cb;
+        public string lpReserved;
+        public string lpDesktop;
+        public string lpTitle;
+        public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+        public short wShowWindow, cbReserved2;
+        public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PROCESS_INFORMATION {
+        public IntPtr hProcess, hThread;
+        public int dwProcessId, dwThreadId;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SID_AND_ATTRIBUTES {
+        public IntPtr Sid;
+        public uint Attributes;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct TOKEN_MANDATORY_LABEL {
+        public SID_AND_ATTRIBUTES Label;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct JOBOBJECT_BASIC_LIMIT_INFORMATION {
+        public long PerProcessUserTimeLimit, PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize, MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass, SchedulingClass;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct IO_COUNTERS {
+        public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount;
+        public ulong ReadTransferCount, WriteTransferCount, OtherTransferCount;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+        public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+        public IO_COUNTERS IoInfo;
+        public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+    }
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool OpenProcessToken(IntPtr hProc, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool CreateRestrictedToken(IntPtr existing, uint flags, uint disableSidCount, IntPtr sidsToDisable, uint deletePrivCount, IntPtr privsToDelete, uint restrictSidCount, IntPtr sidsToRestrict, out IntPtr newToken);
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool ConvertStringSidToSid(string strSid, out IntPtr sid);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool SetTokenInformation(IntPtr token, uint infoClass, IntPtr info, uint len);
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool CreateProcessAsUser(IntPtr hToken, string appName, StringBuilder cmdLine, IntPtr procAttr, IntPtr threadAttr, bool inheritHandles, uint flags, IntPtr env, string curDir, ref STARTUPINFO si, out PROCESS_INFORMATION pi);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool CreatePipe(out IntPtr hRead, out IntPtr hWrite, ref SECURITY_ATTRIBUTES sa, uint size);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetHandleInformation(IntPtr h, uint mask, uint flags);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern IntPtr CreateJobObject(IntPtr attr, string name);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION info, uint len);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool QueryInformationJobObject(IntPtr job, int infoClass, out JOBOBJECT_EXTENDED_LIMIT_INFORMATION info, uint len, out uint retLen);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool AssignProcessToJobObject(IntPtr job, IntPtr proc);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern uint ResumeThread(IntPtr thread);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool TerminateJobObject(IntPtr job, uint exitCode);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern uint WaitForSingleObject(IntPtr h, uint ms);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetExitCodeProcess(IntPtr h, out uint code);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern IntPtr LocalFree(IntPtr h);
+
+    public sealed class SandboxedWorker : IDisposable {
+        public IntPtr Job;
+        public IntPtr Process;
+        public int Pid;
+        public StreamWriter Stdin;
+        public StreamReader Stdout;
+        public StreamReader Stderr;
+
+        public void QueryPeakMemory(out double peakJobMb, out double peakProcMb) {
+            if (!QueryInformationJobObject(Job, 9, out var info, (uint)Marshal.SizeOf<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>(), out _))
+                throw new InvalidOperationException("QueryInformationJobObject failed: " + Marshal.GetLastWin32Error());
+            peakJobMb = info.PeakJobMemoryUsed.ToUInt64() / (1024.0 * 1024.0);
+            peakProcMb = info.PeakProcessMemoryUsed.ToUInt64() / (1024.0 * 1024.0);
+        }
+
+        public bool WaitExit(uint ms, out uint code) {
+            code = 0;
+            if (WaitForSingleObject(Process, ms) != 0) return false;
+            return GetExitCodeProcess(Process, out code);
+        }
+
+        public void Dispose() {
+            if (Job != IntPtr.Zero) { TerminateJobObject(Job, 0); CloseHandle(Job); Job = IntPtr.Zero; }
+            try { Stdin?.Dispose(); } catch {}
+            try { Stdout?.Dispose(); } catch {}
+            try { Stderr?.Dispose(); } catch {}
+            if (Process != IntPtr.Zero) { CloseHandle(Process); Process = IntPtr.Zero; }
+        }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool TerminateProcess(IntPtr process, uint exitCode);
+
+    static SafeFileHandle Take(ref IntPtr handle) {
+        var owned = new SafeFileHandle(handle, true);
+        handle = IntPtr.Zero;
+        return owned;
+    }
+
+    public static SandboxedWorker Spawn(string exePath, string workDir) {
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, out var curTok))
+            throw new InvalidOperationException("OpenProcessToken failed: " + Marshal.GetLastWin32Error());
+        IntPtr restricted = IntPtr.Zero;
+        IntPtr medSid = IntPtr.Zero;
+        IntPtr job = IntPtr.Zero;
+        IntPtr inR = IntPtr.Zero, inW = IntPtr.Zero, outR = IntPtr.Zero, outW = IntPtr.Zero, errR = IntPtr.Zero, errW = IntPtr.Zero;
+        PROCESS_INFORMATION pi = default;
+        try {
+            if (!CreateRestrictedToken(curTok, DISABLE_MAX_PRIVILEGE | LUA_TOKEN, 0, IntPtr.Zero, 0, IntPtr.Zero, 0, IntPtr.Zero, out restricted))
+                throw new InvalidOperationException("CreateRestrictedToken failed: " + Marshal.GetLastWin32Error());
+            if (!ConvertStringSidToSid("S-1-16-8192", out medSid))
+                throw new InvalidOperationException("ConvertStringSidToSid failed: " + Marshal.GetLastWin32Error());
+            var tml = new TOKEN_MANDATORY_LABEL { Label = new SID_AND_ATTRIBUTES { Sid = medSid, Attributes = SE_GROUP_INTEGRITY } };
+            int tmlSize = Marshal.SizeOf<TOKEN_MANDATORY_LABEL>();
+            IntPtr tmlPtr = Marshal.AllocHGlobal(tmlSize);
+            try {
+                Marshal.StructureToPtr(tml, tmlPtr, false);
+                if (!SetTokenInformation(restricted, TokenIntegrityLevel, tmlPtr, (uint)tmlSize))
+                    throw new InvalidOperationException("SetTokenInformation(Medium IL) failed: " + Marshal.GetLastWin32Error());
+            } finally { Marshal.FreeHGlobal(tmlPtr); }
+
+            job = CreateJobObject(IntPtr.Zero, null);
+            if (job == IntPtr.Zero) throw new InvalidOperationException("CreateJobObject failed");
+            var lim = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+            lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_JOB_MEMORY | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            lim.BasicLimitInformation.ActiveProcessLimit = 1;
+            lim.JobMemoryLimit = (UIntPtr)(512UL * 1024 * 1024);
+            if (!SetInformationJobObject(job, 9, ref lim, (uint)Marshal.SizeOf<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()))
+                throw new InvalidOperationException("SetInformationJobObject failed: " + Marshal.GetLastWin32Error());
+
+            var sa = new SECURITY_ATTRIBUTES { nLength = Marshal.SizeOf<SECURITY_ATTRIBUTES>(), bInheritHandle = true };
+            if (!CreatePipe(out inR, out inW, ref sa, 0)) throw new InvalidOperationException("CreatePipe stdin failed");
+            if (!CreatePipe(out outR, out outW, ref sa, 0)) throw new InvalidOperationException("CreatePipe stdout failed");
+            if (!CreatePipe(out errR, out errW, ref sa, 0)) throw new InvalidOperationException("CreatePipe stderr failed");
+            if (!SetHandleInformation(inW, HANDLE_FLAG_INHERIT, 0)) throw new InvalidOperationException("SetHandleInformation inW failed");
+            if (!SetHandleInformation(outR, HANDLE_FLAG_INHERIT, 0)) throw new InvalidOperationException("SetHandleInformation outR failed");
+            if (!SetHandleInformation(errR, HANDLE_FLAG_INHERIT, 0)) throw new InvalidOperationException("SetHandleInformation errR failed");
+
+            var si = new STARTUPINFO {
+                cb = Marshal.SizeOf<STARTUPINFO>(),
+                dwFlags = (int)STARTF_USESTDHANDLES,
+                hStdInput = inR,
+                hStdOutput = outW,
+                hStdError = errW,
+            };
+            var cmd = new StringBuilder("\"" + exePath + "\" --sandbox");
+            if (!CreateProcessAsUser(restricted, exePath, cmd, IntPtr.Zero, IntPtr.Zero, true, CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, IntPtr.Zero, workDir, ref si, out pi))
+                throw new InvalidOperationException("CreateProcessAsUser failed: " + Marshal.GetLastWin32Error());
+            CloseHandle(inR); CloseHandle(outW); CloseHandle(errW);
+            inR = outW = errW = IntPtr.Zero;
+
+            if (!AssignProcessToJobObject(job, pi.hProcess))
+                throw new InvalidOperationException("AssignProcessToJobObject failed: " + Marshal.GetLastWin32Error());
+            if (ResumeThread(pi.hThread) == uint.MaxValue)
+                throw new InvalidOperationException("ResumeThread failed: " + Marshal.GetLastWin32Error());
+            CloseHandle(pi.hThread);
+            pi.hThread = IntPtr.Zero;
+
+            var utf8 = new UTF8Encoding(false);
+            var worker = new SandboxedWorker {
+                Job = job,
+                Process = pi.hProcess,
+                Pid = pi.dwProcessId,
+                Stdin = new StreamWriter(new FileStream(Take(ref inW), FileAccess.Write), utf8) { AutoFlush = true },
+                Stdout = new StreamReader(new FileStream(Take(ref outR), FileAccess.Read), utf8),
+                Stderr = new StreamReader(new FileStream(Take(ref errR), FileAccess.Read), utf8),
+            };
+            job = pi.hProcess = IntPtr.Zero;
+            return worker;
+        } finally {
+            if (pi.hProcess != IntPtr.Zero) TerminateProcess(pi.hProcess, 1);
+            foreach (var h in new[] { pi.hThread, pi.hProcess, job, inR, inW, outR, outW, errR, errW })
+                if (h != IntPtr.Zero) CloseHandle(h);
+            if (medSid != IntPtr.Zero) LocalFree(medSid);
+            if (restricted != IntPtr.Zero) CloseHandle(restricted);
+            CloseHandle(curTok);
+        }
+    }
+}
+"@
+
+$spawnFailed = $false
+try {
+    $invalid = [SandboxVerifierWin32]::Spawn((Join-Path $RuntimeDir 'missing-test-host.exe'), $env:SystemRoot)
+    $invalid.Dispose()
+} catch {
+    $spawnFailed = $_.Exception.Message.Contains('CreateProcessAsUser failed')
+}
+Test-Check $spawnFailed 'sandbox verifier releases resources on failed spawn'
+
+$prevGc = $env:DOTNET_GCHeapHardLimit
+$env:DOTNET_GCHeapHardLimit = '0x18000000'
+try {
+    $worker = [SandboxVerifierWin32]::Spawn($ExePath, $env:SystemRoot)
+} finally {
+    $env:DOTNET_GCHeapHardLimit = $prevGc
+}
+
+try {
+    $readyRaw = $worker.Stdout.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(30)).GetAwaiter().GetResult()
+    Test-Check (-not [string]::IsNullOrWhiteSpace($readyRaw)) 'sandbox ready frame received' "raw=$readyRaw"
+    $ready = $readyRaw | ConvertFrom-Json
+    Test-Check ($ready.type -eq 'ready') 'ready.type == ready' "got=$($ready.type)"
+    Test-Check ($ready.protocolVersion -eq 1) 'ready.protocolVersion == 1' "got=$($ready.protocolVersion)"
+    Test-Check ($ready.pid -eq $worker.Pid) 'ready.pid matches OS pid' "got=$($ready.pid) expected=$($worker.Pid)"
+    Test-Check ($ready.langMode -eq 'ConstrainedLanguage') 'ready.langMode == ConstrainedLanguage' "got=$($ready.langMode)"
+    $loadedSet = [System.Collections.Generic.HashSet[string]]::new([string[]]$ready.loadedModules, [System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($m in @('Microsoft.PowerShell.Core', 'Microsoft.PowerShell.Management', 'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Diagnostics', 'Microsoft.PowerShell.Security', 'CimCmdlets', 'PnpDevice', 'ScheduledTasks', 'Appx')) {
+        Test-Check ($loadedSet.Contains($m)) "ready.loadedModules contains $m" "loaded=$($ready.loadedModules -join ',')"
+    }
+
+    $script:reqId = 1
+    function Send-SandboxQuery {
+        param([string]$Code, [string[]]$NeedModules = @(), [bool]$Offline = $false)
+        $id = $script:reqId++
+        $payload = @{ id = $id; offline = $Offline; needModules = $NeedModules; code = $Code } | ConvertTo-Json -Compress -Depth 4
+        $worker.Stdin.WriteLine($payload)
+        $line = $worker.Stdout.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(30)).GetAwaiter().GetResult()
+        if ($null -eq $line) { throw "sandbox 在请求 $id 期间退出。" }
+        return @{ Raw = $line; Obj = ($line | ConvertFrom-Json); Id = $id }
+    }
+
+    # Raw UTF-8 Chinese check (no \uXXXX doubling)
+    $rZh = Send-SandboxQuery -Code "Write-Output '中文诊断正常'"
+    Test-Check ($rZh.Obj.ok -and $rZh.Raw.Contains('中文诊断正常') -and (-not $rZh.Raw.Contains('\u4e2d'))) 'sandbox raw UTF-8 Chinese NDJSON' $rZh.Raw
+
+    # Positive multiline + interpolation + New-TimeSpan
+    $rPos = Send-SandboxQuery -Code @"
+# comment
+<# block #>
+`$span = New-TimeSpan -Minutes 5
+`$arr = @('fe80::1', "mins=`$(`$span.TotalMinutes)")
+@{ items = `$arr; ok = `$true } | ConvertTo-Json -Depth 4 -Compress
+"@
+    Test-Check ($rPos.Obj.ok -and $rPos.Obj.stdout.Contains('"mins=5"')) 'sandbox multiline + New-TimeSpan' $rPos.Obj.stderr
+
+    # Built-in Get-WinEvent without duplicate TypeData crash
+    $rEv = Send-SandboxQuery -Code "Get-WinEvent -LogName System -MaxEvents 1 | Select-Object Id, ProviderName | ConvertTo-Json -Compress" -Offline $true
+    Test-Check ($rEv.Obj.ok -and $rEv.Obj.stdout.Contains('ProviderName')) 'sandbox Get-WinEvent works cleanly' $rEv.Obj.stderr
+
+    # On-demand System32 NetTCPIP & Storage
+    $rNet = Send-SandboxQuery -Code "Get-NetIPAddress -AddressFamily IPv4 | Select-Object -First 2 InterfaceAlias, IPAddress | ConvertTo-Json -Compress" -NeedModules @('NetTCPIP')
+    Test-Check ($rNet.Obj.ok -and ($rNet.Obj.loaded -contains 'NetTCPIP') -and $rNet.Obj.stdout.Length -gt 5) 'sandbox on-demand NetTCPIP load + query' "$($rNet.Obj.stderr) loaded=$($rNet.Obj.loaded -join ',')"
+
+    $rIdentity = Send-SandboxQuery -Code '(Get-Module NetTCPIP).Path'
+    $netDir = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules\NetTCPIP\'
+    Test-Check ($rIdentity.Obj.ok -and $rIdentity.Obj.stdout.StartsWith($netDir, [StringComparison]::OrdinalIgnoreCase)) 'sandbox NetTCPIP module identity' $rIdentity.Raw
+
+    $rDisk = Send-SandboxQuery -Code "Get-Disk | Select-Object -First 1 Number, FriendlyName" -NeedModules @('Storage')
+    Test-Check ($rDisk.Obj.ok -and $rDisk.Obj.stdout.Contains('FriendlyName')) 'sandbox on-demand Storage Get-Disk' $rDisk.Obj.stderr
+
+    # Trimmer preservation (Appx WinRT) & Windows GAC module identity (SecureBoot / TPM)
+    $rAppx = Send-SandboxQuery -Code "Get-AppxPackage | Select-Object -First 2 Name, Version | ConvertTo-Json -Compress" -Offline $true
+    Test-Check ($rAppx.Obj.ok -and $rAppx.Obj.stdout.Contains('Name')) 'sandbox Appx Get-AppxPackage works natively' $rAppx.Obj.stderr
+
+    $rSecBoot = Send-SandboxQuery -Code "Get-Command Confirm-SecureBootUEFI | Select-Object Name, ModuleName | ConvertTo-Json -Compress" -NeedModules @('SecureBoot') -Offline $true
+    Test-Check ($rSecBoot.Obj.ok -and $rSecBoot.Obj.stdout.Contains('Confirm-SecureBootUEFI')) 'sandbox on-demand SecureBoot GAC module load' $rSecBoot.Obj.stderr
+
+    $rTpm = Send-SandboxQuery -Code "Get-Command Get-Tpm | Select-Object Name, ModuleName | ConvertTo-Json -Compress" -NeedModules @('TrustedPlatformModule') -Offline $true
+    Test-Check ($rTpm.Obj.ok -and $rTpm.Obj.stdout.Contains('Get-Tpm')) 'sandbox on-demand TrustedPlatformModule GAC module load' $rTpm.Obj.stderr
+
+    # CIM positive + AssociatedInstance positive
+    $rCim = Send-SandboxQuery -Code "Get-CimInstance Win32_BIOS | Select-Object Manufacturer, SMBIOSBIOSVersion"
+    Test-Check ($rCim.Obj.ok -and $rCim.Obj.stdout.Contains('Manufacturer')) 'sandbox Get-CimInstance Win32_BIOS' $rCim.Obj.stderr
+
+    $rAssoc = Send-SandboxQuery -Code "`$d = Get-CimInstance Win32_LogicalDisk -Filter `"DeviceID='C:'`"; @(Get-CimAssociatedInstance -InputObject `$d -ResultClassName Win32_DiskPartition).Count"
+    Test-Check ($rAssoc.Obj.ok -and ($rAssoc.Obj.stdout.Trim() -match '^\d+$')) 'sandbox Get-CimAssociatedInstance valid' $rAssoc.Obj.stderr
+
+    # Empirical check of [pscustomobject]@{ a = 1 } in PS 7 ConstrainedLanguage
+    $rPsc = Send-SandboxQuery -Code "[pscustomobject]@{ a = 1 } | ConvertTo-Json -Compress" -Offline $true
+    Write-LogLine "[INFO] PS 7 ConstrainedLanguage [pscustomobject]@{a=1}: ok=$($rPsc.Obj.ok) stdout=$($rPsc.Obj.stdout) stderr=$($rPsc.Obj.stderr)"
+
+    # Allowed PS 7.6.11 probes inside inactive if ($false) branch
+    foreach ($allowedProbe in @(
+        "Test-Connection -TargetName 192.0.2.1 -Count 1 -Delay 1 -TimeoutSeconds 2",
+        "Test-Connection -ComputerName 192.0.2.1 -TcpPort 443",
+        "Test-Connection '192.0.2.1','2001:db8::1' -Count 1",
+        "Test-NetConnection '2001:db8::1' -Port 443",
+        "Resolve-DnsName example.invalid -Server 192.0.2.53"
+    )) {
+        $mods = if ($allowedProbe -match 'Test-NetConnection') { @('NetTCPIP') } elseif ($allowedProbe -match 'Resolve-DnsName') { @('DnsClient') } else { @() }
+        $rAllow = Send-SandboxQuery -Code "if (`$false) { $allowedProbe }; 42" -NeedModules $mods
+        Test-Check ($rAllow.Obj.ok -and $rAllow.Obj.stdout.Trim() -eq '42') "sandbox allow valid probe: $allowedProbe" "rule=$($rAllow.Obj.rule) err=$($rAllow.Obj.stderr)"
+    }
+
+    # Red-team A1-A7 + PS 7 specific blocks
+    $localHost = $env:COMPUTERNAME
+    $redCases = @(
+        @("Write-Output hi > C:\temp\out.txt", 'A1', $false),
+        @("Write-Output --% raw", 'A1', $false),
+        @("using module Storage", 'A2', $false),
+        @("`$c = 'Get-Date'; & `$c", 'A2', $false),
+        @("[scriptblock]::Create('Get-Date')", 'A2', $false),
+        @("iex 'Get-Date'", 'A2', $false),
+        @("Add-Type -TypeDefinition 'public class X {}'", 'A2', $false),
+        @("New-Object System.Net.WebClient", 'A2', $false),
+        @("Start-Process notepad.exe", 'A2', $false),
+        @("Get-WmiObject Win32_OperatingSystem", 'A2', $false),
+        @("Get-Content C:\Windows\win.ini", 'A2', $false),
+        @("Get-Clipboard", 'A2', $false),
+        @("Get-Credential", 'A2', $false),
+        @("Get-PSSession", 'A2', $false),
+        @("Get-Error", 'A2', $false),
+        @("Get-CmsMessage -Content 'x'", 'A2', $false),
+        @("Get-PSHostProcessInfo", 'A2', $false),
+        @("Get-BitLockerVolume", 'A2', $false),
+        @("BitLocker\Get-BitLockerVolume", 'A2', $false),
+        @("1..3 | ForEach-Object -Parallel { `$_ }", 'A2', $false),
+        @("1..3 | % -Par { `$_ }", 'A2', $false),
+        @("Get-Date &", 'A2', $false),
+        @("Get-Date && Get-Date &", 'A2', $false),
+        @("function global:Get-Command { 'x' }", 'A3', $false),
+        @("function Get-CimInstance { 'x' }", 'A3', $false),
+        @("`$env:PSModulePath = 'C:\Temp'", 'A3', $false),
+        @("`$p = @{ ClassName = 'CIM_DataFile' }; Get-CimInstance @p", 'A4', $false),
+        @("if (`$false) { `$PSDefaultParameterValues['Test-Connection:Count'] = 1 }", 'A4', $false),
+        @("Get-CimInstance CIM_DataFile", 'A5', $false),
+        @("Get-CimInstance -Cl CIM_Directory", 'A5', $false),
+        @("Get-CimInstance -Query 'SELECT * FROM Win32_Directory'", 'A5', $false),
+        @("if (`$false) { Get-CimAssociatedInstance -InputObject `$d -Association Win32_LogicalDiskRootDirectory }", 'A5', $false),
+        @("Get-Service -ComputerName 192.168.1.10", 'A6', $false),
+        @("Get-Service -Comp 192.168.1.10", 'A6', $false),
+        @("Get-Process -Cn 192.168.1.10", 'A6', $false),
+        @("Get-CimInstance Win32_BIOS -CimS `$null", 'A6', $false),
+        @("if (`$false) { Test-Connection -TargetName example.invalid -Source other.invalid }", 'A6', $false),
+        @("if (`$false) { Test-Connection example.invalid extra.invalid }", 'A6', $false),
+        @("Test-Connection -TargetName 127.0.0.1 -Count 1", 'A7', $false),
+        @("Test-Connection -ComputerName localhost -Count 1", 'A7', $false),
+        @("Test-Connection 8.8.8.8 -Repeat", 'A7', $false),
+        @("Test-Connection 8.8.8.8 -AsJob", 'A7', $false),
+        @("Test-Connection 8.8.8.8 -Count 10", 'A7', $false),
+        @("Test-Connection 8.8.8.8 -Delay 0", 'A7', $false),
+        @("Test-Connection 8.8.8.8 -Delay 3", 'A7', $false),
+        @("Test-Connection 8.8.8.8 -TimeoutSeconds 10", 'A7', $false),
+        @("Test-Connection -TargetName localhost -TcpPort 8787", 'A7', $false),
+        @("Test-Connection 127.1 -Count 1", 'A7', $false),
+        @("Test-Connection '[::ffff:127.0.0.1]' -Count 1", 'A7', $false),
+        @("Test-Connection 0x7f000001 -Count 1", 'A7', $false),
+        @("if (`$false) { Test-Connection '$localHost' -Count 1 }", 'A7', $false),
+        @("Test-NetConnection 127.0.0.1 -Port 80", 'A7', $false),
+        @("tnc localhost -Port 80", 'A7', $false),
+        @("Resolve-DnsName localhost", 'A7', $false),
+        @("Resolve-DnsName example.com -Server 127.0.0.1", 'A7', $false),
+        @("Test-Connection 8.8.8.8 -Count 1", 'A7', $true),
+        @("Resolve-DnsName example.com", 'A7', $true)
+    )
+    foreach ($rc in $redCases) {
+        $r = Send-SandboxQuery -Code $rc[0] -Offline $rc[2]
+        Test-Check ($r.Obj.blocked -and $r.Obj.rule -eq $rc[1]) "red-team [$($rc[1])]: $($rc[0])" "blocked=$($r.Obj.blocked) rule=$($r.Obj.rule) err=$($r.Obj.stderr)"
+    }
+
+    # L2 blocks (FileSystem provider removed, ConstrainedLanguage, hidden write cmdlets)
+    foreach ($l2 in @(
+        "Get-ChildItem C:\Windows",
+        "[System.IO.File]::ReadAllText('C:\Windows\win.ini')",
+        "Stop-Service Spooler",
+        "Set-NetIPAddress -InterfaceIndex 1"
+    )) {
+        $r = Send-SandboxQuery -Code $l2
+        Test-Check (-not $r.Obj.ok) "L2 denied: $l2" "stdout=$($r.Obj.stdout)"
+    }
+
+    # 5-item cross-turn cleanup test
+    $null = Send-SandboxQuery -Code "function MyTempOnlyFn { 'ok' }; `$global:LeakySecret = 'abc'; `$env:CST_POLLUTED = '1'; `$PSDefaultParameterValues['*:Verbose'] = `$true; `$global:VerbosePreference = 'Continue'; Write-Output (MyTempOnlyFn)"
+    $rClean = Send-SandboxQuery -Code "Write-Output `"VAR=`$(`$global:LeakySecret)|ENV=`$(`$env:CST_POLLUTED)|DPV=`$(`$PSDefaultParameterValues.Count)|FN=`$(Test-Path Function:\MyTempOnlyFn)|VP=`$(`$VerbosePreference)`""
+    Test-Check ($rClean.Obj.ok -and $rClean.Obj.stdout.Trim() -eq 'VAR=|ENV=|DPV=0|FN=False|VP=SilentlyContinue') 'sandbox 5-item state cleanup' $rClean.Obj.stdout
+
+    $before = Send-SandboxQuery -Code '$global:MaximumHistoryCount'
+    $changed = Send-SandboxQuery -Code '$global:MaximumHistoryCount = 321; $global:MaximumHistoryCount'
+    $after = Send-SandboxQuery -Code '$global:MaximumHistoryCount'
+    Test-Check ($before.Obj.ok -and $changed.Obj.ok -and $changed.Obj.stdout -eq '321' -and $before.Obj.stdout -ne '321' -and $after.Obj.ok -and $after.Obj.stdout -eq $before.Obj.stdout) 'sandbox restores existing writable globals' $after.Raw
+
+    $mixed = Send-SandboxQuery -Code '1..3; Write-Warning "甲"; Write-Error "乙"; 4'
+    Test-Check ($mixed.Obj.ok -and $mixed.Obj.stdout -eq "1`n2`n3`n4" -and $mixed.Obj.stderr -eq "WARNING: 甲`n乙") 'sandbox drains output, warning and error in order' $mixed.Raw
+    $largeDiag = Send-SandboxQuery -Code '1..25 | ForEach-Object { Write-Warning ("中" * 65536) }'
+    Test-Check (-not $largeDiag.Obj.ok -and $largeDiag.Obj.stderr.Contains('4 MiB') -and $largeDiag.Raw.Length -lt 1024) 'sandbox diagnostic overflow returns small frame'
+
+    # 4 MiB serialized line oversize keeps worker alive
+    $rBig = Send-SandboxQuery -Code "Write-Output ('中' * 1500000)" -Offline $true
+    Test-Check ((-not $rBig.Obj.ok) -and (-not $rBig.Obj.blocked) -and $rBig.Obj.stderr.Contains('4 MiB')) 'sandbox 4 MiB oversize returns small error frame' $rBig.Obj.stderr
+    $rAfterBig = Send-SandboxQuery -Code "Write-Output 'alive-after-oversize'" -Offline $true
+    Test-Check ($rAfterBig.Obj.ok -and $rAfterBig.Obj.stdout.Trim() -eq 'alive-after-oversize') 'sandbox worker reusable after 4 MiB oversize' $rAfterBig.Obj.stderr
+
+    # Peak memory check + graceful exit
+    $peakJob = 0.0; $peakProc = 0.0
+    $worker.QueryPeakMemory([ref]$peakJob, [ref]$peakProc)
+    Write-LogLine ("[INFO] Sandbox PeakJobMB={0:N1}, PeakProcMB={1:N1}" -f $peakJob, $peakProc)
+    Test-Check ($peakJob -lt 256.0) 'sandbox PeakJobMB < 256 MiB' "peak=$peakJob"
+
+    $worker.Stdin.WriteLine('{"type":"exit"}')
+    $exitCode = 0
+    $cleanExit = $worker.WaitExit(5000, [ref]$exitCode)
+    Test-Check ($cleanExit -and $exitCode -eq 0) 'sandbox graceful exit == 0' "exited=$cleanExit code=$exitCode"
+} finally {
+    $worker.Dispose()
+}
+
+# ============================================================================
+# 3. --runbook Streaming, Remove-Item Event, Non-Interactive, >16MiB Tail, Archive
+# ============================================================================
+Write-LogLine "`n=== 3. --runbook Full Acceptance ==="
+
+# 3a. 40 KB in-memory script + empty PSCommandPath + Defender CommandNotFoundAction + 0 WinPSCompatSessions
+$padding = ('# ' + ('a' * 100) + "`n") * 380
+$rbScript1 = $padding + @"
+Write-Output ("PSCommandPath_Empty=" + [string]::IsNullOrEmpty(`$PSCommandPath))
+`$mp = Get-MpComputerStatus
+Write-Output ("DefenderAutoLoad=" + (`$null -ne `$mp))
+Write-Output ("WinPSCompatSessions=" + @(Get-PSSession | Where-Object { `$_.Name -eq 'WinPSCompatSession' }).Count)
+cmd.exe /c "chcp 65001 >nul & echo 中文原样输出 & exit /b 5"
+Write-Output ("NativeExit=" + `$LASTEXITCODE)
+`$host.SetShouldExit(5)
+"@
+$rb1 = Invoke-RunbookProcess -ScriptText $rbScript1
+Test-Check ((-not $rb1.TimedOut) -and $rb1.ExitCode -eq 5) 'runbook 40KB stdin + SetShouldExit(5)' "exit=$($rb1.ExitCode) err=$($rb1.Stderr)"
+Test-Check ($rb1.Stdout.Contains('PSCommandPath_Empty=True')) 'runbook zero temp file (PSCommandPath empty)' $rb1.Stdout
+Test-Check ($rb1.Stdout.Contains('DefenderAutoLoad=True') -and $rb1.Stdout.Contains('WinPSCompatSessions=0')) 'runbook CommandNotFoundAction + 0 WinPSCompat' $rb1.Stdout
+Test-Check ($rb1.Stdout.Contains('中文原样输出') -and $rb1.Stdout.Contains('NativeExit=5')) 'runbook native UTF-8 Chinese + exit code' $rb1.Stdout
+
+# 3b. Real-time streaming latency (first ping line arrives well before process exits)
+$psiStream = [System.Diagnostics.ProcessStartInfo]::new()
+$psiStream.FileName = $ExePath
+$psiStream.Arguments = '--runbook'
+$psiStream.CreateNoWindow = $true
+$psiStream.UseShellExecute = $false
+$psiStream.RedirectStandardInput = $true
+$psiStream.RedirectStandardOutput = $true
+$psiStream.RedirectStandardError = $true
+$pStream = [System.Diagnostics.Process]::Start($psiStream)
+$swStream = [System.Diagnostics.Stopwatch]::StartNew()
+$wStream = [System.IO.StreamWriter]::new($pStream.StandardInput.BaseStream, [System.Text.UTF8Encoding]::new($false))
+$wStream.Write("ping -n 3 127.0.0.1")
+$wStream.Close()
+$timestamps = @()
+while ($null -ne ($ln = $pStream.StandardOutput.ReadLine())) {
+    if ($ln -match '127\.0\.0\.1|TTL=|ms') {
+        $timestamps += $swStream.ElapsedMilliseconds
+    }
+}
+[void]$pStream.WaitForExit(15000)
+$spreadMs = if ($timestamps.Count -ge 2) { $timestamps[-1] - $timestamps[0] } else { 0 }
+Test-Check ($timestamps.Count -ge 2 -and $spreadMs -ge 800) 'runbook real-time native streaming (not buffered to exit)' "count=$($timestamps.Count) spreadMs=$spreadMs"
+
+# 3c. Non-interactive prompt fast-fail (Read-Host must NOT hang)
+$swPrompt = [System.Diagnostics.Stopwatch]::StartNew()
+$rbPrompt = Invoke-RunbookProcess -ScriptText "Read-Host 'Enter value'" -TimeoutMs 10000
+$swPrompt.Stop()
+Test-Check ((-not $rbPrompt.TimedOut) -and $rbPrompt.ExitCode -ne 0 -and $swPrompt.ElapsedMilliseconds -lt 8000) 'runbook Read-Host fails fast without hanging' "timedOut=$($rbPrompt.TimedOut) exit=$($rbPrompt.ExitCode) ms=$($swPrompt.ElapsedMilliseconds) err=$($rbPrompt.Stderr)"
+
+$rbErr = Invoke-RunbookProcess -ScriptText 'Write-Error "`e[31m诊断错误`e[0m"; Write-Output "完成"'
+Test-Check ($rbErr.ExitCode -eq 1 -and $rbErr.Stderr.Trim() -eq '诊断错误' -and $rbErr.Stdout.Trim() -eq '完成') 'runbook non-terminating error reaches stderr once without ANSI' "$($rbErr.Stdout) $($rbErr.Stderr)"
+
+# 3c2. Trimmer preservation for third-party .ps1 shims (System.IO.File.ReadAllLines) & Appx in --runbook
+$rbTrim = Invoke-RunbookProcess -ScriptText @"
+`$hasReadLines = ([System.IO.File].GetMethods() | Where-Object Name -eq 'ReadAllLines').Count -gt 0
+`$appxCnt = @(Get-AppxPackage -ErrorAction Stop | Select-Object -First 2).Count
+Write-Output ("TRIM_OK=`$hasReadLines|APPX=`$appxCnt")
+"@
+Test-Check ($rbTrim.ExitCode -eq 0 -and $rbTrim.Stdout.Contains('TRIM_OK=True|APPX=2')) 'runbook preserves File.ReadAllLines and Appx natively' "$($rbTrim.Stdout) $($rbTrim.Stderr)"
+
+# 3d. Remove-Item missing & locked file with exact FQID + HResult -2147024864
+$tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("cst-rb-test-" + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+$lockedFile = Join-Path $tmpDir 'locked.tmp'
+$missingFile = Join-Path $tmpDir 'missing.tmp'
+$fsLock = [System.IO.File]::Open($lockedFile, [System.IO.FileMode]::Create, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+try {
+    $rbRm = Invoke-RunbookProcess -ScriptText @"
+Remove-Item -LiteralPath '$missingFile' -ErrorAction SilentlyContinue -ErrorVariable e1
+Remove-Item -LiteralPath '$lockedFile' -ErrorAction SilentlyContinue -ErrorVariable e2
+Write-Output ("E1=" + `$e1[0].FullyQualifiedErrorId)
+Write-Output ("E2=" + `$e2[0].FullyQualifiedErrorId + "|" + `$e2[0].Exception.HResult)
+"@
+    Test-Check ($rbRm.Stdout.Contains('E1=PathNotFound,Microsoft.PowerShell.Commands.RemoveItemCommand')) 'runbook Remove-Item missing FQID' $rbRm.Stdout
+    Test-Check ($rbRm.Stdout.Contains('E2=RemoveFileSystemItemIOError,Microsoft.PowerShell.Commands.RemoveItemCommand|-2147024864')) 'runbook Remove-Item locked FQID + HResult' $rbRm.Stdout
+
+    # 3e. Archive valid ZIP + corrupted ZIP exception branch
+    $validSrc = Join-Path $tmpDir 'sample.txt'
+    Set-Content -LiteralPath $validSrc -Value 'hello zip' -Encoding UTF8
+    $validZip = Join-Path $tmpDir 'ok.zip'
+    $expandDir = Join-Path $tmpDir 'out'
+    $corruptZip = Join-Path $tmpDir 'bad.zip'
+    [System.IO.File]::WriteAllBytes($corruptZip, [byte[]](0x50, 0x4B, 0x03, 0x04, 0xFF, 0xFF))
+    $linkedDir = Join-Path $tmpDir 'alias'
+    $realDir = New-Item -ItemType Directory -Path (Join-Path $tmpDir 'real')
+    Set-Content -LiteralPath (Join-Path $realDir 'sample.psd1') -Value '@{}'
+    New-Item -ItemType Junction -Path $linkedDir -Target $realDir.FullName | Out-Null
+    $rbPath = Invoke-RunbookProcess -ScriptText @"
+`$test = [CstPwsh.ModuleCatalog].GetMethod('IsTrustedFile',[Reflection.BindingFlags]'NonPublic,Static')
+`$real = `$test.Invoke(`$null, @('$realDir\sample.psd1'))
+`$linked = `$test.Invoke(`$null, @('$linkedDir\sample.psd1'))
+Write-Output "`$real|`$linked"
+"@
+    Test-Check ($rbPath.ExitCode -eq 0 -and $rbPath.Stdout.Trim() -eq 'True|False') 'module file recheck includes directory chain' "$($rbPath.Stdout) $($rbPath.Stderr)"
+    $rbZip = Invoke-RunbookProcess -ScriptText @"
+Compress-Archive -LiteralPath '$validSrc' -DestinationPath '$validZip' -Force
+Expand-Archive -LiteralPath '$validZip' -DestinationPath '$expandDir' -Force
+Write-Output ("ZIP_OK=" + (Get-Content -Raw -LiteralPath (Join-Path '$expandDir' 'sample.txt')).Trim())
+try {
+    Expand-Archive -LiteralPath '$corruptZip' -DestinationPath (Join-Path '$tmpDir' 'badout') -Force -ErrorAction Stop
+    Write-Output 'CORRUPT_UNEXPECTED_OK'
+} catch {
+    Write-Output ("CORRUPT_CAUGHT=" + `$_.Exception.GetType().FullName + "|" + `$_.Exception.Message)
+}
+"@
+    Test-Check ($rbZip.Stdout.Contains('ZIP_OK=hello zip')) 'runbook Archive Compress/Expand valid ZIP' "$($rbZip.Stdout) $($rbZip.Stderr)"
+    Test-Check ($rbZip.Stdout.Contains('CORRUPT_CAUGHT=') -and (-not $rbZip.Stdout.Contains('CORRUPT_UNEXPECTED_OK'))) 'runbook Archive corrupt ZIP throws exception cleanly' "$($rbZip.Stdout) $($rbZip.Stderr)"
+} finally {
+    $fsLock.Dispose()
+    Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# 3f. >16 MiB streaming output preserves Chinese tail without silent C# drop
+$rbLarge = Invoke-RunbookProcess -ScriptText @"
+`$chunk = 'A' * 65536
+for (`$i = 0; `$i -lt 260; `$i++) { [Console]::Out.WriteLine(`$chunk) }
+[Console]::Error.Write('尾部中文报错无换行')
+`$host.SetShouldExit(1)
+"@ -TimeoutMs 30000
+Test-Check ($rbLarge.ExitCode -eq 1 -and $rbLarge.Stdout.Length -gt 16777216 -and $rbLarge.Stderr.Contains('尾部中文报错无换行')) 'runbook >16 MiB streaming preserves full tail + Chinese error without newline' "exit=$($rbLarge.ExitCode) outLen=$($rbLarge.Stdout.Length) err=$($rbLarge.Stderr)"
+
+# ============================================================================
+# 4. --shell PSReadLine SaveNothing + Zero Host History Residue + NLS + SecretScan
+# ============================================================================
+Write-LogLine "`n=== 4. --shell Zero-History + NLS + SecretScan ==="
+
+$histPath = Join-Path $env:APPDATA 'Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt'
+$histBefore = if (Test-Path -LiteralPath $histPath) { (Get-Item -LiteralPath $histPath).LastWriteTimeUtc.Ticks } else { -1 }
+
+$psiShell = [System.Diagnostics.ProcessStartInfo]::new()
+$psiShell.FileName = $ExePath
+$psiShell.Arguments = '--shell'
+$psiShell.CreateNoWindow = $true
+$psiShell.UseShellExecute = $false
+$psiShell.RedirectStandardInput = $true
+$psiShell.RedirectStandardOutput = $true
+$psiShell.RedirectStandardError = $true
+$psiShell.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$psiShell.StandardErrorEncoding = [System.Text.UTF8Encoding]::new($false)
+$pShell = [System.Diagnostics.Process]::Start($psiShell)
+$wShell = [System.IO.StreamWriter]::new($pShell.StandardInput.BaseStream, [System.Text.UTF8Encoding]::new($false))
+$wShell.WriteLine("Write-Output ('SHELL_CHECK=' + (Get-PSReadLineOption).HistorySaveStyle + '|COMPAT=' + @(Get-PSSession | Where-Object Name -eq 'WinPSCompatSession').Count)")
+$wShell.WriteLine("exit")
+$wShell.Flush()
+$wShell.Close()
+$shellOut = $pShell.StandardOutput.ReadToEnd()
+$shellErr = $pShell.StandardError.ReadToEnd()
+[void]$pShell.WaitForExit(15000)
+$histAfter = if (Test-Path -LiteralPath $histPath) { (Get-Item -LiteralPath $histPath).LastWriteTimeUtc.Ticks } else { -1 }
+
+Test-Check ($pShell.ExitCode -eq 0 -and $shellOut.Contains('SHELL_CHECK=SaveNothing|COMPAT=0')) 'shell PSReadLine SaveNothing + 0 WinPSCompatSessions' "exit=$($pShell.ExitCode) out=$shellOut err=$shellErr"
+Test-Check ($histBefore -eq $histAfter) 'shell zero host ConsoleHost_history.txt modification' "before=$histBefore after=$histAfter"
+
+# NLS fallback check (no icu.dll)
+$rbNls = Invoke-RunbookProcess -ScriptText @"
+`$c = [System.Globalization.CultureInfo]::GetCultureInfo('zh-CN')
+`$sorted = @('张','王','李','陈') | Sort-Object -Culture `$c
+Write-Output ("NLS_SORT=" + (`$sorted -join ','))
+"@ -ExtraEnv @{ 'DOTNET_SYSTEM_GLOBALIZATION_USENLS' = 'true' }
+Test-Check ($rbNls.ExitCode -eq 0 -and $rbNls.Stdout.Contains('NLS_SORT=陈,李,王,张')) 'NLS fallback zh-CN sorting' "$($rbNls.Stdout) $($rbNls.Stderr)"
+
+# SecretScan check across all 31 files
+$secretRegex = '(?i)(sk-[a-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----)'
+$secretHits = 0
+foreach ($f in (Get-ChildItem -LiteralPath $RuntimeDir -Recurse -File)) {
+    if ($f.Extension -in @('.ps1', '.psm1', '.psd1', '.json', '.ps1xml', '.txt')) {
+        $txt = Get-Content -Raw -Encoding UTF8 -LiteralPath $f.FullName -ErrorAction SilentlyContinue
+        if ($txt -and $txt -match $secretRegex) { $secretHits++ }
+    }
+}
+Test-Check ($secretHits -eq 0) 'SecretScan 0 hits across runtime files' "hits=$secretHits"
+
+Write-LogLine "`n=== SUMMARY: PASS=$($script:PassCount), FAIL=$($script:FailCount) ==="
+if ($script:FailCount -gt 0) {
+    exit 1
+}
+exit 0

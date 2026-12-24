@@ -22,5 +22,6 @@ artifacts/
 /pwsh/
 outbox/
 .audit/
+/doc/notes/
 Thumbs.db
 desktop.ini

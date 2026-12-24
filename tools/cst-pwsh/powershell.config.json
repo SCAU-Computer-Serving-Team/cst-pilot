@@ -1,0 +1,8 @@
+{
+  "DisableImplicitWinCompat": true,
+  "WindowsPowerShellCompatibilityModuleDenyList": [
+    "PSScheduledJob",
+    "BestPractices",
+    "UpdateServices"
+  ]
+}

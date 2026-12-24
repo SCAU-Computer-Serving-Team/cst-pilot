@@ -6,10 +6,11 @@ import { test } from 'node:test';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
-async function collectMarkdown(directory) {
+async function collectMarkdown(directory, skipDirs = new Set()) {
   const entries = await readdir(directory, { withFileTypes: true });
   const results = [];
   for (const entry of entries) {
+    if (entry.isDirectory() && skipDirs.has(entry.name)) continue;
     const full = resolve(directory, entry.name);
     if (entry.isDirectory()) {
       results.push(...(await collectMarkdown(full)));
@@ -21,7 +22,7 @@ async function collectMarkdown(directory) {
 }
 
 const files = [
-  ...(await collectMarkdown(resolve(root, 'doc'))),
+  ...(await collectMarkdown(resolve(root, 'doc'), new Set(['notes']))),
   ...(await collectMarkdown(resolve(root, 'design/asset'))),
   ...['README.md', 'PRIVACY.md', 'CHANGELOG.md', 'DESIGN.md', 'AGENTS.md', 'THIRD-PARTY-NOTICES.md'].map(name => resolve(root, name)),
 ];
