@@ -304,6 +304,54 @@ pub(crate) fn build_runbook_env_entries(
             ),
         );
     }
+    if let Some(drive_str) = env_map
+        .get("SYSTEMDRIVE")
+        .and_then(|(_, v)| v.to_str())
+        .map(str::to_owned)
+    {
+        for (upper, canonical, suffix) in [
+            ("PROGRAMDATA", "ProgramData", r"\ProgramData"),
+            ("PROGRAMFILES", "ProgramFiles", r"\Program Files"),
+            (
+                "PROGRAMFILES(X86)",
+                "ProgramFiles(x86)",
+                r"\Program Files (x86)",
+            ),
+            ("PROGRAMW6432", "ProgramW6432", r"\Program Files"),
+            (
+                "COMMONPROGRAMFILES",
+                "CommonProgramFiles",
+                r"\Program Files\Common Files",
+            ),
+            (
+                "COMMONPROGRAMFILES(X86)",
+                "CommonProgramFiles(x86)",
+                r"\Program Files (x86)\Common Files",
+            ),
+            (
+                "COMMONPROGRAMW6432",
+                "CommonProgramW6432",
+                r"\Program Files\Common Files",
+            ),
+        ] {
+            env_map.entry(upper.to_owned()).or_insert_with(|| {
+                (
+                    canonical.to_owned(),
+                    OsString::from(format!("{drive_str}{suffix}")),
+                )
+            });
+        }
+    }
+    if env_map.contains_key("PROGRAMDATA") && !env_map.contains_key("ALLUSERSPROFILE") {
+        expandable.insert("ALLUSERSPROFILE".to_owned());
+        env_map.insert(
+            "ALLUSERSPROFILE".to_owned(),
+            (
+                "ALLUSERSPROFILE".to_owned(),
+                OsString::from("%PROGRAMDATA%"),
+            ),
+        );
+    }
 
     let snapshot: BTreeMap<String, String> = env_map
         .iter()
@@ -314,7 +362,11 @@ pub(crate) fn build_runbook_env_entries(
             && text.contains('%')
             && let Some((_, value)) = env_map.get_mut(key)
         {
-            *value = OsString::from(expand_percent_vars(text, &snapshot, Some(&expandable)));
+            *value = OsString::from(expand_percent_vars(
+                text,
+                &snapshot,
+                PercentExpandMode::OnlyExpandable(&expandable),
+            ));
         }
     }
 
@@ -323,9 +375,13 @@ pub(crate) fn build_runbook_env_entries(
         .filter_map(|(upper, (_, v))| Some((upper.clone(), v.to_str()?.to_owned())))
         .collect();
 
+    // Expand `%VAR%` in registry `PATH` and `TEMP`/`TMP` even when installers or `setx` saved them
+    // (or referenced home vars like `PNPM_HOME`/`NVM_SYMLINK`) as `REG_SZ`, while keeping already-
+    // expanded process environment literals unexpanded. Unknown or cyclic placeholders remain intact
+    // so `local_win_dir_key` still rejects unresolved paths.
     let expand_candidate = |(value, expand): (&str, bool), lookup: &_| {
-        if expand {
-            expand_percent_vars(value, lookup, None)
+        if expand && value.contains('%') {
+            expand_percent_vars(value, lookup, PercentExpandMode::RecursiveAll)
         } else {
             value.to_owned()
         }
@@ -339,11 +395,11 @@ pub(crate) fn build_runbook_env_entries(
             .map(|s| format!(r"{}\Temp", s.trim_end_matches(['\\', '/'])));
         let windows_temp = clean_windows.join("Temp");
         [
-            find_env_value_ci(user_env, key),
-            find_env_value_ci(volatile_user_env, key),
+            find_env_value_ci(user_env, key).map(|(v, _)| (v, true)),
+            find_env_value_ci(volatile_user_env, key).map(|(v, _)| (v, true)),
             find_os_env_value_ci(process_env, key),
             local_temp.as_deref().map(|s| (s, false)),
-            find_env_value_ci(machine_env, key),
+            find_env_value_ci(machine_env, key).map(|(v, _)| (v, true)),
             windows_temp.to_str().map(|s| (s, false)),
         ]
         .into_iter()
@@ -385,9 +441,9 @@ pub(crate) fn build_runbook_env_entries(
     }
 
     for raw_path in [
-        find_env_value_ci(machine_env, "PATH"),
-        find_env_value_ci(volatile_user_env, "PATH"),
-        find_env_value_ci(user_env, "PATH"),
+        find_env_value_ci(machine_env, "PATH").map(|(v, _)| (v, true)),
+        find_env_value_ci(volatile_user_env, "PATH").map(|(v, _)| (v, true)),
+        find_env_value_ci(user_env, "PATH").map(|(v, _)| (v, true)),
         find_os_env_value_ci(process_env, "PATH"),
     ]
     .into_iter()
@@ -588,10 +644,17 @@ fn find_os_env_value_ci<'a>(
 }
 
 #[cfg(any(windows, test))]
+#[derive(Clone, Copy)]
+enum PercentExpandMode<'a> {
+    OnlyExpandable(&'a HashSet<String>),
+    RecursiveAll,
+}
+
+#[cfg(any(windows, test))]
 fn expand_percent_vars(
     input: &str,
     values: &BTreeMap<String, String>,
-    expandable: Option<&HashSet<String>>,
+    mode: PercentExpandMode<'_>,
 ) -> String {
     const MAX_BYTES: usize = 96 * 1024;
     const MAX_UNITS: usize = 32_766;
@@ -606,7 +669,7 @@ fn expand_percent_vars(
     fn expand(
         mut rest: &str,
         values: &BTreeMap<String, String>,
-        expandable: Option<&HashSet<String>>,
+        mode: PercentExpandMode<'_>,
         stack: &mut Vec<String>,
         budget: &mut usize,
         out: &mut String,
@@ -619,12 +682,16 @@ fn expand_percent_vars(
             push(out, prefix)?;
             let key = env_key(name);
             if let Some(value) = values.get(&key).filter(|_| !key.is_empty()) {
-                if expandable.is_some_and(|keys| keys.contains(&key)) {
+                let recurse = match mode {
+                    PercentExpandMode::OnlyExpandable(keys) => keys.contains(&key),
+                    PercentExpandMode::RecursiveAll => value.contains('%'),
+                };
+                if recurse {
                     if stack.len() >= 16 || stack.contains(&key) {
                         push(out, &rest[prefix.len()..rest.len() - after.len()])?;
                     } else {
                         stack.push(key);
-                        expand(value, values, expandable, stack, budget, out)?;
+                        expand(value, values, mode, stack, budget, out)?;
                         stack.pop();
                     }
                 } else {
@@ -638,19 +705,10 @@ fn expand_percent_vars(
         push(out, rest)
     }
 
-    // Expand only registry values marked REG_EXPAND_SZ. Unknown and cyclic references
-    // stay visible for the caller to reject when a fully resolved path is required.
+    // Unknown and cyclic references stay visible so callers reject unresolved paths.
     let mut out = String::new();
     let mut budget = 2048;
-    if expand(
-        input,
-        values,
-        expandable,
-        &mut Vec::new(),
-        &mut budget,
-        &mut out,
-    )
-    .is_some()
+    if expand(input, values, mode, &mut Vec::new(), &mut budget, &mut out).is_some()
         && out.encode_utf16().count() <= MAX_UNITS
     {
         out
@@ -879,8 +937,12 @@ mod runbook_environment_tests {
     }
 
     #[test]
-    fn path_temp_and_tmp_expand_only_registry_expand_strings() {
-        for (registry, expand) in [(true, false), (true, true), (false, false)] {
+    fn path_temp_and_tmp_expand_registry_entries_but_not_process_literals() {
+        for (registry, expand, should_expand) in [
+            (true, false, true),
+            (true, true, true),
+            (false, false, false),
+        ] {
             let values = [
                 ("PATH", r"%BASE%\bin"),
                 ("TEMP", r"%BASE%\temp"),
@@ -915,11 +977,11 @@ mod runbook_environment_tests {
                     .unwrap()
                     .split(';')
                     .any(|p| p == r"C:\env-typed\bin"),
-                expand
+                should_expand
             );
             assert_eq!(
                 env["TEMP"],
-                if expand {
+                if should_expand {
                     r"C:\env-typed\temp"
                 } else {
                     r"C:\fallback-temp"
@@ -927,7 +989,7 @@ mod runbook_environment_tests {
             );
             assert_eq!(
                 env["TMP"],
-                if expand {
+                if should_expand {
                     r"C:\env-typed\tmp"
                 } else {
                     r"C:\fallback-tmp"
@@ -963,17 +1025,45 @@ mod runbook_environment_tests {
             ("VAR".into(), "中文".into()),
             ("A".into(), "%B%".into()),
             ("B".into(), "%A%".into()),
+            ("CHAIN1".into(), "%CHAIN2%\\bin".into()),
+            ("CHAIN2".into(), "C:\\Tools".into()),
             ("BIG".into(), "x".repeat(50_000)),
         ]);
+        let none = HashSet::new();
         assert_eq!(
-            expand_percent_vars("%MISSING%%VAR%/%%VAR%%/", &lookup, None),
+            expand_percent_vars(
+                "%MISSING%%VAR%/%%VAR%%/",
+                &lookup,
+                PercentExpandMode::OnlyExpandable(&none)
+            ),
             "%MISSING%中文/%%VAR%%/"
         );
         let expandable = HashSet::from(["A".into(), "B".into()]);
-        assert!(expand_percent_vars("%A%/x", &lookup, Some(&expandable)).contains('%'));
-        assert_eq!(expand_percent_vars("%A%/x", &lookup, None), "%B%/x");
+        assert!(
+            expand_percent_vars(
+                "%A%/x",
+                &lookup,
+                PercentExpandMode::OnlyExpandable(&expandable)
+            )
+            .contains('%')
+        );
         assert_eq!(
-            expand_percent_vars("%BIG%%BIG%", &lookup, None),
+            expand_percent_vars("%A%/x", &lookup, PercentExpandMode::OnlyExpandable(&none)),
+            "%B%/x"
+        );
+        assert_eq!(
+            expand_percent_vars("%CHAIN1%", &lookup, PercentExpandMode::RecursiveAll),
+            "C:\\Tools\\bin"
+        );
+        assert!(
+            expand_percent_vars("%A%/x", &lookup, PercentExpandMode::RecursiveAll).contains('%')
+        );
+        assert_eq!(
+            expand_percent_vars(
+                "%BIG%%BIG%",
+                &lookup,
+                PercentExpandMode::OnlyExpandable(&none)
+            ),
             "%BIG%%BIG%"
         );
     }

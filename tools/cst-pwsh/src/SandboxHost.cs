@@ -478,15 +478,28 @@ internal static class SandboxHost
                 });
 
                 // Verify the actually loaded module identity matches our pre-verified System32 path
+                // (or a Windows GAC assembly whose ModuleBase is that System32 module folder, e.g. SecureBoot/TPM).
                 var loadedModuleInfo = imported.Select(static o => o.BaseObject).OfType<PSModuleInfo>().FirstOrDefault();
                 if (loadedModuleInfo is null || string.IsNullOrEmpty(loadedModuleInfo.Path))
                 {
                     throw new InvalidOperationException($"模块 {moduleName} 导入未返回有效路径。");
                 }
                 var actualFull = Path.GetFullPath(loadedModuleInfo.Path);
-                var expectedDir = Path.GetDirectoryName(trustedPath) ?? _sysModulesRoot;
+                var expectedDir = Path.GetFullPath(Path.GetDirectoryName(trustedPath) ?? _sysModulesRoot);
+                var actualModuleBase = string.IsNullOrEmpty(loadedModuleInfo.ModuleBase)
+                    ? string.Empty
+                    : Path.GetFullPath(loadedModuleInfo.ModuleBase);
+                var gacRoot = Path.GetFullPath(Path.Combine(Program.GetWindowsRoot(), @"Microsoft.NET\assembly"))
+                    .TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                var inExpectedDir = string.Equals(
+                    Path.GetDirectoryName(actualFull),
+                    expectedDir,
+                    StringComparison.OrdinalIgnoreCase);
+                var inWindowsGac = string.Equals(actualModuleBase, expectedDir, StringComparison.OrdinalIgnoreCase)
+                    && actualFull.StartsWith(gacRoot, StringComparison.OrdinalIgnoreCase)
+                    && actualFull.EndsWith(".dll", StringComparison.OrdinalIgnoreCase);
                 if (!loadedModuleInfo.Name.Equals(moduleName, StringComparison.OrdinalIgnoreCase) ||
-                    !string.Equals(Path.GetDirectoryName(actualFull), expectedDir, StringComparison.OrdinalIgnoreCase) ||
+                    (!inExpectedDir && !inWindowsGac) ||
                     !ModuleCatalog.IsTrustedFile(actualFull))
                 {
                     throw new InvalidOperationException($"模块 {moduleName} 实际加载路径异常：{actualFull}。");

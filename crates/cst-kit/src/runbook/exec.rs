@@ -1736,6 +1736,83 @@ mod tests {
         }
     }
 
+    #[test]
+    fn runbook_env_expands_percent_vars_in_reg_sz_path_and_chained_cli_homes() {
+        let system_dir = Path::new(r"X:\TestWindows\System32");
+        let windows_dir = Path::new(r"X:\TestWindows");
+        let kit_root = Path::new(r"D:\Portable\cst-pilot");
+        let machine_env = vec![
+            (
+                "Path".into(),
+                r"%ProgramFiles%\nodejs;%NVM_SYMLINK%".into(),
+                false, // REG_SZ written by installer/setx
+            ),
+            ("ProgramFiles".into(), r"C:\Program Files".into(), false),
+            (
+                "NVM_SYMLINK".into(),
+                r"%ProgramFiles%\nvm-link".into(),
+                false,
+            ),
+        ];
+        let volatile_user_env = vec![("USERPROFILE".into(), r"C:\Users\Demo".into(), false)];
+        let user_env = vec![
+            ("PNPM_HOME".into(), r"%LOCALAPPDATA%\pnpm".into(), false),
+            ("CYCLE_A".into(), r"%CYCLE_B%\bin".into(), false),
+            ("CYCLE_B".into(), r"%CYCLE_A%\bin".into(), false),
+            (
+                "Path".into(),
+                r"%APPDATA%\npm;%PNPM_HOME%;%USERPROFILE%\.cargo\bin;%CYCLE_A%;%UNKNOWN_VAR%\bin"
+                    .into(),
+                false, // REG_SZ
+            ),
+            ("TEMP".into(), r"%LOCALAPPDATA%\Temp".into(), false),
+            ("LITERAL".into(), r"%USERPROFILE%".into(), false),
+        ];
+        let entries = build_runbook_env_entries(
+            system_dir,
+            windows_dir,
+            kit_root,
+            RunbookEnvSources {
+                process: &[],
+                machine: &machine_env,
+                volatile_user: &volatile_user_env,
+                user: &user_env,
+            },
+            |path| path == Path::new(r"C:\Users\Demo\AppData\Local\Temp"),
+        )
+        .unwrap();
+        let find = |key: &str| {
+            entries
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                .map(|(_, v)| v.to_string_lossy().into_owned())
+        };
+        let path = find("PATH").expect("PATH present").replace('/', "\\");
+        let segments: Vec<&str> = path.split(';').collect();
+        for expected in [
+            r"C:\Program Files\nodejs",
+            r"C:\Program Files\nvm-link",
+            r"C:\Users\Demo\AppData\Roaming\npm",
+            r"C:\Users\Demo\AppData\Local\pnpm",
+            r"C:\Users\Demo\.cargo\bin",
+        ] {
+            assert!(
+                segments.contains(&expected),
+                "missing expanded REG_SZ PATH segment {expected} in {segments:?}"
+            );
+        }
+        assert!(
+            !segments.iter().any(|s| s.contains('%')),
+            "unresolved or cyclic placeholder leaked into PATH: {segments:?}"
+        );
+        assert_eq!(
+            find("TEMP").as_deref(),
+            Some(r"C:\Users\Demo\AppData\Local\Temp")
+        );
+        // Non-PATH REG_SZ values keep literal `%...%` unchanged.
+        assert_eq!(find("LITERAL").as_deref(), Some(r"%USERPROFILE%"));
+    }
+
     #[cfg(windows)]
     fn copy_dir_recursive_for_test(src: &Path, dst: &Path) {
         std::fs::create_dir_all(dst).unwrap();

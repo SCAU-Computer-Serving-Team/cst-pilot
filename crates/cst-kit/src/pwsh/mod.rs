@@ -63,7 +63,7 @@ pub struct PwshOutput {
     pub elapsed_ms: Option<u64>,
 }
 
-const PWSH_DESCRIPTION: &str = "在降权（Medium IL）且禁止子进程的只读内置 PowerShell 7.6 LTS 沙箱中执行本机诊断与网络排障脚本（直接传原始 PowerShell 7 代码，不包裹 Markdown 代码块）。自动按需加载系统 System32 内置只读模块（如 NetTCPIP、DnsClient、NetSecurity、Storage、PrintManagement、ConfigDefender、PnpDevice、ScheduledTasks、Appx、CimCmdlets），支持常见 Get-*、管道处理与瞬态网络探针（Test-Connection、Test-NetConnection、Resolve-DnsName）。\n- 输出自动脱敏并裁剪至 50 KiB / 2,000 行；若输出为未截断的合法 JSON 对象或数组，将自动解包至 data 字段，便于 codemode 内直接访问。\n- 运行在受限语言模式（ConstrainedLanguage），不支持 [pscustomobject]@{} 与 New-Object，构造结构化对象请改用 @{}、[ordered]@{} 或 Select-Object。\n- 已卸载 FileSystem/WSMan 提供程序，禁用写操作、文件重定向、ForEach-Object -Parallel、后台符 &、Get-WmiObject、Get-Content、Get-Error、Get-CmsMessage、Get-PSHostProcessInfo、BitLocker、外部 .exe 及回环探测；查本地文件请用 read/ls/fffind/ffgrep，写修改命令请用 runbook。";
+const PWSH_DESCRIPTION: &str = "在降权（Medium IL）且禁止子进程的只读内置 PowerShell 7.6 LTS 沙箱中执行本机诊断与网络排障脚本（直接传原始 PowerShell 7 代码，不包裹 Markdown 代码块）。自动按需加载系统 System32 内置只读模块（如 NetAdapter、NetTCPIP、DnsClient、NetSecurity、Storage、PrintManagement、ConfigDefender、PnpDevice、ScheduledTasks、Appx、Microsoft.PowerShell.LocalAccounts、SecureBoot、TrustedPlatformModule、CimCmdlets），支持常见 Get-*、管道处理与瞬态网络探针（Test-Connection、Test-NetConnection、Resolve-DnsName）。\n- 输出自动脱敏并裁剪至 50 KiB / 2,000 行；若输出为未截断的合法 JSON 对象或数组，将自动解包至 data 字段，便于 codemode 内直接访问。\n- 运行在受限语言模式（ConstrainedLanguage），不支持 [pscustomobject]@{} 与 New-Object，构造结构化对象请改用 @{}、[ordered]@{} 或 Select-Object。\n- 已卸载 FileSystem/WSMan 提供程序并清空外部程序路径，且沙箱内 $env:PATH 仅含系统基础目录（查宿主与 runbook 真实 PATH 请读注册表 HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment 与 HKCU:\\Environment；查本地文件目录与外部 CLI 安装请用 read/ls/fffind/ffgrep，勿在沙箱内对 C:\\ 调 Test-Path 或 Get-Command）。查 SMB 共享请改用 Get-CimInstance -Namespace root/Microsoft/Windows/SMB -ClassName MSFT_SmbShare。禁用写操作、文件重定向、ForEach-Object -Parallel、后台符 &、Get-WmiObject、Get-Content、Get-Error、Get-CmsMessage、Get-PSHostProcessInfo、BitLocker、外部 .exe 及回环探测；写修改命令请用 runbook。";
 
 pub fn definition(
     root: &Path,
@@ -102,7 +102,7 @@ pub fn definition(
     );
     def.prompt_guidelines = Some(vec![
         "查注册表键用 Get-ItemProperty 时优先接 Select-Object * -ExcludeProperty PS* 避免反射属性噪音；结构化输出给 codemode 时先 Select-Object 挑字段再 ConvertTo-Json -Depth 4 -Compress。".into(),
-        "写操作或外部 .exe 命令（bcdedit/dism/sfc）请改用 runbook；查本地文件请用 read/ls/fffind/ffgrep；查 BitLocker 请用 bitlocker。".into(),
+        "写操作或外部 .exe 命令（bcdedit/dism/sfc）请改用 runbook；查本地文件与外部 CLI 存在性请用 read/ls/fffind/ffgrep（沙箱无 FileSystem 且 $env:PATH 仅含系统目录，查宿主真实 PATH 读注册表 Environment 键）；查 SMB 共享用 Get-CimInstance -Namespace root/Microsoft/Windows/SMB -ClassName MSFT_SmbShare；查 BitLocker 请用 bitlocker。".into(),
     ]);
     def.replay_policy = ToolReplayPolicy::Safe;
     def.execution_mode = Some(ToolExecutionMode::Sequential);

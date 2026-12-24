@@ -415,6 +415,16 @@ try {
     $rDisk = Send-SandboxQuery -Code "Get-Disk | Select-Object -First 1 Number, FriendlyName" -NeedModules @('Storage')
     Test-Check ($rDisk.Obj.ok -and $rDisk.Obj.stdout.Contains('FriendlyName')) 'sandbox on-demand Storage Get-Disk' $rDisk.Obj.stderr
 
+    # Trimmer preservation (Appx WinRT) & Windows GAC module identity (SecureBoot / TPM)
+    $rAppx = Send-SandboxQuery -Code "Get-AppxPackage | Select-Object -First 2 Name, Version | ConvertTo-Json -Compress" -Offline $true
+    Test-Check ($rAppx.Obj.ok -and $rAppx.Obj.stdout.Contains('Name')) 'sandbox Appx Get-AppxPackage works natively' $rAppx.Obj.stderr
+
+    $rSecBoot = Send-SandboxQuery -Code "Get-Command Confirm-SecureBootUEFI | Select-Object Name, ModuleName | ConvertTo-Json -Compress" -NeedModules @('SecureBoot') -Offline $true
+    Test-Check ($rSecBoot.Obj.ok -and $rSecBoot.Obj.stdout.Contains('Confirm-SecureBootUEFI')) 'sandbox on-demand SecureBoot GAC module load' $rSecBoot.Obj.stderr
+
+    $rTpm = Send-SandboxQuery -Code "Get-Command Get-Tpm | Select-Object Name, ModuleName | ConvertTo-Json -Compress" -NeedModules @('TrustedPlatformModule') -Offline $true
+    Test-Check ($rTpm.Obj.ok -and $rTpm.Obj.stdout.Contains('Get-Tpm')) 'sandbox on-demand TrustedPlatformModule GAC module load' $rTpm.Obj.stderr
+
     # CIM positive + AssociatedInstance positive
     $rCim = Send-SandboxQuery -Code "Get-CimInstance Win32_BIOS | Select-Object Manufacturer, SMBIOSBIOSVersion"
     Test-Check ($rCim.Obj.ok -and $rCim.Obj.stdout.Contains('Manufacturer')) 'sandbox Get-CimInstance Win32_BIOS' $rCim.Obj.stderr
@@ -605,6 +615,14 @@ Test-Check ((-not $rbPrompt.TimedOut) -and $rbPrompt.ExitCode -ne 0 -and $swProm
 
 $rbErr = Invoke-RunbookProcess -ScriptText 'Write-Error "`e[31m诊断错误`e[0m"; Write-Output "完成"'
 Test-Check ($rbErr.ExitCode -eq 1 -and $rbErr.Stderr.Trim() -eq '诊断错误' -and $rbErr.Stdout.Trim() -eq '完成') 'runbook non-terminating error reaches stderr once without ANSI' "$($rbErr.Stdout) $($rbErr.Stderr)"
+
+# 3c2. Trimmer preservation for third-party .ps1 shims (System.IO.File.ReadAllLines) & Appx in --runbook
+$rbTrim = Invoke-RunbookProcess -ScriptText @"
+`$hasReadLines = ([System.IO.File].GetMethods() | Where-Object Name -eq 'ReadAllLines').Count -gt 0
+`$appxCnt = @(Get-AppxPackage -ErrorAction Stop | Select-Object -First 2).Count
+Write-Output ("TRIM_OK=`$hasReadLines|APPX=`$appxCnt")
+"@
+Test-Check ($rbTrim.ExitCode -eq 0 -and $rbTrim.Stdout.Contains('TRIM_OK=True|APPX=2')) 'runbook preserves File.ReadAllLines and Appx natively' "$($rbTrim.Stdout) $($rbTrim.Stderr)"
 
 # 3d. Remove-Item missing & locked file with exact FQID + HResult -2147024864
 $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("cst-rb-test-" + [Guid]::NewGuid().ToString('N'))

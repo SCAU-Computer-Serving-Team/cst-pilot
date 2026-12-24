@@ -68,6 +68,16 @@
   <ItemGroup Condition="'$(TrimProfile)' == 'balanced'">
     <!-- Keep host assembly and reflection-heavy PowerShell/PSReadLine/maintenance BCL assemblies intact -->
     <TrimmerRootAssembly Include="cst-pwsh" />
+    <TrimmerRootAssembly Include="System.Runtime.CompilerServices.Unsafe" />
+    <TrimmerRootAssembly Include="System.ObjectModel" />
+    <TrimmerRootAssembly Include="System.ComponentModel" />
+    <TrimmerRootAssembly Include="System.Numerics.Vectors" />
+    <TrimmerRootAssembly Include="System.Memory" />
+    <TrimmerRootAssembly Include="System.Reflection.TypeExtensions" />
+    <TrimmerRootAssembly Include="System.Text.Encoding" />
+    <TrimmerRootAssembly Include="System.IO.FileSystem" />
+    <TrimmerRootAssembly Include="System.Collections.Specialized" />
+    <TrimmerRootAssembly Include="System.Text.RegularExpressions" />
     <TrimmerRootAssembly Include="Microsoft.PowerShell.PSReadLine" />
     <TrimmerRootAssembly Include="Microsoft.PowerShell.Pager" />
     <TrimmerRootAssembly Include="Microsoft.PowerShell.PSReadLine.Polyfiller" />

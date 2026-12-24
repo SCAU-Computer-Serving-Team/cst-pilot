@@ -12,8 +12,8 @@ description: pwsh 只读内置 PowerShell 7.6 LTS 诊断与网络排障沙箱。
 | 场景 | 选用通道 | 说明 |
 |---|---|---|
 | 网络配置与连通性 | `pwsh` | `Get-NetIPAddress`/`Get-NetRoute`/`Get-DnsClientServerAddress`/`Resolve-DnsName`/`Test-Connection`/`Test-NetConnection`/`Get-NetFirewallProfile`/`Show-NetFirewallRule` |
-| 系统长尾查询 | `pwsh` | 注册表（`HKLM:\`/`HKCU:\`，其他根键用 `Registry::HKEY_CLASSES_ROOT\...`）、证书（`Cert:\LocalMachine\My`）、环境变量（`$env:`）及 `ScheduledTasks`/`PrintManagement`/`ConfigDefender`/`Appx`/`Storage`/`CimCmdlets` |
-| 本地文件与目录 | `read` / `ls` / `fffind` / `ffgrep` | 沙箱无 `FileSystem` 提供程序，对 `C:\...` 调 `Test-Path` 会静默返回 `False` |
+| 系统长尾查询 | `pwsh` | 注册表（`HKLM:\`/`HKCU:\`，其他根键用 `Registry::HKEY_CLASSES_ROOT\...`）、证书（`Cert:\LocalMachine\My`）、环境变量（`$env:`）及 `NetAdapter`/`ScheduledTasks`/`PrintManagement`/`ConfigDefender`/`Appx`/`Storage`/`Microsoft.PowerShell.LocalAccounts`/`SecureBoot`/`TrustedPlatformModule`/`CimCmdlets`。查 SMB 共享请用 `Get-CimInstance -Namespace root/Microsoft/Windows/SMB -ClassName MSFT_SmbShare`（`SmbShare` 模块初始化依赖磁盘提供程序，沙箱内不可导入） |
+| 本地文件、目录与外部 CLI | `read` / `ls` / `fffind` / `ffgrep` | 沙箱已移除 `FileSystem` 提供程序与外部程序路径，且 `$env:PATH` 仅含最小系统目录（宿主与 `runbook` 实际使用的完整 `PATH` 须通过 `pwsh` 读注册表 `HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment` 与 `HKCU:\Environment` 核查）。对 `C:\...` 调 `Test-Path` 会静默返回 `False`，调 `Get-Command` 查 `npm`/`scoop`/`dotnet` 等外部工具会返回空 |
 | BitLocker 解锁与状态 | `bitlocker` | 沙箱已禁用 `BitLocker` 模块 |
 | 写配置与外部 `.exe` | `runbook` / 内置 PowerShell 终端 | 写配置或跑 `netsh`/`ipconfig`/`powercfg`/`schtasks`/`bcdedit`/`dism`/`sfc` 优先走 `runbook` 卡片。受权限限制读不到的系统项，指引队员打开内置 PowerShell 终端补查 |
 
