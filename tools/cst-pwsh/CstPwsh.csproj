@@ -1,0 +1,151 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows7.0</TargetFramework>
+    <AssemblyName>cst-pwsh</AssemblyName>
+    <RootNamespace>CstPwsh</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <DisableImplicitNuGetFallbackFolder>true</DisableImplicitNuGetFallbackFolder>
+
+    <!-- Single-file compressed managed payload + flat native DLLs (no R2R bloat) -->
+    <PublishReadyToRun>false</PublishReadyToRun>
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>false</IncludeNativeLibrariesForSelfExtract>
+
+    <!-- Strip debugger/ETW/localization bloat while preserving Windows ICU + Win32 NLS fallback -->
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <DebuggerSupport>false</DebuggerSupport>
+    <EventSourceSupport>false</EventSourceSupport>
+    <UseSystemResourceKeys>false</UseSystemResourceKeys>
+    <EnableUnsafeBinaryFormatterSerialization>false</EnableUnsafeBinaryFormatterSerialization>
+    <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
+    <MetadataUpdaterSupport>false</MetadataUpdaterSupport>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+
+    <!-- Strict TrimProfile enum: balanced | conservative -->
+    <TrimProfile Condition="'$(TrimProfile)' == ''">balanced</TrimProfile>
+    <PublishTrimmed Condition="'$(TrimProfile)' == 'balanced'">true</PublishTrimmed>
+    <TrimMode Condition="'$(TrimProfile)' == 'balanced'">partial</TrimMode>
+    <SuppressTrimAnalysisWarnings Condition="'$(AuditTrimWarnings)' != 'true'">true</SuppressTrimAnalysisWarnings>
+  </PropertyGroup>
+
+  <Target Name="ValidateBuildProperties" BeforeTargets="BeforeBuild;Restore">
+    <Error Condition="'$(TrimProfile)' != 'balanced' And '$(TrimProfile)' != 'conservative'"
+           Text="Invalid TrimProfile '$(TrimProfile)'. Allowed values: balanced, conservative." />
+    <Error Condition="'$(PSReadLineModuleDir)' == '' Or !Exists('$(PSReadLineModuleDir)\Microsoft.PowerShell.PSReadLine.dll')"
+           Text="PSReadLineModuleDir must point to the hash-verified PSReadLine module directory (run build-runtime.ps1)." />
+  </Target>
+
+  <ItemGroup>
+    <!-- Direct PowerShell 7.6.11 LTS core sub-packages (avoiding Microsoft.PowerShell.SDK meta-package + Roslyn) -->
+    <PackageReference Include="System.Management.Automation" Version="7.6.11" />
+    <PackageReference Include="Microsoft.PowerShell.Commands.Utility" Version="7.6.11" />
+    <PackageReference Include="Microsoft.PowerShell.Commands.Management" Version="7.6.11" />
+    <PackageReference Include="Microsoft.PowerShell.Commands.Diagnostics" Version="7.6.11" />
+    <PackageReference Include="Microsoft.PowerShell.Security" Version="7.6.11" />
+    <PackageReference Include="Microsoft.PowerShell.CoreCLR.Eventing" Version="7.6.11" />
+    <PackageReference Include="Microsoft.Management.Infrastructure.CimCmdlets" Version="7.6.11" />
+    <PackageReference Include="Microsoft.PowerShell.ConsoleHost" Version="7.6.11" />
+    <PackageReference Include="System.Diagnostics.PerformanceCounter" Version="10.0.16" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Reference hash-verified PSReadLine binaries so ILLink retains 100% of BCL APIs PSReadLine invokes -->
+    <Reference Include="$(PSReadLineModuleDir)\Microsoft.PowerShell.PSReadLine.dll" />
+    <Reference Include="$(PSReadLineModuleDir)\Microsoft.PowerShell.Pager.dll" />
+    <Reference Include="$(PSReadLineModuleDir)\net6plus\Microsoft.PowerShell.PSReadLine.Polyfiller.dll" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TrimProfile)' == 'balanced'">
+    <!-- Keep host assembly and reflection-heavy PowerShell/PSReadLine/maintenance BCL assemblies intact -->
+    <TrimmerRootAssembly Include="cst-pwsh" />
+    <TrimmerRootAssembly Include="System.Runtime.CompilerServices.Unsafe" />
+    <TrimmerRootAssembly Include="System.ObjectModel" />
+    <TrimmerRootAssembly Include="System.ComponentModel" />
+    <TrimmerRootAssembly Include="System.Numerics.Vectors" />
+    <TrimmerRootAssembly Include="System.Memory" />
+    <TrimmerRootAssembly Include="System.Reflection.TypeExtensions" />
+    <TrimmerRootAssembly Include="System.Text.Encoding" />
+    <TrimmerRootAssembly Include="System.IO.FileSystem" />
+    <TrimmerRootAssembly Include="System.Collections.Specialized" />
+    <TrimmerRootAssembly Include="System.Text.RegularExpressions" />
+    <TrimmerRootAssembly Include="Microsoft.PowerShell.PSReadLine" />
+    <TrimmerRootAssembly Include="Microsoft.PowerShell.Pager" />
+    <TrimmerRootAssembly Include="Microsoft.PowerShell.PSReadLine.Polyfiller" />
+    <TrimmerRootAssembly Include="System.Management.Automation" />
+    <TrimmerRootAssembly Include="Microsoft.PowerShell.Commands.Utility" />
+    <TrimmerRootAssembly Include="Microsoft.PowerShell.Commands.Management" />
+    <TrimmerRootAssembly Include="Microsoft.PowerShell.Commands.Diagnostics" />
+    <TrimmerRootAssembly Include="Microsoft.PowerShell.Security" />
+    <TrimmerRootAssembly Include="Microsoft.PowerShell.CoreCLR.Eventing" />
+    <TrimmerRootAssembly Include="microsoft.management.infrastructure" />
+    <TrimmerRootAssembly Include="Microsoft.Management.Infrastructure.CimCmdlets" />
+    <TrimmerRootAssembly Include="microsoft.management.infrastructure.native" />
+    <TrimmerRootAssembly Include="Microsoft.PowerShell.ConsoleHost" />
+    <TrimmerRootAssembly Include="Microsoft.PowerShell.MarkdownRender" />
+    <TrimmerRootAssembly Include="Markdig.Signed" />
+    <TrimmerRootAssembly Include="Newtonsoft.Json" />
+    <TrimmerRootAssembly Include="Microsoft.ApplicationInsights" />
+    <TrimmerRootAssembly Include="System.DirectoryServices" />
+    <TrimmerRootAssembly Include="System.Diagnostics.EventLog" />
+    <TrimmerRootAssembly Include="System.Diagnostics.PerformanceCounter" />
+    <TrimmerRootAssembly Include="System.ServiceProcess.ServiceController" />
+    <TrimmerRootAssembly Include="System.Management" />
+    <TrimmerRootAssembly Include="mscorlib" />
+    <TrimmerRootAssembly Include="netstandard" />
+    <TrimmerRootAssembly Include="System" />
+    <TrimmerRootAssembly Include="System.Core" />
+    <TrimmerRootAssembly Include="System.Xml" />
+    <TrimmerRootAssembly Include="System.Security" />
+    <TrimmerRootAssembly Include="System.Security.Cryptography" />
+    <TrimmerRootAssembly Include="System.Runtime" />
+    <TrimmerRootAssembly Include="System.Runtime.InteropServices" />
+    <TrimmerRootAssembly Include="System.ComponentModel.TypeConverter" />
+    <TrimmerRootAssembly Include="System.Private.Xml" />
+    <TrimmerRootAssembly Include="System.Xml.XmlSerializer" />
+    <TrimmerRootAssembly Include="Microsoft.Win32.Registry" />
+    <TrimmerRootAssembly Include="Microsoft.Win32.Registry.AccessControl" />
+    <TrimmerRootAssembly Include="System.IO.FileSystem.AccessControl" />
+    <TrimmerRootAssembly Include="System.IO.Compression" />
+    <TrimmerRootAssembly Include="System.IO.Compression.ZipFile" />
+    <TrimmerRootAssembly Include="System.Net.NameResolution" />
+    <TrimmerRootAssembly Include="System.Net.NetworkInformation" />
+    <TrimmerRootAssembly Include="System.Net.Ping" />
+    <TrimmerRootAssembly Include="System.Net.Sockets" />
+    <TrimmerRootAssembly Include="System.Net.Http" />
+    <TrimmerRootAssembly Include="System.Net.Mail" />
+    <TrimmerRootAssembly Include="System.Security.AccessControl" />
+    <TrimmerRootAssembly Include="System.Security.Principal.Windows" />
+    <TrimmerRootAssembly Include="System.Security.Cryptography.X509Certificates" />
+    <TrimmerRootAssembly Include="System.Diagnostics.Process" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="rules.json" LogicalName="CstPwsh.rules.json" />
+    <None Include="powershell.config.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- Strip Roslyn, ref/, debugger/ETW/QUIC/SQL native bloat and root-only duplicate PSReadLine DLLs BEFORE single-file bundling -->
+  <Target Name="StripUnusedPublishFiles" AfterTargets="ComputeFilesToPublish" BeforeTargets="_ComputeFilesToBundle;GenerateSingleFileBundle">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+        Condition="$([System.String]::Copy('%(Filename)').StartsWith('Microsoft.CodeAnalysis', System.StringComparison.OrdinalIgnoreCase))" />
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+        Condition="$([System.String]::Copy('%(RelativePath)').StartsWith('ref\', System.StringComparison.OrdinalIgnoreCase)) Or $([System.String]::Copy('%(RelativePath)').StartsWith('ref/', System.StringComparison.OrdinalIgnoreCase))" />
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+        Condition="'%(RelativePath)' == 'msquic.dll' Or '%(RelativePath)' == 'sni.dll' Or '%(RelativePath)' == 'createdump.exe' Or $([System.String]::Copy('%(RelativePath)').StartsWith('mscord', System.StringComparison.OrdinalIgnoreCase)) Or '%(RelativePath)' == 'clretwrc.dll' Or '%(RelativePath)' == 'clrgcexp.dll'" />
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+        Condition="'%(Extension)' == '.pdb' Or '%(Extension)' == '.xml' Or '%(RelativePath)' == 'build.manifest' Or '%(RelativePath)' == 'build.manifest.sig' Or '%(RelativePath)' == 'Microsoft.PowerShell.PSReadLine.dll' Or '%(RelativePath)' == 'Microsoft.PowerShell.Pager.dll' Or '%(RelativePath)' == 'Microsoft.PowerShell.PSReadLine.Polyfiller.dll'" />
+    </ItemGroup>
+  </Target>
+
+</Project>

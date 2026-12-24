@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "runtimeVersion": "7.6.11-cst.1",
+  "powershellVersion": "7.6.11",
+  "dotnetSdkVersion": "10.0.405",
+  "platform": "win-x64",
+  "protocolVersion": 1,
+  "defaultTrimProfile": "balanced",
+  "officialReleaseArchive": {
+    "fileName": "PowerShell-7.6.11-win-x64.zip",
+    "url": "https://github.com/PowerShell/PowerShell/releases/download/v7.6.11/PowerShell-7.6.11-win-x64.zip"
+  },
+  "expectedRootFiles": [
+    "cst-pwsh.exe",
+    "powershell.config.json",
+    "pwrshplugin.dll",
+    "PowerShell.Core.Instrumentation.dll",
+    "getfilesiginforedist.dll",
+    "microsoft.management.infrastructure.native.unmanaged.dll"
+  ],
+  "moduleFiles": [
+    {
+      "path": "Modules/CimCmdlets/CimCmdlets.psd1",
+      "bytes": 15199,
+      "sha256": "88d08969129ad3407a29819c0a01cbff401bbccdfaf08dd7f2ca0d5ce22543c3"
+    },
+    {
+      "path": "Modules/Microsoft.PowerShell.Archive/.signature.p7s",
+      "bytes": 13129,
+      "sha256": "6b9bf284f1e52de1c8e5848b8c6bbdc9c5c32f670230c87f872e813b7c94e145"
+    },
+    {
+      "path": "Modules/Microsoft.PowerShell.Archive/en-US/ArchiveResources.psd1",
+      "bytes": 17691,
+      "sha256": "e5ec59e038024da598c0f2a8e596f6f8b365a80194f54221f97097c994e45bea"
+    },
+    {
+      "path": "Modules/Microsoft.PowerShell.Archive/Microsoft.PowerShell.Archive.psd1",
+      "bytes": 14843,
+      "sha256": "5e58c210a5d14adfc87f165794f8ce57b22e6a10cc7d681a211a6aaa28f5a348"
+    },
+    {
+      "path": "Modules/Microsoft.PowerShell.Archive/Microsoft.PowerShell.Archive.psm1",
+      "bytes": 73882,
+      "sha256": "e758a81f5274ef6c249d537623f5ac57348cc4725e9d6ea48e6792c557fe8870"
+    },
+    {
+      "path": "Modules/Microsoft.PowerShell.Diagnostics/Diagnostics.format.ps1xml",
+      "bytes": 18306,
+      "sha256": "8390a2a97e9be21bce51264ab90824b19a1ded3a6753badf3e82d82bdbf21e52"
+    },
+    {
+      "path": "Modules/Microsoft.PowerShell.Diagnostics/Event.format.ps1xml",
+      "bytes": 20806,
+      "sha256": "1c63c9dfb666453b64a10a2d11d716d00269d6e5b1eead90174b331dd452c7a6"
+    },
+    {
+      "path": "Modules/Microsoft.PowerShell.Diagnostics/GetEvent.types.ps1xml",
+      "bytes": 20266,
+      "sha256": "d58f39f151d617439bc3d19e280d010d21bc35865269e70c09a8aae5fd8f92a6"
+    },
+    {
+      "path": "Modules/Microsoft.PowerShell.Diagnostics/Microsoft.PowerShell.Diagnostics.psd1",
+      "bytes": 14847,
+      "sha256": "a5d5b0ba866a7bafeadfbbd74095896b8d9fe9f63521eaa0a809c29ac6b634ca"
+    },
+    {
+      "path": "Modules/Microsoft.PowerShell.Host/Microsoft.PowerShell.Host.psd1",
+      "bytes": 14725,
+      "sha256": "e10ccb0d9d8123d9ebed2e4e8ebfa011282b2155b5a69f067b36a6d683018f17"
+    },
+    {
+      "path": "Modules/Microsoft.PowerShell.Management/Microsoft.PowerShell.Management.psd1",
+      "bytes": 16052,
+      "sha256": "e824426633c295ed111b69702f1d91b76294f2802dbd1d5409f8f7eb1c9322a9"
+    },
+    {
+      "path": "Modules/Microsoft.PowerShell.Security/Microsoft.PowerShell.Security.psd1",
+      "bytes": 15415,
+      "sha256": "fcf6ceab40a322289e03dbbf5ec67b66f0d1e28b3fa36c17d24aba58cf0fb1e0"
+    },
+    {
+      "path": "Modules/Microsoft.PowerShell.Security/Security.types.ps1xml",
+      "bytes": 20149,
+      "sha256": "0f6fbb5936c00f2dd5a572158c8bc6984037ad0b88d11a342dbf9156e7c0f871"
+    },
+    {
+      "path": "Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1",
+      "bytes": 16826,
+      "sha256": "a775fabb09c7716fc17fa3980656dd7b025f37d1c8d851b0c4bd3b4d3ae7fcb0"
+    },
+    {
+      "path": "Modules/PSReadLine/.signature.p7s",
+      "bytes": 12873,
+      "sha256": "ecdf2c3bc44d32af003fd81bef96e83f19d7efc9658c07f7d78687f105f721a4"
+    },
+    {
+      "path": "Modules/PSReadLine/Changes.txt",
+      "bytes": 41347,
+      "sha256": "e18c4d35a40a544877378b36b7d86b5c79daed0c6e7a55c3027c4f0f998426c0"
+    },
+    {
+      "path": "Modules/PSReadLine/License.txt",
+      "bytes": 1324,
+      "sha256": "25c2fdfcdc653f65629233f5ef217a83287733d3c0299c207b0bca865508c463"
+    },
+    {
+      "path": "Modules/PSReadLine/Microsoft.PowerShell.Pager.dll",
+      "bytes": 16784,
+      "sha256": "451994c3d3e38d939b4fa5f8594d0207840f45e7a210aa75f81aef85aa17c592"
+    },
+    {
+      "path": "Modules/PSReadLine/Microsoft.PowerShell.PSReadLine.dll",
+      "bytes": 339528,
+      "sha256": "f8e3a5b7e3e8cad2130ce10647564a2a0ea15d98db8a0cc8d589f80154c108e2"
+    },
+    {
+      "path": "Modules/PSReadLine/net6plus/Microsoft.PowerShell.PSReadLine.Polyfiller.dll",
+      "bytes": 14920,
+      "sha256": "6d33ea289b405c64bf5daa9c59e459596cac59ece399d0d215ee9f3d46afd675"
+    },
+    {
+      "path": "Modules/PSReadLine/netstd/Microsoft.PowerShell.PSReadLine.Polyfiller.dll",
+      "bytes": 16928,
+      "sha256": "2e63dc86d9240243ccfb07da5d0b4fce2bc5ce5f9952658a7ce68c26bcd3e14c"
+    },
+    {
+      "path": "Modules/PSReadLine/PSReadLine.format.ps1xml",
+      "bytes": 26820,
+      "sha256": "1ca887463598d38aa18236a97a4193b2228d1d8434fa73cc8c7932f42a0565cf"
+    },
+    {
+      "path": "Modules/PSReadLine/PSReadLine.psd1",
+      "bytes": 15471,
+      "sha256": "dd8766bd4db0c1d17111b81d145d32448f61f48451d51c780a79be9ca98d837e"
+    },
+    {
+      "path": "Modules/PSReadLine/PSReadLine.psm1",
+      "bytes": 15076,
+      "sha256": "9bc0252f616067ca5ef1d0328ec0b97c7d31c757f9fc80adee234ea6132a9c7e"
+    },
+    {
+      "path": "Modules/PSReadLine/SamplePSReadLineProfile.ps1",
+      "bytes": 41594,
+      "sha256": "53b518b3d72afeb6c8a3f4abf079c93cebaf7100a12c93668b83a4d4bcd45795"
+    }
+  ]
+}
