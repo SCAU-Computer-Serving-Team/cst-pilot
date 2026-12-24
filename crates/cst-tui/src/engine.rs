@@ -315,6 +315,7 @@ pub enum TuiAction {
     NavigateExport,
     NavigateScopedModels,
     NavigateLogin(Option<String>),
+    OpenPwshShell,
     OpenWeb,
     SwitchToGui,
     UpdateTheme(ThemeModeDto),
@@ -3605,6 +3606,20 @@ impl TuiEngine {
                     });
                 }
                 vec![TuiAction::DraftMutated]
+            }
+            ParsedSlashCommand::Shell => {
+                self.editor.clear();
+                vec![TuiAction::DraftMutated, TuiAction::OpenPwshShell]
+            }
+            ParsedSlashCommand::ShellInvalid(_) => {
+                self.editor.clear();
+                vec![
+                    TuiAction::DraftMutated,
+                    TuiAction::ShowError(
+                        "`/shell` 不接受参数，请直接输入 `/shell` 打开内置 PowerShell 终端。"
+                            .to_owned(),
+                    ),
+                ]
             }
             ParsedSlashCommand::Web => {
                 self.editor.clear();

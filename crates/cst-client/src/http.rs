@@ -11,8 +11,9 @@ use crate::error::ClientError;
 use crate::state::{
     AccountStatusDto, AppHealthDto, CodemodeSettingsDto, ConnectionProbeResultDto,
     DesktopSettingsDto, DesktopSettingsPatchDto, LifecycleReportDto, MissingKeyClaimDto,
-    ModelsSnapshot, ProviderStatusDto, SessionSummary, TuiSettingsDto, TuiSettingsPatchDto,
-    UiHintsDto, UpdateStateDto, UpdateStatusDto, WebOpenDto, WebSearchSettingsDto,
+    ModelsSnapshot, ProviderStatusDto, PwshShellCloseAllDto, PwshShellLaunchDto, SessionSummary,
+    TuiSettingsDto, TuiSettingsPatchDto, UiHintsDto, UpdateStateDto, UpdateStatusDto, WebOpenDto,
+    WebSearchSettingsDto,
 };
 
 /// Loopback HTTP client pinned to `127.0.0.1:<port>` with environment proxies disabled,
@@ -259,6 +260,78 @@ impl AppHttpClient {
             None,
         );
         Ok(parsed.unwrap_or(Value::Null))
+    }
+
+    /// Sends a strict empty-body `POST` request (no `Content-Type`, zero bytes in body),
+    /// required by parameterless endpoints such as `/api/pwsh/shell`.
+    pub async fn request_empty_post<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        timeout: Option<Duration>,
+    ) -> Result<T, ClientError> {
+        let started = std::time::Instant::now();
+        let req_id = Self::next_http_request_id();
+        let url = self.loopback_url(path)?;
+        let key = format!("app-{}", Uuid::now_v7().simple());
+        let resp = self
+            .client
+            .post(url)
+            .header("Host", &self.host_header)
+            .header("X-CST-Client", "app")
+            .header("X-CST-Request-Id", &req_id)
+            .header("Authorization", self.auth_header_value())
+            .header("Idempotency-Key", key)
+            .timeout(timeout.unwrap_or(Duration::from_secs(15)))
+            .send()
+            .await
+            .map_err(|e| {
+                let msg = format!("无法连接本机后台服务：{e}");
+                self.emit_http_roundtrip(
+                    "POST",
+                    path,
+                    &req_id,
+                    None,
+                    started.elapsed().as_millis() as u64,
+                    Some(&msg),
+                );
+                ClientError::Disconnected(msg)
+            })?;
+        let status = resp.status().as_u16();
+        let bytes = resp.bytes().await.map_err(|e| {
+            let msg = format!("读取本机后台服务响应中断：{e}");
+            self.emit_http_roundtrip(
+                "POST",
+                path,
+                &req_id,
+                Some(status),
+                started.elapsed().as_millis() as u64,
+                Some(&msg),
+            );
+            ClientError::Disconnected(msg)
+        })?;
+        let parsed: Option<Value> = serde_json::from_slice(&bytes).ok();
+        let dur_ms = started.elapsed().as_millis() as u64;
+        if !(200..300).contains(&status) {
+            let err = ClientError::from_http_response(status, parsed.as_ref());
+            self.emit_http_roundtrip("POST", path, &req_id, Some(status), dur_ms, Some(&err.to_string()));
+            return Err(err);
+        }
+        self.emit_http_roundtrip("POST", path, &req_id, Some(status), dur_ms, None);
+        serde_json::from_value(parsed.unwrap_or(Value::Null)).map_err(|e| ClientError::Server {
+            status: 200,
+            code: "invalid_response".into(),
+            message: format!("解析服务端响应失败：{e}"),
+        })
+    }
+
+    pub async fn open_pwsh_shell(&self) -> Result<PwshShellLaunchDto, ClientError> {
+        self.request_empty_post("/api/pwsh/shell", Some(Duration::from_secs(10)))
+            .await
+    }
+
+    pub async fn close_all_pwsh_shells(&self) -> Result<PwshShellCloseAllDto, ClientError> {
+        self.request_empty_post("/api/pwsh/shell/close-all", Some(Duration::from_secs(10)))
+            .await
     }
 
     pub async fn request_bytes(

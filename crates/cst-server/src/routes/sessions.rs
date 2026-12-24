@@ -570,11 +570,18 @@ pub async fn handle_sessions_route(
                     "已通过配置禁用命令清单运行，仅支持复制命令",
                 ));
             }
+            if plan.engine.as_deref() != Some(cst_kit::runbook::model::BUNDLED_PWSH7_ENGINE) {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "runbook_legacy_engine",
+                    "该命令清单基于旧版 PowerShell 5.1 生成，请让助手重新生成后再运行",
+                ));
+            }
             if state.runbook_executor.is_none() && !state.is_runbook_exec_available() {
                 return Err(ApiError::new(
                     StatusCode::BAD_REQUEST,
                     "runbook_exec_unavailable",
-                    "当前系统未检测到 Windows PowerShell 5.1，仅支持复制命令",
+                    "当前内置 PowerShell 7 运行时不可用，暂禁用卡片运行",
                 ));
             }
             if !cst_kit::runbook::exec::plan_matches_current_machine(

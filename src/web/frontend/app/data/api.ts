@@ -197,6 +197,46 @@ export type CatalogRefreshResult = {
 export function refreshModelCatalog(): Promise<CatalogRefreshResult> {
 	return apiJson<CatalogRefreshResult>("/api/models/refresh", { method: "POST" });
 }
+
+export type PwshShellLaunchResult = {
+	pid: number;
+	activeShells: number;
+	elevated: boolean;
+};
+
+/** 严格空体无查询串 POST，拉起独立内置 PowerShell 7 终端窗口。 */
+export async function openPwshShell(): Promise<PwshShellLaunchResult> {
+	const releaseForeground = beginForegroundRequest();
+	try {
+		let response: Response;
+		try {
+			response = await fetch("/api/pwsh/shell", {
+				method: "POST",
+				cache: "no-store",
+				credentials: "same-origin",
+				headers: {
+					"X-CST-Web-Request": "1",
+					"Idempotency-Key": crypto.randomUUID(),
+				},
+			});
+		} catch (error) {
+			throw new Error("无法连接 CST Pilot 服务，请确认程序仍在运行后重试。", { cause: error });
+		}
+		const data: unknown = await response.json().catch(() => null);
+		if (!response.ok) {
+			const message = (data as ApiError | null)?.error?.message;
+			const code = (data as ApiError | null)?.error?.code;
+			throw new ApiFailure(
+				typeof message === "string" ? message : `无法打开内置 PowerShell 终端（${response.status}）。`,
+				response.status,
+				code,
+			);
+		}
+		return data as PwshShellLaunchResult;
+	} finally {
+		releaseForeground();
+	}
+}
 export type ApiKeyStartBody = {
 	key?: string;
 	baseUrl?: string;

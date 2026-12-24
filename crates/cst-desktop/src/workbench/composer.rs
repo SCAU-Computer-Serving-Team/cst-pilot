@@ -97,6 +97,7 @@ pub enum SlashNavigationTarget {
     Tree,
     Export,
     ForkLatest,
+    OpenPwshShell,
 }
 
 #[derive(Debug, Clone)]
@@ -168,7 +169,7 @@ pub const SLASH_CATALOG: &[SlashEntrySpec] = &[
     SlashEntrySpec {
         command: "/skill:runbook",
         short_label: "runbook",
-        description: "生成可审阅的手动修复命令清单",
+        description: "生成可审阅的内置 PowerShell 7 修复命令清单",
         is_skill_or_token: true,
         nav_target: None,
     },
@@ -189,9 +190,16 @@ pub const SLASH_CATALOG: &[SlashEntrySpec] = &[
     SlashEntrySpec {
         command: "/skill:pwsh",
         short_label: "pwsh",
-        description: "只读 Windows PowerShell 5.1 诊断与网络排障",
+        description: "只读内置 PowerShell 7 诊断与网络排障",
         is_skill_or_token: true,
         nav_target: None,
+    },
+    SlashEntrySpec {
+        command: "/shell",
+        short_label: "shell",
+        description: "打开内置 PowerShell 终端",
+        is_skill_or_token: false,
+        nav_target: Some(SlashNavigationTarget::OpenPwshShell),
     },
     SlashEntrySpec {
         command: "/compact",
@@ -240,6 +248,7 @@ fn icon_for_token_key(key: &str) -> IconName {
         "driver" => IconName::Settings2,
         "pwsh" => IconName::FileTerminal,
         "runbook" => IconName::FileTerminal,
+        "shell" => IconName::SquareTerminal,
         "bitlocker" => IconName::LockKeyhole,
         "tree" => IconName::GitBranch,
         "export" => IconName::FileText,

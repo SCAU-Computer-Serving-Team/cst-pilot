@@ -23,6 +23,34 @@ pub(crate) fn write_kit_resources(root: &Path) {
     .unwrap();
 }
 
+#[allow(dead_code)]
+pub(crate) fn stage_pwsh_runtime(root: &Path) {
+    let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let src = workspace_root.join("app/tools/pwsh");
+    assert!(
+        src.join("cst-pwsh.exe").is_file(),
+        "missing built-in PowerShell 7 runtime at {}",
+        src.display()
+    );
+    fn copy_dir_recursive(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let dst = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_dir_recursive(&entry.path(), &dst);
+            } else {
+                fs::copy(entry.path(), &dst).unwrap();
+            }
+        }
+    }
+    copy_dir_recursive(&src, &root.join("app/tools/pwsh"));
+}
+
 pub(crate) struct TempDir(pub(crate) PathBuf);
 
 impl TempDir {

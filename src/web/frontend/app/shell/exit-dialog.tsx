@@ -17,6 +17,7 @@ type Lifecycle = {
 	stopping: boolean;
 	activeExports?: number;
 	activeRunbookRuns?: number;
+	activeShells?: number;
 	sessions: {
 		id: string;
 		title?: string;
@@ -118,13 +119,20 @@ export function ExitDialog({ onClose }: { onClose: () => void }) {
 	const activeExports = state?.activeExports ?? 0;
 	const activeRunbookRuns =
 		state?.activeRunbookRuns ?? state?.sessions.reduce((sum, s) => sum + (s.activeRunbookRuns ?? 0), 0) ?? 0;
+	const activeShells = state?.activeShells ?? 0;
 	const unresolvedOutbox = outboxRecords.filter((item) => item.state !== "accepted").length;
 	const hasTasks =
-		runningCount > 0 || pendingInboxCount > 0 || activeExports > 0 || activeRunbookRuns > 0 || unresolvedOutbox > 0;
+		runningCount > 0 ||
+		pendingInboxCount > 0 ||
+		activeExports > 0 ||
+		activeRunbookRuns > 0 ||
+		activeShells > 0 ||
+		unresolvedOutbox > 0;
 	const hasDrafts = unsentDrafts > 0;
 	const pendingItems: string[] = [];
 	if (runningCount > 0) pendingItems.push(`${runningCount} 个运行中会话`);
 	if (activeRunbookRuns > 0) pendingItems.push(`${activeRunbookRuns} 个运行中命令步骤`);
+	if (activeShells > 0) pendingItems.push(`${activeShells} 个内置 PowerShell 终端窗口`);
 	if (activeExports > 0) pendingItems.push(`${activeExports} 个进行中导出`);
 	if (pendingInboxCount + unresolvedOutbox > 0)
 		pendingItems.push(`${pendingInboxCount + unresolvedOutbox} 条待投递或未确认消息`);

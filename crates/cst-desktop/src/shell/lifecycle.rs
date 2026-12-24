@@ -200,6 +200,7 @@ impl AppShell {
                     pending_server_inbox: 0,
                     active_exports: 0,
                     active_runbook_runs,
+                    active_shells: 0,
                     unresolved_local_outbox: local.unresolved_local_outbox,
                     unsent_drafts: local.unsent_drafts,
                 }

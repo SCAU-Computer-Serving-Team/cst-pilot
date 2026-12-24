@@ -205,6 +205,7 @@ type AppStatePayload = {
 	stage: string;
 	channelMode?: string;
 	desktopAttached?: boolean;
+	elevated?: boolean;
 	commands?: string[];
 };
 
@@ -213,6 +214,8 @@ let knownSessionsLoaded = false;
 const knownSessionsListeners = new Set<() => void>();
 let knownCommands: string[] | null = null;
 const knownCommandsListeners = new Set<() => void>();
+let knownElevated: boolean | undefined;
+const knownElevatedListeners = new Set<() => void>();
 let pendingAppState: Promise<AppStatePayload> | null = null;
 
 function publishKnownSessions(rows: readonly SessionRow[]): void {
@@ -224,6 +227,25 @@ function publishKnownSessions(rows: readonly SessionRow[]): void {
 function publishKnownCommands(commands: readonly string[]): void {
 	knownCommands = [...commands];
 	for (const listener of knownCommandsListeners) listener();
+}
+
+function publishKnownElevated(elevated: boolean | undefined): void {
+	if (typeof elevated !== "boolean" || knownElevated === elevated) return;
+	knownElevated = elevated;
+	for (const listener of knownElevatedListeners) listener();
+}
+
+export function useServerElevated(): boolean | undefined {
+	const [elevated, setElevated] = useState<boolean | undefined>(() => knownElevated);
+	useEffect(() => {
+		if (knownElevated !== undefined) setElevated(knownElevated);
+		const sync = () => setElevated(knownElevated);
+		knownElevatedListeners.add(sync);
+		return () => {
+			knownElevatedListeners.delete(sync);
+		};
+	}, []);
+	return elevated;
 }
 
 function fetchAppState(forceFresh = false): Promise<AppStatePayload> {
@@ -298,6 +320,7 @@ export function useSessions() {
 				const state = await fetchAppState(forceFresh);
 				if (sequence !== requestSequence.current) return;
 				if (Array.isArray(state.commands)) publishKnownCommands(state.commands);
+				publishKnownElevated(state.elevated);
 				const nextStage = state.channelMode === "app_active" ? "app_active" : state.stage;
 				const rows = deletions.current.reconcile(state.sessions);
 				updateRows(rows);

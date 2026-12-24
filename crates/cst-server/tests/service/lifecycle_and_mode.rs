@@ -484,6 +484,7 @@ fn cst_server_health_check_cli_validates_kit_fonts_and_version_without_taking_lo
     fs::create_dir_all(bootstrap.parent().unwrap()).unwrap();
     let bootstrap_bytes = fs::read(repo_root.join("app/tools/pwsh-bootstrap.ps1")).unwrap();
     fs::write(&bootstrap, &bootstrap_bytes).unwrap();
+    crate::common::stage_pwsh_runtime(&dir);
 
     // Hold the server single-instance lock to prove `--health-check` runs lock-free!
     let _held_lock = ServerInstanceLock::acquire(&dir).expect("hold instance lock");
@@ -523,15 +524,18 @@ fn cst_server_health_check_cli_validates_kit_fonts_and_version_without_taking_lo
         "cst-pilot v0.9.4"
     );
 
-    fs::write(&bootstrap, b"# bootstrap from a different build").unwrap();
-    let mismatch = Command::new(exe)
+    // Removing `cst-pwsh.exe` from the bundled runtime must fail `--health-check`.
+    let pwsh_exe = dir.join("app/tools/pwsh/cst-pwsh.exe");
+    let pwsh_exe_backup = dir.join("cst-pwsh.exe.bak");
+    fs::rename(&pwsh_exe, &pwsh_exe_backup).unwrap();
+    let missing_runtime = Command::new(exe)
         .arg("--health-check")
         .env("CST_PILOT_ROOT", &dir)
         .output()
-        .expect("spawn cst-server --health-check on mismatched bootstrap");
-    assert!(!mismatch.status.success());
-    assert!(String::from_utf8_lossy(&mismatch.stderr).contains("SHA-256"));
-    fs::write(&bootstrap, &bootstrap_bytes).unwrap();
+        .expect("spawn cst-server --health-check on missing pwsh runtime");
+    assert!(!missing_runtime.status.success());
+    assert!(String::from_utf8_lossy(&missing_runtime.stderr).contains("cst-pwsh.exe"));
+    fs::rename(&pwsh_exe_backup, &pwsh_exe).unwrap();
 
     // Corrupt a bundled font file -> `--health-check` must reject
     fs::write(

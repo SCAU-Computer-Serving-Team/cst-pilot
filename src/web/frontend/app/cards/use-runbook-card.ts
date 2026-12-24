@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TranscriptFormat } from "../conversation/transcript-disclosure";
-import { ApiFailure, apiJson, sessionPath } from "../data/api";
+import { ApiFailure, apiJson, openPwshShell, sessionPath } from "../data/api";
 import type { RunbookExecution } from "../data/web-state";
 import {
 	type KeyboardFocusTone,
@@ -36,6 +36,7 @@ export function useRunbookCard({
 	format?: TranscriptFormat;
 }) {
 	const [busy, setBusy] = useState(false);
+	const [shellBusy, setShellBusy] = useState(false);
 	const [feedback, setFeedback] = useState("");
 	const [exportedDelivery, setExportedDelivery] = useState<typeof view.delivery>(undefined);
 	const [confirmingOrder, setConfirmingOrder] = useState<number[]>([]);
@@ -326,8 +327,24 @@ export function useRunbookCard({
 		}
 	}
 
+	async function openShell() {
+		if (shellBusy) return;
+		setShellBusy(true);
+		setFeedback("");
+		try {
+			const res = await openPwshShell();
+			setFeedback(`已打开内置 PowerShell 终端（${res.elevated ? "管理员" : "普通权限"}）`);
+		} catch (cause) {
+			if (cause instanceof ApiFailure) setFeedback(cause.message);
+			else setFeedback("无法打开内置 PowerShell 终端，请检查服务端状态后重试。");
+		} finally {
+			setShellBusy(false);
+		}
+	}
+
 	return {
 		busy,
+		shellBusy,
 		feedback,
 		confirmingOrder,
 		expandedMap,
@@ -352,5 +369,6 @@ export function useRunbookCard({
 		cancelRun,
 		openFile,
 		exportAndOpen,
+		openShell,
 	};
 }

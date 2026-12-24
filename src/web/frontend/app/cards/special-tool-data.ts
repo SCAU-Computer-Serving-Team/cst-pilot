@@ -99,6 +99,8 @@ export type SpecialToolView =
 			machineMatched: boolean;
 			execAvailable: boolean;
 			execDisabled?: boolean;
+			elevated?: boolean;
+			legacyEngine?: boolean;
 			deprecated?: boolean;
 			deprecatedReason?: string;
 			delivery?: {
@@ -354,6 +356,8 @@ export function mapSpecialTool(call: SpecialToolCall, result?: Message, live = f
 			machineMatched: source?.machineMatched === true,
 			execAvailable: source?.execAvailable === true,
 			execDisabled: source?.execDisabled === true || undefined,
+			elevated: typeof source?.elevated === "boolean" ? source.elevated : undefined,
+			legacyEngine: source?.legacyEngine === true || undefined,
 			deprecated: source?.deprecated === true || undefined,
 			deprecatedReason: string(source?.deprecatedReason).trim() || string(source?.reason).trim() || undefined,
 			summary: !result

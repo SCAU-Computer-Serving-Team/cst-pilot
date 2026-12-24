@@ -1910,6 +1910,29 @@ impl TuiView {
                     self.on_leave_view(cx);
                     cx.emit(TuiViewEvent::NavigateLogin(prov));
                 }
+                TuiAction::OpenPwshShell => {
+                    let client = self.client.clone();
+                    cx.spawn(async move |weak, cx| match client.open_pwsh_shell().await {
+                        Ok(launched) => {
+                            let priv_label = if launched.elevated {
+                                "管理员"
+                            } else {
+                                "普通权限"
+                            };
+                            let _ = weak.update(cx, |_, cx| {
+                                cx.emit(TuiViewEvent::TopNotice(format!(
+                                    "已打开内置 PowerShell 终端（{priv_label}）。"
+                                )));
+                            });
+                        }
+                        Err(err) => {
+                            let _ = weak.update(cx, |_, cx| {
+                                cx.emit(TuiViewEvent::TopError(err.to_string()));
+                            });
+                        }
+                    })
+                    .detach();
+                }
                 TuiAction::OpenWeb => {
                     self.on_leave_view(cx);
                     cx.emit(TuiViewEvent::OpenWeb);

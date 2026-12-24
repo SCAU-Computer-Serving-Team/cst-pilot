@@ -435,14 +435,20 @@ pub async fn handle_app_route(
                     restart_ui,
                     CancellationToken::new(),
                     move || async move {
+                        let active_shells = validation_state.pwsh_shells.active_count();
+                        if active_shells > 0 {
+                            return Err(format!(
+                                "仍有 {active_shells} 个内置 PowerShell 终端窗口正在运行，请先关闭全部内置终端后再重启升级。"
+                            ));
+                        }
                         let sessions = validation_state.pool.lifecycle_snapshot(false).await;
                         if validation_state.exports.active_count() > 0
-                            || sessions
-                                .iter()
-                                .any(|s| s.running || s.pending_inbox_count > 0)
+                            || sessions.iter().any(|s| {
+                                s.running || s.pending_inbox_count > 0 || s.active_runbook_runs > 0
+                            })
                         {
                             return Err(
-                                "仍有运行中会话、未决收件箱或活动导出任务，请结束后重试升级。"
+                                "仍有运行中会话、命令步骤、未决收件箱或活动导出任务，请结束后重试升级。"
                                     .into(),
                             );
                         }
@@ -451,7 +457,7 @@ pub async fn handle_app_route(
                 )
                 .await
                 .map_err(|msg| {
-                    if msg.contains("会话") {
+                    if msg.contains("会话") || msg.contains("内置 PowerShell 终端") {
                         ApiError::new(StatusCode::CONFLICT, "session_busy_for_update", msg)
                     } else {
                         ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "update_failed", msg)

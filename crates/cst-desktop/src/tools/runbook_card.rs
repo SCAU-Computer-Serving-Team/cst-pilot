@@ -39,6 +39,7 @@ use crate::workbench::markdown_view::{
 
 pub type OpenRunbookFn = Rc<dyn Fn(String, String, &mut Window, &mut App)>;
 pub type ExportRunbookFn = Rc<dyn Fn(String, String, &mut Window, &mut App)>;
+pub type OpenPwshShellFn = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type RunRunbookStepFn = Rc<dyn Fn(String, String, usize, bool, &mut Window, &mut App)>;
 pub type CancelRunbookRunFn = Rc<dyn Fn(String, &mut Window, &mut App)>;
 /// `(call_id, step_index, open, restore_focus, window, cx)`
@@ -69,6 +70,8 @@ pub struct RunbookCardProps<'a> {
     pub machine_matched: bool,
     pub exec_available: bool,
     pub exec_disabled: bool,
+    pub elevated: Option<bool>,
+    pub legacy_engine: bool,
     pub delivery: Option<&'a RunbookDeliveryView>,
     pub errors: &'a [String],
     pub details_expanded: bool,
@@ -93,6 +96,7 @@ pub struct RunbookCardCallbacks {
     pub on_toggle_details: crate::tools::ToggleDetailsFn,
     pub on_open_runbook: OpenRunbookFn,
     pub on_export_runbook: ExportRunbookFn,
+    pub on_open_pwsh_shell: OpenPwshShellFn,
     pub on_run_step: RunRunbookStepFn,
     pub on_cancel_run: CancelRunbookRunFn,
     pub on_toggle_confirm: ToggleRunbookConfirmFn,
@@ -120,7 +124,7 @@ fn risk_tier_plain_label(level: &str) -> &'static str {
 
 fn format_shell_plain(shell: &str) -> &'static str {
     match shell.trim().to_ascii_lowercase().as_str() {
-        "powershell" | "pwsh" => "PowerShell",
+        "powershell" | "pwsh" => "内置 PowerShell 7",
         "cmd" => "cmd",
         _ => "环境未知",
     }
@@ -792,12 +796,18 @@ pub fn render_runbook_card<V: 'static>(
         None
     } else if props.exec_disabled {
         Some("已禁用本机运行 · 仅支持复制")
+    } else if props.legacy_engine {
+        Some("历史 5.1 清单 · 请重新生成后运行")
     } else if !props.exec_available {
-        Some("当前环境无 PowerShell 5.1 · 仅支持复制")
+        Some("内置 PowerShell 7 运行时不可用 · 仅支持复制")
     } else if !props.machine_matched {
         Some("历史设备清单 · 仅支持复制")
     } else {
-        Some("点击右侧图标在管理员终端运行")
+        match props.elevated {
+            Some(true) => Some("点击右侧图标运行 · 内置 PowerShell 7 · 管理员"),
+            Some(false) => Some("点击右侧图标运行 · 内置 PowerShell 7 · 普通权限"),
+            None => Some("点击右侧图标运行 · 内置 PowerShell 7"),
+        }
     };
 
     let card_title = if props.title.trim().is_empty() {
@@ -1060,6 +1070,7 @@ pub fn render_runbook_card<V: 'static>(
             let can_execute = is_ps
                 && props.status == SpecialStatus::Success
                 && !props.exec_disabled
+                && !props.legacy_engine
                 && props.exec_available
                 && props.machine_matched
                 && visual_state != StepVisualState::Blocked
@@ -1141,6 +1152,8 @@ pub fn render_runbook_card<V: 'static>(
                 };
                 let left_a11y = if is_confirming {
                     SharedString::from("取消确认")
+                } else if is_ps {
+                    SharedString::from(format!("复制命令（仅兼容内置 PowerShell 7）：{desc_str}"))
                 } else {
                     SharedString::from(format!("复制命令：{desc_str}"))
                 };
@@ -1281,10 +1294,12 @@ pub fn render_runbook_card<V: 'static>(
                         "未通过安全审查，已禁止运行"
                     } else if props.exec_disabled {
                         "已通过配置禁用命令清单运行"
+                    } else if props.legacy_engine {
+                        "历史 5.1 清单，请重新生成后再运行"
                     } else if !can_execute {
                         "当前不可在本机运行"
                     } else {
-                        "运行此命令"
+                        "运行"
                     };
 
                     let (right_ico_name, right_ico_color, right_ico_size) = if is_confirming {
@@ -1650,6 +1665,72 @@ pub fn render_runbook_card<V: 'static>(
     } else {
         get_kbd_focus(footer_file_key.as_ref(), cx)
     };
+    let shell_footer_btn = |kbd_state: &Option<gpui::Entity<RunbookCardKbdState>>,
+                            kbd_tracker: &Option<KbdDynamicBoundsTracker>,
+                            active_kbd_spec: &mut Option<KbdDynamicSpec>,
+                            window: &mut Window,
+                            cx: &mut Context<V>|
+     -> gpui_kit::AnyElement {
+        let footer_shell_key = SharedString::from("footer-shell");
+        let footer_shell_fh = get_kbd_focus(footer_shell_key.as_ref(), cx);
+        if kbd_active
+            && footer_shell_fh
+                .as_ref()
+                .is_some_and(|fh| fh.is_focused(window))
+        {
+            *active_kbd_spec = Some(KbdDynamicSpec::row(footer_shell_key.clone()).with_radius(4.0));
+        }
+        let open_shell_click = Rc::clone(&callbacks.on_open_pwsh_shell);
+        let open_shell_key = Rc::clone(&callbacks.on_open_pwsh_shell);
+        let st_c = kbd_state.clone();
+        let st_k = kbd_state.clone();
+        let shell_btn_id = SharedString::from(format!("runbook-open-shell-btn-{}", props.call_id));
+        let mut btn = apply_scale(div(), scale::CAPTION)
+            .id(shell_btn_id.clone())
+            .test_support()
+            .a11y_button(shell_btn_id, "打开内置 PowerShell 终端")
+            .h(height::INLINE)
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(space::XS)
+            .text_color(palette.text_secondary)
+            .hover(|s| s.text_color(palette.text_primary))
+            .on_click(move |_, w, cx| {
+                if let Some(ref st) = st_c {
+                    st.update(cx, |s, _| s.kbd_active = false);
+                }
+                (open_shell_click)(w, cx);
+            })
+            .on_key_down(move |ev: &KeyDownEvent, w, cx| {
+                if ev.keystroke.modifiers == Modifiers::default()
+                    && !ev.is_held
+                    && matches!(ev.keystroke.key.as_str(), "enter" | "space")
+                {
+                    cx.stop_propagation();
+                    if let Some(ref st) = st_k {
+                        st.update(cx, |s, _| s.kbd_active = true);
+                    }
+                    (open_shell_key)(w, cx);
+                }
+            });
+        if let Some(ref fh) = footer_shell_fh {
+            btn = btn.track_focus(fh).tab_index(0);
+        }
+        if let Some(tr) = kbd_tracker {
+            let tr_s = tr.clone();
+            let k_s = footer_shell_key.clone();
+            btn = btn.on_prepaint(move |b, _, _| tr_s.set(k_s.clone(), b));
+        }
+        btn.child(
+            Icon::new(IconName::SquareTerminal)
+                .size(px(14.0))
+                .text_color(palette.text_secondary),
+        )
+        .child(cjk_inline_label("打开内置 PowerShell 终端"))
+        .into_any_element()
+    };
+
     let left_footer: Option<gpui_kit::AnyElement> = if deprecated {
         let reason_text = props
             .deprecated_reason
@@ -1724,7 +1805,6 @@ pub fn render_runbook_card<V: 'static>(
             .test_support()
             .a11y_button(open_btn_id, format!("打开 {file_label}"))
             .h(height::INLINE)
-            .flex_1()
             .min_w_0()
             .cursor(CursorStyle::PointingHand)
             .flex()
@@ -1758,8 +1838,8 @@ pub fn render_runbook_card<V: 'static>(
             let k_f = footer_file_key.clone();
             btn = btn.on_prepaint(move |b, _, _| tr_f.set(k_f.clone(), b));
         }
-        Some(
-            btn.child(
+        let file_btn = btn
+            .child(
                 Icon::new(IconName::FileText)
                     .size(px(14.0))
                     .text_color(palette.text_secondary),
@@ -1775,8 +1855,19 @@ pub fn render_runbook_card<V: 'static>(
                 Icon::new(IconName::ExternalLink)
                     .size(px(12.0))
                     .text_color(palette.accent_ink),
-            )
-            .into_any_element(),
+            );
+        let shell_btn = shell_footer_btn(&kbd_state, &kbd_tracker, &mut active_kbd_spec, window, cx);
+        Some(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap(space::MD)
+                .child(file_btn)
+                .child(shell_btn)
+                .into_any_element(),
         )
     } else if props.status == SpecialStatus::Success {
         if kbd_active
@@ -1837,8 +1928,8 @@ pub fn render_runbook_card<V: 'static>(
             let k_f = footer_file_key.clone();
             btn = btn.on_prepaint(move |b, _, _| tr_f.set(k_f.clone(), b));
         }
-        Some(
-            btn.child(
+        let export_btn = btn
+            .child(
                 Icon::new(IconName::FileText)
                     .size(px(14.0))
                     .text_color(palette.text_secondary),
@@ -1848,8 +1939,19 @@ pub fn render_runbook_card<V: 'static>(
                 Icon::new(IconName::ExternalLink)
                     .size(px(12.0))
                     .text_color(palette.accent_ink),
-            )
-            .into_any_element(),
+            );
+        let shell_btn = shell_footer_btn(&kbd_state, &kbd_tracker, &mut active_kbd_spec, window, cx);
+        Some(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap(space::MD)
+                .child(export_btn)
+                .child(shell_btn)
+                .into_any_element(),
         )
     } else {
         None

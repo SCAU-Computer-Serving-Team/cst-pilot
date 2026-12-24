@@ -827,7 +827,7 @@ async fn dispatch_api_route(
     }
 
     if let Some(resp) = Box::pin(lifecycle::handle_lifecycle_route(
-        state, caller, method, pathname, raw_body,
+        state, caller, method, pathname, query, raw_body,
     ))
     .await?
     {

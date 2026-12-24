@@ -15,12 +15,13 @@ import {
 	Play,
 	ShieldAlert,
 	Square,
+	SquareTerminal,
 	X,
 } from "lucide-react";
 import { type ReactNode, type RefObject, useEffect, useRef } from "react";
 import { RunningCorner, RunningLight } from "../conversation/running-light";
 import type { TranscriptFormat } from "../conversation/transcript-disclosure";
-import type { RunbookExecution } from "../data/web-state";
+import { type RunbookExecution, useServerElevated } from "../data/web-state";
 import { KbdFocusOverlay, type KeyboardFocusTone, type KeyboardRailPlacement } from "../shell/kbd-focus";
 import { useCopyFeedback } from "../shell/use-copy-feedback";
 import { AnimatedCollapse } from "./animated-collapse";
@@ -37,7 +38,7 @@ function isPowerShell(shell: string): boolean {
 
 function plainShellLabel(shell: string): string {
 	const lower = shell.trim().toLowerCase();
-	if (lower === "powershell" || lower === "pwsh") return "PowerShell";
+	if (lower === "powershell" || lower === "pwsh") return "内置 PowerShell 7";
 	if (lower === "cmd") return "cmd";
 	return "环境未知";
 }
@@ -62,6 +63,7 @@ function TriIconSwap<K extends string>({
 
 function RunbookStepLeftAction({
 	command,
+	isPs,
 	index,
 	confirming,
 	onCancel,
@@ -69,6 +71,7 @@ function RunbookStepLeftAction({
 	onArrowRight,
 }: {
 	command: string;
+	isPs: boolean;
 	index: number;
 	confirming: boolean;
 	onCancel: () => void;
@@ -77,7 +80,13 @@ function RunbookStepLeftAction({
 }) {
 	const { status, copy } = useCopyFeedback();
 	const copied = !confirming && status === "copied";
-	const label = confirming ? "取消运行" : copied ? "已复制" : `复制第 ${index + 1} 条命令`;
+	const label = confirming
+		? "取消运行"
+		: copied
+			? "已复制"
+			: isPs
+				? `复制第 ${index + 1} 条命令（仅兼容内置 PowerShell 7）`
+				: `复制第 ${index + 1} 条命令`;
 	const iconMode = confirming ? "cancel" : copied ? "copied" : "copy";
 	return (
 		<>
@@ -353,7 +362,11 @@ export function RunbookCard({
 		cancelRun,
 		openFile,
 		exportAndOpen,
+		openShell,
+		shellBusy,
 	} = useRunbookCard({ view, call, sessionId, entryId, runbookExecutions, onRunbookExecution, format });
+	const serverElevated = useServerElevated();
+	const resolvedElevated = view.elevated ?? serverElevated;
 
 	const isDeprecated = Boolean(view.deprecated);
 
@@ -428,11 +441,17 @@ export function RunbookCard({
 			? null
 			: view.execDisabled
 				? "已禁用本机运行 · 仅支持复制"
-				: !view.execAvailable
-					? "当前环境无 PowerShell 5.1 · 仅支持复制"
-					: !view.machineMatched
-						? "历史设备清单 · 仅支持复制"
-						: "点击右侧图标在管理员终端运行";
+				: view.legacyEngine
+					? "历史 5.1 清单 · 请重新生成后运行"
+					: !view.execAvailable
+						? "内置 PowerShell 7 运行时不可用 · 仅支持复制"
+						: !view.machineMatched
+							? "历史设备清单 · 仅支持复制"
+							: resolvedElevated === true
+								? "点击右侧图标运行 · 内置 PowerShell 7 · 管理员"
+								: resolvedElevated === false
+									? "点击右侧图标运行 · 内置 PowerShell 7 · 普通权限"
+									: "点击右侧图标运行 · 内置 PowerShell 7";
 
 	const footerFileLabel = delivery
 		? delivery.name?.trim() || delivery.file.split(/[/\\]/).pop() || "命令清单.txt"
@@ -528,6 +547,7 @@ export function RunbookCard({
 						isPs &&
 						view.status === "success" &&
 						!view.execDisabled &&
+						!view.legacyEngine &&
 						view.execAvailable &&
 						view.machineMatched &&
 						visualState !== "blocked" &&
@@ -588,13 +608,15 @@ export function RunbookCard({
 							? "未通过安全审查，已禁止运行"
 							: view.execDisabled
 								? "已通过配置禁用命令清单运行"
-								: !view.machineMatched
-									? "历史设备清单，不支持在本机直接运行"
-									: !view.execAvailable
-										? "当前环境未检测到 Windows PowerShell 5.1"
-										: requiresConfirm
-											? "点击确认后运行"
-											: "在管理员 PowerShell 5.1 中运行";
+								: view.legacyEngine
+									? "历史 5.1 清单，请重新生成后再运行"
+									: !view.machineMatched
+										? "历史设备清单，不支持在本机直接运行"
+										: !view.execAvailable
+											? "内置 PowerShell 7 运行时不可用"
+											: requiresConfirm
+												? "点击确认后运行"
+												: "运行（内置 PowerShell 7）";
 
 					const timeDisplay = exec ? formatRunbookLocalTime(exec.finishedAt || exec.startedAt) : "—";
 					const reasonText = (exec ? exec.errorSummary : staticBlockedReason) ?? "";
@@ -615,6 +637,7 @@ export function RunbookCard({
 									<div className="rb-cmd-actions">
 										<RunbookStepLeftAction
 											command={command.command}
+											isPs={isPs}
 											index={index}
 											confirming={isConfirming}
 											onCancel={() => cancelConfirm(index, true)}
@@ -885,23 +908,41 @@ export function RunbookCard({
 				) : (
 					!format &&
 					view.status === "success" && (
-						<button
-							ref={(el) => {
-								if (el) kbdItemRefs.current.set("footer-file", el);
-								else kbdItemRefs.current.delete("footer-file");
-							}}
-							type="button"
-							className="special-tool-footer-action"
-							data-rb-kbd-id="footer-file"
-							data-rb-kbd-tone="accent"
-							data-rb-kbd-rail="bottom"
-							disabled={!sessionId || !entryId || busy}
-							onClick={() => void (delivery ? openFile() : exportAndOpen())}
-						>
-							<FileText size={14} aria-hidden="true" />
-							<span>{busy ? (delivery ? "打开中" : "导出中") : footerFileLabel}</span>
-							<ExternalLink size={12} aria-hidden="true" />
-						</button>
+						<div className="special-tool-footer-actions">
+							<button
+								ref={(el) => {
+									if (el) kbdItemRefs.current.set("footer-file", el);
+									else kbdItemRefs.current.delete("footer-file");
+								}}
+								type="button"
+								className="special-tool-footer-action"
+								data-rb-kbd-id="footer-file"
+								data-rb-kbd-tone="accent"
+								data-rb-kbd-rail="bottom"
+								disabled={!sessionId || !entryId || busy}
+								onClick={() => void (delivery ? openFile() : exportAndOpen())}
+							>
+								<FileText size={14} aria-hidden="true" />
+								<span>{busy ? (delivery ? "打开中" : "导出中") : footerFileLabel}</span>
+								<ExternalLink size={12} aria-hidden="true" />
+							</button>
+							<button
+								ref={(el) => {
+									if (el) kbdItemRefs.current.set("footer-shell", el);
+									else kbdItemRefs.current.delete("footer-shell");
+								}}
+								type="button"
+								className="special-tool-footer-action special-tool-footer-action--subtle"
+								data-rb-kbd-id="footer-shell"
+								data-rb-kbd-tone="neutral"
+								data-rb-kbd-rail="bottom"
+								disabled={shellBusy}
+								onClick={() => void openShell()}
+							>
+								<SquareTerminal size={14} aria-hidden="true" />
+								<span>{shellBusy ? "启动中" : "打开内置 PowerShell 终端"}</span>
+							</button>
+						</div>
 					)
 				)}
 				<ToolDetails view={view} call={call} format={format} />

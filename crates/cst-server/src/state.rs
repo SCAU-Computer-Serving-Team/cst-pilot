@@ -24,6 +24,7 @@ use crate::locks::KeyedLocks;
 use crate::mode::{CallerIdentity, ModeController, ModeControllerConfig};
 use crate::oauth::OAuthFlowManager;
 use crate::project_files::ProjectFileCache;
+use crate::pwsh_shell::{PwshShellTracker, ShellLauncherFn};
 use crate::runbook::{RunbookExecutorFn, RunbookOpenerFn, default_runbook_opener};
 use crate::session::receipts::{ReceiptError, compute_request_signature};
 use crate::session::{DEFAULT_MAX_IDLE_SESSIONS, SessionPool};
@@ -49,6 +50,7 @@ pub struct ServerConfig {
     pub disable_runbook_exec: bool,
     pub open_runbook: Option<RunbookOpenerFn>,
     pub runbook_executor: Option<RunbookExecutorFn>,
+    pub pwsh_shell_launcher: Option<ShellLauncherFn>,
     pub export_renderer: Option<Arc<dyn ExportRenderer>>,
     pub open_export_directory: Option<ExportDirectoryOpenerFn>,
     pub logger: Option<cst_log::LoggerHandle>,
@@ -70,6 +72,7 @@ impl ServerConfig {
             disable_runbook_exec: false,
             open_runbook: None,
             runbook_executor: None,
+            pwsh_shell_launcher: None,
             export_renderer: None,
             open_export_directory: None,
             logger: None,
@@ -103,6 +106,7 @@ pub struct ServerState {
     pub oauth_flows: OAuthFlowManager,
     pub file_cache: ProjectFileCache,
     pub exports: SessionExportStore,
+    pub pwsh_shells: PwshShellTracker,
     pub open_runbook: RunbookOpenerFn,
     pub runbook_executor: Option<RunbookExecutorFn>,
     pub open_export_directory: ExportDirectoryOpenerFn,
@@ -146,7 +150,8 @@ impl ServerState {
         let mode = ModeController::new(config.mode_config.clone());
         let locks = KeyedLocks::new();
         let pool = SessionPool::with_max_idle(host.clone(), cwd, config.max_idle_sessions)
-            .with_disable_runbook_exec(disable_runbook_exec);
+            .with_disable_runbook_exec(disable_runbook_exec)
+            .with_custom_runbook_executor(config.runbook_executor.is_some());
         let web_settings = WebSettingsStore::new(&config_dir);
         let web_search_settings = WebSearchSettingsStore::new(&config_dir, host.auth().clone());
         let desktop_settings = DesktopSettingsStore::new(&config_dir);
@@ -295,6 +300,7 @@ impl ServerState {
             oauth_flows,
             file_cache: ProjectFileCache::new(),
             exports,
+            pwsh_shells: PwshShellTracker::new(config.pwsh_shell_launcher.clone()),
             open_runbook: config
                 .open_runbook
                 .clone()
@@ -328,7 +334,22 @@ impl ServerState {
     }
 
     pub fn is_runbook_exec_available(&self) -> bool {
-        !self.is_runbook_exec_disabled() && cst_kit::runbook::exec::runbook_exec_available()
+        !self.is_runbook_exec_disabled()
+            && (self.runbook_executor.is_some()
+                || cst_kit::runbook::exec::runbook_exec_available_for_root(self.kit_root()))
+    }
+
+    pub fn pwsh_capabilities(&self) -> cst_kit::pwsh::PwshCapabilities {
+        let shell_blocked = if self.mode.is_stopping() {
+            Some("服务正在关闭，无法打开新终端。".to_owned())
+        } else {
+            self.pwsh_shells.blocked_reason()
+        };
+        self.host.kit().pwsh_capabilities(
+            self.is_runbook_exec_disabled(),
+            shell_blocked,
+            self.is_elevated(),
+        )
     }
 
     pub fn static_dir(&self) -> Option<&Path> {
@@ -513,6 +534,7 @@ impl ServerState {
         self.voice.shutdown().await;
         self.oauth_flows.close_all().await;
         self.exports.close().await;
+        self.host.kit().shutdown_pwsh_worker().await;
         let _ = tokio::time::timeout(Duration::from_secs(3), self.host.updates().shutdown()).await;
         cleanup_discovery_file(&self.kit_root, std::process::id(), self.port());
         *guard = true;

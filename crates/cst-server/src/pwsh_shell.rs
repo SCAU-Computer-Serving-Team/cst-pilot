@@ -1,0 +1,264 @@
+//! Managed launcher and PID/handle tracker for the built-in PowerShell 7 terminal (`cst-pwsh.exe --shell`).
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use http::StatusCode;
+
+pub const MAX_CONCURRENT_SHELLS: usize = 8;
+
+#[derive(Debug, Clone)]
+pub struct ShellLaunchResult {
+    pub pid: u32,
+    pub active_shells: usize,
+    pub elevated: bool,
+}
+
+pub type ShellLauncherFn = Arc<dyn Fn(&Path) -> Result<u32, String> + Send + Sync>;
+
+struct TrackedShell {
+    pid: u32,
+    #[cfg(windows)]
+    handle: Option<std::os::windows::io::OwnedHandle>,
+}
+
+impl TrackedShell {
+    fn is_alive(&self) -> bool {
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows::Win32::Foundation::{HANDLE, WAIT_TIMEOUT};
+            use windows::Win32::System::Threading::WaitForSingleObject;
+
+            if let Some(ref handle) = self.handle {
+                let raw = HANDLE(handle.as_raw_handle());
+                // SAFETY: `handle` is an owned live process handle.
+                return unsafe { WaitForSingleObject(raw, 0) } == WAIT_TIMEOUT;
+            }
+            true
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = self.pid;
+            true
+        }
+    }
+
+    fn terminate(&self) {
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows::Win32::Foundation::HANDLE;
+            use windows::Win32::System::Threading::{TerminateProcess, WaitForSingleObject};
+
+            if let Some(ref handle) = self.handle {
+                let raw = HANDLE(handle.as_raw_handle());
+                // SAFETY: `handle` is an owned process handle with PROCESS_TERMINATE rights.
+                unsafe {
+                    let _ = TerminateProcess(raw, 0);
+                    let _ = WaitForSingleObject(raw, 500);
+                }
+            }
+        }
+    }
+}
+
+pub struct PwshShellTracker {
+    shells: Mutex<Vec<TrackedShell>>,
+    custom_launcher: Option<ShellLauncherFn>,
+}
+
+impl PwshShellTracker {
+    pub fn new(custom_launcher: Option<ShellLauncherFn>) -> Self {
+        Self {
+            shells: Mutex::new(Vec::new()),
+            custom_launcher,
+        }
+    }
+
+    /// Prunes exited shell windows and returns the current live count.
+    pub fn active_count(&self) -> usize {
+        let mut guard = self.shells.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(TrackedShell::is_alive);
+        guard.len()
+    }
+
+    /// Returns a human-readable unavailability reason if the concurrency limit is reached.
+    pub fn blocked_reason(&self) -> Option<String> {
+        if self.active_count() >= MAX_CONCURRENT_SHELLS {
+            Some(format!(
+                "已达到同时打开 {MAX_CONCURRENT_SHELLS} 个内置 PowerShell 终端的上限，请先关闭部分窗口。"
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// Launches a standalone empty built-in PowerShell 7 console window (`cst-pwsh.exe --shell`).
+    pub fn launch(
+        &self,
+        kit_root: &Path,
+        elevated: bool,
+    ) -> Result<ShellLaunchResult, (StatusCode, &'static str, String)> {
+        let mut guard = self.shells.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(TrackedShell::is_alive);
+        if guard.len() >= MAX_CONCURRENT_SHELLS {
+            return Err((
+                StatusCode::TOO_MANY_REQUESTS,
+                "shell_limit_reached",
+                format!(
+                    "最多同时打开 {MAX_CONCURRENT_SHELLS} 个内置 PowerShell 终端窗口，请先关闭部分窗口后再试。"
+                ),
+            ));
+        }
+
+        if let Some(ref custom) = self.custom_launcher {
+            let pid = custom(kit_root).map_err(|msg| {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "pwsh_shell_launch_failed",
+                    msg,
+                )
+            })?;
+            guard.push(TrackedShell {
+                pid,
+                #[cfg(windows)]
+                handle: None,
+            });
+            return Ok(ShellLaunchResult {
+                pid,
+                active_shells: guard.len(),
+                elevated,
+            });
+        }
+
+        let verified = cst_kit::pwsh::verify_pwsh_runtime(kit_root).map_err(|msg| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "pwsh_runtime_unavailable",
+                msg,
+            )
+        })?;
+
+        let tracked = spawn_builtin_shell_window(&verified.exe_path, kit_root).map_err(|msg| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "pwsh_shell_launch_failed",
+                msg,
+            )
+        })?;
+        let pid = tracked.pid;
+        guard.push(tracked);
+        Ok(ShellLaunchResult {
+            pid,
+            active_shells: guard.len(),
+            elevated,
+        })
+    }
+
+    /// Closes all live tracked built-in PowerShell terminal windows.
+    pub fn close_all(&self) -> usize {
+        let mut guard = self.shells.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(TrackedShell::is_alive);
+        let closed = guard.len();
+        for shell in guard.drain(..) {
+            shell.terminate();
+        }
+        closed
+    }
+}
+
+#[cfg(windows)]
+fn spawn_builtin_shell_window(exe_path: &Path, kit_root: &Path) -> Result<TrackedShell, String> {
+    use std::ffi::{OsStr, OsString};
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        CREATE_NEW_CONSOLE, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, PROCESS_INFORMATION,
+        STARTUPINFOW,
+    };
+    use windows::core::{PCWSTR, PWSTR};
+
+    fn wide(value: &OsStr) -> Result<Vec<u16>, String> {
+        let mut units: Vec<u16> = value.encode_wide().collect();
+        if units.contains(&0) {
+            return Err("启动参数包含非法空字符。".into());
+        }
+        units.push(0);
+        Ok(units)
+    }
+
+    let clean_exe = cst_os::strip_windows_verbatim_prefix(exe_path);
+    let system_dir = cst_os::system_directory()?;
+    let env_entries = cst_kit::ps_common::read_shell_env(&system_dir, kit_root)?;
+
+    // Start shell in the user's profile directory (outside kit_root so updates are never locked by CWD).
+    let work_dir = env_entries
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("USERPROFILE"))
+        .map(|(_, v)| std::path::PathBuf::from(v))
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| cst_os::strip_windows_verbatim_prefix(&system_dir));
+
+    let env_block = encode_env_block(env_entries);
+    let app_w = wide(clean_exe.as_os_str())?;
+    let mut cmd_os = OsString::from("\"");
+    cmd_os.push(clean_exe.as_os_str());
+    cmd_os.push("\" --shell");
+    let mut cmd_w = wide(&cmd_os)?;
+    let cwd_w = wide(work_dir.as_os_str())?;
+
+    let startup = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut info = PROCESS_INFORMATION::default();
+
+    // SAFETY: All wide strings and environment block remain live for the duration of `CreateProcessW`.
+    unsafe {
+        CreateProcessW(
+            PCWSTR(app_w.as_ptr()),
+            Some(PWSTR(cmd_w.as_mut_ptr())),
+            None,
+            None,
+            false,
+            CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT,
+            Some(env_block.as_ptr().cast()),
+            PCWSTR(cwd_w.as_ptr()),
+            &startup,
+            &mut info,
+        )
+        .map_err(|e| format!("无法打开内置 PowerShell 终端：{e}"))?;
+        let _ = CloseHandle(info.hThread);
+        let handle = OwnedHandle::from_raw_handle(info.hProcess.0);
+        Ok(TrackedShell {
+            pid: info.dwProcessId,
+            handle: Some(handle),
+        })
+    }
+}
+
+#[cfg(windows)]
+fn encode_env_block(mut entries: Vec<(String, std::ffi::OsString)>) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    entries.sort_by_key(|(k, _)| k.to_uppercase().encode_utf16().collect::<Vec<_>>());
+    let mut block = Vec::new();
+    for (k, v) in entries {
+        block.extend(k.encode_utf16());
+        block.push(b'=' as u16);
+        block.extend(v.encode_wide());
+        block.push(0);
+    }
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
+#[cfg(not(windows))]
+fn spawn_builtin_shell_window(_exe_path: &Path, _kit_root: &Path) -> Result<TrackedShell, String> {
+    Err("内置 PowerShell 终端仅支持 Windows。".into())
+}
