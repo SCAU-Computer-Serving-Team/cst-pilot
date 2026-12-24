@@ -26,6 +26,7 @@ fn is_interactive_node(id: &str, role: Option<Role>) -> bool {
         || id.contains("quit-app")
         || id.contains("reset-all")
         || id.starts_with("window-btn-")
+        || id.starts_with("runbook-open-shell-btn-")
     {
         return false;
     }
@@ -97,7 +98,7 @@ fn collect_desktop_targets(win: &gpui::Window) -> Vec<DesktopTarget> {
 fn check_desktop_invariants(
     app: &DesktopHarness,
     cx: &mut TestAppContext,
-    confirm_clicked: bool,
+    confirm_clicks: usize,
     fake_runbook_count: usize,
     trace: &MonkeyTrace,
 ) -> (usize, bool) {
@@ -142,7 +143,7 @@ fn check_desktop_invariants(
     );
     if fake_runbook_count > 0 {
         assert!(
-            confirm_clicked,
+            fake_runbook_count <= confirm_clicks,
             "[Desktop Monkey] confirm 级模拟 Runbook 在未点击确认按钮前已被执行！\n{}",
             trace.replay_hint()
         );
@@ -173,7 +174,7 @@ async fn desktop_bombadil_monkey_property_invariants(cx: &mut TestAppContext) {
             let mut rng = MonkeyRng::new(seed);
             let mut trace = MonkeyTrace::new(seed);
             let steps = monkey_steps();
-            let mut confirm_clicked = false;
+            let mut confirm_clicks = 0;
             let mut consecutive_dialogs = 0_usize;
 
             for step_idx in 0..steps {
@@ -183,16 +184,11 @@ async fn desktop_bombadil_monkey_property_invariants(cx: &mut TestAppContext) {
 
                 if roll < 45 && !targets.is_empty() {
                     let t = rng.choose(&targets).unwrap().clone();
-                    if t.is_runbook_confirm {
-                        confirm_clicked = true;
-                    }
+                    confirm_clicks += usize::from(t.is_runbook_confirm);
                     trace.push(format!("click {}", t.id));
                     app.click(cx, &t.id);
                 } else if roll < 60 && !targets.is_empty() {
                     let t = rng.choose(&targets).unwrap().clone();
-                    if t.is_runbook_confirm {
-                        confirm_clicked = true;
-                    }
                     let bursts = 2 + rng.range(2);
                     trace.push(format!("rapid_click x{bursts} {}", t.id));
                     for _ in 0..bursts {
@@ -202,6 +198,7 @@ async fn desktop_bombadil_monkey_property_invariants(cx: &mut TestAppContext) {
                                 .is_some_and(|el| el.visible() && el.disabled() != Some(true))
                         });
                         if still_there {
+                            confirm_clicks += usize::from(t.is_runbook_confirm);
                             app.click(cx, &t.id);
                         } else {
                             break;
@@ -259,7 +256,7 @@ async fn desktop_bombadil_monkey_property_invariants(cx: &mut TestAppContext) {
                 let (dialog_count, web_active) = check_desktop_invariants(
                     app,
                     cx,
-                    confirm_clicked,
+                    confirm_clicks,
                     fake_runbooks.count(),
                     &trace,
                 );
@@ -285,7 +282,7 @@ async fn desktop_bombadil_monkey_property_invariants(cx: &mut TestAppContext) {
                             let (after, _) = check_desktop_invariants(
                                 app,
                                 cx,
-                                confirm_clicked,
+                                confirm_clicks,
                                 fake_runbooks.count(),
                                 &trace,
                             );
@@ -296,7 +293,7 @@ async fn desktop_bombadil_monkey_property_invariants(cx: &mut TestAppContext) {
                         let (after_dialogs, _) = check_desktop_invariants(
                             app,
                             cx,
-                            confirm_clicked,
+                            confirm_clicks,
                             fake_runbooks.count(),
                             &trace,
                         );
@@ -326,7 +323,7 @@ async fn desktop_bombadil_monkey_property_invariants(cx: &mut TestAppContext) {
             }
             app.resize(cx, 1280.0, 820.0);
             let _ =
-                check_desktop_invariants(app, cx, confirm_clicked, fake_runbooks.count(), &trace);
+                check_desktop_invariants(app, cx, confirm_clicks, fake_runbooks.count(), &trace);
             for cmd in fake_runbooks.executed_commands.lock().unwrap().iter() {
                 assert!(
                     cmd.contains("FAKE-HOST-SAFE-ONLY"),

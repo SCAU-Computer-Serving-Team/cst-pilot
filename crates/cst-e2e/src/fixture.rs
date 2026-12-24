@@ -94,6 +94,7 @@ struct CachedFile {
 
 static SHARED_TEXT_ASSETS: OnceLock<Result<Vec<CachedFile>, String>> = OnceLock::new();
 static SHARED_FONT_ASSETS: OnceLock<Result<Vec<CachedFile>, String>> = OnceLock::new();
+static SHARED_PWSH_ASSETS: OnceLock<Result<Vec<CachedFile>, String>> = OnceLock::new();
 
 fn read_asset(src: &Path, rel_path: impl Into<PathBuf>) -> Result<CachedFile, String> {
     let bytes = fs::read(src).map_err(|e| format!("无法读取测试资产 {}: {e}", src.display()))?;
@@ -140,6 +141,43 @@ fn load_shared_text_assets() -> Result<Vec<CachedFile>, String> {
         }
     }
 
+    Ok(files)
+}
+
+fn load_shared_pwsh_assets() -> Result<Vec<CachedFile>, String> {
+    let pwsh_src = repo_root().join("app/tools/pwsh");
+    if !pwsh_src.join("cst-pwsh.exe").is_file() {
+        return Ok(Vec::new());
+    }
+    let mut files = Vec::new();
+    let mut stack = vec![pwsh_src.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir)
+            .map_err(|e| format!("无法读取内置 PowerShell 运行时目录 {}: {e}", dir.display()))?
+        {
+            let entry = entry.map_err(|e| format!("读取内置 PowerShell 运行时目录项失败: {e}"))?;
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)
+                .map_err(|e| format!("读取运行时元数据失败 {}: {e}", path.display()))?;
+            if cst_os::is_reparse_or_symlink(&meta) {
+                return Err(format!(
+                    "内置 PowerShell 运行时包含非法链接: {}",
+                    path.display()
+                ));
+            }
+            if meta.is_dir() {
+                stack.push(path);
+            } else if meta.is_file() {
+                let sub = path
+                    .strip_prefix(&pwsh_src)
+                    .map_err(|_| "计算运行时相对路径失败".to_owned())?;
+                files.push(read_asset(
+                    &path,
+                    PathBuf::from("app/tools/pwsh").join(sub),
+                )?);
+            }
+        }
+    }
     Ok(files)
 }
 
@@ -250,6 +288,13 @@ impl KitFixture {
         }
 
         materialize_cached_files(&raw_root, text_assets)?;
+        let pwsh_assets = SHARED_PWSH_ASSETS
+            .get_or_init(load_shared_pwsh_assets)
+            .as_ref()
+            .map_err(Clone::clone)?;
+        if !pwsh_assets.is_empty() {
+            materialize_cached_files(&raw_root, pwsh_assets)?;
+        }
         if include_fonts {
             let font_assets = SHARED_FONT_ASSETS
                 .get_or_init(load_shared_font_assets)

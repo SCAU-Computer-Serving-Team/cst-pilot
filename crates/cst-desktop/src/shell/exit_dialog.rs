@@ -24,12 +24,17 @@ pub fn summarize_exit_message(report: &ExitCheckReport) -> &'static str {
         || report.active_exports > 0
         || report.active_runbook_runs > 0
         || report.unresolved_local_outbox > 0;
+    let has_shells = report.active_shells > 0;
     let has_drafts = report.unsent_drafts > 0;
-    match (has_tasks, has_drafts) {
-        (true, true) => "有未完成任务和草稿，退出将中断并清空。",
-        (true, false) => "有运行中的任务，退出将立即中断。",
-        (false, true) => "有未发送的草稿，退出后将清空。",
-        (false, false) => "退出后当前会话进度仍会保留。",
+    match (has_tasks, has_shells, has_drafts) {
+        (true, true, true) => "有未完成任务、打开的内置终端和草稿，退出将中断并清空。",
+        (true, true, false) => "有运行中的任务和打开的内置终端，退出将立即中断。",
+        (true, false, true) => "有未完成任务和草稿，退出将中断并清空。",
+        (true, false, false) => "有运行中的任务，退出将立即中断。",
+        (false, true, true) => "有已打开的内置 PowerShell 终端和草稿，退出将清空草稿。",
+        (false, true, false) => "仍有已打开的内置 PowerShell 终端，建议先关闭后再退出。",
+        (false, false, true) => "有未发送的草稿，退出后将清空。",
+        (false, false, false) => "退出后当前会话进度仍会保留。",
     }
 }
 

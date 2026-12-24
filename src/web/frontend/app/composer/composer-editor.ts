@@ -130,6 +130,12 @@ export function editorHtml(segments: readonly EditorSegment[]): string {
 		.join("");
 }
 
+export function shellIntent(text: string, imageCount: number): "open" | "invalid" | null {
+	const trimmed = text.trim();
+	if (!/^\/shell(?:\s|$)/iu.test(trimmed)) return null;
+	return trimmed.toLowerCase() === "/shell" && imageCount === 0 ? "open" : "invalid";
+}
+
 /**
  * 提交前提取：第一个命令 chip 作为指令（/compact、/tree、/skill:*），
  * 文件 chip 还原成 "@path " 并入正文，纯文本原样保留。

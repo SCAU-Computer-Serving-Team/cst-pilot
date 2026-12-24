@@ -407,7 +407,7 @@ fn main() -> ExitCode {
     };
 
     if args.health_check {
-        return match cst_kit::pwsh::verify_bootstrap_asset(&kit_root).and_then(|()| {
+        return match cst_kit::pwsh::verify_pwsh_runtime(&kit_root).and_then(|_| {
             cst_kit::update::handoff::run_cli_health_check_with_version(
                 &kit_root,
                 option_env!("CST_BUILD_VERSION"),

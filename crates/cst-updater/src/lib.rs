@@ -6,6 +6,7 @@ pub mod io;
 pub mod layout;
 pub mod manifest;
 pub mod process;
+pub mod pwsh_runtime;
 pub mod verify;
 pub mod voice_manifest;
 

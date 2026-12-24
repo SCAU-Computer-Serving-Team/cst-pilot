@@ -675,8 +675,18 @@ pub struct ExitCheckReport {
     pub active_exports: usize,
     #[serde(default)]
     pub active_runbook_runs: usize,
+    #[serde(default)]
+    pub active_shells: usize,
     pub unresolved_local_outbox: usize,
     pub unsent_drafts: usize,
+}
+
+#[test]
+fn an_active_shell_alone_requires_exit_confirmation() {
+    let lifecycle: LifecycleReportDto = serde_json::from_str(r#"{"activeShells":1}"#).unwrap();
+    assert!(ExitCheckReport::from_sources(&lifecycle, 0, 0).requires_confirmation());
+    let legacy: LifecycleReportDto = serde_json::from_str("{}").unwrap();
+    assert!(!ExitCheckReport::from_sources(&legacy, 0, 0).requires_confirmation());
 }
 
 impl ExitCheckReport {
@@ -701,6 +711,7 @@ impl ExitCheckReport {
             pending_server_inbox,
             active_exports: lifecycle.active_exports,
             active_runbook_runs: lifecycle.active_runbook_runs.max(session_runbooks),
+            active_shells: lifecycle.active_shells,
             unresolved_local_outbox,
             unsent_drafts,
         }
@@ -711,6 +722,7 @@ impl ExitCheckReport {
             || self.pending_server_inbox > 0
             || self.active_exports > 0
             || self.active_runbook_runs > 0
+            || self.active_shells > 0
             || self.unresolved_local_outbox > 0
             || self.unsent_drafts > 0
     }

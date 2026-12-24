@@ -2522,6 +2522,7 @@ async fn create_session_distinguishes_omitted_fields_from_explicit_null_and_stat
     assert_eq!(
         state_json["commands"],
         json!([
+            "/shell",
             "/compact",
             "/fork",
             "/tree",
@@ -2976,6 +2977,7 @@ async fn create_session_distinguishes_omitted_fields_from_explicit_null_and_stat
 #[tokio::test]
 async fn interactive_runbook_run_cancel_confirm_blocked_concurrency_and_hook() {
     let fixture = ContractFixture::new();
+    crate::common::stage_pwsh_runtime(&fixture.root.0);
     let server = fixture.start_server(true).await;
     let client = reqwest::Client::new();
     let host_header = format!("127.0.0.1:{}", server.addr.port());
@@ -3971,6 +3973,328 @@ async fn disable_runbook_exec_config_hides_availability_and_blocks_run_route() {
     assert_eq!(run_res.status().as_u16(), 403);
     let err_body: Value = run_res.json().await.unwrap();
     assert_eq!(err_body["error"]["code"], "runbook_exec_disabled");
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn pwsh_shell_routes_enforce_empty_request_strict_web_cookie_and_concurrency_limit() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    let fixture = ContractFixture::new();
+    let next_pid = Arc::new(AtomicU32::new(40_000));
+    let next_pid_clone = next_pid.clone();
+    let server = fixture
+        .start_server_with(true, move |cfg| {
+            cfg.pwsh_shell_launcher = Some(Arc::new(move |_root| {
+                Ok(next_pid_clone.fetch_add(1, Ordering::SeqCst))
+            }));
+        })
+        .await;
+    let base = server.base_url();
+    let host_header = format!("127.0.0.1:{}", server.addr.port());
+    let origin_header = format!("http://{host_header}");
+    let guest = reqwest::Client::builder().no_proxy().build().unwrap();
+    let browser = authorized_browser(&server).await;
+
+    // 1. Standalone Web mode still requires strict web session cookie for `/api/pwsh/shell`
+    let unauth = guest
+        .post(format!("{base}/api/pwsh/shell"))
+        .header("Host", &host_header)
+        .header("Origin", &origin_header)
+        .header("X-CST-Web-Request", "1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        unauth.status().as_u16(),
+        403,
+        "unauthenticated browser must be rejected from /api/pwsh/shell"
+    );
+
+    // 2. Reject non-empty query string and non-empty body (including `{}`)
+    let bad_query = browser
+        .post(format!("{base}/api/pwsh/shell?cmd=calc"))
+        .header("Host", &host_header)
+        .header("Origin", &origin_header)
+        .header("X-CST-Web-Request", "1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_query.status().as_u16(), 400);
+
+    let bad_body = browser
+        .post(format!("{base}/api/pwsh/shell"))
+        .header("Host", &host_header)
+        .header("Origin", &origin_header)
+        .header("X-CST-Web-Request", "1")
+        .header("Content-Type", "application/json")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_body.status().as_u16(), 400);
+
+    let bad_close_body = browser
+        .post(format!("{base}/api/pwsh/shell/close-all"))
+        .header("Host", &host_header)
+        .header("Origin", &origin_header)
+        .header("X-CST-Web-Request", "1")
+        .body("x")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_close_body.status().as_u16(), 400);
+
+    for route in ["shell", "shell/close-all"] {
+        let url = format!("{base}/api/pwsh/{route}");
+        let whitespace = browser
+            .post(&url)
+            .header("Host", &host_header)
+            .header("Origin", &origin_header)
+            .header("X-CST-Web-Request", "1")
+            .body(" \r\n")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(whitespace.status().as_u16(), 400);
+        let no_cookie = guest
+            .post(&url)
+            .header("Host", &host_header)
+            .header("Origin", &origin_header)
+            .header("X-CST-Web-Request", "1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(no_cookie.status().as_u16(), 403);
+    }
+    assert_eq!(next_pid.load(Ordering::SeqCst), 40_000);
+
+    // 3. Health, state, and lifecycle expose elevated / activeShells / pwshCapabilities
+    let health_before: Value = browser
+        .get(format!("{base}/api/health"))
+        .header("Host", &host_header)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health_before["activeShells"], 0);
+    assert!(health_before["elevated"].is_boolean());
+    assert!(health_before["pwshCapabilities"]["runtime"].is_object());
+
+    let state_before: Value = browser
+        .get(format!("{base}/api/state"))
+        .header("Host", &host_header)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(state_before["activeShells"], 0);
+    assert!(state_before["elevated"].is_boolean());
+    assert!(state_before["pwshCapabilities"]["runtime"].is_object());
+    for snapshot in [&health_before, &state_before] {
+        assert_eq!(
+            snapshot["runbookExecAvailable"],
+            snapshot["pwshCapabilities"]["runbook"]["state"] == "ready"
+        );
+        assert_eq!(
+            snapshot["elevated"],
+            snapshot["pwshCapabilities"]["isAdmin"]
+        );
+    }
+
+    // 4. Launch up to MAX_CONCURRENT_SHELLS (8), then hit 429
+    for expected in 1..=cst_server::pwsh_shell::MAX_CONCURRENT_SHELLS {
+        let res = browser
+            .post(format!("{base}/api/pwsh/shell"))
+            .header("Host", &host_header)
+            .header("Origin", &origin_header)
+            .header("X-CST-Web-Request", "1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 200);
+        let body: Value = res.json().await.unwrap();
+        assert_eq!(body["activeShells"], expected);
+        assert!(body["pid"].as_u64().unwrap() >= 40_000);
+    }
+
+    let over_limit = browser
+        .post(format!("{base}/api/pwsh/shell"))
+        .header("Host", &host_header)
+        .header("Origin", &origin_header)
+        .header("X-CST-Web-Request", "1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(over_limit.status().as_u16(), 429);
+    let over_body: Value = over_limit.json().await.unwrap();
+    assert_eq!(over_body["error"]["code"], "shell_limit_reached");
+
+    // 5. `/api/lifecycle` reflects activeShells == 8
+    let lifecycle: Value = browser
+        .get(format!("{base}/api/lifecycle"))
+        .header("Host", &host_header)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        lifecycle["activeShells"],
+        cst_server::pwsh_shell::MAX_CONCURRENT_SHELLS
+    );
+
+    // 6. `/api/pwsh/shell/close-all` resets activeShells to 0
+    let close_res = browser
+        .post(format!("{base}/api/pwsh/shell/close-all"))
+        .header("Host", &host_header)
+        .header("Origin", &origin_header)
+        .header("X-CST-Web-Request", "1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(close_res.status().as_u16(), 200);
+    let close_body: Value = close_res.json().await.unwrap();
+    assert_eq!(
+        close_body["closed"],
+        cst_server::pwsh_shell::MAX_CONCURRENT_SHELLS
+    );
+    assert_eq!(close_body["activeShells"], 0);
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn legacy_pwsh51_runbook_plan_is_marked_legacy_and_rejected_with_regenerate_hint() {
+    let fixture = ContractFixture::new();
+    let server = fixture
+        .start_server_with(true, |cfg| {
+            cfg.runbook_executor = Some(Arc::new(|_req, _on_chunk| {
+                Box::pin(async { panic!("legacy plan must never invoke executor") })
+            }));
+        })
+        .await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let host_header = format!("127.0.0.1:{}", server.addr.port());
+    let origin_header = format!("http://{host_header}");
+
+    let created: Value = client
+        .post(format!("{}/api/sessions", server.base_url()))
+        .header("Host", &host_header)
+        .header("Origin", &origin_header)
+        .header("X-CST-Web-Request", "1")
+        .header("Idempotency-Key", "rb-legacy-create")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let session_id = created["id"].as_str().unwrap().to_owned();
+
+    let store = cst_kit::runbook::RunbookStore::new(&fixture.root.0).unwrap();
+    let mut planned = store
+        .plan(
+            cst_kit::runbook::model::PlanInput {
+                title: "历史 5.1 清单".into(),
+                level: cst_kit::runbook::model::Level::Safe,
+                items: vec![cst_kit::runbook::model::RunbookItem {
+                    summary: "输出".into(),
+                    command: r#"Write-Output "legacy""#.into(),
+                    shell: cst_kit::runbook::model::Shell::Powershell,
+                    admin: false,
+                }],
+                export: false,
+            },
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    // Simulate a historical pre-PS7 session plan with `engine` absent (`None`).
+    planned["runbook"].as_object_mut().unwrap().remove("engine");
+
+    let slot = server.state.pool.open_saved(&session_id).await.unwrap();
+    let entry_id = slot
+        .session()
+        .with_session_manager_mut(|sm| {
+            sm.append_message(AgentMessage::User(pi_ai::UserMessage {
+                content: pi_ai::UserContent::Text("历史清单".into()),
+                timestamp: now_ms(),
+            }))?;
+            let msg = faux_assistant_message(
+                vec![faux_tool_call(
+                    "runbook",
+                    json!({"title": "历史 5.1 清单"})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                    Some("tc-rb-legacy".to_owned()),
+                )],
+                Some(StopReason::ToolUse),
+            );
+            let eid = sm.append_message(AgentMessage::Assistant(msg)).unwrap();
+            sm.append_message(AgentMessage::ToolResult(ToolResultMessage {
+                tool_call_id: "tc-rb-legacy".to_owned(),
+                tool_name: "runbook".to_owned(),
+                content: vec![UserContentBlock::Text(TextContent::new("{}"))],
+                details: Some(planned),
+                is_error: false,
+                timestamp: now_ms(),
+                usage: None,
+                nested_calls: None,
+                duration_ms: Some(2),
+            }))
+            .unwrap();
+            Ok(eid)
+        })
+        .unwrap();
+
+    let snap: Value = client
+        .get(format!("{}/api/sessions/{session_id}", server.base_url()))
+        .header("Host", &host_header)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let rb = snap["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|e| {
+            let m = &e["message"];
+            (m["role"] == "toolResult" && m["toolCallId"] == "tc-rb-legacy")
+                .then(|| &m["details"]["runbook"])
+        })
+        .expect("legacy runbook tool result");
+    assert_eq!(rb["legacyEngine"], true);
+    assert!(rb["elevated"].is_boolean());
+    assert_eq!(rb["stepPolicies"][0]["executable"], false);
+
+    let run_res = client
+        .post(format!(
+            "{}/api/sessions/{session_id}/runbook/run",
+            server.base_url()
+        ))
+        .header("Host", &host_header)
+        .header("Origin", &origin_header)
+        .header("X-CST-Web-Request", "1")
+        .header("Idempotency-Key", "rb-legacy-run")
+        .json(&json!({ "entryId": entry_id, "toolCallId": "tc-rb-legacy", "stepIndex": 0 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(run_res.status().as_u16(), 409);
+    let err_body: Value = run_res.json().await.unwrap();
+    assert_eq!(err_body["error"]["code"], "runbook_legacy_engine");
 
     server.shutdown().await;
 }

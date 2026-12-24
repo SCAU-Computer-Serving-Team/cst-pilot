@@ -88,6 +88,7 @@ fn run() -> Result<(), String> {
         "pack-dist" => run_pack_dist(args),
         "verify-tree" => run_verify_tree(args),
         "keygen" => release::run_keygen(args),
+        "sign-pwsh-runtime" => release::run_sign_pwsh_runtime(args),
         "sign-release" => release::run_sign_release(args),
         "publish-release" => release::run_publish_release(args),
         "release" => release::run_release(args),
@@ -152,14 +153,14 @@ fn run_verify_tree(raw_args: impl Iterator<Item = String>) -> Result<(), String>
     };
     let count = cst_updater::verify::verify_clean_dist_tree(&parsed.dir, &target_version)?;
     release::verify_canonical_release_defaults(&parsed.dir)?;
-    release::verify_pwsh_bootstrap_pair(&parsed.dir)?;
+    release::verify_pwsh_runtime_pair(&parsed.dir)?;
     println!("[xtask] verify-tree PASS: {count} files validated for {target_version}");
     Ok(())
 }
 
 fn print_usage() {
     eprintln!(
-        "Usage (pre-compile xtask in a keyless shell first via `cargo build --release -p xtask --locked`):\n  xtask dist --out <dir> [--version <vX.Y.Z>] [--profile release|dist] [--channel stable|beta|disabled] [--require-update-config] [--strict-keyless-env] [--stage-only] [--skip-web-build] [--skip-cargo-build] [--skip-smoke] [--no-zip]\n  xtask pack-dist --out <dir> [--version <vX.Y.Z>] [--strict-keyless-env] [--require-authenticode] [--skip-smoke]\n  xtask verify-tree [--strict-keyless-env] <dir> [version]\n  xtask keygen --out <key-file>\n  xtask sign-release [--dist-dir <dir>] --zip <path> --attestation <path> --expected-attestation-sha256 <64-hex> --expected-commit <40-hex> --min-upgradable <vX.Y.Z> --out <manifest.signed.json> [--version <vX.Y.Z>] [--base-url <url>] [--notes-file <md> | --notes <text>] [--private-key-file <path>]\n  xtask publish-release --manifest <path> --zip <path> --admin-url <url> [--channel stable|beta] [--no-activate] [--public-base-url <url>] [--public-manifest-url <url>] [--public-archive-url <url>] [--public-key <base64>]\n  xtask release --package <zip-or-dir> --min-upgradable <vX.Y.Z> [--channel stable|beta] [--attestation <path> --expected-attestation-sha256 <64-hex> --expected-commit <40-hex> | --expected-archive-sha256 <64-hex>] [--version <vX.Y.Z>] [--notes-file <md> | --notes <text>] [--private-key-file <path>] [--out-manifest <path>] [--ssh-host <alias> [--ssh-remote-port <port>] | --admin-url <url>] [--public-base-url <url>] [--no-activate] [--dry-run]\n  xtask build-voice-pack --worker <cst-stt.exe> --model-dir <dir> --vad <silero_vad.onnx> --out-dir <dir> [--version <X.Y.Z>] [--model-id <id>] [--model-name <name>] [--notes <text>] [--archive-url <https-url>] [--private-key-file <path>]"
+        "Usage (pre-compile xtask in a keyless shell first via `cargo build --release -p xtask --locked`):\n  xtask dist --out <dir> [--version <vX.Y.Z>] [--profile release|dist] [--channel stable|beta|disabled] [--require-update-config] [--strict-keyless-env] [--stage-only] [--skip-web-build] [--skip-cargo-build] [--skip-smoke] [--no-zip]\n  xtask pack-dist --out <dir> [--version <vX.Y.Z>] [--strict-keyless-env] [--require-authenticode] [--skip-smoke]\n  xtask verify-tree [--strict-keyless-env] <dir> [version]\n  xtask keygen --out <key-file>\n  xtask sign-pwsh-runtime --dir <path> --runtime-version <ver> [--trim-profile balanced|conservative] [--protocol <u32>] [--private-key-file <path>]\n  xtask sign-release [--dist-dir <dir>] --zip <path> --attestation <path> --expected-attestation-sha256 <64-hex> --expected-commit <40-hex> --min-upgradable <vX.Y.Z> --out <manifest.signed.json> [--version <vX.Y.Z>] [--base-url <url>] [--notes-file <md> | --notes <text>] [--private-key-file <path>]\n  xtask publish-release --manifest <path> --zip <path> --admin-url <url> [--channel stable|beta] [--no-activate] [--public-base-url <url>] [--public-manifest-url <url>] [--public-archive-url <url>] [--public-key <base64>]\n  xtask release --package <zip-or-dir> --min-upgradable <vX.Y.Z> [--channel stable|beta] [--attestation <path> --expected-attestation-sha256 <64-hex> --expected-commit <40-hex> | --expected-archive-sha256 <64-hex>] [--version <vX.Y.Z>] [--notes-file <md> | --notes <text>] [--private-key-file <path>] [--out-manifest <path>] [--ssh-host <alias> [--ssh-remote-port <port>] | --admin-url <url>] [--public-base-url <url>] [--no-activate] [--dry-run]\n  xtask build-voice-pack --worker <cst-stt.exe> --model-dir <dir> --vad <silero_vad.onnx> --out-dir <dir> [--version <X.Y.Z>] [--model-id <id>] [--model-name <name>] [--notes <text>] [--archive-url <https-url>] [--private-key-file <path>]"
     );
 }
 
@@ -591,6 +592,7 @@ fn run_dist(raw_args: impl Iterator<Item = String>) -> Result<(), String> {
         };
         let mut cmd1 = Command::new(&cargo);
         strip_release_secrets(&mut cmd1);
+        cmd1.env_remove("CST_PWSH_ALLOW_UNSIGNED_DEV");
         cmd1.args([
             "build",
             "--profile",
@@ -618,6 +620,7 @@ fn run_dist(raw_args: impl Iterator<Item = String>) -> Result<(), String> {
 
         let mut cmd2 = Command::new(&cargo);
         strip_release_secrets(&mut cmd2);
+        cmd2.env_remove("CST_PWSH_ALLOW_UNSIGNED_DEV");
         cmd2.args([
             "build",
             "--profile",
@@ -777,6 +780,20 @@ fn run_dist(raw_args: impl Iterator<Item = String>) -> Result<(), String> {
         &root.join(PWSH_BOOTSTRAP_PATH),
         &kit_dir.join(PWSH_BOOTSTRAP_PATH),
     )?;
+    let pwsh_rt_src = root.join(cst_updater::pwsh_runtime::PWSH_RUNTIME_DIR);
+    if !pwsh_rt_src.join("cst-pwsh.exe").is_file()
+        || !pwsh_rt_src.join("runtime-manifest.json").is_file()
+    {
+        return Err(
+            "缺少已签名的内置 PowerShell 7 运行时（请先构建 app/tools/pwsh 并运行 `xtask sign-pwsh-runtime`）。"
+                .into(),
+        );
+    }
+    copy_dir_filtered(
+        &pwsh_rt_src,
+        &kit_dir.join(cst_updater::pwsh_runtime::PWSH_RUNTIME_DIR),
+        |_| true,
+    )?;
     for skill in REQUIRED_SKILL_NAMES {
         copy_required_file(
             &root.join(format!("app/skills/{skill}/SKILL.md")),
@@ -814,7 +831,7 @@ fn run_dist(raw_args: impl Iterator<Item = String>) -> Result<(), String> {
     println!("[xtask] Validating clean release tree...");
     let sums = cst_updater::verify::scan_clean_dist_tree(&kit_dir, &args.version)?;
     release::verify_canonical_release_defaults(&kit_dir)?;
-    release::verify_pwsh_bootstrap_pair(&kit_dir)?;
+    release::verify_pwsh_runtime_pair(&kit_dir)?;
     let sums_text = format_sums(&sums);
     fs::write(kit_dir.join(SHA256SUMS_PATH), sums_text.as_bytes())
         .map_err(|e| format!("无法写入 {SHA256SUMS_PATH}：{e}"))?;
@@ -1069,7 +1086,7 @@ fn run_pack_dist(raw_args: impl Iterator<Item = String>) -> Result<(), String> {
     let sums = cst_updater::verify::scan_clean_dist_tree(&kit_dir, &stage.version)?;
     verify_stage_immutable_files(&stage.immutable_files, &sums)?;
     release::verify_canonical_release_defaults(&kit_dir)?;
-    release::verify_pwsh_bootstrap_pair(&kit_dir)?;
+    release::verify_pwsh_runtime_pair(&kit_dir)?;
     let sums_text = format_sums(&sums);
     fs::write(kit_dir.join(SHA256SUMS_PATH), sums_text.as_bytes())
         .map_err(|e| format!("无法重写 {SHA256SUMS_PATH}：{e}"))?;

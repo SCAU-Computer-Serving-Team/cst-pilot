@@ -185,6 +185,7 @@ impl RunbookStore {
             level: input.level,
             level_label: input.level.label().into(),
             machine_fingerprint: Some(super::exec::current_machine_fingerprint()),
+            engine: Some(super::model::BUNDLED_PWSH7_ENGINE.to_owned()),
             commands,
         };
         if input.export {
@@ -192,13 +193,17 @@ impl RunbookStore {
         }
         let mut value = plan_value(&plan)?;
         value["action"] = json!("planned");
-        value["notice"] = if super::exec::runbook_exec_available() {
+        value["notice"] = if super::exec::runbook_exec_available_for_root(&self.storage.root) {
             json!(
-                "命令清单已生成，尚未导出文本（默认仅随会话保存）。队员可在卡片内核对并点击运行 PowerShell 步骤、点击导出 .txt，或通过 runbook(action=\"export\") 导出。"
+                "命令清单已生成（内置 PowerShell 7），尚未导出文本（默认仅随会话保存）。队员可在桌面或网页卡片内核对并直接点击运行步骤，确需手动调试时请打开内置 PowerShell 终端。"
+            )
+        } else if cst_os::runbook_exec_opt_out() {
+            json!(
+                "命令清单已生成，尚未导出文本（默认仅随会话保存）。当前已通过配置禁用卡片运行，队员可打开内置 PowerShell 终端或点击导出 .txt。"
             )
         } else {
             json!(
-                "命令清单已生成，尚未导出文本（默认仅随会话保存）。当前已通过配置禁用本机运行，队员可在卡片内复制命令、点击导出 .txt，或通过 runbook(action=\"export\") 导出。"
+                "命令清单已生成，尚未导出文本（默认仅随会话保存）。当前内置 PowerShell 7 运行时不可用，暂禁用卡片运行，请核对程序区完整性或点击导出 .txt。"
             )
         };
         Ok(json!({ "runbook": value }))
@@ -533,7 +538,15 @@ fn write_exported_txt(
         .windows(2)
         .position(|pair| pair == b"\r\n")
         .map_or(body.len(), |i| i + 2);
-    body.splice(insert_at..insert_at, export_marker(plan).bytes());
+    // Keep line 2 (`清单 ID：...`) unchanged for `find_existing_exported_sequence`.
+    // Legacy plans (`engine: None`) preserve exact historical bytes so same-day re-export never triggers false modification errors.
+    let mut header_insert = export_marker(plan);
+    if plan.engine.as_deref() == Some(super::model::BUNDLED_PWSH7_ENGINE) {
+        header_insert.push_str(
+            "运行环境：请在 CST Pilot 命令清单卡片运行，或打开内置 PowerShell 终端运行（勿粘贴到系统自带终端）\r\n",
+        );
+    }
+    body.splice(insert_at..insert_at, header_insert.bytes());
     let bytes = match root_storage.read(&file)? {
         Some(existing) if existing != body => {
             return Err("已导出文件被修改，请核对后重新生成清单，避免覆盖现场内容。".into());
@@ -545,6 +558,11 @@ fn write_exported_txt(
         }
     };
     let mut value = plan_value(plan)?;
+    let export_notice = if plan.engine.as_deref() == Some(super::model::BUNDLED_PWSH7_ENGINE) {
+        "命令清单已导出至 artifacts/<日期>/runbook，文件是纯文本且不会自动执行；请原样转述 file 路径，建议优先在卡片或内置 PowerShell 终端运行，避免粘贴到系统自带终端。"
+    } else {
+        "命令清单已导出至 artifacts/<日期>/runbook，文件是纯文本且不会自动执行；请原样转述 file 路径。"
+    };
     for (key, field) in [
         ("action", json!("exported")),
         ("file", json!(file)),
@@ -552,12 +570,7 @@ fn write_exported_txt(
         ("name", json!(name)),
         ("bytes", json!(bytes)),
         ("encoding", json!("utf-8-bom")),
-        (
-            "notice",
-            json!(
-                "命令清单已导出至 artifacts/<日期>/runbook，文件是纯文本且不会自动执行；请原样转述 file 路径，队员打开后逐条复制命令。"
-            ),
-        ),
+        ("notice", json!(export_notice)),
     ] {
         value[key] = field;
     }

@@ -518,12 +518,20 @@
 .rb-exec-ico--blocked {
   color: var(--status-danger);
 }
-.special-tool-footer > .special-tool-footer-action {
+.special-tool-footer > .special-tool-footer-actions {
   position: absolute;
   top: var(--space-component);
   left: 0;
   z-index: 1;
   max-width: calc(100% - 4.75em);
+  height: var(--h-inline);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-component);
+  min-width: 0;
+}
+.special-tool-footer > .special-tool-footer-action,
+.special-tool-footer-actions > .special-tool-footer-action {
   height: var(--h-inline);
   display: inline-flex;
   align-items: center;
@@ -537,25 +545,50 @@
   font-size: var(--font-caption);
   line-height: var(--line-caption);
   cursor: pointer;
-  transition: opacity var(--fast) var(--ease-out);
+  min-width: 0;
+  transition: opacity var(--fast) var(--ease-out), color var(--fast) var(--ease-out);
 }
-.special-tool-footer > .special-tool-footer-action > svg:first-child {
+.special-tool-footer > .special-tool-footer-action {
+  position: absolute;
+  top: var(--space-component);
+  left: 0;
+  z-index: 1;
+  max-width: calc(100% - 4.75em);
+}
+.special-tool-footer-action--subtle {
+  color: var(--text-secondary);
+  cursor: default;
+  flex-shrink: 0;
+}
+.special-tool-footer-action--subtle:hover:not(:disabled) {
+  color: var(--text-primary);
+  opacity: 1;
+}
+.special-tool-footer > .special-tool-footer-action > svg:first-child,
+.special-tool-footer-actions > .special-tool-footer-action > svg:first-child {
   flex: none;
   color: var(--text-secondary);
 }
-.special-tool-footer > .special-tool-footer-action > span {
+.special-tool-footer > .special-tool-footer-action > span,
+.special-tool-footer-actions > .special-tool-footer-action > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.special-tool-footer > .special-tool-footer-action > svg:last-child {
+.special-tool-footer > .special-tool-footer-action > svg:last-child,
+.special-tool-footer-actions > .special-tool-footer-action > svg:last-child {
   flex: none;
   color: var(--accent-ink);
 }
-.special-tool-footer > .special-tool-footer-action:hover:not(:disabled) {
+.special-tool-footer-action--subtle > svg:last-child {
+  color: var(--text-secondary);
+}
+.special-tool-footer > .special-tool-footer-action:hover:not(:disabled),
+.special-tool-footer-actions > .special-tool-footer-action:hover:not(:disabled) {
   opacity: 0.8;
 }
-.special-tool-footer > .special-tool-footer-action:focus-visible {
+.special-tool-footer > .special-tool-footer-action:focus-visible,
+.special-tool-footer-actions > .special-tool-footer-action:focus-visible {
   outline: none;
   box-shadow: var(--focus-shadow);
 }
@@ -574,7 +607,8 @@
 ):hover {
   background: transparent;
 }
-.special-tool-footer > .special-tool-footer-action:disabled {
+.special-tool-footer > .special-tool-footer-action:disabled,
+.special-tool-footer-actions > .special-tool-footer-action:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }

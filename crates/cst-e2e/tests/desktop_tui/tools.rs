@@ -376,13 +376,31 @@ async fn real_read_only_tools_render_a_collapsed_group_and_structured_cards(
 }
 
 #[gpui_kit::test]
+async fn pwsh_shell_stays_local_in_the_desktop_composer(cx: &mut TestAppContext) {
+    let (options, _) = cst_e2e::monkey::sandbox::fake_monkey_server_options();
+    let mut app = DesktopHarness::launch_with_options(cx, "shell_local", options).unwrap();
+    app.run(cx, async |app, cx| {
+        app.wait_connected(cx, UI).await;
+        app.send_prompt(cx, "/shell extra").await;
+        assert_eq!(app.backend.server().state.pwsh_shells.active_count(), 0);
+        app.send_prompt(cx, "/shell").await;
+        app.wait_for(cx, UI, |_, _| {
+            app.backend.server().state.pwsh_shells.active_count() == 1
+        })
+        .await;
+        assert_eq!(app.mock_llm().request_count(), 0);
+        assert_eq!(app.backend.server().state.pwsh_shells.close_all(), Ok(1));
+    })
+    .await;
+}
+
+#[gpui_kit::test]
 #[cfg(windows)]
 async fn pwsh_real_execution_truncation_and_block_render_across_gui_and_tui(
     cx: &mut TestAppContext,
 ) {
-    if cst_kit::ps_common::resolve_powershell_51().is_none() {
-        return;
-    }
+    cst_kit::pwsh::verify_pwsh_runtime(&cst_e2e::fixture::repo_root())
+        .expect("PowerShell E2E requires a verified Windows runtime");
     let mut app = DesktopHarness::launch(cx, "desktop_pwsh_e2e").unwrap();
     app.run(cx, async |app, cx| {
         app.wait_connected(cx, UI).await;

@@ -985,6 +985,15 @@ async fn app_update_routes_check_prepare_cancel_and_launch_guards() {
             "app/licenses/puppeteer-LICENSE.txt".into(),
             b"Apache-2.0".to_vec(),
         ),
+        (
+            "app/licenses/powershell-LICENSE.txt".into(),
+            b"MIT".to_vec(),
+        ),
+        ("app/licenses/dotnet-LICENSE.txt".into(), b"MIT".to_vec()),
+        (
+            "app/licenses/psreadline-LICENSE.txt".into(),
+            b"BSD-2-Clause".to_vec(),
+        ),
         ("cst-pilot.exe".into(), b"new-pilot-bin".to_vec()),
         ("app/cst-server.exe".into(), b"new-server-bin".to_vec()),
         ("app/cst-updater.exe".into(), b"new-updater-bin".to_vec()),
@@ -1017,6 +1026,56 @@ async fn app_update_routes_check_prepare_cancel_and_launch_guards() {
         );
     }
     let signing = SigningKey::from_bytes(&[9u8; 32]);
+    let pwsh_raw = [
+        ("cst-pwsh.exe", b"synthetic pwsh host".to_vec()),
+        (
+            "powershell.config.json",
+            b"{\"DisableImplicitWinCompat\":true}\n".to_vec(),
+        ),
+        (
+            "Modules/CimCmdlets/CimCmdlets.psd1",
+            b"@{ ModuleVersion = '1.0.0' }\n".to_vec(),
+        ),
+    ];
+    let mut pwsh_manifest_files = serde_json::Map::new();
+    for (sub, bytes) in &pwsh_raw {
+        pwsh_manifest_files.insert(
+            (*sub).to_owned(),
+            json!({
+                "bytes": bytes.len() as u64,
+                "sha256": format!("{:x}", Sha256::digest(bytes)),
+            }),
+        );
+        files.insert(format!("app/tools/pwsh/{sub}"), bytes.clone());
+    }
+    let pwsh_payload = json!({
+        "schemaVersion": 1,
+        "runtimeVersion": "7.6.11-test",
+        "platform": "win-x64",
+        "protocolVersion": 1,
+        "trimProfile": "balanced",
+        "files": pwsh_manifest_files,
+    })
+    .to_string();
+    let pwsh_sig = STANDARD.encode(
+        signing
+            .sign(
+                &[
+                    b"cst-pilot-pwsh-runtime-v1\n".as_slice(),
+                    pwsh_payload.as_bytes(),
+                ]
+                .concat(),
+            )
+            .to_bytes(),
+    );
+    files.insert(
+        "app/tools/pwsh/runtime-manifest.json".into(),
+        serde_json::to_vec_pretty(&json!({
+            "payload": pwsh_payload,
+            "signature": pwsh_sig,
+        }))
+        .unwrap(),
+    );
     let release_key = ReleaseKey::from_bytes(&signing.verifying_key().to_bytes()).unwrap();
     let sums = files
         .iter()

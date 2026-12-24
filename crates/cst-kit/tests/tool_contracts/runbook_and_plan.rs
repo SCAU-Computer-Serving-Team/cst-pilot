@@ -137,6 +137,39 @@ async fn plan_creates_distinct_ephemeral_runbooks_without_writing_data_plans() {
 }
 
 #[tokio::test]
+async fn engine_less_snapshot_reexports_without_changing_the_legacy_header() {
+    let fixture = Fixture::new("legacy-export");
+    let store = fixture.store();
+    let mut planned = store
+        .plan(decode(input()), CancellationToken::new())
+        .await
+        .unwrap();
+    let rb = planned["runbook"].as_object_mut().unwrap();
+    assert_eq!(rb.remove("engine").unwrap(), "bundled-pwsh7");
+    let plan: Plan = decode(planned["runbook"].clone());
+    assert!(plan.engine.is_none());
+    let first = store
+        .export_plan_snapshot(plan.clone(), CancellationToken::new())
+        .await
+        .unwrap();
+    let bytes = fs::read(file(&first)).unwrap();
+    assert!(bytes.starts_with(b"\xef\xbb\xbf"));
+    let text = std::str::from_utf8(&bytes).unwrap();
+    assert_eq!(
+        text.split("\r\n").nth(1).unwrap(),
+        format!("清单 ID：{}", plan.runbook_id)
+    );
+    assert!(!text.contains("运行环境："));
+    let again = fixture
+        .store()
+        .export_plan_snapshot(plan, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(file(&first), file(&again));
+    assert_eq!(fs::read(file(&again)).unwrap(), bytes);
+}
+
+#[tokio::test]
 async fn repeated_export_uses_snapshot_time_and_preserves_manual_edits() {
     let fixture = Fixture::new("cst-step3");
     let store = fixture.store();
@@ -293,7 +326,7 @@ async fn validation_rejects_multiline_out_of_range_and_mismatched_action_fields(
         .plan(decode(cmd_plan), CancellationToken::new())
         .await
         .expect_err("new runbook plan must reject shell=cmd");
-    assert!(cmd_err.contains("PowerShell 5.1"));
+    assert!(cmd_err.contains("内置 PowerShell 7"));
     assert!(
         serde_json::from_value::<RunbookToolInput>(json!({
             "action": "plan",
@@ -392,6 +425,7 @@ async fn unified_runbook_encoding_sequence_and_version_naming() {
     insta::assert_snapshot!(body, @r"
     清理缓存（安全） [时间]
     清单 ID：[清单 ID]
+    运行环境：请在 CST Pilot 命令清单卡片运行，或打开内置 PowerShell 终端运行（勿粘贴到系统自带终端）
 
     环境：PowerShell（管理员）
     说明：清理指定测试目录的缓存，已打开的文件可能无法删除。

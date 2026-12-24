@@ -139,51 +139,76 @@ pub fn render_special_tool_component<V: 'static>(
             machine_matched,
             exec_available,
             exec_disabled,
+            elevated,
+            legacy_engine,
             errors,
             deprecated,
             deprecated_reason,
             ..
-        } => render_runbook_card(
-            RunbookCardProps {
-                call_id: props.call_id,
-                entry_id: props.entry_id,
-                status: *status,
-                title,
-                summary,
-                raw,
-                fields,
-                commands,
-                step_states: props.runbook_steps,
-                level,
-                machine_matched: *machine_matched,
-                exec_available: *exec_available,
-                exec_disabled: *exec_disabled,
-                delivery: delivery.as_ref(),
-                errors,
-                details_expanded: props.details_expanded,
-                running_light_allowed: props.running_light_allowed,
-                export_mode: props.export_mode,
-                kbd_focus_style: props.kbd_focus_style,
-                scroll_handle: props.scroll_handle,
-                deprecated: *deprecated,
-                deprecated_reason: deprecated_reason.as_deref(),
-            },
-            mono_family,
-            palette,
-            is_copied_fn,
-            RunbookCardCallbacks {
-                on_toggle_details,
-                on_open_runbook,
-                on_export_runbook,
-                on_run_step: on_run_runbook_step,
-                on_cancel_run: on_cancel_runbook_run,
-                on_toggle_confirm: on_toggle_runbook_confirm,
-                on_toggle_output: on_toggle_runbook_output,
-            },
-            on_mark_copied,
-            window,
-            cx,
-        ),
+        } => {
+            let resolved_elevated = (*elevated).or_else(|| client.snapshot().elevated);
+            let shell_client = client.clone();
+            let shell_err = on_error_notice.clone();
+            let shell_view = cx.entity().downgrade();
+            let on_open_pwsh_shell = Rc::new(move |_: &mut Window, app: &mut App| {
+                let c = shell_client.clone();
+                let err_cb = shell_err.clone();
+                let weak = shell_view.clone();
+                app.spawn(async move |async_cx| {
+                    if let Err(err) = c.open_pwsh_shell().await {
+                        let msg = err.to_string();
+                        let _ = weak.update(async_cx, |_, cx| {
+                            err_cb(msg, cx);
+                        });
+                    }
+                })
+                .detach();
+            });
+            render_runbook_card(
+                RunbookCardProps {
+                    call_id: props.call_id,
+                    entry_id: props.entry_id,
+                    status: *status,
+                    title,
+                    summary,
+                    raw,
+                    fields,
+                    commands,
+                    step_states: props.runbook_steps,
+                    level,
+                    machine_matched: *machine_matched,
+                    exec_available: *exec_available,
+                    exec_disabled: *exec_disabled,
+                    elevated: resolved_elevated,
+                    legacy_engine: *legacy_engine,
+                    delivery: delivery.as_ref(),
+                    errors,
+                    details_expanded: props.details_expanded,
+                    running_light_allowed: props.running_light_allowed,
+                    export_mode: props.export_mode,
+                    kbd_focus_style: props.kbd_focus_style,
+                    scroll_handle: props.scroll_handle,
+                    deprecated: *deprecated,
+                    deprecated_reason: deprecated_reason.as_deref(),
+                },
+                mono_family,
+                palette,
+                is_copied_fn,
+                RunbookCardCallbacks {
+                    on_toggle_details,
+                    on_open_runbook,
+                    on_export_runbook,
+                    on_open_pwsh_shell,
+                    on_run_step: on_run_runbook_step,
+                    on_cancel_run: on_cancel_runbook_run,
+                    on_toggle_confirm: on_toggle_runbook_confirm,
+                    on_toggle_output: on_toggle_runbook_output,
+                },
+                on_mark_copied,
+                window,
+                cx,
+            )
+        }
         SpecialToolView::WebSearch {
             status,
             title,

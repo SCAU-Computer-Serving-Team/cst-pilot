@@ -197,6 +197,62 @@ export type CatalogRefreshResult = {
 export function refreshModelCatalog(): Promise<CatalogRefreshResult> {
 	return apiJson<CatalogRefreshResult>("/api/models/refresh", { method: "POST" });
 }
+
+export type PwshShellLaunchResult = {
+	pid: number;
+	activeShells: number;
+	elevated: boolean;
+};
+
+/** 严格空体无查询串 POST，拉起独立内置 PowerShell 7 终端窗口。 */
+export async function openPwshShell(): Promise<PwshShellLaunchResult> {
+	const releaseForeground = beginForegroundRequest();
+	try {
+		let response: Response;
+		try {
+			response = await fetch("/api/pwsh/shell", {
+				method: "POST",
+				cache: "no-store",
+				credentials: "same-origin",
+				headers: {
+					"X-CST-Web-Request": "1",
+					"Idempotency-Key": crypto.randomUUID(),
+				},
+			});
+		} catch (error) {
+			throw new Error("无法连接 CST Pilot 服务，请确认程序仍在运行后重试。", { cause: error });
+		}
+		const data: unknown = await response.json().catch(() => null);
+		if (!response.ok) {
+			const message = (data as ApiError | null)?.error?.message;
+			const code = (data as ApiError | null)?.error?.code;
+			throw new ApiFailure(
+				typeof message === "string" ? message : `无法打开内置 PowerShell 终端（${response.status}）。`,
+				response.status,
+				code,
+			);
+		}
+		if (
+			!data ||
+			typeof data !== "object" ||
+			!("pid" in data) ||
+			typeof data.pid !== "number" ||
+			!Number.isSafeInteger(data.pid) ||
+			data.pid <= 0 ||
+			!("activeShells" in data) ||
+			typeof data.activeShells !== "number" ||
+			!Number.isSafeInteger(data.activeShells) ||
+			data.activeShells <= 0 ||
+			!("elevated" in data) ||
+			typeof data.elevated !== "boolean"
+		) {
+			throw new ApiFailure("无法确认内置 PowerShell 终端是否已打开。", response.status, "invalid_response");
+		}
+		return { pid: data.pid, activeShells: data.activeShells, elevated: data.elevated };
+	} finally {
+		releaseForeground();
+	}
+}
 export type ApiKeyStartBody = {
 	key?: string;
 	baseUrl?: string;

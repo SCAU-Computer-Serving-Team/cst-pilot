@@ -193,6 +193,21 @@ jobs:
           key: fonts-${{ hashFiles('src/web/frontend/scripts/prepare-fonts.mjs') }}
       - name: 准备共享字体资产
         run: node src/web/frontend/scripts/prepare-fonts.mjs
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/cache@v4
+        id: pwsh-cache
+        with:
+          path: app/tools/pwsh
+          key: pwsh7-runtime-${{ runner.os }}-${{ hashFiles('tools/cst-pwsh/**') }}
+      - name: 构建内置 PowerShell 7.6 LTS 运行时
+        if: steps.pwsh-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: pwsh -NoProfile -File tools/cst-pwsh/build-runtime.ps1 -OutDir app/tools/pwsh
+      - name: 验收内置 PowerShell 7.6 LTS 宿主（三模式与红队用例）
+        shell: pwsh
+        run: pwsh -NoProfile -File tools/cst-pwsh/verify-runtime.ps1 -RuntimeDir app/tools/pwsh
       - name: Windows 截图、诊断、服务端与更新 Clippy 检查
         run: cargo clippy -p cst-image -p cst-capture -p cst-kit -p cst-server -p cst-updater --all-targets --locked -- -D warnings
       - name: Windows 截图、诊断、服务端与更新回归测试
@@ -330,6 +345,18 @@ jobs:
           key: fonts-${{ hashFiles('src/web/frontend/scripts/prepare-fonts.mjs') }}
       - name: 准备共享字体资产
         run: node src/web/frontend/scripts/prepare-fonts.mjs
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/cache@v4
+        id: pwsh-cache
+        with:
+          path: app/tools/pwsh
+          key: pwsh7-runtime-${{ runner.os }}-${{ hashFiles('tools/cst-pwsh/**') }}
+      - name: 构建内置 PowerShell 7.6 LTS 运行时
+        if: steps.pwsh-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: pwsh -NoProfile -File tools/cst-pwsh/build-runtime.ps1 -OutDir app/tools/pwsh
       - name: 桌面端与 E2E Clippy 检查
         shell: pwsh
         run: |
@@ -347,10 +374,6 @@ jobs:
       - name: 桌面与内置 TUI 实栈 E2E 测试
         shell: pwsh
         run: |
-          $ps51Sw = [Diagnostics.Stopwatch]::StartNew()
-          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -NoLogo -InputFormat None -OutputFormat Text -Command 'Write-Output ps51-warm'
-          $ps51Sw.Stop()
-          Write-Output "ps51_warmup_sec=$([math]::Round($ps51Sw.Elapsed.TotalSeconds, 2)) exit=$LASTEXITCODE"
           pwsh -NoProfile -File scripts/dev/run-e2e.ps1 -Scope desktop -NextestProfile ci
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: 精简工作区产物后再写入依赖缓存
@@ -429,6 +452,20 @@ jobs:
           key: rust-v3-${{ runner.os }}-web-1.99.1-${{ hashFiles('Cargo.lock', 'vendor/**') }}
           restore-keys: |
             rust-v3-${{ runner.os }}-web-1.99.1-
+      - uses: actions/setup-dotnet@v4
+        if: inputs.full
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/cache@v4
+        id: pwsh-cache
+        if: inputs.full
+        with:
+          path: app/tools/pwsh
+          key: pwsh7-runtime-${{ runner.os }}-${{ hashFiles('tools/cst-pwsh/**') }}
+      - name: 构建内置 PowerShell 7.6 LTS 运行时
+        if: inputs.full && steps.pwsh-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: pwsh -NoProfile -File tools/cst-pwsh/build-runtime.ps1 -OutDir app/tools/pwsh
       - name: Rust Web 后端测试与构建
         if: inputs.full
         shell: pwsh

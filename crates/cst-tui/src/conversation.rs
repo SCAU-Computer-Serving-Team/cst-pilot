@@ -3049,9 +3049,20 @@ impl RunbookSafetyTier {
     }
 }
 
-fn format_runbook_shell_name(shell: &str) -> String {
+#[test]
+fn runbook_legacy_identity_does_not_recommend_the_bundled_engine() {
+    assert!(format_runbook_shell_name("powershell", true).contains("重新生成"));
+    assert_eq!(format_runbook_shell_name("cmd", true), "cmd");
+    assert_eq!(
+        format_runbook_shell_name("pwsh", false),
+        "内置 PowerShell 7"
+    );
+}
+
+fn format_runbook_shell_name(shell: &str, legacy: bool) -> String {
     match shell.trim().to_ascii_lowercase().as_str() {
-        "" | "powershell" | "pwsh" => "PowerShell".to_owned(),
+        "" | "powershell" | "pwsh" if legacy => "历史 5.1 清单 · 请重新生成后运行".to_owned(),
+        "" | "powershell" | "pwsh" => "内置 PowerShell 7".to_owned(),
         "cmd" => "cmd".to_owned(),
         _ => shell.trim().to_owned(),
     }
@@ -3250,6 +3261,7 @@ fn render_standalone_runbook_block(
         version,
         planned: _,
         delivery,
+        legacy_engine,
         errors,
         ..
     }) = projected
@@ -3513,7 +3525,12 @@ fn render_standalone_runbook_block(
             }
 
             // Environment + per-step icon-only copy action (`环境与动作行`)
-            let shell_name = format_runbook_shell_name(&cmd.shell);
+            let shell_name = format_runbook_shell_name(&cmd.shell, legacy_engine);
+            let is_ps_step = !legacy_engine
+                && matches!(
+                    cmd.shell.trim().to_ascii_lowercase().as_str(),
+                    "" | "powershell" | "pwsh"
+                );
             let copy_key = format!("{block_id}-cmd-{ci}");
             let (copy_glyph, copy_fg) = copy_icon_for(
                 active_copied_key,
@@ -3524,41 +3541,20 @@ fn render_standalone_runbook_block(
             let mut env_spans = vec![Span::styled(body_indent_str.clone(), card_bg_st)];
             let mut env_w = 0usize;
             let env_budget = body_avail.saturating_sub(copy_glyph.width() + 2).max(4);
-            if cmd.admin && shell_name.width() + 3 + "管理员".width() <= env_budget {
-                env_w += shell_name.width() + 3 + "管理员".width();
-                env_spans.push(Span::styled(
-                    shell_name,
-                    Style::default()
-                        .fg(palette.text_secondary.to_ratatui())
-                        .bg(card_bg),
-                ));
-                env_spans.push(Span::styled(
-                    " · ".to_owned(),
-                    Style::default()
-                        .fg(palette.text_muted.to_ratatui())
-                        .bg(card_bg),
-                ));
-                env_spans.push(Span::styled(
-                    "管理员".to_owned(),
-                    Style::default()
-                        .fg(palette.text_secondary.to_ratatui())
-                        .bg(card_bg),
-                ));
-            } else {
-                let raw_env = if cmd.admin {
-                    format!("{shell_name} · 管理员")
-                } else {
-                    shell_name
-                };
-                let env_cut = truncate_to_width_ellipsis(&raw_env, env_budget);
-                env_w += env_cut.width();
-                env_spans.push(Span::styled(
-                    env_cut,
-                    Style::default()
-                        .fg(palette.text_secondary.to_ratatui())
-                        .bg(card_bg),
-                ));
-            }
+            let raw_env = match (cmd.admin, is_ps_step) {
+                (true, true) => format!("{shell_name} · 管理员 · 复制后 /shell 运行"),
+                (false, true) => format!("{shell_name} · 复制后 /shell 运行"),
+                (true, false) => format!("{shell_name} · 管理员"),
+                (false, false) => shell_name,
+            };
+            let env_cut = truncate_to_width_ellipsis(&raw_env, env_budget);
+            env_w += env_cut.width();
+            env_spans.push(Span::styled(
+                env_cut,
+                Style::default()
+                    .fg(palette.text_secondary.to_ratatui())
+                    .bg(card_bg),
+            ));
             let env_gap = body_avail.saturating_sub(env_w + copy_glyph.width()).max(1);
             let copy_col = body_indent_cols + env_w + env_gap;
             env_spans.push(Span::styled(" ".repeat(env_gap), card_bg_st));

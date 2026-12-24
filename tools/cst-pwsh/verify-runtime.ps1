@@ -735,15 +735,12 @@ try {
 Write-LogLine "`n=== 3. --runbook Full Acceptance ==="
 
 # 3a. 40 KB in-memory script + empty PSCommandPath + System32 CommandNotFoundAction + 0 WinPSCompatSessions
-$hasDefenderModule = Test-Path -LiteralPath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules\Defender\Defender.psd1')
 $padding = ('# ' + ('a' * 100) + "`n") * 380
 $rbScript1 = $padding + @"
 Write-Output ("PSCommandPath_Empty=" + [string]::IsNullOrEmpty(`$PSCommandPath))
-`$mp = `$null
-try { `$mp = Get-MpComputerStatus -ErrorAction Stop } catch { `$mp = `$null }
-`$defLoaded = (`$null -ne (Get-Module -Name Defender))
 `$netSample = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop | Select-Object -First 1
-Write-Output ("DefenderAutoLoad=" + ((`$null -ne `$mp) -or `$defLoaded) + "|NetAutoLoad=" + (`$null -ne `$netSample))
+`$volSample = Get-Volume -ErrorAction Stop | Select-Object -First 1
+Write-Output ("NetAutoLoad=" + (`$null -ne `$netSample) + "|StorageAutoLoad=" + (`$null -ne `$volSample))
 Write-Output ("WinPSCompatSessions=" + @(Get-PSSession | Where-Object { `$_.Name -eq 'WinPSCompatSession' }).Count)
 cmd.exe /c "chcp 65001 >nul & echo 中文原样输出 & exit /b 5"
 Write-Output ("NativeExit=" + `$LASTEXITCODE)
@@ -752,8 +749,7 @@ Write-Output ("NativeExit=" + `$LASTEXITCODE)
 $rb1 = Invoke-RunbookProcess -ScriptText $rbScript1
 Test-Check ((-not $rb1.TimedOut) -and $rb1.ExitCode -eq 5) 'runbook 40KB stdin + SetShouldExit(5)' "exit=$($rb1.ExitCode) err=$($rb1.Stderr)"
 Test-Check ($rb1.Stdout.Contains('PSCommandPath_Empty=True')) 'runbook zero temp file (PSCommandPath empty)' $rb1.Stdout
-$defOk = (-not $hasDefenderModule) -or $rb1.Stdout.Contains('DefenderAutoLoad=True')
-Test-Check ($defOk -and $rb1.Stdout.Contains('NetAutoLoad=True') -and $rb1.Stdout.Contains('WinPSCompatSessions=0')) 'runbook CommandNotFoundAction + 0 WinPSCompat' "hasDefender=$hasDefenderModule out=$($rb1.Stdout)"
+Test-Check ($rb1.Stdout.Contains('NetAutoLoad=True|StorageAutoLoad=True') -and $rb1.Stdout.Contains('WinPSCompatSessions=0')) 'runbook CommandNotFoundAction + 0 WinPSCompat' $rb1.Stdout
 Test-Check ($rb1.Stdout.Contains('中文原样输出') -and $rb1.Stdout.Contains('NativeExit=5')) 'runbook native UTF-8 Chinese + exit code' $rb1.Stdout
 
 # 3a2. Direct --runbook propagates native $LASTEXITCODE without explicit SetShouldExit

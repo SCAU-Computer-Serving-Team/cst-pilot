@@ -749,23 +749,35 @@ return out;"#;
 #[cfg(windows)]
 #[tokio::test]
 async fn codemode_calls_pwsh_unpacks_json_data_and_forwards_truncation_warning() {
-    if cst_kit::ps_common::resolve_powershell_51().is_none() {
-        return;
-    }
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    cst_kit::pwsh::verify_pwsh_runtime(&repo_root)
+        .expect("codemode pwsh test requires a verified Windows runtime");
     let fixture = Fixture::new();
     fixture.write(
         "data/config/settings.json",
         r#"{"codemode":{"enabled":true}}"#,
     );
-    let bootstrap_src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("app/tools/pwsh-bootstrap.ps1");
-    fixture.write_bytes(
-        "app/tools/pwsh-bootstrap.ps1",
-        &std::fs::read(&bootstrap_src).expect("read bootstrap script"),
+    fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) {
+        std::fs::create_dir_all(dst).unwrap();
+        for entry in std::fs::read_dir(src).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let target = dst.join(entry.file_name());
+            if path.is_dir() {
+                copy_dir_all(&path, &target);
+            } else {
+                std::fs::copy(&path, &target).unwrap();
+            }
+        }
+    }
+    copy_dir_all(
+        &repo_root.join("app/tools/pwsh"),
+        &fixture.path("app/tools/pwsh"),
     );
 
     let (faux, created) = make_session(&fixture).await;

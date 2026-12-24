@@ -97,6 +97,7 @@ pub enum SlashNavigationTarget {
     Tree,
     Export,
     ForkLatest,
+    OpenPwshShell,
 }
 
 #[derive(Debug, Clone)]
@@ -168,7 +169,7 @@ pub const SLASH_CATALOG: &[SlashEntrySpec] = &[
     SlashEntrySpec {
         command: "/skill:runbook",
         short_label: "runbook",
-        description: "生成可审阅的手动修复命令清单",
+        description: "生成可审阅的内置 PowerShell 7 修复命令清单",
         is_skill_or_token: true,
         nav_target: None,
     },
@@ -189,9 +190,16 @@ pub const SLASH_CATALOG: &[SlashEntrySpec] = &[
     SlashEntrySpec {
         command: "/skill:pwsh",
         short_label: "pwsh",
-        description: "只读 Windows PowerShell 5.1 诊断与网络排障",
+        description: "只读内置 PowerShell 7 诊断与网络排障",
         is_skill_or_token: true,
         nav_target: None,
+    },
+    SlashEntrySpec {
+        command: "/shell",
+        short_label: "shell",
+        description: "打开内置 PowerShell 终端",
+        is_skill_or_token: false,
+        nav_target: Some(SlashNavigationTarget::OpenPwshShell),
     },
     SlashEntrySpec {
         command: "/compact",
@@ -223,6 +231,14 @@ pub const SLASH_CATALOG: &[SlashEntrySpec] = &[
     },
 ];
 
+fn shell_submission(draft: &ComposerDraft) -> Option<bool> {
+    let mut words = draft.text.split_whitespace();
+    if !words.next()?.eq_ignore_ascii_case("/shell") {
+        return None;
+    }
+    Some(words.next().is_none() && draft.images.is_empty() && draft.tokens.is_empty())
+}
+
 fn icon_for_token_key(key: &str) -> IconName {
     if key.starts_with("file:") {
         return IconName::FileText;
@@ -240,6 +256,7 @@ fn icon_for_token_key(key: &str) -> IconName {
         "driver" => IconName::Settings2,
         "pwsh" => IconName::FileTerminal,
         "runbook" => IconName::FileTerminal,
+        "shell" => IconName::SquareTerminal,
         "bitlocker" => IconName::LockKeyhole,
         "tree" => IconName::GitBranch,
         "export" => IconName::FileText,
@@ -1762,6 +1779,30 @@ impl ComposerView {
             self.dispatch_voice_fsm(VoiceFsmEvent::Submitted, window, cx);
         }
         self.push_to_workspace(cx);
+
+        // Handle direct `/shell` submission (typed or pasted without selecting from slash popup)
+        let shell = self
+            .client
+            .with_workspace(|ws| ws.draft(&self.draft_key).and_then(shell_submission));
+        if let Some(valid) = shell {
+            if !valid {
+                cx.emit(ComposerHostEvent::ErrorMessage(
+                    "`/shell` 不接受参数，请直接输入 `/shell` 打开内置 PowerShell 终端。".into(),
+                ));
+                return;
+            }
+            let key = self.draft_key.clone();
+            self.cancel_voice_all_inner(cx);
+            self.client.with_workspace_mut(|ws| {
+                let _ = ws.take_draft(&key);
+            });
+            self.pull_from_workspace(window, cx);
+            cx.emit(ComposerHostEvent::NavigateSlashRoute(
+                SlashNavigationTarget::OpenPwshShell,
+            ));
+            cx.notify();
+            return;
+        }
 
         // Handle `/compact` command token (with optional custom instructions) inside an active session directly
         let compact_instructions = self.client.with_workspace(|ws| {
@@ -6271,6 +6312,25 @@ fn drain_pcm16_buffer(buf: &Arc<Mutex<Vec<u8>>>, min_bytes: usize) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_is_a_local_command_and_rejects_extra_draft_content() {
+        let mut draft = ComposerDraft {
+            text: " /SHELL ".into(),
+            ..Default::default()
+        };
+        assert_eq!(shell_submission(&draft), Some(true));
+        draft.text = "/shell extra".into();
+        assert_eq!(shell_submission(&draft), Some(false));
+        draft.text = "/shells".into();
+        assert_eq!(shell_submission(&draft), None);
+        draft.text = "/shell".into();
+        draft.tokens.push(DraftToken::FileRef {
+            path: "note".into(),
+            display_name: "note".into(),
+        });
+        assert_eq!(shell_submission(&draft), Some(false));
+    }
 
     #[test]
     fn probe_and_cached_voice_pack_use_the_same_wait_state() {

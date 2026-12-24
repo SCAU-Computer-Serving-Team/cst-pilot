@@ -169,6 +169,7 @@ async fn env_hook_reinjects_on_change_and_branch_revert_without_mutating_system_
         is_admin: false,
         web_search_enabled: true,
         kit_root: r"D:\CST-Pilot".to_owned(),
+        pwsh_runtime: None,
     }));
     let probe_state = state.clone();
     let hook = EnvSnapshotHook::with_probe(Arc::new(move |_| probe_state.lock().unwrap().clone()));

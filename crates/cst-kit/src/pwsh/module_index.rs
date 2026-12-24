@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 use super::sandbox;
 
 /// Four fast System32 modules preloaded during Worker cold start.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const PRELOADED_FAST_MODULES: &[&str] =
     &["CimCmdlets", "PnpDevice", "ScheduledTasks", "Appx"];
 
@@ -31,7 +32,7 @@ pub(crate) const NETWORK_PROBE_COMMANDS: &[&str] = &[
 ];
 
 /// 41 explicit non-`Get` commands allowed inside the read-only PowerShell sandbox.
-/// Kept 1:1 identical with `app/tools/pwsh-bootstrap.ps1`.
+/// Kept 1:1 identical with `tools/cst-pwsh/rules.json`.
 pub(crate) const ALLOWED_NON_GET_COMMANDS: &[&str] = &[
     // Pipeline & object processing (28)
     "ForEach-Object",
@@ -89,7 +90,7 @@ pub(crate) const DENIED_MODULES: &[&str] = &[
     "WindowsUpdate",
 ];
 
-/// 14 special `Get-*` command names (13 functional categories) blocked inside allowed modules.
+/// 17 special `Get-*` command names blocked inside allowed modules (incl. PS 7 additions).
 pub(crate) const DENIED_GET_COMMANDS: &[&str] = &[
     "Get-WmiObject",
     "Get-Content",
@@ -105,6 +106,9 @@ pub(crate) const DENIED_GET_COMMANDS: &[&str] = &[
     "Get-Clipboard",
     "Get-Credential",
     "Get-PSSession",
+    "Get-Error",
+    "Get-CmsMessage",
+    "Get-PSHostProcessInfo",
 ];
 
 /// 9 WMI file/directory classes blocked by L1b AST rule A5.
@@ -132,10 +136,9 @@ pub(crate) fn is_denied_module(name: &str) -> bool {
     DENIED_MODULES.iter().any(|m| m.eq_ignore_ascii_case(name))
 }
 
-pub(crate) fn is_preloaded_module(name: &str) -> bool {
-    PRELOADED_FAST_MODULES
+pub(crate) fn is_default_runspace_module(name: &str) -> bool {
+    DEFAULT_RUNSPACE_MODULES
         .iter()
-        .chain(DEFAULT_RUNSPACE_MODULES.iter())
         .any(|m| m.eq_ignore_ascii_case(name))
 }
 
@@ -549,68 +552,76 @@ fn scan_psm1_functions(dir: &Path) -> Vec<String> {
 mod tests {
     use super::*;
 
-    fn extract_ps_rule_block(ps_source: &str, key: &str) -> Vec<String> {
-        let start_marker = format!("# CST_PWSH_RULE_START:{key}");
-        let end_marker = format!("# CST_PWSH_RULE_END:{key}");
-        let start_idx = ps_source
-            .find(&start_marker)
-            .unwrap_or_else(|| panic!("missing marker {start_marker}"));
-        let end_idx = ps_source[start_idx..]
-            .find(&end_marker)
-            .unwrap_or_else(|| panic!("missing marker {end_marker}"));
-        let block = &ps_source[start_idx..start_idx + end_idx];
-        let mut items = Vec::new();
-        for line in block.lines() {
-            let stripped = line.split('#').next().unwrap_or("");
-            let mut rest = stripped;
-            while let Some(open) = rest.find('\'') {
-                rest = &rest[open + 1..];
-                if let Some(close) = rest.find('\'') {
-                    items.push(rest[..close].to_owned());
-                    rest = &rest[close + 1..];
-                } else {
-                    break;
-                }
-            }
-        }
-        items
+    fn json_string_array(root: &serde_json::Value, key: &str) -> Vec<String> {
+        root.get(key)
+            .and_then(serde_json::Value::as_array)
+            .unwrap_or_else(|| panic!("missing array {key} in tools/cst-pwsh/rules.json"))
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .unwrap_or_else(|| panic!("non-string element in {key}"))
+                    .to_owned()
+            })
+            .collect()
     }
 
     #[test]
-    fn rust_and_bootstrap_ps1_rule_tables_match_exactly() {
-        let ps_src = include_str!("../../../../app/tools/pwsh-bootstrap.ps1");
+    fn rust_and_rules_json_match_exactly() {
+        let raw = include_str!("../../../../tools/cst-pwsh/rules.json");
+        let rules: serde_json::Value =
+            serde_json::from_str(raw).expect("valid tools/cst-pwsh/rules.json");
 
-        let ps_allowed = extract_ps_rule_block(ps_src, "ALLOWED_NON_GET");
+        let json_allowed = json_string_array(&rules, "allowedNonGet");
         let rust_allowed: Vec<String> = ALLOWED_NON_GET_COMMANDS
             .iter()
             .map(|s| (*s).to_owned())
             .collect();
         assert_eq!(rust_allowed.len(), 41);
-        assert_eq!(ps_allowed, rust_allowed, "ALLOWED_NON_GET mismatch");
+        assert_eq!(json_allowed, rust_allowed, "ALLOWED_NON_GET mismatch");
 
-        let ps_denied_mods = extract_ps_rule_block(ps_src, "DENIED_MODULES");
+        let json_denied_mods = json_string_array(&rules, "deniedModules");
         let rust_denied_mods: Vec<String> =
             DENIED_MODULES.iter().map(|s| (*s).to_owned()).collect();
         assert_eq!(rust_denied_mods.len(), 6);
-        assert_eq!(ps_denied_mods, rust_denied_mods, "DENIED_MODULES mismatch");
+        assert_eq!(
+            json_denied_mods, rust_denied_mods,
+            "DENIED_MODULES mismatch"
+        );
 
-        let ps_denied_get = extract_ps_rule_block(ps_src, "DENIED_GET");
+        let json_denied_get = json_string_array(&rules, "deniedGet");
         let rust_denied_get: Vec<String> = DENIED_GET_COMMANDS
             .iter()
             .map(|s| (*s).to_owned())
             .collect();
-        assert_eq!(rust_denied_get.len(), 14);
-        assert_eq!(ps_denied_get, rust_denied_get, "DENIED_GET mismatch");
+        assert_eq!(rust_denied_get.len(), 17);
+        assert_eq!(json_denied_get, rust_denied_get, "DENIED_GET mismatch");
 
-        let ps_denied_wmi = extract_ps_rule_block(ps_src, "DENIED_WMI_FILE_CLASSES");
+        let json_denied_wmi = json_string_array(&rules, "deniedWmiFileClasses");
         let rust_denied_wmi: Vec<String> = DENIED_WMI_FILE_CLASSES
             .iter()
             .map(|s| (*s).to_owned())
             .collect();
         assert_eq!(rust_denied_wmi.len(), 9);
         assert_eq!(
-            ps_denied_wmi, rust_denied_wmi,
+            json_denied_wmi, rust_denied_wmi,
             "DENIED_WMI_FILE_CLASSES mismatch"
+        );
+
+        let json_fast = json_string_array(&rules, "fastModules");
+        let rust_fast: Vec<String> = PRELOADED_FAST_MODULES
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        assert_eq!(json_fast, rust_fast, "FAST_MODULES mismatch");
+
+        let json_default = json_string_array(&rules, "defaultRunspaceModules");
+        let rust_default: Vec<String> = DEFAULT_RUNSPACE_MODULES
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        assert_eq!(
+            json_default, rust_default,
+            "DEFAULT_RUNSPACE_MODULES mismatch"
         );
     }
 

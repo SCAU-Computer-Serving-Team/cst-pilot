@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 
 use super::module_index::{
-    ModuleIndex, NETWORK_PROBE_COMMANDS, is_denied_module, is_preloaded_module,
+    ModuleIndex, NETWORK_PROBE_COMMANDS, is_default_runspace_module, is_denied_module,
 };
 
 pub(crate) const MAX_SCRIPT_BYTES: usize = 16 * 1024;
@@ -81,7 +81,7 @@ pub(crate) fn precheck_script_with_offline(
     let mut seen_mods: HashSet<String> = HashSet::new();
     for cmd in &commands {
         if let Some(mod_name) = index.lookup_module(cmd)
-            && !is_preloaded_module(mod_name)
+            && !is_default_runspace_module(mod_name)
             && !is_denied_module(mod_name)
         {
             let key = mod_name.to_ascii_lowercase();
@@ -248,6 +248,41 @@ fn scan_segment<'a>(src: &'a str, out: &mut Vec<&'a str>, pending: &mut Vec<&'a 
             pending_assign_lhs = false;
             pos += 2;
             continue;
+        }
+
+        // PS 7 null-coalescing `??` / `??=` and ternary `?` / `:` boundaries reset command-head expectation
+        if b == b'?' {
+            if pos + 1 < bytes.len() && bytes[pos + 1] == b'?' {
+                let step = if pos + 2 < bytes.len() && bytes[pos + 2] == b'=' {
+                    3
+                } else {
+                    2
+                };
+                expect_cmd = true;
+                pending_assign_lhs = false;
+                pos += step;
+                continue;
+            }
+            let prev_ws = pos > 0 && matches!(bytes[pos - 1], b' ' | b'\t' | b')');
+            let next_ws =
+                pos + 1 < bytes.len() && matches!(bytes[pos + 1], b' ' | b'\t' | b'\r' | b'\n');
+            if prev_ws && next_ws {
+                expect_cmd = true;
+                pending_assign_lhs = false;
+                pos += 1;
+                continue;
+            }
+        }
+        if b == b':' {
+            let prev_ws = pos > 0 && matches!(bytes[pos - 1], b' ' | b'\t' | b')');
+            let next_ws =
+                pos + 1 < bytes.len() && matches!(bytes[pos + 1], b' ' | b'\t' | b'\r' | b'\n');
+            if prev_ws && next_ws {
+                expect_cmd = true;
+                pending_assign_lhs = false;
+                pos += 1;
+                continue;
+            }
         }
 
         // Logical `&&` / `||` or call operator `&`
@@ -787,7 +822,7 @@ $summary | ConvertTo-Json -Compress
 
     #[cfg(windows)]
     #[test]
-    fn resolves_deduplicated_need_modules_excluding_preloaded_and_denied() {
+    fn resolves_deduplicated_need_modules_excluding_default_and_denied() {
         let idx = ModuleIndex::global();
         let script = r#"
 $a = Get-PnpDevice
@@ -798,10 +833,57 @@ $e = Get-BitLockerVolume
 $f = Get-WinEvent -LogName System -MaxEvents 1
 "#;
         let ok = precheck_script_with_offline(script, idx, false).unwrap();
+        // Fast modules (`PnpDevice`) remain in `need_modules` so `worker.rs` can reconcile against actual `ready.loadedModules`.
         assert_eq!(
             ok.need_modules,
-            vec!["NetTCPIP".to_owned(), "DnsClient".to_owned()]
+            vec![
+                "PnpDevice".to_owned(),
+                "NetTCPIP".to_owned(),
+                "DnsClient".to_owned(),
+            ]
         );
+    }
+
+    #[test]
+    fn extracts_ps7_operators_and_blocks_offline_probes_in_branches() {
+        let idx = ModuleIndex::default();
+        let script = r#"
+$a = $null ?? (Get-NetIPAddress)
+$b ??= Get-Disk
+$c = $ok ? (Get-DnsClientServerAddress) : (Get-NetFirewallProfile)
+Get-Date || (Test-Connection 8.8.8.8 -Count 1)
+"#;
+        let cmds: Vec<String> = extract_candidate_commands(script)
+            .into_iter()
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        for expected in [
+            "get-netipaddress",
+            "get-disk",
+            "get-dnsclientserveraddress",
+            "get-netfirewallprofile",
+            "test-connection",
+        ] {
+            assert!(
+                cmds.contains(&expected.to_owned()),
+                "missing PS 7 branch command {expected} in {cmds:?}"
+            );
+        }
+        let offline_err = precheck_script_with_offline(
+            "$x = $null ?? (Test-Connection 8.8.8.8 -Count 1)",
+            &idx,
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(offline_err.rule, "A7");
+
+        let ternary_err = precheck_script_with_offline(
+            "$x = $true ? (Resolve-DnsName example.com) : 1",
+            &idx,
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(ternary_err.rule, "A7");
     }
 
     #[test]

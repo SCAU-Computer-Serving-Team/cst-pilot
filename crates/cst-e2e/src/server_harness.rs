@@ -136,6 +136,7 @@ pub struct ServerHarnessOptions {
     pub bitlocker_executor: Option<Executor>,
     pub open_runbook: Option<RunbookOpener>,
     pub runbook_executor: Option<RunbookExecutorFn>,
+    pub pwsh_shell_launcher: Option<cst_server::ShellLauncherFn>,
     pub export_renderer: Option<Arc<dyn ExportRenderer>>,
     pub open_export_directory: Option<ExportDirectoryOpenerFn>,
 }
@@ -157,6 +158,7 @@ impl Default for ServerHarnessOptions {
             bitlocker_executor: None,
             open_runbook: None,
             runbook_executor: None,
+            pwsh_shell_launcher: None,
             export_renderer: None,
             open_export_directory: None,
         }
@@ -232,6 +234,7 @@ impl E2eServerHarness {
         let mut cfg = ServerConfig::new(fixture.root());
         cfg.open_runbook = options.open_runbook;
         cfg.runbook_executor = options.runbook_executor;
+        cfg.pwsh_shell_launcher = options.pwsh_shell_launcher;
         cfg.export_renderer = options.export_renderer;
         cfg.open_export_directory = options.open_export_directory;
         cfg.port = Some(0);

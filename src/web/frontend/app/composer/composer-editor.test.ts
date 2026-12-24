@@ -7,10 +7,20 @@ import {
 	fileReference,
 	parseEditor,
 	replaceTrailingFileQuery,
+	shellIntent,
 	stringifyEditor,
 } from "./composer-editor.ts";
 
 const commands = ["/compact", "/fork", "/tree", "/skill:disk"];
+
+test("/shell 只处理独立无参命令，保留带参数或图片的草稿", () => {
+	assert.equal(shellIntent("  /SHELL  ", 0), "open");
+	assert.equal(shellIntent("/shell", 1), "invalid");
+	assert.equal(shellIntent("/shell\n命令", 0), "invalid");
+	assert.equal(shellIntent("/shell @a.txt", 0), "invalid");
+	assert.equal(shellIntent("/shells", 0), null);
+	assert.equal(shellIntent("讨论 /shell", 0), null);
+});
 
 test("plain text survives a round trip untouched", () => {
 	const value = "帮我把日志压缩一下";

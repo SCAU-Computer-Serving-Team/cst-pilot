@@ -1186,6 +1186,20 @@ impl ClientHandle {
             .map_err(|_| ClientError::Disconnected("客户端后台响应中断。".into()))?
     }
 
+    pub async fn open_pwsh_shell(&self) -> Result<crate::state::PwshShellLaunchDto, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move { http.open_pwsh_shell().await })
+            .await
+    }
+
+    pub async fn close_all_pwsh_shells(
+        &self,
+    ) -> Result<crate::state::PwshShellCloseAllDto, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move { http.close_all_pwsh_shells().await })
+            .await
+    }
+
     pub async fn rename_session(
         &self,
         session_id: String,
@@ -3168,6 +3182,12 @@ async fn run_state_reducer_loop(
                                     && next.version != v
                                 {
                                     next.version = v.to_owned();
+                                    changed = true;
+                                }
+                                if let Some(elev) = st.get("elevated").and_then(Value::as_bool)
+                                    && next.elevated != Some(elev)
+                                {
+                                    next.elevated = Some(elev);
                                     changed = true;
                                 }
                                 if let Some(cm) = st.get("channelMode").and_then(Value::as_str) {

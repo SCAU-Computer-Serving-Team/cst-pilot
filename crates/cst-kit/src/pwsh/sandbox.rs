@@ -45,11 +45,10 @@ impl SandboxConfig {
 
 /// Holds an OS-level `FILE_SHARE_READ`-only handle to a verified file until released,
 /// preventing concurrent write, rename, or deletion between hash verification and child read.
+#[cfg(windows)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct LockedReadFile {
-    #[cfg(windows)]
     _handle: std::os::windows::io::OwnedHandle,
-    #[cfg(not(windows))]
-    _file: File,
 }
 
 #[cfg(windows)]
@@ -61,20 +60,14 @@ const SE_GROUP_INTEGRITY: u32 = 0x0000_0020;
 /// (blocking concurrent writes/deletes), verifies it is a regular file whose final kernel
 /// path stays inside `expected_parent` (if provided), and reads its full bytes from that
 /// same handle.
+#[cfg(windows)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn open_locked_readonly_file(
     path: &Path,
     expected_parent: Option<&Path>,
     max_bytes: usize,
 ) -> Result<(LockedReadFile, PathBuf, Vec<u8>), String> {
-    #[cfg(windows)]
-    {
-        windows_impl::open_locked_readonly_file(path, expected_parent, max_bytes)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (path, expected_parent, max_bytes);
-        Err("Win32 进程沙箱仅支持 Windows。".to_owned())
-    }
+    windows_impl::open_locked_readonly_file(path, expected_parent, max_bytes)
 }
 
 /// A live Win32 sandboxed child process owned by a `KILL_ON_JOB_CLOSE` Job Object.
@@ -313,6 +306,7 @@ mod windows_impl {
         OsString::from_wide(&out)
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     fn normalize_win_path_key(path: &Path) -> String {
         cst_os::strip_windows_verbatim_prefix(path)
             .to_string_lossy()
@@ -321,6 +315,7 @@ mod windows_impl {
             .to_lowercase()
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn open_locked_readonly_file(
         path: &Path,
         expected_parent: Option<&Path>,
@@ -790,10 +785,19 @@ mod windows_impl {
             ("TMP", clean_temp.as_os_str().to_os_string()),
             ("PATH", path),
             ("PATHEXT", OsString::from(".COM;.EXE")),
+            ("DOTNET_GCHeapHardLimit", OsString::from("0x18000000")),
+            ("DOTNET_EnableDiagnostics", OsString::from("0")),
         ];
         for (k, v) in fixed {
             entries.retain(|(ek, _)| !ek.eq_ignore_ascii_case(k));
             entries.push((k.to_owned(), v));
+        }
+
+        if !system_dir.join("icu.dll").is_file() {
+            entries.push((
+                "DOTNET_SYSTEM_GLOBALIZATION_USENLS".to_owned(),
+                OsString::from("true"),
+            ));
         }
 
         for (k, v) in &config.extra_env {

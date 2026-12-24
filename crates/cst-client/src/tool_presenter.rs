@@ -430,6 +430,10 @@ pub enum SpecialToolView {
         #[serde(default)]
         exec_disabled: bool,
         #[serde(default)]
+        elevated: Option<bool>,
+        #[serde(default)]
+        legacy_engine: bool,
+        #[serde(default)]
         step_policies: Vec<RunbookStepPolicyView>,
         #[serde(default)]
         deprecated: bool,
@@ -2503,6 +2507,13 @@ pub fn map_special_tool(
                 .and_then(|s| s.get("execDisabled"))
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let elevated = source
+                .and_then(|s| s.get("elevated"))
+                .and_then(Value::as_bool);
+            let legacy_engine = source
+                .and_then(|s| s.get("legacyEngine"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let step_policies: Vec<RunbookStepPolicyView> = source
                 .and_then(|s| s.get("stepPolicies"))
                 .and_then(Value::as_array)
@@ -2546,6 +2557,8 @@ pub fn map_special_tool(
                 machine_matched,
                 exec_available,
                 exec_disabled,
+                elevated,
+                legacy_engine,
                 step_policies,
                 deprecated,
                 deprecated_reason,

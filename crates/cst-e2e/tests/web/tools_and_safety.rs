@@ -367,12 +367,34 @@ fn persisted(server: &E2eServerHarness, text: &str) -> bool {
     })
 }
 
+#[tokio::test]
+async fn web_pwsh_shell_stays_local_and_preserves_invalid_drafts() {
+    let (options, _) = cst_e2e::monkey::sandbox::fake_monkey_server_options();
+    WebBrowser::run("web_shell_local", options, async |browser, server| {
+        let (_app, _context, page) = active_page(browser, server).await;
+        send(&page, "/shell extra").await;
+        page.wait_for_text("不接受参数").await.unwrap();
+        assert!(page.eval_json::<bool>(
+            "document.querySelector('[contenteditable][aria-label=消息]').innerText.includes('extra')"
+        ).await.unwrap());
+        assert_eq!(server.server().state.pwsh_shells.active_count(), 0);
+        page.fill(COMPOSER, "/shell").await.unwrap();
+        page.wait_for_text("打开内置 PowerShell 终端").await.unwrap();
+        page.press_key("Enter").await.unwrap();
+        page.wait_for("cleared after launch",
+            "document.querySelector('[contenteditable][aria-label=消息]').innerText.trim() === ''"
+        ).await.unwrap();
+        assert_eq!(server.server().state.pwsh_shells.close_all(), Ok(1));
+        assert_eq!(server.mock_llm().request_count(), 0);
+        assert_no_js_errors(&page);
+    }).await;
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn web_pwsh_readonly_diagnostics_and_guard_rejection() {
-    if cst_kit::ps_common::resolve_powershell_51().is_none() {
-        return;
-    }
+    cst_kit::pwsh::verify_pwsh_runtime(&cst_e2e::fixture::repo_root())
+        .expect("PowerShell E2E requires a verified Windows runtime");
     WebBrowser::run(
         "web_pwsh",
         ServerHarnessOptions::default(),
@@ -381,7 +403,7 @@ async fn web_pwsh_readonly_diagnostics_and_guard_rejection() {
 
             browser.step("verify /skill:pwsh autocomplete in Web composer");
             page.fill(COMPOSER, "/skill:pw").await.unwrap();
-            page.wait_for_text("只读 PowerShell 诊断与网络排障")
+            page.wait_for_text("只读内置 PowerShell 7 诊断与网络排障")
                 .await
                 .unwrap();
 
@@ -396,7 +418,8 @@ async fn web_pwsh_readonly_diagnostics_and_guard_rejection() {
                             "web-pwsh-net",
                             "pwsh",
                             json!({
-                                "code": "@(Get-NetIPAddress | Select-Object -First 2 IPAddress) | ConvertTo-Json -Compress"
+                                "code": "@(Get-NetIPAddress | Select-Object -First 2 IPAddress) | ConvertTo-Json -Compress",
+                                "timeoutSec": 30
                             }),
                         ),
                         MockToolCall::new(
@@ -418,7 +441,7 @@ async fn web_pwsh_readonly_diagnostics_and_guard_rejection() {
                 MockTurn::text("网页端 PowerShell 诊断已完成"),
             ]);
             send(&page, "在浏览器执行 pwsh 诊断并测试只读守卫").await;
-            page.wait_for_text("网页端 PowerShell 诊断已完成")
+            page.wait_for_text_within("网页端 PowerShell 诊断已完成", std::time::Duration::from_secs(60))
                 .await
                 .unwrap();
             page.wait_for(

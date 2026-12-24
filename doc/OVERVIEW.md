@@ -11,7 +11,7 @@ flowchart TB
     subgraph Kit["便携工具包 (Windows 10/11 x64)"]
         subgraph AppProc["软件端进程 cst-pilot.exe"]
             Desktop["GPUI 桌面视图 (cst-desktop)"]
-            TUI["内置终端视图 (cst-tui)"]
+            TUI["TUI 界面 (cst-tui)"]
             Client["客户端状态层 (cst-client)"]
             Desktop & TUI --> Client
         end
@@ -55,7 +55,7 @@ flowchart TB
 | 离线语音引擎 | [cst-stt](../crates/cst-stt) | 可选独立子进程，基于 `sherpa-onnx` 与 Silero VAD 执行本地离线语音转写，按需从签名语音包拉起 |
 | 采集与日志 | [cst-collect](../crates/cst-collect)、[cst-log](../crates/cst-log) | 纯内存事件归一化与按域广播；按实例分片的 JSONL 排障日志 |
 | 会话检索 | [cst-search](../crates/cst-search) | 标题与正文的拼音、模糊及片段高亮索引 |
-| 软件端与视图 | [cst-client](../crates/cst-client)、[cst-desktop](../crates/cst-desktop)、[cst-tui](../crates/cst-tui) | 本机状态同步；GPUI 桌面工作台与同窗 Ratatui 内存网格终端视图 |
+| 软件端与视图 | [cst-client](../crates/cst-client)、[cst-desktop](../crates/cst-desktop)、[cst-tui](../crates/cst-tui) | 本机状态同步；GPUI 桌面工作台与同窗 Ratatui 内存网格 TUI 界面 |
 | 本机 Web 端 | [src/web/frontend](../src/web/frontend) | React 19 单页应用、`SharedWorker` 聚合流、工具卡片、分支树与导出预览 |
 | 更新与装配 | [cst-updater](../crates/cst-updater)、[xtask](../crates/xtask)、[cst-e2e](../crates/cst-e2e) | 原位升级预写事务与回滚；纯 Rust 打包验签；分层全栈 E2E 套件 |
 
@@ -64,8 +64,8 @@ flowchart TB
 ## 核心链路与运行边界
 
 1. **权限分离与通道独立**：`cst-pilot.exe` 以普通用户权限运行，保留资源管理器拖放并避免 Windows UIPI 拦截第三方截图软件。`cst-server.exe`（含独立 Web 模式与 `--overlay` 截图浮层）默认经 UAC 提权运行以支持高权窗口捕获与全局热键，取消 UAC 或设置 `CST_ALLOW_UNELEVATED=1` 时自动降级普通权限。`AppPresence` 管理软件端存活退出，`ChannelMode`（`AppActive` / `WebActive`）独立管理写门禁。三端共享会话与凭据，同步截图与模型设置，外观和窗口几何按端保存。
-2. **受控只读工具与 `codemode`**：开放工具固定定义于 [kit.rs](../crates/cst-kit/src/kit.rs)，禁用通用写入与 Shell 执行工具。`codemode` 在只读 QuickJS 沙箱内仅调用既有只读与联网工具，读图零落盘透传。
-3. **交互式 `runbook`**：模型负责 `plan` / `list` / `deprecate` / `export`，默认仅随会话分支保存。队员在卡片点击以管理员权限执行 Windows PowerShell 5.1 命令（`cmd` 仅复制，高风险步须行内确认），终态静默回写会话上下文。显式导出生成 UTF-8 BOM + CRLF `.txt`。
+2. **受控只读工具、内置 PowerShell 7 与 `codemode`**：开放工具固定定义于 [kit.rs](../crates/cst-kit/src/kit.rs)，禁用通用写入与 Shell 执行工具。`pwsh` 工具通过随包内置裁剪版 PowerShell 7.6 LTS 宿主（`app/tools/pwsh/cst-pwsh.exe --sandbox`，独立 Ed25519 验签）在 L1 AST、L2 受限 Runspace 与 L3 降权单进程作业中执行只读诊断。`codemode` 在只读 QuickJS 沙箱内仅调用既有只读与联网工具，读图零落盘透传。
+3. **三层执行与交互式 `runbook`**：模型负责 `plan` / `list` / `deprecate` / `export`，默认仅随会话分支保存。操作按三层优先级收口：桌面端与 Web 端卡片直接点击运行 `runbook` 内置 PowerShell 7 步骤（高风险步须行内确认，终态静默回写上下文，TUI 界面单步执行暂缓）；需交互操作时通过 `/shell` 或卡片按钮打开内置 PowerShell 终端（`cst-pwsh.exe --shell`）；仅当队员明确指定时才退回宿主终端。显式导出生成 UTF-8 BOM + CRLF `.txt`。
 4. **BitLocker 控制**：支持只读 `status` 与受控 `unlock` / `decrypt`。恢复密码走本地隐藏输入通道，不进模型上下文、会话、日志或遥测。异常中断后须先复查卷状态，禁止自动重放。
 5. **原位签名升级**：发现新版后后台静默下载，安装前须用户确认。升级包须通过内置 Ed25519 公钥对清单与 `SHA256SUMS` 双重验签。独立更新器按预写事务替换 `app/`，健康检查失败自动回滚。
 6. **键盘友好交互**：桌面端与 Web 端保持「输入态」「浏览态」「浮层与弹窗态」三种交互状态，支持方向键、`Enter` / `Space`、`Ctrl+J` 与分层 `Esc`。中文 IME 组合态享有最高按键优先级。
@@ -96,7 +96,7 @@ flowchart TB
 
 | 目录 | 内容 | 隔离规则 |
 |---|---|---|
-| `app/` | 只读程序区：后台服务、更新器、[app/prompts](../app/prompts)、[app/skills](../app/skills)、引导脚本（`app/tools/pwsh-bootstrap.ps1`）、默认配置、字体与遥测资产 | 随包分发，升级经双重验签替换 |
+| `app/` | 只读程序区：后台服务、更新器、[app/prompts](../app/prompts)、[app/skills](../app/skills)、内置 PowerShell 7.6 LTS 运行时（`app/tools/pwsh/`，含独立 Ed25519 签名清单）与过渡占位脚本（`app/tools/pwsh-bootstrap.ps1`）、默认配置、字体与遥测资产 | 随包分发，升级经双重验签替换 |
 | `data/` | 持久数据区：`config/`、`sessions/`、`inbox/`、`exports/`、`voice/`、`telemetry/`、`logs/` | 升级完整保留；凭据文件禁止进发行包与日志 |
 | `artifacts/` | 交付产物区：按日归档的命令清单 `.txt` 与会话导出 PNG / 离线 HTML | 排他原子写入，导出读取核验 SHA-256 |
 | `.state/` | 运行态与锁目录：`server.json`、写锁、升级事务、`voice/` 暂存与临时目录 | `PathGuard` 全面封锁模型工具访问 |

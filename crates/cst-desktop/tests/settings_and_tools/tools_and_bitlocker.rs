@@ -289,6 +289,8 @@ impl gpui::Render for RunbookCopyFixture {
                 machine_matched: true,
                 exec_available: true,
                 exec_disabled: false,
+                elevated: Some(true),
+                legacy_engine: false,
                 delivery: None,
                 errors: &[],
                 details_expanded: false,
@@ -306,6 +308,7 @@ impl gpui::Render for RunbookCopyFixture {
                 on_toggle_details: std::rc::Rc::new(|_, _| {}),
                 on_open_runbook: std::rc::Rc::new(|_, _, _, _| {}),
                 on_export_runbook: std::rc::Rc::new(|_, _, _, _| {}),
+                on_open_pwsh_shell: std::rc::Rc::new(|_, _| {}),
                 on_run_step: std::rc::Rc::new(|_, _, _, _, _, _| {}),
                 on_cancel_run: std::rc::Rc::new(|_, _, _| {}),
                 on_toggle_confirm: std::rc::Rc::new(|_, _, _, _, _, _| {}),
@@ -485,6 +488,8 @@ impl gpui::Render for RunbookInteractiveFixture {
                 machine_matched: true,
                 exec_available: true,
                 exec_disabled: false,
+                elevated: Some(true),
+                legacy_engine: false,
                 delivery: None,
                 errors: &[],
                 details_expanded: false,
@@ -507,6 +512,7 @@ impl gpui::Render for RunbookInteractiveFixture {
                         cx.notify();
                     });
                 }),
+                on_open_pwsh_shell: std::rc::Rc::new(|_, _| {}),
                 on_run_step: std::rc::Rc::new(move |_, _, step_idx, confirmed, _, cx| {
                     entity_run.update(cx, |this, cx| {
                         this.ran_steps.push((step_idx, confirmed));
@@ -736,6 +742,8 @@ impl gpui::Render for SelectableToolCardsFixture {
                             machine_matched: true,
                             exec_available: true,
                             exec_disabled: false,
+                            elevated: Some(true),
+                            legacy_engine: false,
                             delivery: None,
                             errors: &[],
                             details_expanded: false,
@@ -753,6 +761,7 @@ impl gpui::Render for SelectableToolCardsFixture {
                             on_toggle_details: std::rc::Rc::new(|_, _| {}),
                             on_open_runbook: std::rc::Rc::new(|_, _, _, _| {}),
                             on_export_runbook: std::rc::Rc::new(|_, _, _, _| {}),
+                            on_open_pwsh_shell: std::rc::Rc::new(|_, _| {}),
                             on_run_step: std::rc::Rc::new(|_, _, _, _, _, _| {}),
                             on_cancel_run: std::rc::Rc::new(|_, _, _| {}),
                             on_toggle_confirm: std::rc::Rc::new(|_, _, _, _, _, _| {}),

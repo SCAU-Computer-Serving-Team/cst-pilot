@@ -3,10 +3,12 @@ import { test } from "node:test";
 import type { Message } from "../data/types.ts";
 import { tokenizeJsLines } from "./codemode-highlight.ts";
 import {
+	canStartRunbookStep,
 	collectDeprecatedRunbooks,
 	mapSpecialTool,
 	RunbookConfirmStack,
 	runbookExecutionMatchesCard,
+	runbookShellLabel,
 	type SpecialToolCall,
 	specialToolKind,
 	unclaimedCodemodeImages,
@@ -246,6 +248,16 @@ test("清单映射执行策略、本机校验与环境可用标记", () => {
 	assert.equal(view?.kind, "runbook");
 	if (view?.kind !== "runbook") throw new Error("命令卡缺失");
 	assert.equal(view.runbookId, "rb-1");
+	const ready = { ...view, machineMatched: true };
+	assert.equal(canStartRunbookStep(ready, 0), true);
+	assert.equal(canStartRunbookStep(ready, 1), false);
+	assert.equal(canStartRunbookStep({ ...ready, legacyEngine: true }, 0), false);
+	assert.equal(canStartRunbookStep({ ...ready, execAvailable: false }, 0), false);
+	assert.equal(canStartRunbookStep({ ...ready, execDisabled: true }, 0), false);
+	assert.equal(canStartRunbookStep(view, 0), false);
+	assert.equal(runbookShellLabel("powershell", true), "Windows PowerShell 5.1");
+	assert.equal(runbookShellLabel("pwsh"), "内置 PowerShell 7");
+	assert.equal(runbookShellLabel("cmd", true), "cmd");
 	assert.equal(view.machineMatched, false);
 	assert.equal(view.execAvailable, true);
 	assert.deepEqual(view.stepPolicies, [

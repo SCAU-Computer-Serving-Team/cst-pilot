@@ -230,7 +230,9 @@ pub async fn authenticate_api_request(
         || pathname == "/api/capture"
         || pathname.starts_with("/api/capture/")
         || pathname == "/api/voice"
-        || pathname.starts_with("/api/voice/");
+        || pathname.starts_with("/api/voice/")
+        || pathname == "/api/pwsh"
+        || pathname.starts_with("/api/pwsh/");
     let cookie_epoch = if mode_controller.is_standalone_web() && !requires_strict_web_cookie {
         match extract_cookie(headers, WEB_SESSION_COOKIE_NAME)
             .and_then(|raw| mode_controller.verify_cookie(&raw))

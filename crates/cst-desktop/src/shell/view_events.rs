@@ -50,6 +50,30 @@ impl AppShell {
                         }
                     }
                     SlashNavigationTarget::ForkLatest => {}
+                    SlashNavigationTarget::OpenPwshShell => {
+                        let client = self.client.clone();
+                        cx.spawn(async move |weak, cx| match client.open_pwsh_shell().await {
+                            Ok(launched) => {
+                                let priv_label = if launched.elevated {
+                                    "管理员"
+                                } else {
+                                    "普通权限"
+                                };
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.show_top_notice(
+                                        format!("已打开内置 PowerShell 终端（{priv_label}）。"),
+                                        cx,
+                                    );
+                                });
+                            }
+                            Err(err) => {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.show_workspace_error(err.to_string(), cx);
+                                });
+                            }
+                        })
+                        .detach();
+                    }
                 }
             }
             WorkbenchEvent::OpenAccountPage => {

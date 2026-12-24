@@ -203,6 +203,15 @@ impl Network {
                 b"Apache-2.0".to_vec(),
             ),
             (
+                "app/licenses/powershell-LICENSE.txt".into(),
+                b"MIT".to_vec(),
+            ),
+            ("app/licenses/dotnet-LICENSE.txt".into(), b"MIT".to_vec()),
+            (
+                "app/licenses/psreadline-LICENSE.txt".into(),
+                b"BSD-2-Clause".to_vec(),
+            ),
+            (
                 "app/fonts/SourceHanSansCN-VF.otf".into(),
                 mock_sfnt(b"OTTO"),
             ),
@@ -251,6 +260,11 @@ impl Network {
                 format!("---\nname: {name}\ndescription: test\n---\nTest").into_bytes(),
             );
         }
+        let rt_key = SigningKey::from_bytes(&[11; 32]);
+        files.extend(cst_updater::pwsh_runtime::synthetic_pwsh_runtime_files(
+            b"synthetic pwsh host".to_vec(),
+            &rt_key,
+        ));
         let sums = files
             .iter()
             .map(|(n, b)| format!("{:x}  {n}\n", Sha256::digest(b)))

@@ -9,6 +9,7 @@ fn state_commands(kit: &cst_kit::Kit) -> Vec<String> {
     let mut skills: Vec<&str> = kit.enabled_skill_names().collect();
     skills.sort_unstable();
     let mut commands = vec![
+        "/shell".to_owned(),
         "/compact".to_owned(),
         "/fork".to_owned(),
         "/tree".to_owned(),
@@ -22,11 +23,13 @@ pub async fn handle_lifecycle_route(
     caller: CallerIdentity,
     method: &Method,
     pathname: &str,
+    query: Option<&str>,
     raw_body: &[u8],
 ) -> Result<Option<Response<SseOrBytesBody>>, ApiError> {
     if pathname == "/api/health" && (*method == Method::GET || *method == Method::HEAD) {
-        let runbook_exec_available = state.is_runbook_exec_available();
         let machine_fingerprint = cst_kit::runbook::exec::current_machine_fingerprint();
+        let (active_shells, pwsh_capabilities) = state.pwsh_snapshot();
+        let runbook_exec_available = pwsh_capabilities.runbook.is_ready();
         let payload = match caller {
             CallerIdentity::App => json!({
                 "connected": true,
@@ -38,12 +41,17 @@ pub async fn handle_lifecycle_route(
                 "version": state.kit_version(),
                 "elevated": state.is_elevated(),
                 "runbookExecAvailable": runbook_exec_available,
+                "activeShells": active_shells,
+                "pwshCapabilities": pwsh_capabilities,
                 "machineFingerprint": machine_fingerprint,
             }),
             CallerIdentity::Web { .. } => json!({
                 "connected": true,
                 "stopping": state.mode.is_stopping(),
+                "elevated": state.is_elevated(),
                 "runbookExecAvailable": runbook_exec_available,
+                "activeShells": active_shells,
+                "pwshCapabilities": pwsh_capabilities,
                 "machineFingerprint": machine_fingerprint,
             }),
         };
@@ -52,6 +60,7 @@ pub async fn handle_lifecycle_route(
 
     if pathname == "/api/state" && (*method == Method::GET || *method == Method::HEAD) {
         let mode_snap = state.mode.mode_snapshot().await;
+        let (active_shells, pwsh_capabilities) = state.pwsh_snapshot();
         let is_browser_in_app_mode = matches!(caller, CallerIdentity::Web { .. })
             && mode_snap.mode == ChannelMode::AppActive;
         let (sessions_json, stage) = if is_browser_in_app_mode {
@@ -70,6 +79,10 @@ pub async fn handle_lifecycle_route(
                 "desktopAttached": !state.mode.is_standalone_web(),
                 "multiplexStream": true,
                 "connected": true,
+                "elevated": state.is_elevated(),
+                "runbookExecAvailable": pwsh_capabilities.runbook.is_ready(),
+                "activeShells": active_shells,
+                "pwshCapabilities": pwsh_capabilities,
                 "commands": state_commands(state.host.kit()),
             }),
             method,
@@ -81,6 +94,7 @@ pub async fn handle_lifecycle_route(
         let sessions = state.pool.lifecycle_snapshot(stopping).await;
         let active_exports = state.exports.active_count();
         let active_runbook_runs: usize = sessions.iter().map(|s| s.active_runbook_runs).sum();
+        let active_shells = state.pwsh_shells.active_count();
         return Ok(Some(json_response(
             StatusCode::OK,
             &json!({
@@ -88,7 +102,51 @@ pub async fn handle_lifecycle_route(
                 "version": state.kit_version(),
                 "activeExports": active_exports,
                 "activeRunbookRuns": active_runbook_runs,
+                "activeShells": active_shells,
                 "sessions": sessions,
+            }),
+            method,
+        )));
+    }
+
+    if matches!(pathname, "/api/pwsh/shell" | "/api/pwsh/shell/close-all")
+        && *method == Method::POST
+    {
+        if query.is_some() || !raw_body.is_empty() {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "内置 PowerShell 终端入口不接受查询参数或请求体",
+            ));
+        }
+        let _admission = state
+            .mode
+            .admit_write(caller, Some(state.host.kit().activity_gate()))
+            .await?;
+        if pathname == "/api/pwsh/shell/close-all" {
+            let closed = state.pwsh_shells.close_all().map_err(|remaining| {
+                ApiError::new(
+                    StatusCode::CONFLICT,
+                    "pwsh_shell_close_failed",
+                    format!("仍有 {remaining} 个内置 PowerShell 终端未退出，请关闭后重试。"),
+                )
+            })?;
+            return Ok(Some(json_response(
+                StatusCode::OK,
+                &json!({ "closed": closed, "activeShells": 0 }),
+                method,
+            )));
+        }
+        let launched = state
+            .pwsh_shells
+            .launch(state.kit_root(), state.is_elevated())
+            .map_err(|(status, code, msg)| ApiError::new(status, code, msg))?;
+        return Ok(Some(json_response(
+            StatusCode::OK,
+            &json!({
+                "pid": launched.pid,
+                "activeShells": launched.active_shells,
+                "elevated": launched.elevated,
             }),
             method,
         )));
