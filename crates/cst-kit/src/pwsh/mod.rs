@@ -873,7 +873,7 @@ $arr = @('fe80::1', "mins=$($span.TotalMinutes)")
         // --- 5. Cross-call state hygiene & post-pollution module import lock ---
         let _ = run_live(
             &rt,
-            "function MyTempOnlyFn { 'temp-ok' }; $global:LeakySecret = 'abc'; $env:CST_POLLUTED = '1'; $PSDefaultParameterValues['*:Verbose'] = $true; Write-Output (MyTempOnlyFn)",
+            "function MyTempOnlyFn { 'temp-ok' }; $global:LeakySecret = 'abc'; $env:CST_POLLUTED = '1'; $PSDefaultParameterValues['*:WarningAction'] = 'SilentlyContinue'; Write-Output (MyTempOnlyFn)",
             false,
             10,
         )
@@ -881,13 +881,18 @@ $arr = @('fe80::1', "mins=$($span.TotalMinutes)")
         .expect("set polluted state");
         let clean_check = run_live(
             &rt,
-            "Write-Output \"VAR=$($global:LeakySecret)|ENV=$($env:CST_POLLUTED)|DPV=$($PSDefaultParameterValues.Count)|FN=$(Test-Path Function:\\MyTempOnlyFn)\"",
+            "Write-Warning 'dpv-cleared'; Write-Output \"VAR=$($global:LeakySecret)|ENV=$($env:CST_POLLUTED)|FN=$(Test-Path Function:\\MyTempOnlyFn)\"",
             false,
             10,
         )
         .await
         .expect("verify clean state");
-        assert_eq!(clean_check.stdout.trim(), "VAR=|ENV=|DPV=0|FN=False");
+        assert_eq!(clean_check.stdout.trim(), "VAR=|ENV=|FN=False");
+        assert!(
+            clean_check.stderr.contains("dpv-cleared"),
+            "expected PSDefaultParameterValues to reset across turns, got stderr={:?}",
+            clean_check.stderr
+        );
 
         // Dynamic import after pollution must still lock write cmdlets in newly imported module
         let _ = run_live(&rt, "Get-Printer | Select-Object -First 1 Name", false, 30).await;
