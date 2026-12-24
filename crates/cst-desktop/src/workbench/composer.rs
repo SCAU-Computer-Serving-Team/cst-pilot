@@ -1772,6 +1772,26 @@ impl ComposerView {
         }
         self.push_to_workspace(cx);
 
+        // Handle direct `/shell` submission (typed or pasted without selecting from slash popup)
+        let is_direct_shell = self.client.with_workspace(|ws| {
+            ws.draft(&self.draft_key).is_some_and(|d| {
+                d.images.is_empty() && d.tokens.is_empty() && d.text.trim() == "/shell"
+            })
+        });
+        if is_direct_shell {
+            let key = self.draft_key.clone();
+            self.cancel_voice_all_inner(cx);
+            self.client.with_workspace_mut(|ws| {
+                let _ = ws.take_draft(&key);
+            });
+            self.pull_from_workspace(window, cx);
+            cx.emit(ComposerHostEvent::NavigateSlashRoute(
+                SlashNavigationTarget::OpenPwshShell,
+            ));
+            cx.notify();
+            return;
+        }
+
         // Handle `/compact` command token (with optional custom instructions) inside an active session directly
         let compact_instructions = self.client.with_workspace(|ws| {
             ws.draft(&self.draft_key).and_then(|d| {

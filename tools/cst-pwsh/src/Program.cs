@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace CstPwsh;
 
@@ -43,6 +44,19 @@ internal static class Program
     {
         var baseDir = StripWindowsVerbatimPrefix(AppContext.BaseDirectory);
         return Path.GetFullPath(Path.Combine(baseDir, "Modules"));
+    }
+
+    private static readonly Regex AnsiEscapeRegex = new(
+        @"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))",
+        RegexOptions.Compiled);
+
+    internal static string StripAnsi(string? text)
+    {
+        if (string.IsNullOrEmpty(text) || !text.Contains('\x1b'))
+        {
+            return text ?? string.Empty;
+        }
+        return AnsiEscapeRegex.Replace(text, string.Empty);
     }
 
     internal static string StripWindowsVerbatimPrefix(string path)

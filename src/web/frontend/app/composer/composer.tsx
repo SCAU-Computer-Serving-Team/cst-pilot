@@ -4,7 +4,7 @@ import { type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, u
 import { useNavigate } from "react-router";
 import { ModelKeyDialog } from "../auth/model-key-dialog";
 import { type CapturedGroupItem, useFloatingCaptures } from "../capture/floating-capture-context";
-import { ApiFailure, apiJson } from "../data/api";
+import { ApiFailure, apiJson, openPwshShell } from "../data/api";
 import { validateMessageLength } from "../data/message-text";
 import { useCommands } from "../data/web-state";
 import { type PreviewQueueItem, QueueImageLightbox } from "../images/image-preview";
@@ -61,8 +61,9 @@ export type ComposerConfig = {
 	serialized: string;
 	skill?: string;
 };
-const FALLBACK_COMMANDS = ["/compact", "/fork"] as const;
+const FALLBACK_COMMANDS = ["/shell", "/compact", "/fork"] as const;
 const commandLabels: Record<string, string> = {
+	"/shell": "打开内置 PowerShell 终端",
 	"/compact": "压缩上下文",
 	"/fork": "派生当前会话",
 	"/tree": "打开分支树",
@@ -546,7 +547,9 @@ export function Composer({
 		setSending(true);
 		setError("");
 		try {
-			if (command === "/tree") {
+			if (command === "/shell") {
+				await openPwshShell();
+			} else if (command === "/tree") {
 				if (!sessionId) throw new Error("请先进入会话，再使用此命令。");
 				navigate(`/s/${sessionId}/tree`);
 			} else if (command === "/fork") {

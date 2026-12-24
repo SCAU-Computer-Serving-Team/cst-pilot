@@ -46,13 +46,16 @@ internal static class RunbookHost
         using var rs = RunspaceFactory.CreateRunspace(host, iss);
         rs.Open();
 
-        // Install indexed CommandNotFoundAction (zero WinPSCompatSession)
+        // Install indexed CommandNotFoundAction (zero WinPSCompatSession) and disable ANSI sequences
+        // so structured card output stays clean plain text.
+        PSStyle.Instance.OutputRendering = OutputRendering.PlainText;
         using (var initPs = PowerShell.Create())
         {
             initPs.Runspace = rs;
             initPs.AddScript(
                 """
                 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+                $PSStyle.OutputRendering = [System.Management.Automation.OutputRendering]::PlainText
                 $ExecutionContext.InvokeCommand.CommandNotFoundAction = {
                     param($CommandName, $CommandLookupEventArgs)
                     $resolved = [CstPwsh.ModuleCatalog]::ResolveCommandModule($CommandName)
@@ -166,7 +169,7 @@ internal static class RunbookHost
         {
             lock (_ioLock)
             {
-                Console.Out.Write(value);
+                Console.Out.Write(Program.StripAnsi(value));
                 Console.Out.Flush();
             }
         }
@@ -177,7 +180,7 @@ internal static class RunbookHost
         {
             lock (_ioLock)
             {
-                Console.Out.WriteLine(value);
+                Console.Out.WriteLine(Program.StripAnsi(value));
                 Console.Out.Flush();
             }
         }
@@ -188,7 +191,7 @@ internal static class RunbookHost
         {
             lock (_ioLock)
             {
-                Console.Error.WriteLine(value);
+                Console.Error.WriteLine(Program.StripAnsi(value));
                 Console.Error.Flush();
             }
         }

@@ -223,6 +223,7 @@ internal static class SandboxHost
             }
 
             // Set consistent initial preferences BEFORE baseline snapshot so turn 1 == post-reset turns
+            PSStyle.Instance.OutputRendering = OutputRendering.PlainText;
             _rs.SessionStateProxy.SetVariable("ErrorActionPreference", "Continue");
             _rs.SessionStateProxy.SetVariable("WarningPreference", "Continue");
             _rs.SessionStateProxy.SetVariable("FormatEnumerationLimit", 16);
@@ -442,8 +443,8 @@ internal static class SandboxHost
                 diagLines.Add(err.ToString());
             }
 
-            outText = sbOut.ToString().TrimEnd();
-            errText = diagLines.Count > 0 ? string.Join('\n', diagLines).TrimEnd() : string.Empty;
+            outText = Program.StripAnsi(sbOut.ToString()).TrimEnd();
+            errText = diagLines.Count > 0 ? Program.StripAnsi(string.Join('\n', diagLines)).TrimEnd() : string.Empty;
             ok = !(errorCount > 0 && string.IsNullOrEmpty(outText));
         }
 

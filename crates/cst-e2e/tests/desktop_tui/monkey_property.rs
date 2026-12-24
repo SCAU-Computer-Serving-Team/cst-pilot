@@ -26,6 +26,7 @@ fn is_interactive_node(id: &str, role: Option<Role>) -> bool {
         || id.contains("quit-app")
         || id.contains("reset-all")
         || id.starts_with("window-btn-")
+        || id.starts_with("runbook-open-shell-btn-")
     {
         return false;
     }

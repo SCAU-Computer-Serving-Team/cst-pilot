@@ -122,6 +122,7 @@ pub mod motion {
         let (cx, cy) = (3.0 * x1, 3.0 * y1);
         let (bx, by) = (3.0 * (x2 - x1) - cx, 3.0 * (y2 - y1) - cy);
         let (ax, ay) = (1.0 - cx - bx, 1.0 - cy - by);
+        let bounded = (0.0..=1.0).contains(&y1) && (0.0..=1.0).contains(&y2);
         move |t: f32| {
             let t = t.clamp(0.0, 1.0);
             if t == 0.0 || t == 1.0 {
@@ -160,7 +161,8 @@ pub mod motion {
                     s = (lo + hi) * 0.5;
                 }
             }
-            sample_y(s)
+            let y = sample_y(s);
+            if bounded { y.clamp(0.0, 1.0) } else { y }
         }
     }
 
@@ -466,7 +468,8 @@ pub mod motion {
             Transition::new(duration).ease(ease_out()),
             window,
             cx,
-        );
+        )
+        .clamp(0.0, 1.0);
         Icon::new(if base_down {
             IconName::ChevronDown
         } else {
@@ -510,7 +513,7 @@ pub mod motion {
             .saturating_duration_since(*started_at.read(cx))
             .as_millis();
         let cycle_ms = SPINNER_CYCLE.as_millis();
-        let turns = (elapsed_ms % cycle_ms) as f32 / cycle_ms as f32;
+        let turns = ((elapsed_ms % cycle_ms) as f32 / cycle_ms as f32).clamp(0.0, 1.0);
         div()
             .relative()
             .size(size_px)
@@ -3308,5 +3311,22 @@ mod tests {
             }
         }
         assert_eq!(pos, compacted);
+    }
+
+    #[test]
+    fn bounded_cubic_bezier_never_overshoots_unit_interval_in_f32() {
+        let ease_out = super::motion::ease_out();
+        let ease_in_out = super::motion::ease_in_out();
+        let ease_stream = super::motion::ease_stream_out();
+        for i in 0..=10_000 {
+            let t = i as f32 / 10_000.0;
+            for y in [ease_out(t), ease_in_out(t), ease_stream(t)] {
+                assert!(
+                    (0.0..=1.0).contains(&y),
+                    "bounded bezier overshot at t={t}: {y}"
+                );
+            }
+        }
+        assert!((1..100).any(|i| super::motion::ease_spring()(i as f32 / 100.0) > 1.0));
     }
 }

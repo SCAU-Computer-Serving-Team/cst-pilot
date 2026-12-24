@@ -2522,6 +2522,7 @@ async fn create_session_distinguishes_omitted_fields_from_explicit_null_and_stat
     assert_eq!(
         state_json["commands"],
         json!([
+            "/shell",
             "/compact",
             "/fork",
             "/tree",

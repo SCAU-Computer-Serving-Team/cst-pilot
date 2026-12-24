@@ -9,6 +9,7 @@ fn state_commands(kit: &cst_kit::Kit) -> Vec<String> {
     let mut skills: Vec<&str> = kit.enabled_skill_names().collect();
     skills.sort_unstable();
     let mut commands = vec![
+        "/shell".to_owned(),
         "/compact".to_owned(),
         "/fork".to_owned(),
         "/tree".to_owned(),

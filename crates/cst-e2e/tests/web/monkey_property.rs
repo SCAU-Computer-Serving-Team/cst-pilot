@@ -45,7 +45,7 @@ const COLLECT_TARGETS_JS: &str = r#"(() => {
         if (el.tagName === 'A' && (el.target === '_blank' || /^https?:|^mailto:|^javascript:/i.test(href))) continue;
         const label = (el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText || el.getAttribute('placeholder') || el.id || el.localName)
             .replace(/\s+/g, ' ').trim().slice(0, 64);
-        if (label.includes('截图') || label.includes('上传') || label.includes('附件') || label.includes('添加图片')) continue;
+        if (label.includes('截图') || label.includes('上传') || label.includes('附件') || label.includes('添加图片') || label.includes('打开内置 PowerShell 终端')) continue;
         const rect = el.getBoundingClientRect();
         if (rect.width < 4 || rect.height < 4) continue;
         if (rect.bottom < 0 || rect.top > innerHeight || rect.right < 0 || rect.left > innerWidth) continue;
@@ -272,6 +272,16 @@ async fn web_bombadil_monkey_property_invariants() {
                         let bursts = 2 + rng.range(2);
                         trace.push(format!("rapid_click x{bursts} {:?}", t.label));
                         for _ in 0..bursts {
+                            if page
+                                .eval_json::<bool>(&format!(
+                                    "Boolean(document.elementFromPoint({}, {})?.closest('button')?.getAttribute('aria-label')?.includes('确认运行此命令'))",
+                                    t.x, t.y
+                                ))
+                                .await
+                                .unwrap_or(false)
+                            {
+                                confirm_clicked = true;
+                            }
                             let _ = page.click_point(t.x, t.y).await;
                         }
                     }
@@ -293,6 +303,16 @@ async fn web_bombadil_monkey_property_invariants() {
                     }
                 } else if roll < 88 {
                     let key = *rng.choose(&["Escape", "Tab", "Enter"]).unwrap();
+                    if key == "Enter"
+                        && page
+                            .eval_json::<bool>(
+                                "Boolean(document.activeElement?.getAttribute?.('aria-label')?.includes('确认运行此命令'))",
+                            )
+                            .await
+                            .unwrap_or(false)
+                    {
+                        confirm_clicked = true;
+                    }
                     trace.push(format!("key {key}"));
                     let _ = page.press_key(key).await;
                 } else if roll < 95 {
