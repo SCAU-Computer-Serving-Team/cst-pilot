@@ -1,4 +1,4 @@
-//! Managed launcher and PID/handle tracker for the built-in PowerShell 7 terminal (`cst-pwsh.exe --shell`).
+//! Managed launcher and PID/handle tracker for the built-in Pwsh7 terminal (`cst-pwsh.exe --shell`).
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -69,6 +69,8 @@ impl TrackedShell {
 pub struct PwshShellTracker {
     shells: Mutex<Vec<TrackedShell>>,
     custom_launcher: Option<ShellLauncherFn>,
+    #[cfg(windows)]
+    registered_fonts: Mutex<Vec<std::path::PathBuf>>,
 }
 
 impl PwshShellTracker {
@@ -76,6 +78,8 @@ impl PwshShellTracker {
         Self {
             shells: Mutex::new(Vec::new()),
             custom_launcher,
+            #[cfg(windows)]
+            registered_fonts: Mutex::new(Vec::new()),
         }
     }
 
@@ -83,21 +87,26 @@ impl PwshShellTracker {
     pub fn active_count(&self) -> usize {
         let mut guard = self.shells.lock().unwrap_or_else(|e| e.into_inner());
         guard.retain(TrackedShell::is_alive);
-        guard.len()
+        let len = guard.len();
+        drop(guard);
+        if len == 0 {
+            self.release_registered_fonts();
+        }
+        len
     }
 
     /// Returns a human-readable unavailability reason if the concurrency limit is reached.
     pub fn blocked_reason(active: usize) -> Option<String> {
         if active >= MAX_CONCURRENT_SHELLS {
             Some(format!(
-                "已达到同时打开 {MAX_CONCURRENT_SHELLS} 个内置 PowerShell 终端的上限，请先关闭部分窗口。"
+                "已达到同时打开 {MAX_CONCURRENT_SHELLS} 个内置Pwsh7 终端的上限，请先关闭部分窗口。"
             ))
         } else {
             None
         }
     }
 
-    /// Launches a standalone empty built-in PowerShell 7 console window (`cst-pwsh.exe --shell`).
+    /// Launches a standalone empty built-in Pwsh7 console window (`cst-pwsh.exe --shell`).
     pub fn launch(
         &self,
         kit_root: &Path,
@@ -110,7 +119,7 @@ impl PwshShellTracker {
                 StatusCode::TOO_MANY_REQUESTS,
                 "shell_limit_reached",
                 format!(
-                    "最多同时打开 {MAX_CONCURRENT_SHELLS} 个内置 PowerShell 终端窗口，请先关闭部分窗口后再试。"
+                    "最多同时打开 {MAX_CONCURRENT_SHELLS} 个内置Pwsh7 终端窗口，请先关闭部分窗口后再试。"
                 ),
             ));
         }
@@ -143,13 +152,21 @@ impl PwshShellTracker {
             )
         })?;
 
-        let tracked = spawn_builtin_shell_window(&verified.exe_path, kit_root).map_err(|msg| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "pwsh_shell_launch_failed",
-                msg,
-            )
-        })?;
+        self.ensure_bundled_fonts_registered(kit_root);
+
+        let tracked = match spawn_builtin_shell_window(&verified.exe_path, kit_root) {
+            Ok(tracked) => tracked,
+            Err(msg) => {
+                if guard.is_empty() {
+                    self.release_registered_fonts();
+                }
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "pwsh_shell_launch_failed",
+                    msg,
+                ));
+            }
+        };
         let pid = tracked.pid;
         guard.push(tracked);
         Ok(ShellLaunchResult {
@@ -159,9 +176,13 @@ impl PwshShellTracker {
         })
     }
 
-    /// Closes all live tracked built-in PowerShell terminal windows.
+    /// Closes all live tracked built-in Pwsh7 terminal windows.
     pub fn close_all(&self) -> Result<usize, usize> {
-        self.close_with(TrackedShell::terminate)
+        let result = self.close_with(TrackedShell::terminate);
+        if result.is_ok() {
+            self.release_registered_fonts();
+        }
+        result
     }
 
     fn close_with(&self, terminate: impl Fn(&TrackedShell) -> bool) -> Result<usize, usize> {
@@ -174,6 +195,80 @@ impl PwshShellTracker {
         } else {
             Err(guard.len())
         }
+    }
+
+    fn ensure_bundled_fonts_registered(&self, kit_root: &Path) {
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt;
+            use windows::Win32::Graphics::Gdi::AddFontResourceW;
+            use windows::core::PCWSTR;
+
+            let Ok(layout) = cst_os::KitLayout::new(kit_root) else {
+                return;
+            };
+            let fonts_dir = cst_os::strip_windows_verbatim_prefix(&layout.fonts_dir());
+            let mut reg = self
+                .registered_fonts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for file_name in [
+                "JetBrainsMonoNLNerdFontMono-Regular.ttf",
+                "JetBrainsMono-Regular.ttf",
+            ] {
+                let candidate = fonts_dir.join(file_name);
+                if !candidate.is_file() || reg.iter().any(|p| p == &candidate) {
+                    continue;
+                }
+                let mut wide: Vec<u16> = candidate.as_os_str().encode_wide().collect();
+                if wide.contains(&0) {
+                    continue;
+                }
+                wide.push(0);
+                // SAFETY: `wide` is NUL-terminated UTF-16 pointing to a verified bundled TTF.
+                // `AddFontResourceW` registers the font only in the current Windows session's GDI
+                // table (zero registry or system-disk writes) so `conhost.exe` can load it.
+                let added = unsafe { AddFontResourceW(PCWSTR(wide.as_ptr())) };
+                if added > 0 {
+                    reg.push(candidate);
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = kit_root;
+        }
+    }
+
+    fn release_registered_fonts(&self) {
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt;
+            use windows::Win32::Graphics::Gdi::RemoveFontResourceW;
+            use windows::core::PCWSTR;
+
+            let mut reg = self
+                .registered_fonts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for path in reg.drain(..) {
+                let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+                if wide.contains(&0) {
+                    continue;
+                }
+                wide.push(0);
+                // SAFETY: Each path came from a prior successful `AddFontResourceW` call.
+                unsafe {
+                    let _ = RemoveFontResourceW(PCWSTR(wide.as_ptr()));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for PwshShellTracker {
+    fn drop(&mut self) {
+        self.release_registered_fonts();
     }
 }
 
@@ -249,7 +344,7 @@ fn spawn_builtin_shell_window(exe_path: &Path, kit_root: &Path) -> Result<Tracke
             &startup,
             &mut info,
         )
-        .map_err(|e| format!("无法打开内置 PowerShell 终端：{e}"))?;
+        .map_err(|e| format!("无法打开内置Pwsh7 终端：{e}"))?;
         let _ = CloseHandle(info.hThread);
         let handle = OwnedHandle::from_raw_handle(info.hProcess.0);
         Ok(TrackedShell {
@@ -279,5 +374,5 @@ fn encode_env_block(mut entries: Vec<(String, std::ffi::OsString)>) -> Vec<u16> 
 
 #[cfg(not(windows))]
 fn spawn_builtin_shell_window(_exe_path: &Path, _kit_root: &Path) -> Result<TrackedShell, String> {
-    Err("内置 PowerShell 终端仅支持 Windows。".into())
+    Err("内置Pwsh7 终端仅支持 Windows。".into())
 }
