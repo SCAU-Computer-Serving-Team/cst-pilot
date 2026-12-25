@@ -2332,6 +2332,8 @@ fn render_step_execution_block<V: 'static>(
     } else {
         collapsed_title
     };
+    // Under DirectWrite 12/16 (`scale::CAPTION`), ASCII digits sit ~1px lower than CJK ideographs
+    // relative to 14px Lucide icons; 2px (`space::MICRO`) on ASCII and 1px on CJK align both to icon center.
     let meta_pb = if right_meta.is_ascii() {
         space::MICRO
     } else {

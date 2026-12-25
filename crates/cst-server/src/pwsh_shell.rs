@@ -88,7 +88,6 @@ impl PwshShellTracker {
         let mut guard = self.shells.lock().unwrap_or_else(|e| e.into_inner());
         guard.retain(TrackedShell::is_alive);
         let len = guard.len();
-        drop(guard);
         if len == 0 {
             self.release_registered_fonts();
         }
@@ -178,11 +177,7 @@ impl PwshShellTracker {
 
     /// Closes all live tracked built-in Pwsh7 terminal windows.
     pub fn close_all(&self) -> Result<usize, usize> {
-        let result = self.close_with(TrackedShell::terminate);
-        if result.is_ok() {
-            self.release_registered_fonts();
-        }
-        result
+        self.close_with(TrackedShell::terminate)
     }
 
     fn close_with(&self, terminate: impl Fn(&TrackedShell) -> bool) -> Result<usize, usize> {
@@ -191,6 +186,7 @@ impl PwshShellTracker {
         let active = guard.len();
         guard.retain(|shell| !terminate(shell));
         if guard.is_empty() {
+            self.release_registered_fonts();
             Ok(active)
         } else {
             Err(guard.len())

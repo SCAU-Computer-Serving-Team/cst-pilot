@@ -236,10 +236,12 @@ async fn runbook(page: &WebPage, server: &E2eServerHarness, opened: &Mutex<Vec<P
         .unwrap();
     let premature = pre_exec_count > 0 || persisted(server, "cst-runbook-exec");
     page.click(APPROVE).await.unwrap();
-    page.wait_for_selector(".rb-exec-header[aria-expanded='false']")
-        .await
-        .unwrap();
-    page.wait_for_text("已完成").await.unwrap();
+    page.wait_for(
+        "runbook execution header reports 已完成",
+        "[...document.querySelectorAll('.rb-exec-header[aria-expanded=\"false\"]')].some((h) => h.textContent?.includes('已完成'))",
+    )
+    .await
+    .unwrap();
     page.click(".rb-exec-header[aria-expanded='false']")
         .await
         .unwrap();

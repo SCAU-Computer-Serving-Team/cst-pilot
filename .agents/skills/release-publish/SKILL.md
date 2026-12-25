@@ -25,7 +25,10 @@ pwsh -NoProfile -File tools/cst-pwsh/fetch-runtime.ps1 -OutDir app/tools/pwsh -X
 .\target\release\xtask.exe verify-pwsh-runtime --strict-keyless-env --dir app/tools/pwsh --check-lock
 ```
 
-仅当修改 `tools/cst-pwsh/` 或升级 PowerShell 7 / `.NET 10` 时重新签发组件：先在无私钥环境完成 `build-runtime.ps1` 与 `verify-runtime.ps1`（133 项全绿），再使用预编译 `xtask.exe sign-pwsh-runtime --dir <stage> --runtime-version <ver> --out-zip <zip> --private-key-file $privKey` 离线签发并封包，上传至 `pwsh-runtime-<ver>` 组件 Release 后同步更新 `runtime.lock.json`。
+仅当修改 `tools/cst-pwsh/` 或升级 PowerShell 7 / `.NET 10` 时重新签发组件：
+1. 在无私钥环境执行 `build-runtime.ps1` 并运行 `verify-runtime.ps1`（133 项全绿）。
+2. 如正式发行要求 Windows 代码签名，先对暂存目录中的 `cst-pwsh.exe` 完成外部 Authenticode 签名，并在签后重新运行 `verify-runtime.ps1` 验证三模式启动正常（确认签名未破坏单文件宿主载荷定位；`pack-dist --require-authenticode` 仅检验三个 Rust 可执行文件）。
+3. 使用预编译 `xtask.exe sign-pwsh-runtime --dir <stage> --runtime-version <ver> --out-zip <zip> --private-key-file $privKey` 离线签发并封包，上传至 `pwsh-runtime-<ver>` 组件 Release 后同步更新 `runtime.lock.json`。
 
 ## 2. 构建、离线预演与 SSH 直连上线
 

@@ -1805,6 +1805,16 @@ fn write_pwsh_runtime_zip(
         return Err(err);
     }
 
+    // Compute exact archive size & digest on our private temp file before publishing
+    // to `out_zip` so concurrent writers sharing `out_zip` can never mismatch metadata.
+    let zip_bytes =
+        read_bounded_regular_file(&tmp_path, MAX_SERVER_ARCHIVE_BYTES, "预签发运行时归档")
+            .inspect_err(|_| {
+                let _ = fs::remove_file(&tmp_path);
+            })?;
+    let zip_len = zip_bytes.len() as u64;
+    let sha256 = format!("{:x}", Sha256::digest(&zip_bytes));
+
     if out_zip.exists() {
         fs::remove_file(out_zip).map_err(|e| {
             let _ = fs::remove_file(&tmp_path);
@@ -1816,10 +1826,7 @@ fn write_pwsh_runtime_zip(
         format!("写入最终预签发 ZIP 失败 {}：{e}", out_zip.display())
     })?;
 
-    let zip_bytes =
-        read_bounded_regular_file(out_zip, MAX_SERVER_ARCHIVE_BYTES, "预签发运行时归档")?;
-    let sha256 = format!("{:x}", Sha256::digest(&zip_bytes));
-    Ok((zip_bytes.len() as u64, sha256))
+    Ok((zip_len, sha256))
 }
 
 fn sign_pwsh_runtime_dir(
