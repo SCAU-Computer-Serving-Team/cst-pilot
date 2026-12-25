@@ -823,18 +823,15 @@ pub fn build_turn_segments_with_results(
         first.key = "process-start".to_owned();
     }
 
-    // Merge consecutive `codemode` visible segments separated only by a thinking-only `Process`
-    // segment, relocating those thinking blocks into the nearest preceding `Process` segment so
-    // zero reasoning text is dropped while multi-script turns stay merged into one card.
+    // Merge consecutive `codemode` visible segments separated only by a collapsible `Process`
+    // segment (thinking and/or ordinary collapsible tools such as `pwsh` / `read`), relocating
+    // those process items into the nearest preceding `Process` segment so zero reasoning text or
+    // tool records are dropped while multi-script turns stay folded into one paged card.
     let mut merged: Vec<TurnSegment> = Vec::with_capacity(segments.len());
     let mut i = 0;
     while i < segments.len() {
-        let is_thinking_only = segments[i].kind == TurnSegmentKind::Process
-            && !segments[i].parts.is_empty()
-            && segments[i]
-                .parts
-                .iter()
-                .all(|tp| matches!(tp.part, ConversationPart::Thinking(_)));
+        let is_collapsible_process =
+            segments[i].kind == TurnSegmentKind::Process && !segments[i].parts.is_empty();
         let prev_ends_codemode = merged.last().is_some_and(|seg| {
             seg.kind == TurnSegmentKind::Visible
                 && matches!(
@@ -855,7 +852,7 @@ pub fn build_turn_segments_with_results(
                     })
                 )
         });
-        if is_thinking_only
+        if is_collapsible_process
             && prev_ends_codemode
             && next_starts_codemode
             && let Some(target_proc) = merged
@@ -863,8 +860,11 @@ pub fn build_turn_segments_with_results(
                 .rev()
                 .find(|s| s.kind == TurnSegmentKind::Process)
         {
-            let thinking_parts = std::mem::take(&mut segments[i].parts);
-            target_proc.parts.extend(thinking_parts);
+            if target_proc.expansion_anchor.is_none() {
+                target_proc.expansion_anchor = segments[i].expansion_anchor;
+            }
+            let proc_parts = std::mem::take(&mut segments[i].parts);
+            target_proc.parts.extend(proc_parts);
             let next_parts = std::mem::take(&mut segments[i + 1].parts);
             if let Some(prev_vis) = merged.last_mut() {
                 prev_vis.parts.extend(next_parts);
@@ -1206,6 +1206,87 @@ mod tests {
             grouped[2],
             VisibleRenderPart::CodemodeGroup { .. }
         ));
+    }
+
+    #[test]
+    fn codemode_merges_across_interleaved_ordinary_tools_and_keeps_process_expandable() {
+        let raw_entries = vec![
+            json!({
+                "id": "u1",
+                "message": { "role": "user", "content": "检查 C 盘", "timestamp": 100 }
+            }),
+            json!({
+                "id": "a1",
+                "message": {
+                    "role": "assistant",
+                    "timestamp": 101,
+                    "content": [
+                        { "type": "toolCall", "id": "cm-1", "name": "codemode", "arguments": { "code": "return 1;" } },
+                        { "type": "toolCall", "id": "pwsh-1", "name": "pwsh", "arguments": { "code": "Get-Process" } }
+                    ]
+                }
+            }),
+            json!({
+                "id": "a2",
+                "message": {
+                    "role": "assistant",
+                    "timestamp": 102,
+                    "content": [
+                        { "type": "thinking", "thinking": "继续排查" },
+                        { "type": "toolCall", "id": "cm-2", "name": "codemode", "arguments": { "code": "return 2;" } },
+                        { "type": "toolCall", "id": "pwsh-2", "name": "pwsh", "arguments": { "code": "Get-Service" } }
+                    ]
+                }
+            }),
+            json!({
+                "id": "a3",
+                "message": {
+                    "role": "assistant",
+                    "timestamp": 103,
+                    "content": [
+                        { "type": "thinking", "thinking": "最后复核" },
+                        { "type": "toolCall", "id": "cm-3", "name": "codemode", "arguments": { "code": "return 3;" } }
+                    ]
+                }
+            }),
+            json!({
+                "id": "a4",
+                "message": {
+                    "role": "assistant",
+                    "timestamp": 104,
+                    "content": [{ "type": "text", "text": "完成" }]
+                }
+            }),
+        ];
+        let (turns, results) = group_turns_and_results(&raw_entries);
+        let split = split_turn(&turns[0].assistants);
+        let segments = build_turn_segments_with_results(split.process, results.by_call_id());
+        assert_eq!(segments.len(), 2);
+        assert_eq!(segments[0].kind, TurnSegmentKind::Process);
+        assert!(
+            segments[0].expansion_anchor().is_some(),
+            "relocated process items must make an initially empty process-start expandable"
+        );
+        let relocated_tools: Vec<&str> = segments[0]
+            .parts
+            .iter()
+            .filter_map(|tp| match &tp.part {
+                ConversationPart::Tools(calls) => Some(calls.iter().map(|c| c.id.as_str())),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!(relocated_tools, vec!["pwsh-1", "pwsh-2"]);
+
+        let grouped = group_visible_parts(&segments[1].parts);
+        assert_eq!(grouped.len(), 1);
+        match &grouped[0] {
+            VisibleRenderPart::CodemodeGroup { items, .. } => {
+                let ids: Vec<&str> = items.iter().map(|(_, c)| c.id.as_str()).collect();
+                assert_eq!(ids, vec!["cm-1", "cm-2", "cm-3"]);
+            }
+            _ => panic!("expected all interleaved codemode calls merged into one group"),
+        }
     }
 
     #[test]

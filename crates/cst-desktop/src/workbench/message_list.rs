@@ -3995,14 +3995,14 @@ impl MessageListView {
                                         part_indices,
                                     } => {
                                         self.codemode_selected_index.get(group_key).hash(&mut h);
-                                        self.codemode_expanded_source
-                                            .contains(group_key)
-                                            .hash(&mut h);
                                         for &p_idx in part_indices {
                                             if let Some(tp) = segment.parts.get(p_idx)
                                                 && let ConversationPart::Special { call, .. } =
                                                     &tp.part
                                             {
+                                                self.codemode_expanded_source
+                                                    .contains(&call.id)
+                                                    .hash(&mut h);
                                                 self.codemode_expanded_nested
                                                     .range((call.id.clone(), String::new())..)
                                                     .take_while(|(cid, _)| cid == &call.id)
