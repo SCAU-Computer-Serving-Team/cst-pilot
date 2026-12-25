@@ -10,6 +10,17 @@
     "fileName": "PowerShell-7.6.11-win-x64.zip",
     "url": "https://github.com/PowerShell/PowerShell/releases/download/v7.6.11/PowerShell-7.6.11-win-x64.zip"
   },
+  "presignedArchive": {
+    "tag": "pwsh-runtime-7.6.11-cst.1",
+    "fileName": "cst-pwsh-runtime-7.6.11-cst.1-win-x64.zip",
+    "url": "https://github.com/SCAU-Computer-Serving-Team/cst-pilot/releases/download/pwsh-runtime-7.6.11-cst.1/cst-pwsh-runtime-7.6.11-cst.1-win-x64.zip",
+    "bytes": 16986105,
+    "sha256": "e0fc60636d413c966cb611a4d152f83276fac7b5016e9288f921f236314a0d20",
+    "manifestSha256": "63c3ca98c5d4eb87769a48cb2a4d63bf243d5b23ab787294b776af463413d049",
+    "keyFingerprint": "146afb5bf759af97",
+    "fileCount": 31,
+    "totalBytes": 22899762
+  },
   "expectedRootFiles": [
     "cst-pwsh.exe",
     "powershell.config.json",

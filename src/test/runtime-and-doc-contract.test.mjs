@@ -44,6 +44,37 @@ test("隔离桌面工具包复制内置 PowerShell 7 运行时与过渡占位脚
   assert.ok(placeholderBytes.length > 0 && placeholderBytes.length < 1024, "过渡占位脚本必须非空且小于 1024 字节");
   assert.ok(fs.existsSync(path.join(root, "tools/cst-pwsh/rules.json")), "缺少 tools/cst-pwsh/rules.json");
   assert.ok(fs.existsSync(path.join(root, "tools/cst-pwsh/runtime.lock.json")), "缺少 tools/cst-pwsh/runtime.lock.json");
+  assert.ok(fs.existsSync(path.join(root, "tools/cst-pwsh/fetch-runtime.ps1")), "缺少 tools/cst-pwsh/fetch-runtime.ps1");
+});
+
+test("预签发 PowerShell 7 运行时锁文件与发版工作流对齐", () => {
+  const lock = JSON.parse(readText("tools/cst-pwsh/runtime.lock.json"));
+  const presigned = lock.presignedArchive;
+  assert.ok(presigned && typeof presigned === "object", "runtime.lock.json 缺少 presignedArchive");
+  assert.equal(presigned.tag, `pwsh-runtime-${lock.runtimeVersion}`);
+  assert.equal(presigned.fileName, `cst-pwsh-runtime-${lock.runtimeVersion}-${lock.platform}.zip`);
+  assert.equal(
+    presigned.url,
+    `https://github.com/SCAU-Computer-Serving-Team/cst-pilot/releases/download/${presigned.tag}/${presigned.fileName}`,
+  );
+  assert.ok(Number.isInteger(presigned.bytes) && presigned.bytes > 0);
+  assert.match(presigned.sha256, /^[0-9a-f]{64}$/);
+  assert.match(presigned.manifestSha256, /^[0-9a-f]{64}$/);
+  assert.equal(presigned.fileCount, lock.expectedRootFiles.length + lock.moduleFiles.length);
+  assert.ok(Number.isInteger(presigned.totalBytes) && presigned.totalBytes > 0);
+
+  const manifestRs = readText("crates/cst-updater/src/manifest.rs");
+  const officialFp = manifestRs.match(/OFFICIAL_PUBLIC_KEY_FINGERPRINT:\s*&str\s*=\s*"([0-9a-f]{16})"/)?.[1];
+  assert.ok(officialFp, "无法解析 OFFICIAL_PUBLIC_KEY_FINGERPRINT");
+  assert.equal(presigned.keyFingerprint, officialFp, "presignedArchive.keyFingerprint 必须与内置官方公钥指纹一致");
+
+  const workflow = readText(".github/workflows/release-build.yml");
+  const fetchIdx = workflow.indexOf("tools/cst-pwsh/fetch-runtime.ps1");
+  const verifyIdx = workflow.indexOf("verify-pwsh-runtime --strict-keyless-env --dir app/tools/pwsh --check-lock");
+  const distIdx = workflow.indexOf("'--stage-only'");
+  assert.ok(fetchIdx > 0, "release-build.yml 必须调用 tools/cst-pwsh/fetch-runtime.ps1");
+  assert.ok(verifyIdx > fetchIdx, "release-build.yml 必须在拉取后执行 xtask verify-pwsh-runtime");
+  assert.ok(distIdx > verifyIdx, "release-build.yml 必须在 xtask dist --stage-only 之前完成预签运行时验签");
 });
 
 test("OPEN_TOOL_NAMES 唯一无重且为 16 个受控开放工具", () => {

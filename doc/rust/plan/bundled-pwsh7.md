@@ -193,7 +193,7 @@ flowchart TB
      1. 无私钥构建机编译 `tools/cst-pwsh/` 并由独立装配脚本校验来源哈希，产出 31 个运行时文件。
      2. 外部 Authenticode 对 `cst-pwsh.exe` 签名，在 Windows 无私钥验收机验证签后三模式启动正常（确认 Authenticode 未破坏 SuperHost 末尾单文件载荷定位）。
      3. 离线签名机核验文件集合与签后宿主身份，用独立签名域签发 `runtime-manifest.json`（绑定组件版本、平台、协议号与 31 个精确相对路径及 SHA-256）。
-   - **干净检出与 CI 供应**：`.gitignore` 继续忽略二进制目录 `app/tools/pwsh/`；阶段 1 同步提交受版本控制的组件锁文件（如 `tools/cst-pwsh/runtime.lock.json`，记录组件版本、本地离线缓存或制品下载来源及 `runtime-manifest.json` 期望摘要）。阶段 2 Windows 测试前、CI 与 `xtask dist` 首次扫描前通过统一脚本拉取/复用并验签该预签目录；`pack-dist` 仅复核暂存副本并维持不可变文件集合检查；日常 `cargo check` 与不依赖真实宿主的单测无须落地 31 个文件。
+   - **干净检出与 CI 供应**：`.gitignore` 继续忽略二进制目录 `app/tools/pwsh/`；[runtime.lock.json](../../../tools/cst-pwsh/runtime.lock.json) 锁定预签发组件版本、GitHub Release 组件标签（`pwsh-runtime-<ver>`，不标 Latest）下载地址、归档 SHA-256、公钥指纹与 `runtime-manifest.json` 摘要。[release-build.yml](../../../.github/workflows/release-build.yml) 与本地发行打包前通过 [fetch-runtime.ps1](../../../tools/cst-pwsh/fetch-runtime.ps1) 拉取或复用缓存，再经 `xtask verify-pwsh-runtime --strict-keyless-env --dir app/tools/pwsh --check-lock` 完成 Ed25519 验签与锁文件核对；`pack-dist` 仅复核暂存副本并维持不可变文件集合检查；日常 `cargo check` 与不依赖真实宿主的单测无须落地 31 个文件。
    - 日常 Rust 发版 `xtask dist` / `pack-dist` 仅对 3 个 Rust GUI 可执行文件做常规 Authenticode 签名，`sign-release` 仍只读最终 ZIP 一趟完成签发，零回写。
 3. **格式统一切换与旧更新器过渡**：
    - `xtask` 新增 CUI PE64 校验函数（兼容 Subsystem=3 与单文件载荷尾部）校验 `cst-pwsh.exe`。
