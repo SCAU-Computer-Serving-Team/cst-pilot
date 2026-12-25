@@ -327,11 +327,15 @@ try {
         Move-Item -LiteralPath $OutDir -Destination $backupDir -Force
     }
     try {
-        Move-Item -LiteralPath $stageDir -Destination $OutDir -Force
+        [System.IO.Directory]::Move($stageDir, $OutDir)
         $swapped = $true
     } catch {
         if ((Test-Path -LiteralPath $backupDir) -and -not (Test-Path -LiteralPath $OutDir)) {
-            Move-Item -LiteralPath $backupDir -Destination $OutDir -Force -ErrorAction SilentlyContinue
+            try {
+                [System.IO.Directory]::Move($backupDir, $OutDir)
+            } catch {
+                Write-Verbose $_.Exception.Message
+            }
         }
         throw
     }

@@ -1716,17 +1716,19 @@ fn validate_out_zip_target(dir: &Path, out_zip: &Path, key_file: &Path) -> Resul
     if canon_parent.starts_with(&canon_dir) {
         return Err("预签发运行时 ZIP 不得输出到运行时目录内部。".into());
     }
-    if out_zip.exists() {
-        let out_meta =
-            fs::symlink_metadata(out_zip).map_err(|e| format!("读取目标 ZIP 元数据失败：{e}"))?;
-        if cst_os::is_reparse_or_symlink(&out_meta) {
-            return Err("目标预签发归档路径为符号链接或重解析点，拒绝写入。".into());
+    match fs::symlink_metadata(out_zip) {
+        Ok(out_meta) => {
+            if cst_os::is_reparse_or_symlink(&out_meta) || !out_meta.is_file() {
+                return Err("目标预签发归档路径不是普通文件或包含符号链接，拒绝写入。".into());
+            }
+            if let (Ok(c_out), Ok(c_key)) = (fs::canonicalize(out_zip), fs::canonicalize(key_file))
+                && c_out == c_key
+            {
+                return Err("目标预签发归档路径不得指向私钥文件。".into());
+            }
         }
-        if let (Ok(c_out), Ok(c_key)) = (fs::canonicalize(out_zip), fs::canonicalize(key_file))
-            && c_out == c_key
-        {
-            return Err("目标预签发归档路径不得指向私钥文件。".into());
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("读取目标 ZIP 元数据失败：{e}")),
     }
     Ok(parent.to_path_buf())
 }
@@ -1734,6 +1736,7 @@ fn validate_out_zip_target(dir: &Path, out_zip: &Path, key_file: &Path) -> Resul
 fn write_pwsh_runtime_zip(
     dir: &Path,
     files: &std::collections::BTreeMap<String, RuntimeFileEntry>,
+    manifest_bytes: &[u8],
     out_zip: &Path,
     key_file: &Path,
 ) -> Result<(u64, String), String> {
@@ -1753,13 +1756,43 @@ fn write_pwsh_runtime_zip(
         all_entries.push("runtime-manifest.json".to_owned());
         all_entries.sort();
 
+        let mut buf = [0u8; 64 * 1024];
         for rel in all_entries {
             zip.start_file(&rel, options)
                 .map_err(|e| format!("写入预签发 ZIP 条目失败 {rel}：{e}"))?;
-            let mut src = fs::File::open(dir.join(&rel))
-                .map_err(|e| format!("打开运行时文件失败 {rel}：{e}"))?;
-            std::io::copy(&mut src, &mut zip)
-                .map_err(|e| format!("压缩运行时文件失败 {rel}：{e}"))?;
+            if rel == "runtime-manifest.json" {
+                zip.write_all(manifest_bytes)
+                    .map_err(|e| format!("压缩运行时清单失败 {rel}：{e}"))?;
+                continue;
+            }
+            let expected = files
+                .get(&rel)
+                .ok_or_else(|| format!("预签发归档缺少清单条目：{rel}。"))?;
+            let (mut src, _file_id, opened_len) = open_regular_file_pinned(&dir.join(&rel), &rel)?;
+            if opened_len != expected.bytes {
+                return Err(format!("打包期间运行时文件大小发生变化：{rel}。"));
+            }
+            let mut hasher = Sha256::new();
+            let mut copied = 0u64;
+            loop {
+                let n = src
+                    .read(&mut buf)
+                    .map_err(|e| format!("读取运行时文件失败 {rel}：{e}"))?;
+                if n == 0 {
+                    break;
+                }
+                copied = copied.saturating_add(n as u64);
+                if copied > expected.bytes {
+                    return Err(format!("打包期间运行时文件大小超出签名清单：{rel}。"));
+                }
+                hasher.update(&buf[..n]);
+                zip.write_all(&buf[..n])
+                    .map_err(|e| format!("压缩运行时文件失败 {rel}：{e}"))?;
+            }
+            let actual_sha = format!("{:x}", hasher.finalize());
+            if copied != expected.bytes || actual_sha != expected.sha256 {
+                return Err(format!("打包期间运行时文件内容与签名清单不一致：{rel}。"));
+            }
         }
         zip.finish()
             .map_err(|e| format!("完成预签发 ZIP 写入失败：{e}"))?
@@ -1773,8 +1806,10 @@ fn write_pwsh_runtime_zip(
     }
 
     if out_zip.exists() {
-        fs::remove_file(out_zip)
-            .map_err(|e| format!("替换已有预签发 ZIP 失败 {}：{e}", out_zip.display()))?;
+        fs::remove_file(out_zip).map_err(|e| {
+            let _ = fs::remove_file(&tmp_path);
+            format!("替换已有预签发 ZIP 失败 {}：{e}", out_zip.display())
+        })?;
     }
     fs::rename(&tmp_path, out_zip).map_err(|e| {
         let _ = fs::remove_file(&tmp_path);
@@ -1832,44 +1867,57 @@ fn sign_pwsh_runtime_dir(
         &manifest_bytes,
     )?;
 
-    let read_back = read_bounded_regular_file(
-        &manifest_path,
-        MAX_RUNTIME_MANIFEST_BYTES as u64,
-        "runtime-manifest.json",
-    )?;
-    let manifest_sha256 = format!("{:x}", Sha256::digest(&read_back));
-    let signed: SignedRuntimeManifest = serde_json::from_slice(&read_back)
-        .map_err(|_| "自检读取 runtime-manifest.json 失败。".to_owned())?;
-    release_key
-        .verify_domain_signature(
-            PWSH_RUNTIME_DOMAIN,
-            signed.payload.as_bytes(),
-            &signed.signature,
-        )
-        .map_err(|_| "runtime-manifest.json 自检验签失败。".to_owned())?;
-    let verified_payload = parse_manifest_payload(&signed.payload, args.protocol_version)?;
-    let rescan = scan_runtime_files(&args.dir)?;
-    if rescan != verified_payload.files {
-        return Err("签名期间 PowerShell 运行时目录内容发生变化，自检失败。".into());
-    }
-
-    let out_zip = match &args.out_zip {
-        Some(zip_path) => {
-            let (zip_bytes, zip_sha256) =
-                write_pwsh_runtime_zip(&args.dir, &rescan, zip_path, &args.private_key_file)?;
-            Some((zip_path.clone(), zip_bytes, zip_sha256))
+    let post_commit: Result<SignedRuntimeResult, String> = (|| {
+        let read_back = read_bounded_regular_file(
+            &manifest_path,
+            MAX_RUNTIME_MANIFEST_BYTES as u64,
+            "runtime-manifest.json",
+        )?;
+        let manifest_sha256 = format!("{:x}", Sha256::digest(&read_back));
+        let signed: SignedRuntimeManifest = serde_json::from_slice(&read_back)
+            .map_err(|_| "自检读取 runtime-manifest.json 失败。".to_owned())?;
+        release_key
+            .verify_domain_signature(
+                PWSH_RUNTIME_DOMAIN,
+                signed.payload.as_bytes(),
+                &signed.signature,
+            )
+            .map_err(|_| "runtime-manifest.json 自检验签失败。".to_owned())?;
+        let verified_payload = parse_manifest_payload(&signed.payload, args.protocol_version)?;
+        let rescan = scan_runtime_files(&args.dir)?;
+        if rescan != verified_payload.files {
+            return Err("签名期间 PowerShell 运行时目录内容发生变化，自检失败。".into());
         }
-        None => None,
-    };
 
-    Ok(SignedRuntimeResult {
-        file_count,
-        total_bytes,
-        key_fingerprint: release_key.fingerprint(),
-        manifest_path,
-        manifest_sha256,
-        out_zip,
-    })
+        let out_zip = match &args.out_zip {
+            Some(zip_path) => {
+                let (zip_bytes, zip_sha256) = write_pwsh_runtime_zip(
+                    &args.dir,
+                    &rescan,
+                    &read_back,
+                    zip_path,
+                    &args.private_key_file,
+                )?;
+                Some((zip_path.clone(), zip_bytes, zip_sha256))
+            }
+            None => None,
+        };
+        Ok(SignedRuntimeResult {
+            file_count,
+            total_bytes,
+            key_fingerprint: release_key.fingerprint(),
+            manifest_path: manifest_path.clone(),
+            manifest_sha256,
+            out_zip,
+        })
+    })();
+    match post_commit {
+        Ok(res) => Ok(res),
+        Err(err) => {
+            let _ = fs::remove_file(&manifest_path);
+            Err(err)
+        }
+    }
 }
 
 pub fn run_sign_pwsh_runtime(raw_args: impl Iterator<Item = String>) -> Result<(), String> {
@@ -5545,6 +5593,11 @@ mod tests {
             private_key_file: key_file.clone(),
         };
         fs::remove_file(&signed_res.manifest_path).unwrap();
+        assert!(sign_pwsh_runtime_dir(&bad_zip_args, &lock).is_err());
+        assert!(!signed_res.manifest_path.exists());
+        let existing_dir_target = root.join("existing-dir-target");
+        fs::create_dir_all(&existing_dir_target).unwrap();
+        bad_zip_args.out_zip = Some(existing_dir_target);
         assert!(sign_pwsh_runtime_dir(&bad_zip_args, &lock).is_err());
         assert!(!signed_res.manifest_path.exists());
         bad_zip_args.out_zip = None;
