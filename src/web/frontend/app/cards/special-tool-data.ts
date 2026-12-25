@@ -24,7 +24,7 @@ export function runbookExecutionMatchesCard(
 
 export function runbookShellLabel(shell: string, legacy?: boolean): string {
 	const lower = shell.trim().toLowerCase();
-	if (lower === "powershell" || lower === "pwsh") return legacy ? "Windows PowerShell 5.1" : "内置 PowerShell 7";
+	if (lower === "powershell" || lower === "pwsh") return legacy ? "Windows PowerShell 5.1" : "内置Pwsh7";
 	return lower === "cmd" ? "cmd" : "环境未知";
 }
 
@@ -507,10 +507,10 @@ export function mapSpecialTool(call: SpecialToolCall, result?: Message, live = f
 				summary = "已中止";
 			} else if (hasStarted) {
 				status = "running";
-				summary = "正在执行沙箱";
+				summary = "运行中";
 			} else {
 				status = "pending";
-				summary = "正在生成脚本";
+				summary = "生成中";
 				streamingCode = true;
 			}
 		} else if (errorKind === "aborted") {

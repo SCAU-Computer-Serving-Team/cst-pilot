@@ -3616,8 +3616,7 @@ impl TuiEngine {
                 vec![
                     TuiAction::DraftMutated,
                     TuiAction::ShowError(
-                        "`/shell` 不接受参数，请直接输入 `/shell` 打开内置 PowerShell 终端。"
-                            .to_owned(),
+                        "`/shell` 不接受参数，请直接输入 `/shell` 打开内置Pwsh7 终端。".to_owned(),
                     ),
                 ]
             }

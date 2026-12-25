@@ -227,7 +227,7 @@ export async function openPwshShell(): Promise<PwshShellLaunchResult> {
 			const message = (data as ApiError | null)?.error?.message;
 			const code = (data as ApiError | null)?.error?.code;
 			throw new ApiFailure(
-				typeof message === "string" ? message : `无法打开内置 PowerShell 终端（${response.status}）。`,
+				typeof message === "string" ? message : `无法打开内置Pwsh7 终端（${response.status}）。`,
 				response.status,
 				code,
 			);
@@ -246,7 +246,7 @@ export async function openPwshShell(): Promise<PwshShellLaunchResult> {
 			!("elevated" in data) ||
 			typeof data.elevated !== "boolean"
 		) {
-			throw new ApiFailure("无法确认内置 PowerShell 终端是否已打开。", response.status, "invalid_response");
+			throw new ApiFailure("无法确认内置Pwsh7 终端是否已打开。", response.status, "invalid_response");
 		}
 		return { pid: data.pid, activeShells: data.activeShells, elevated: data.elevated };
 	} finally {

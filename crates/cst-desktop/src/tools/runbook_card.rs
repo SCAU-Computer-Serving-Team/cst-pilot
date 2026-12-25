@@ -125,7 +125,7 @@ fn risk_tier_plain_label(level: &str) -> &'static str {
 fn format_shell_plain(shell: &str, legacy: bool) -> &'static str {
     match shell.trim().to_ascii_lowercase().as_str() {
         "powershell" | "pwsh" if legacy => "Windows PowerShell 5.1",
-        "powershell" | "pwsh" => "内置 PowerShell 7",
+        "powershell" | "pwsh" => "内置Pwsh7",
         "cmd" => "cmd",
         _ => "环境未知",
     }
@@ -149,7 +149,7 @@ fn runbook_state_preserves_cancellation_and_legacy_shell_identity() {
         format_shell_plain("powershell", true),
         "Windows PowerShell 5.1"
     );
-    assert_eq!(format_shell_plain("powershell", false), "内置 PowerShell 7");
+    assert_eq!(format_shell_plain("powershell", false), "内置Pwsh7");
     assert_eq!(format_shell_plain("cmd", true), "cmd");
     assert!(matches!(
         step_visual_state(Some("running"), true, true),
@@ -834,14 +834,14 @@ pub fn render_runbook_card<V: 'static>(
     } else if props.legacy_engine {
         Some("历史 5.1 清单 · 请重新生成后运行")
     } else if !props.exec_available {
-        Some("内置 PowerShell 7 运行时不可用 · 仅支持复制")
+        Some("内置Pwsh7 运行时不可用 · 仅支持复制")
     } else if !props.machine_matched {
         Some("历史设备清单 · 仅支持复制")
     } else {
         match props.elevated {
-            Some(true) => Some("点击右侧图标运行 · 内置 PowerShell 7 · 管理员"),
-            Some(false) => Some("点击右侧图标运行 · 内置 PowerShell 7 · 普通权限"),
-            None => Some("点击右侧图标运行 · 内置 PowerShell 7"),
+            Some(true) => Some("点击右侧图标运行 · 内置Pwsh7 · 管理员"),
+            Some(false) => Some("点击右侧图标运行 · 内置Pwsh7 · 普通权限"),
+            None => Some("点击右侧图标运行 · 内置Pwsh7"),
         }
     };
 
@@ -1162,7 +1162,7 @@ pub fn render_runbook_card<V: 'static>(
                 let left_a11y = if is_confirming {
                     SharedString::from("取消确认")
                 } else if is_ps && !props.legacy_engine {
-                    SharedString::from(format!("复制命令（仅兼容内置 PowerShell 7）：{desc_str}"))
+                    SharedString::from(format!("复制命令（仅兼容内置Pwsh7）：{desc_str}"))
                 } else {
                     SharedString::from(format!("复制命令：{desc_str}"))
                 };
@@ -1697,7 +1697,7 @@ pub fn render_runbook_card<V: 'static>(
         let mut btn = apply_scale(div(), scale::CAPTION)
             .id(shell_btn_id.clone())
             .test_support()
-            .a11y_button(shell_btn_id, "打开内置 PowerShell 终端")
+            .a11y_button(shell_btn_id, "打开内置Pwsh7 终端")
             .h(height::INLINE)
             .flex_shrink_0()
             .flex()
@@ -1736,7 +1736,7 @@ pub fn render_runbook_card<V: 'static>(
                 .size(px(14.0))
                 .text_color(palette.text_secondary),
         )
-        .child(cjk_inline_label("打开内置 PowerShell 终端"))
+        .child(cjk_inline_label("打开内置Pwsh7 终端"))
         .into_any_element()
     };
 
@@ -2079,42 +2079,39 @@ fn render_step_execution_block<V: 'static>(
         "running" => (
             IconName::LoaderCircle,
             palette.text_primary,
-            "PowerShell · 运行中".to_owned(),
-            "PowerShell · 运行中".to_owned(),
+            "运行中".to_owned(),
+            "运行中".to_owned(),
             exec.map(|e| format_duration_short(e.duration_ms, &e.started_at, true))
                 .unwrap_or_else(|| "0.1s".to_owned()),
         ),
-        "succeeded" => {
-            let code = exec.and_then(|e| e.exit_code).unwrap_or(0);
-            (
-                IconName::CircleCheck,
-                palette.status_success,
-                format!("PowerShell · 已完成 · 退出码 {code}"),
-                "PowerShell · 已完成".to_owned(),
-                exec.map(|e| format_duration_short(e.duration_ms, &e.started_at, false))
-                    .unwrap_or_default(),
-            )
-        }
+        "succeeded" => (
+            IconName::CircleCheck,
+            palette.status_success,
+            "已完成".to_owned(),
+            "已完成".to_owned(),
+            exec.map(|e| format_duration_short(e.duration_ms, &e.started_at, false))
+                .unwrap_or_default(),
+        ),
         "blocked" => (
             IconName::ShieldAlert,
             palette.status_danger,
-            "PowerShell · 未通过安全审查".to_owned(),
-            "PowerShell · 未通过安全审查".to_owned(),
+            "未通过安全审查".to_owned(),
+            "未通过安全审查".to_owned(),
             "已拦截".to_owned(),
         ),
         "timed_out" => (
             IconName::CircleX,
             palette.status_danger,
-            "PowerShell · 执行超时".to_owned(),
-            "PowerShell · 执行超时".to_owned(),
+            "执行超时".to_owned(),
+            "执行超时".to_owned(),
             exec.map(|e| format_duration_short(e.duration_ms, &e.started_at, false))
                 .unwrap_or_default(),
         ),
         "cancelled" => (
             IconName::CircleX,
             palette.status_danger,
-            "PowerShell · 已中止".to_owned(),
-            "PowerShell · 已中止".to_owned(),
+            "已中止".to_owned(),
+            "已中止".to_owned(),
             exec.map(|e| format_duration_short(e.duration_ms, &e.started_at, false))
                 .unwrap_or_default(),
         ),
@@ -2126,8 +2123,8 @@ fn render_step_execution_block<V: 'static>(
             (
                 IconName::CircleX,
                 palette.status_danger,
-                format!("PowerShell · 执行失败{code_suffix}"),
-                "PowerShell · 执行失败".to_owned(),
+                format!("执行失败{code_suffix}"),
+                "执行失败".to_owned(),
                 exec.map(|e| format_duration_short(e.duration_ms, &e.started_at, false))
                     .unwrap_or_default(),
             )
@@ -2139,7 +2136,7 @@ fn render_step_execution_block<V: 'static>(
     let cid_toggle = call_id.to_owned();
     let toggle_cb_hdr = Rc::clone(&on_toggle_output);
 
-    // Header row: collapsed single-line (`24px`) vs expanded (`22px`) inside guide-rail layout
+    // Header row stays visually invariant (`24px` height, `14px` icon, `12px` caption) across collapse/expand.
     let build_details_body = |interactive: bool, window: &mut Window, cx: &mut Context<V>| {
         let mut body_col = div().w_full().flex().flex_col().gap(space::SM);
 
@@ -2313,7 +2310,7 @@ fn render_step_execution_block<V: 'static>(
     };
 
     let show_rail = collapsible_body.is_some();
-    let icon_size = if show_rail { px(16.0) } else { px(14.0) };
+    let icon_size = px(14.0);
     let left_icon_el = if is_running && !export_mode {
         motion::animated_spinner(
             format!("rb-step-spin-{call_id}-{step_index}"),
@@ -2335,6 +2332,11 @@ fn render_step_execution_block<V: 'static>(
     } else {
         collapsed_title
     };
+    let meta_pb = if right_meta.is_ascii() {
+        space::MICRO
+    } else {
+        px(1.0)
+    };
     let mut header_right = div()
         .flex()
         .items_center()
@@ -2342,6 +2344,7 @@ fn render_step_execution_block<V: 'static>(
         .flex_shrink_0()
         .child(
             apply_scale(div(), scale::CAPTION)
+                .pb(meta_pb)
                 .text_color(palette.text_muted)
                 .child(SharedString::from(right_meta)),
         );
@@ -2361,7 +2364,7 @@ fn render_step_execution_block<V: 'static>(
         .id(toggle_id.clone())
         .test_support()
         .w_full()
-        .h(if show_rail { px(22.0) } else { height::INLINE })
+        .h(height::INLINE)
         .flex()
         .items_center()
         .justify_between()
@@ -2411,9 +2414,10 @@ fn render_step_execution_block<V: 'static>(
                     .child(left_icon_el)
                     .child(
                         apply_scale(div(), scale::CAPTION)
+                            .pb(px(1.0))
                             .truncate()
                             .text_color(palette.text_secondary)
-                            .child(cjk_inline_label(header_title)),
+                            .child(SharedString::from(header_title)),
                     ),
             )
             .child(header_right)
@@ -2429,9 +2433,11 @@ fn render_step_execution_block<V: 'static>(
         .child(
             header_row
                 .child(
-                    apply_scale(div(), scale::UI)
+                    apply_scale(div(), scale::CAPTION)
+                        .pb(px(1.0))
+                        .truncate()
                         .text_color(palette.text_secondary)
-                        .child(cjk_inline_label(header_title)),
+                        .child(SharedString::from(header_title)),
                 )
                 .child(header_right),
         );
@@ -2441,15 +2447,14 @@ fn render_step_execution_block<V: 'static>(
 
     div()
         .w_full()
-        .pt(px(4.0))
         .flex()
         .items_stretch()
         .gap(space::SM)
         .child(
             div()
-                .w(px(16.0))
+                .w(px(14.0))
                 .flex_shrink_0()
-                .pt(px(3.0))
+                .pt(px(5.0))
                 .pb(px(2.0))
                 .flex()
                 .flex_col()
@@ -2485,7 +2490,7 @@ fn scalar_row(
                 .w(px(56.0))
                 .flex_shrink_0()
                 .text_color(palette.text_secondary)
-                .child(cjk_inline_label(key)),
+                .child(SharedString::from(key)),
         )
         .child(
             apply_scale(div(), scale::CAPTION)

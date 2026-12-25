@@ -3053,16 +3053,13 @@ impl RunbookSafetyTier {
 fn runbook_legacy_identity_does_not_recommend_the_bundled_engine() {
     assert!(format_runbook_shell_name("powershell", true).contains("重新生成"));
     assert_eq!(format_runbook_shell_name("cmd", true), "cmd");
-    assert_eq!(
-        format_runbook_shell_name("pwsh", false),
-        "内置 PowerShell 7"
-    );
+    assert_eq!(format_runbook_shell_name("pwsh", false), "内置Pwsh7");
 }
 
 fn format_runbook_shell_name(shell: &str, legacy: bool) -> String {
     match shell.trim().to_ascii_lowercase().as_str() {
         "" | "powershell" | "pwsh" if legacy => "历史 5.1 清单 · 请重新生成后运行".to_owned(),
-        "" | "powershell" | "pwsh" => "内置 PowerShell 7".to_owned(),
+        "" | "powershell" | "pwsh" => "内置Pwsh7".to_owned(),
         "cmd" => "cmd".to_owned(),
         _ => shell.trim().to_owned(),
     }

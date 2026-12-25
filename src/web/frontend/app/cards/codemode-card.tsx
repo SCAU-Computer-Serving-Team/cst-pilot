@@ -466,7 +466,7 @@ export const CodemodeGroupCard = memo(function CodemodeGroupCard({
 										</span>
 										<span className="cm-call-right">
 											{item.status === "running" ? (
-												<RunningLight active={current.live}>执行中</RunningLight>
+												<RunningLight active={current.live}>运行中</RunningLight>
 											) : (
 												<span>{item.durationMs !== null ? formatElapsed(item.durationMs) : "—"}</span>
 											)}

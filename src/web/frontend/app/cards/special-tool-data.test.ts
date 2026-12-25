@@ -256,7 +256,7 @@ test("清单映射执行策略、本机校验与环境可用标记", () => {
 	assert.equal(canStartRunbookStep({ ...ready, execDisabled: true }, 0), false);
 	assert.equal(canStartRunbookStep(view, 0), false);
 	assert.equal(runbookShellLabel("powershell", true), "Windows PowerShell 5.1");
-	assert.equal(runbookShellLabel("pwsh"), "内置 PowerShell 7");
+	assert.equal(runbookShellLabel("pwsh"), "内置Pwsh7");
 	assert.equal(runbookShellLabel("cmd", true), "cmd");
 	assert.equal(view.machineMatched, false);
 	assert.equal(view.execAvailable, true);
@@ -441,7 +441,7 @@ test("codemode 覆盖流式生成、partialDetails 执行、部分失败与图�
 	const pending = mapSpecialTool(streamingCall, undefined, true);
 	assert.ok(pending && pending.kind === "codemode");
 	assert.equal(pending.status, "pending");
-	assert.equal(pending.summary, "正在生成脚本");
+	assert.equal(pending.summary, "生成中");
 	assert.equal(pending.title, "统计事件日志");
 	assert.equal(pending.streamingCode, true);
 
@@ -459,7 +459,7 @@ test("codemode 覆盖流式生成、partialDetails 执行、部分失败与图�
 	const running = mapSpecialTool(runningCall, undefined, true);
 	assert.ok(running && running.kind === "codemode");
 	assert.equal(running.status, "running");
-	assert.equal(running.summary, "正在执行沙箱");
+	assert.equal(running.summary, "运行中");
 	assert.equal(running.calls.length, 1);
 	assert.equal(running.calls[0]?.status, "running");
 

@@ -3081,8 +3081,8 @@ pub fn map_special_tool(
             };
 
             let summary = match status {
-                SpecialStatus::Pending => "正在生成脚本",
-                SpecialStatus::Running => "正在执行沙箱",
+                SpecialStatus::Pending => "生成中",
+                SpecialStatus::Running => "运行中",
                 SpecialStatus::Interrupted => "已中止",
                 SpecialStatus::Error => match error_kind.as_deref() {
                     Some("timeout") => "执行超时",
@@ -3398,7 +3398,7 @@ mod tests {
         };
         assert_eq!(status, SpecialStatus::Pending);
         assert_eq!(title, "排查 C 盘空间");
-        assert_eq!(summary, "正在生成脚本");
+        assert_eq!(summary, "生成中");
         assert!(streaming_code);
         assert_eq!(line_count, 2);
 
@@ -3438,7 +3438,7 @@ mod tests {
             panic!("expected running codemode view");
         };
         assert_eq!(status, SpecialStatus::Running);
-        assert_eq!(summary, "正在执行沙箱");
+        assert_eq!(summary, "运行中");
         assert!(!streaming_code);
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].status, "running");
