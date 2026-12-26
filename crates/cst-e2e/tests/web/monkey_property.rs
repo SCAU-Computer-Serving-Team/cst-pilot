@@ -59,7 +59,7 @@ const COLLECT_TARGETS_JS: &str = r#"(() => {
         if (el.tagName === 'A' && (el.target === '_blank' || /^https?:|^mailto:|^javascript:/i.test(href))) continue;
         const label = (el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText || el.getAttribute('placeholder') || el.id || el.localName)
             .replace(/\s+/g, ' ').trim().slice(0, 64);
-        if (label.includes('截图') || label.includes('上传') || label.includes('附件') || label.includes('添加图片') || label.includes('打开内置 PowerShell 终端')) continue;
+        if (label.includes('截图') || label.includes('上传') || label.includes('附件') || label.includes('添加图片') || label.includes('打开内置Pwsh7 终端')) continue;
         const rect = el.getBoundingClientRect();
         if (rect.width < 4 || rect.height < 4) continue;
         if (rect.bottom < 0 || rect.top > innerHeight || rect.right < 0 || rect.left > innerWidth) continue;

@@ -99,7 +99,7 @@ pub const TUI_SLASH_CATALOG: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         command: "/shell",
         usage: "/shell",
-        description: "打开内置 PowerShell 终端",
+        description: "打开内置Pwsh7 终端",
         category: SlashCategory::ViewLocal,
     },
     SlashCommandSpec {
@@ -190,7 +190,7 @@ pub const TUI_SLASH_CATALOG: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         command: "/skill:runbook",
         usage: "/skill:runbook",
-        description: "生成可审阅的内置 PowerShell 7 修复命令清单",
+        description: "生成可审阅的内置Pwsh7 修复命令清单",
         category: SlashCategory::Skill,
     },
     SlashCommandSpec {
@@ -208,7 +208,7 @@ pub const TUI_SLASH_CATALOG: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         command: "/skill:pwsh",
         usage: "/skill:pwsh",
-        description: "只读内置 PowerShell 7 诊断与网络排障",
+        description: "只读内置Pwsh7 诊断与网络排障",
         category: SlashCategory::Skill,
     },
 ];
@@ -483,7 +483,7 @@ pub fn build_help_text() -> String {
         String::new(),
         "- **会话**：`/new` 新建 · `/resume [词]` 切换 · `/name [名]` 重命名 · `/compact [说明]` 压缩 · `/fork` 派生 · `/tree` 分支树 · `/export` 导出".to_owned(),
         "- **模型与认证**：`/model [词]` 换模型 · `/thinking [档位]` 思考强度（7 档含 `xhigh`）· `/scoped-models` 模型偏好 · `/login` 登录 · `/logout` 退出单服务".to_owned(),
-        "- **视图与终端**：`/shell` 打开内置 PowerShell 终端 · `/gui` 切回桌面 · `/web` 打开网页 · `/theme [light|dark|system]` 终端主题 · `/font [12..24|+|-|reset]` 字号 · `/clear-images` 清草稿图片".to_owned(),
+        "- **视图与终端**：`/shell` 打开内置Pwsh7 终端 · `/gui` 切回桌面 · `/web` 打开网页 · `/theme [light|dark|system]` 终端主题 · `/font [12..24|+|-|reset]` 字号 · `/clear-images` 清草稿图片".to_owned(),
         "- **技能**：输入 `/skill:` 补全 12 项诊断与检索技能；输入 `@` 补全工作目录文件。".to_owned(),
         "- **快捷键**：`Enter` 发送 · `Shift+Enter` 换行 · `Ctrl+Enter` 立即插话 · `Shift+Tab` 切换思考强度 · `Ctrl+A` 全选 · `Ctrl+Backspace`/`Ctrl+W`/`Alt+Backspace` 向左删词 · `Ctrl+Delete`/`Alt+D` 向右删词 · `Ctrl+U`/`Ctrl+K` 删至行首/行尾 · `Ctrl+←/→`/`Alt+B/F` 按词移动 · `Home`/`Ctrl+E` 行首/行尾 · `Ctrl+↑/↓` 队列导航 · `Ctrl+=/-/0` 调字号 · `Ctrl+C`/`Ctrl+Shift+C` 复制选区 · `F6` 切换操作焦点 · `Alt+M` 切换界面视图 · `Tab` 补全或切换 BitLocker 密码焦点 · `Esc` 逐层退出浮层或停止生成。".to_owned(),
     ];

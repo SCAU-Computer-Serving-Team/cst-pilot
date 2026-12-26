@@ -334,10 +334,10 @@ export function useRunbookCard({
 		setFeedback("");
 		try {
 			const res = await openPwshShell();
-			setFeedback(`已打开内置 PowerShell 终端（${res.elevated ? "管理员" : "普通权限"}）`);
+			setFeedback(`已打开内置Pwsh7 终端（${res.elevated ? "管理员" : "普通权限"}）`);
 		} catch (cause) {
 			if (cause instanceof ApiFailure) setFeedback(cause.message);
-			else setFeedback("无法打开内置 PowerShell 终端，请检查服务端状态后重试。");
+			else setFeedback("无法打开内置Pwsh7 终端，请检查服务端状态后重试。");
 		} finally {
 			setShellBusy(false);
 		}

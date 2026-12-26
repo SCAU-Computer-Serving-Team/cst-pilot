@@ -15,15 +15,6 @@ function isCodemodeTurnPart(
 	return Boolean(item && item.part.kind === "special" && specialToolKind(item.part.call) === "codemode");
 }
 
-function isThinkingOnlySegment(segment: TurnSegment | undefined): boolean {
-	return Boolean(
-		segment &&
-			segment.kind === "process" &&
-			segment.parts.length > 0 &&
-			segment.parts.every(({ part }) => part.kind === "thinking"),
-	);
-}
-
 /** 将同一 visible 段内相邻的 codemode 合并为单张可翻页大卡，其余元素保持原位。 */
 export function groupVisibleParts(parts: TurnPart[]): VisibleRenderItem[] {
 	const out: VisibleRenderItem[] = [];
@@ -151,14 +142,16 @@ export function turnSegments(process: TurnPart[]): TurnSegment[] {
 		segments.unshift({ kind: "process", parts: [], key: "process-start" });
 	segments[0]!.key = "process-start";
 
-	// 若同轮多条 codemode 之间仅隔纯思考段，将思考归入前序 process 段以保持多脚本同卡合并，不丢弃思考文本。
+	// 若同轮多条 codemode 之间仅隔可折叠的过程段（思考和/或普通只读工具如 pwsh/read），
+	// 将其归入前序 process 段以保持多脚本同卡合并，不丢弃思考文本与工具记录。
 	const merged: TurnSegment[] = [];
 	for (let i = 0; i < segments.length; i++) {
 		const current = segments[i]!;
 		const prev = merged.at(-1);
 		const next = segments[i + 1];
 		if (
-			isThinkingOnlySegment(current) &&
+			current.kind === "process" &&
+			current.parts.length > 0 &&
 			prev?.kind === "visible" &&
 			isCodemodeTurnPart(prev.parts.at(-1)) &&
 			next?.kind === "visible" &&

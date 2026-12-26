@@ -12378,7 +12378,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
         {
           id: "s1",
           summary: "永久清空本机回收站文件（清空后无法恢复）",
-          shell: "PowerShell",
+          shell: "内置Pwsh7",
           cmd: "Clear-RecycleBin -Force",
           requiresConfirm: true,
           outcome: "succeeded",
@@ -12391,7 +12391,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
         {
           id: "s2",
           summary: "清除本机 DNS 缓存",
-          shell: "PowerShell",
+          shell: "内置Pwsh7",
           cmd: "Clear-DnsClientCache",
           requiresConfirm: false,
           outcome: "succeeded",
@@ -12404,7 +12404,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
         {
           id: "s3",
           summary: "清理系统组件核心目录",
-          shell: "PowerShell",
+          shell: "内置Pwsh7",
           cmd: 'Remove-Item -Path "C:\\Windows\\WinSxS\\*" -Recurse -Force',
           requiresConfirm: false,
           outcome: "blocked",
@@ -12510,10 +12510,11 @@ Next: 核对开机自启项与后台高负载进程。</div>
             <div style="height:20px;display:flex;align-items:center;gap:12px;font-size:12px;color:${deprecated ? "var(--text-muted)" : "var(--text-secondary)"};">
               <span>需确认</span>
               <span>${steps.length} 条命令</span>
+              ${deprecated ? "" : `<span>点击右侧图标运行 · 内置Pwsh7 · 管理员</span>`}
             </div>
             <div style="display:flex;flex-direction:column;gap:12px;">
               ${steps.map(s => {
-                const isPs = s.shell === "PowerShell";
+                const isPs = s.shell === "内置Pwsh7";
                 const boxState = deprecated ? "idle" : s.state;
                 const rightBtns = deprecated || !isPs
                   ? `<button type="button" class="btn-icon rb-icon-swap" data-cp="${s.id}" title="复制命令">${icon("copy", 16)}</button>`
@@ -12537,26 +12538,26 @@ Next: 核对开机自启项与后台高负载进程。</div>
                   </div>`;
                 } else if (!deprecated && s.state === "running") {
                   slotBody = `<div style="height:24px;padding-top:2px;display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--text-secondary);">
-                    <span style="display:inline-flex;align-items:center;gap:8px;"><span style="color:var(--text-primary);display:inline-flex;">${icon("loader-circle", 14, "spin-icon")}</span><span class="cjk">PowerShell · 运行中${blurMode ? "（失焦 ~12 FPS 降帧）" : "（聚焦满帧）"}</span></span>
-                    <span style="display:inline-flex;align-items:center;gap:8px;color:var(--text-muted);"><span>1.2s</span>${icon("chevron-right", 14)}</span>
+                    <span style="display:inline-flex;align-items:center;gap:8px;"><span style="color:var(--text-primary);display:inline-flex;">${icon("loader-circle", 14, "spin-icon")}</span><span class="cjk">运行中${blurMode ? "（失焦 ~12 FPS 降帧）" : "（聚焦满帧）"}</span></span>
+                    <span style="display:inline-flex;align-items:center;gap:8px;color:var(--text-muted);"><span class="cjk">1.2s</span>${icon("chevron-right", 14)}</span>
                   </div>`;
                 } else if (s.state === "succeeded" || s.state === "blocked" || s.state === "cancelled") {
                   const isBlocked = s.state === "blocked";
                   const isCancelled = s.state === "cancelled";
                   const ic = isBlocked ? "shield-alert" : isCancelled ? "circle-x" : "circle-check";
                   const icColor = deprecated ? "var(--text-muted)" : (isBlocked || isCancelled ? "var(--status-danger)" : "var(--status-success)");
-                  const label = isBlocked ? "PowerShell · 未通过安全审查" : isCancelled ? "PowerShell · 已中止" : (s.expanded ? "PowerShell · 已完成" : `PowerShell · 已完成 · 退出码 ${s.exitCode}`);
+                  const label = isBlocked ? "未通过安全审查" : isCancelled ? "已中止" : "已完成";
                   const meta = isBlocked ? "已拦截" : isCancelled ? "—" : s.duration;
                   slotBody = s.expanded
-                    ? `<div style="display:flex;gap:8px;padding-top:4px;">
-                        <div style="width:16px;display:flex;flex-direction:column;align-items:center;gap:4px;padding:3px 0 2px;">
-                          <span style="color:${icColor};display:inline-flex;">${icon(ic, 16)}</span>
+                    ? `<div style="display:flex;gap:8px;padding-top:2px;">
+                        <div style="width:14px;display:flex;flex-direction:column;align-items:center;gap:4px;padding:5px 0 2px;">
+                          <span style="color:${icColor};display:inline-flex;">${icon(ic, 14)}</span>
                           <span style="width:2px;flex:1;background:var(--border-subtle);border-radius:9999px;"></span>
                         </div>
                         <div style="flex:1;display:flex;flex-direction:column;gap:8px;min-width:0;">
-                          <button type="button" data-toggle="${s.id}" style="height:22px;padding:0;border:0;background:none;display:flex;align-items:center;justify-content:space-between;width:100%;color:var(--text-secondary);font-size:14px;">
+                          <button type="button" data-toggle="${s.id}" style="height:24px;padding:0;border:0;background:none;display:flex;align-items:center;justify-content:space-between;width:100%;color:var(--text-secondary);font-size:12px;">
                             <span class="cjk">${label}</span>
-                            <span style="display:inline-flex;align-items:center;gap:8px;font-size:12px;color:var(--text-muted);"><span>${meta}</span>${icon("chevron-down", 16)}</span>
+                            <span style="display:inline-flex;align-items:center;gap:8px;font-size:12px;color:var(--text-muted);"><span class="cjk">${meta}</span>${icon("chevron-down", 14)}</span>
                           </button>
                           <div style="display:flex;flex-direction:column;gap:4px;font-size:12px;">
                             <div style="display:flex;gap:12px;"><span style="width:56px;color:var(--text-secondary);">${isBlocked || isCancelled ? "状态" : "退出码"}</span><span style="font-weight:500;color:${deprecated ? "var(--text-secondary)" : (isBlocked || isCancelled ? "var(--status-danger)" : "var(--text-primary)")};">${isBlocked ? "已拦截（未执行）" : isCancelled ? "已中止" : s.exitCode}</span></div>
@@ -12572,7 +12573,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
                       </div>`
                     : `<button type="button" data-toggle="${s.id}" style="height:24px;width:100%;padding:2px 0 0;border:0;background:none;display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--text-secondary);">
                         <span style="display:inline-flex;align-items:center;gap:8px;"><span style="color:${icColor};display:inline-flex;">${icon(ic, 14)}</span><span class="cjk">${label}</span></span>
-                        <span style="display:inline-flex;align-items:center;gap:8px;color:var(--text-muted);"><span>${meta}</span>${icon("chevron-right", 14)}</span>
+                        <span style="display:inline-flex;align-items:center;gap:8px;color:var(--text-muted);"><span class="cjk">${meta}</span>${icon("chevron-right", 14)}</span>
                       </button>`;
                 }
                 return `<div style="display:flex;flex-direction:column;gap:4px;">
@@ -12708,7 +12709,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
       web: { note: "Web 端用均匀线宽 SVG 渐隐拖尾与 Fluent 双相位曲线替代斜切角渐变，避免宽盒三角切角，同步支持已废弃置灰展示。", html: `<span class="mono" style="font-size:12px;">SVG 均匀拖尾 + ~12 FPS 失焦</span>` }
     },
     contracts: [
-      ["生成权与触发权分离", "仅 PowerShell 5.1 步骤开放卡片内点击运行，cmd 仅留复制；高风险不可逆步先进入行内二次确认态", "纯 Rust 默认拒绝审查拦截红线并锁定 play，所有结果静默写入上下文不触发模型调用"]
+      ["生成权与触发权分离", "仅内置Pwsh7 步骤开放卡片内点击运行，cmd 仅留复制；高风险不可逆步先进入行内二次确认态", "纯 Rust 默认拒绝审查拦截红线并锁定 play，所有结果静默写入上下文不触发模型调用"]
     ]
   },
 
@@ -13039,7 +13040,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
 
         const status = isStreaming ? "running" : script.status;
         const statusText = isStreaming
-          ? (streamingState.phase === "gen" ? "正在生成脚本" : "正在执行沙箱")
+          ? (streamingState.phase === "gen" ? "生成中" : "运行中")
           : script.statusText;
 
         const maxCodeH = sourceExpanded
@@ -13269,7 +13270,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
         timers.push(setTimeout(() => {
           if (!streamingState) return;
           streamingState.phase = "exec";
-          streamingState.liveCalls = [{ ...target.calls[0], status: "running", duration: "…" }];
+          streamingState.liveCalls = [{ ...target.calls[0], status: "running", duration: "运行中" }];
           renderCard();
         }, delay + stepMs));
 
@@ -13277,7 +13278,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
           if (!streamingState) return;
           streamingState.liveCalls = [
             target.calls[0],
-            { ...target.calls[1], status: "running", duration: "…" }
+            { ...target.calls[1], status: "running", duration: "运行中" }
           ];
           renderCard();
         }, delay + stepMs * 4));

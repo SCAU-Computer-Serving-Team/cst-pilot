@@ -385,6 +385,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  padding-bottom: var(--space-micro);
 }
 .rb-exec-right {
   display: inline-flex;
@@ -393,6 +394,9 @@
   flex-shrink: 0;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
+}
+.rb-exec-right > span:not(.rb-exec-chev) {
+  padding-bottom: var(--space-micro);
 }
 .rb-exec-chev {
   display: inline-flex;

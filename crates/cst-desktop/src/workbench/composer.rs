@@ -169,7 +169,7 @@ pub const SLASH_CATALOG: &[SlashEntrySpec] = &[
     SlashEntrySpec {
         command: "/skill:runbook",
         short_label: "runbook",
-        description: "生成可审阅的内置 PowerShell 7 修复命令清单",
+        description: "生成可审阅的内置Pwsh7 修复命令清单",
         is_skill_or_token: true,
         nav_target: None,
     },
@@ -190,14 +190,14 @@ pub const SLASH_CATALOG: &[SlashEntrySpec] = &[
     SlashEntrySpec {
         command: "/skill:pwsh",
         short_label: "pwsh",
-        description: "只读内置 PowerShell 7 诊断与网络排障",
+        description: "只读内置Pwsh7 诊断与网络排障",
         is_skill_or_token: true,
         nav_target: None,
     },
     SlashEntrySpec {
         command: "/shell",
         short_label: "shell",
-        description: "打开内置 PowerShell 终端",
+        description: "打开内置Pwsh7 终端",
         is_skill_or_token: false,
         nav_target: Some(SlashNavigationTarget::OpenPwshShell),
     },
@@ -1787,7 +1787,7 @@ impl ComposerView {
         if let Some(valid) = shell {
             if !valid {
                 cx.emit(ComposerHostEvent::ErrorMessage(
-                    "`/shell` 不接受参数，请直接输入 `/shell` 打开内置 PowerShell 终端。".into(),
+                    "`/shell` 不接受参数，请直接输入 `/shell` 打开内置Pwsh7 终端。".into(),
                 ));
                 return;
             }

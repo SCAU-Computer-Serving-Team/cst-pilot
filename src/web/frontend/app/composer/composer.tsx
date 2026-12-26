@@ -64,7 +64,7 @@ export type ComposerConfig = {
 };
 const FALLBACK_COMMANDS = ["/shell", "/compact", "/fork"] as const;
 const commandLabels: Record<string, string> = {
-	"/shell": "打开内置 PowerShell 终端",
+	"/shell": "打开内置Pwsh7 终端",
 	"/compact": "压缩上下文",
 	"/fork": "派生当前会话",
 	"/tree": "打开分支树",
@@ -75,8 +75,8 @@ const commandLabels: Record<string, string> = {
 	"/skill:eventlog": "崩溃、蓝屏与服务历史",
 	"/skill:files": "查找文件和检索正文",
 	"/skill:ls": "目录索引与文件列表",
-	"/skill:pwsh": "只读内置 PowerShell 7 诊断与网络排障",
-	"/skill:runbook": "内置 PowerShell 7 修复命令清单",
+	"/skill:pwsh": "只读内置Pwsh7 诊断与网络排障",
+	"/skill:runbook": "内置Pwsh7 修复命令清单",
 	"/skill:startup": "开机启动项",
 	"/skill:sys": "系统概览",
 	"/skill:web-search": "联网检索错误码与技术资料",
@@ -533,7 +533,7 @@ export function Composer({
 		const input = shellSelected ? "/shell" : serialized;
 		const intent = shellIntent(input, images.length);
 		if (intent === "invalid") {
-			setError("`/shell` 不接受参数，请直接输入 `/shell` 打开内置 PowerShell 终端。");
+			setError("`/shell` 不接受参数，请直接输入 `/shell` 打开内置Pwsh7 终端。");
 			return;
 		}
 		const { command, body } = extractPayload(input, knownCommands);

@@ -236,9 +236,12 @@ async fn runbook(page: &WebPage, server: &E2eServerHarness, opened: &Mutex<Vec<P
         .unwrap();
     let premature = pre_exec_count > 0 || persisted(server, "cst-runbook-exec");
     page.click(APPROVE).await.unwrap();
-    page.wait_for_text("PowerShell · 已完成 · 退出码 0")
-        .await
-        .unwrap();
+    page.wait_for(
+        "runbook execution header reports 已完成",
+        "[...document.querySelectorAll('.rb-exec-header[aria-expanded=\"false\"]')].some((h) => h.textContent?.includes('已完成'))",
+    )
+    .await
+    .unwrap();
     page.click(".rb-exec-header[aria-expanded='false']")
         .await
         .unwrap();
@@ -379,7 +382,7 @@ async fn web_pwsh_shell_stays_local_and_preserves_invalid_drafts() {
         ).await.unwrap());
         assert_eq!(server.server().state.pwsh_shells.active_count(), 0);
         page.fill(COMPOSER, "/shell").await.unwrap();
-        page.wait_for_text("打开内置 PowerShell 终端").await.unwrap();
+        page.wait_for_text("打开内置Pwsh7 终端").await.unwrap();
         page.press_key("Enter").await.unwrap();
         page.wait_for("cleared after launch",
             "document.querySelector('[contenteditable][aria-label=消息]').innerText.trim() === ''"
@@ -403,7 +406,7 @@ async fn web_pwsh_readonly_diagnostics_and_guard_rejection() {
 
             browser.step("verify /skill:pwsh autocomplete in Web composer");
             page.fill(COMPOSER, "/skill:pw").await.unwrap();
-            page.wait_for_text("只读内置 PowerShell 7 诊断与网络排障")
+            page.wait_for_text("只读内置Pwsh7 诊断与网络排障")
                 .await
                 .unwrap();
 

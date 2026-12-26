@@ -16,6 +16,20 @@ description: Sign, verify, upload, and activate a CST-Pilot Windows x64 portable
    ```
 2. 查询目标通道公开清单（`stable` 为 `https://www.cstoa.top/api/agent/releases/latest`，`beta` 为 `https://www.cstoa.top/api/agent/releases/beta`）。首次发布返回 `404`（`channel_empty`）。已有线上版本时，与用户核对新版本号、`--min-upgradable` 基线、更新说明与带外核准的归档 SHA-256。
 
+## 1.5 预签发 PowerShell 7 运行时供应与重签
+
+`app/tools/pwsh/` 以组件标签 `pwsh-runtime-<runtimeVersion>`（不标 Latest）托管于 GitHub Release，由 [runtime.lock.json](../../../tools/cst-pwsh/runtime.lock.json) 锁定归档与 `runtime-manifest.json` 摘要。[release-build.yml](../../../.github/workflows/release-build.yml) 自动拉取并验签；本地应急执行 `xtask dist` 前，需在无私钥环境下先准备已签运行时：
+
+```powershell
+pwsh -NoProfile -File tools/cst-pwsh/fetch-runtime.ps1 -OutDir app/tools/pwsh -XtaskExe .\target\release\xtask.exe
+.\target\release\xtask.exe verify-pwsh-runtime --strict-keyless-env --dir app/tools/pwsh --check-lock
+```
+
+仅当修改 `tools/cst-pwsh/` 或升级 PowerShell 7 / `.NET 10` 时重新签发组件：
+1. 在无私钥环境执行 `build-runtime.ps1` 并运行 `verify-runtime.ps1`（133 项全绿）。
+2. 如正式发行要求 Windows 代码签名，先对暂存目录中的 `cst-pwsh.exe` 完成外部 Authenticode 签名，并在签后重新运行 `verify-runtime.ps1` 验证三模式启动正常（确认签名未破坏单文件宿主载荷定位；`pack-dist --require-authenticode` 仅检验三个 Rust 可执行文件）。
+3. 使用预编译 `xtask.exe sign-pwsh-runtime --dir <stage> --runtime-version <ver> --out-zip <zip> --private-key-file $privKey` 离线签发并封包，上传至 `pwsh-runtime-<ver>` 组件 Release 后同步更新 `runtime.lock.json`。
+
 ## 2. 构建、离线预演与 SSH 直连上线
 
 1. **优先使用 GitHub Actions 无私钥发版构建**（[release-build.yml](../../../.github/workflows/release-build.yml) 支持 `unsigned` 与 `signpath` 签名模式，产出 `.zip` 与 `.attestation.json`，下载至 `E:/tmp/<YYYY-MM-DD>/dist` 后核对 Actions Summary 中的 `commit` 与 `Attestation SHA-256`）。仅本地离线应急时从干净 `main` 构建（正式无密钥构建机附加 `--strict-keyless-env`，需插入外部 Authenticode 签名时拆分为 `xtask dist --stage-only` 与 `xtask pack-dist --require-authenticode`）：

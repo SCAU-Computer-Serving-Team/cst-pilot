@@ -135,7 +135,11 @@ export function presentError(
 			action: "",
 			detail,
 		};
-	if (/^`\/shell`\s*不接受参数|无法确认内置 PowerShell 终端是否已打开|内置 PowerShell 终端.*上限/.test(message))
+	if (
+		/^`\/shell`\s*不接受参数|无法确认内置(?:Pwsh7| PowerShell) 终端是否已打开|内置(?:Pwsh7| PowerShell) 终端.*上限/.test(
+			message,
+		)
+	)
 		return {
 			kind: "general",
 			title: message,

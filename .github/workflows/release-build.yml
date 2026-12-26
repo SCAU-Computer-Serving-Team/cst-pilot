@@ -139,6 +139,23 @@ jobs:
           cargo build --release -p xtask --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/cst-pwsh-runtime-cache
+          key: pwsh7-presigned-${{ hashFiles('tools/cst-pwsh/runtime.lock.json') }}
+
+      - name: 拉取并验签预签发 PowerShell 7 运行时
+        shell: pwsh
+        run: |
+          $cacheDir = Join-Path $env:RUNNER_TEMP 'cst-pwsh-runtime-cache'
+          pwsh -NoProfile -File tools/cst-pwsh/fetch-runtime.ps1 `
+            -OutDir app/tools/pwsh `
+            -CacheDir $cacheDir `
+            -XtaskExe .\target\release\xtask.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\target\release\xtask.exe verify-pwsh-runtime --strict-keyless-env --dir app/tools/pwsh --check-lock
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: 构建待签名发行目录（xtask dist --stage-only）
         shell: pwsh
         env:

@@ -219,6 +219,39 @@ test("同轮连续 codemode 即使间隔纯思考段也合并为单张可翻页�
 	assert.equal(grouped[2]?.kind, "codemode-group");
 });
 
+test("同轮多条 codemode 间穿插 pwsh/read 等普通可折叠工具时仍合并为单卡且保留工具记录", () => {
+	const segments = turnSegments(
+		partsOf([
+			{ type: "thinking", thinking: "步骤 1" },
+			{ type: "toolCall", name: "read", id: "read-1", arguments: {} },
+			{ type: "toolCall", name: "codemode", id: "cm-1", arguments: { code: "return 1;" } },
+			{ type: "toolCall", name: "pwsh", id: "pwsh-1", arguments: { code: "Get-Process" } },
+			{ type: "thinking", thinking: "步骤 2" },
+			{ type: "toolCall", name: "codemode", id: "cm-2", arguments: { code: "return 2;" } },
+			{ type: "toolCall", name: "pwsh", id: "pwsh-2", arguments: { code: "Get-Service" } },
+			{ type: "toolCall", name: "codemode", id: "cm-3", arguments: { code: "return 3;" } },
+			{ type: "text", text: "最终回答" },
+		]),
+	);
+	assert.deepEqual(
+		segments.map((s) => s.kind),
+		["process", "visible"],
+	);
+	const relocatedIds = segments[0]!.parts.flatMap((tp) =>
+		tp.part.kind === "tools" ? tp.part.calls.map((c) => c.id) : [],
+	);
+	assert.deepEqual(relocatedIds, ["read-1", "pwsh-1", "pwsh-2"]);
+	const grouped = groupVisibleParts(segments[1]!.parts);
+	assert.equal(grouped.length, 1);
+	assert.equal(grouped[0]?.kind, "codemode-group");
+	if (grouped[0]?.kind === "codemode-group") {
+		assert.deepEqual(
+			grouped[0].items.map((it) => it.part.call.id),
+			["cm-1", "cm-2", "cm-3"],
+		);
+	}
+});
+
 test("空过程段（例如无思考无工具的失败轮次或纯正文轮次）不可折叠展开", () => {
 	const emptyProcess = turnSegments([]);
 	assert.equal(emptyProcess.length, 1);

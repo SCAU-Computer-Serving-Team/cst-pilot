@@ -84,7 +84,7 @@ function RunbookStepLeftAction({
 		: copied
 			? "已复制"
 			: isPs
-				? `复制第 ${index + 1} 条命令（仅兼容内置 PowerShell 7）`
+				? `复制第 ${index + 1} 条命令（仅兼容内置Pwsh7）`
 				: `复制第 ${index + 1} 条命令`;
 	const iconMode = confirming ? "cancel" : copied ? "copied" : "copy";
 	return (
@@ -443,14 +443,14 @@ export function RunbookCard({
 				: view.legacyEngine
 					? "历史 5.1 清单 · 请重新生成后运行"
 					: !view.execAvailable
-						? "内置 PowerShell 7 运行时不可用 · 仅支持复制"
+						? "内置Pwsh7 运行时不可用 · 仅支持复制"
 						: !view.machineMatched
 							? "历史设备清单 · 仅支持复制"
 							: resolvedElevated === true
-								? "点击右侧图标运行 · 内置 PowerShell 7 · 管理员"
+								? "点击右侧图标运行 · 内置Pwsh7 · 管理员"
 								: resolvedElevated === false
-									? "点击右侧图标运行 · 内置 PowerShell 7 · 普通权限"
-									: "点击右侧图标运行 · 内置 PowerShell 7";
+									? "点击右侧图标运行 · 内置Pwsh7 · 普通权限"
+									: "点击右侧图标运行 · 内置Pwsh7";
 
 	const footerFileLabel = delivery
 		? delivery.name?.trim() || delivery.file.split(/[/\\]/).pop() || "命令清单.txt"
@@ -553,30 +553,29 @@ export function RunbookCard({
 					const expanded = Boolean(format) || (expandedMap[index] ?? defaultExpanded);
 
 					const execStatus = exec?.status ?? "blocked";
-					let collapsedTitle = "PowerShell · 未通过安全审查";
-					let expandedTitle = "PowerShell · 未通过安全审查";
+					let collapsedTitle = "未通过安全审查";
+					let expandedTitle = "未通过安全审查";
 					let rightMeta = "已拦截";
 					if (execStatus === "running") {
-						collapsedTitle = "PowerShell · 运行中";
-						expandedTitle = "PowerShell · 运行中";
+						collapsedTitle = "运行中";
+						expandedTitle = "运行中";
 						rightMeta = exec ? formatRunbookDuration(exec.durationMs, exec.startedAt, true, nowMs) : "0.1s";
 					} else if (execStatus === "succeeded") {
-						const code = exec?.exitCode ?? 0;
-						collapsedTitle = `PowerShell · 已完成 · 退出码 ${code}`;
-						expandedTitle = "PowerShell · 已完成";
+						collapsedTitle = "已完成";
+						expandedTitle = "已完成";
 						rightMeta = exec ? formatRunbookDuration(exec.durationMs, exec.startedAt, false, nowMs) : "";
 					} else if (execStatus === "timed_out") {
-						collapsedTitle = "PowerShell · 执行超时";
-						expandedTitle = "PowerShell · 执行超时";
+						collapsedTitle = "执行超时";
+						expandedTitle = "执行超时";
 						rightMeta = exec ? formatRunbookDuration(exec.durationMs, exec.startedAt, false, nowMs) : "";
 					} else if (execStatus === "cancelled") {
-						collapsedTitle = "PowerShell · 已中止";
-						expandedTitle = "PowerShell · 已中止";
+						collapsedTitle = "已中止";
+						expandedTitle = "已中止";
 						rightMeta = exec ? formatRunbookDuration(exec.durationMs, exec.startedAt, false, nowMs) : "";
 					} else if (execStatus === "failed") {
 						const suffix = exec?.exitCode != null ? ` · 退出码 ${exec.exitCode}` : "";
-						collapsedTitle = `PowerShell · 执行失败${suffix}`;
-						expandedTitle = "PowerShell · 执行失败";
+						collapsedTitle = `执行失败${suffix}`;
+						expandedTitle = "执行失败";
 						rightMeta = exec ? formatRunbookDuration(exec.durationMs, exec.startedAt, false, nowMs) : "";
 					}
 
@@ -601,10 +600,10 @@ export function RunbookCard({
 									: !view.machineMatched
 										? "历史设备清单，不支持在本机直接运行"
 										: !view.execAvailable
-											? "内置 PowerShell 7 运行时不可用"
+											? "内置Pwsh7 运行时不可用"
 											: requiresConfirm
 												? "点击确认后运行"
-												: "运行（内置 PowerShell 7）";
+												: "运行（内置Pwsh7）";
 
 					const timeDisplay = exec ? formatRunbookLocalTime(exec.finishedAt || exec.startedAt) : "—";
 					const reasonText = (exec ? exec.errorSummary : staticBlockedReason) ?? "";
@@ -928,7 +927,7 @@ export function RunbookCard({
 								onClick={() => void openShell()}
 							>
 								<SquareTerminal size={14} aria-hidden="true" />
-								<span>{shellBusy ? "启动中" : "打开内置 PowerShell 终端"}</span>
+								<span>{shellBusy ? "启动中" : "打开内置Pwsh7 终端"}</span>
 							</button>
 						</div>
 					)

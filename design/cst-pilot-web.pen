@@ -15012,7 +15012,7 @@
                                   "fontSize": "$font-caption",
                                   "fontWeight": "normal",
                                   "lineHeight": 1.3333,
-                                  "content": "点击右侧图标在管理员终端运行"
+                                  "content": "点击右侧图标运行 · 内置Pwsh7 · 管理员"
                                 }
                               ]
                             }
@@ -15085,7 +15085,7 @@
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal",
                                           "lineHeight": 1.3333,
-                                          "content": "PowerShell"
+                                          "content": "内置Pwsh7"
                                         }
                                       ]
                                     }
@@ -15220,7 +15220,7 @@
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal",
                                           "lineHeight": 1.3333,
-                                          "content": "PowerShell"
+                                          "content": "内置Pwsh7"
                                         }
                                       ]
                                     }
@@ -16685,7 +16685,7 @@
                                       "fontSize": "$font-caption",
                                       "fontWeight": "normal",
                                       "lineHeight": 1.3333,
-                                      "content": "脚本 1 / 2 · 耗时 0.6s · 2 次调用"
+                                      "content": "脚本 1 / 2 · 已执行 0.6s · 2 次调用"
                                     }
                                   ]
                                 }
@@ -16727,7 +16727,7 @@
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal",
                                           "lineHeight": 1.3333,
-                                          "content": "展开源码"
+                                          "content": "展开"
                                         }
                                       ]
                                     },
@@ -94844,7 +94844,7 @@
                                               "fontSize": "$font-caption",
                                               "fontWeight": "normal",
                                               "lineHeight": 1.3333,
-                                              "content": "PowerShell"
+                                              "content": "内置Pwsh7"
                                             }
                                           ]
                                         }
@@ -95036,7 +95036,7 @@
                                               "fontSize": "$font-caption",
                                               "fontWeight": "normal",
                                               "lineHeight": 1.3333,
-                                              "content": "PowerShell"
+                                              "content": "内置Pwsh7"
                                             }
                                           ]
                                         }
@@ -95184,7 +95184,7 @@
                                                   "fontSize": "$font-caption",
                                                   "fontWeight": "normal",
                                                   "lineHeight": 1.3333,
-                                                  "content": "PowerShell · 运行中"
+                                                  "content": "运行中"
                                                 }
                                               ]
                                             }
@@ -95198,15 +95198,29 @@
                                           "alignItems": "center",
                                           "children": [
                                             {
-                                              "type": "text",
-                                              "id": "AucIF",
-                                              "name": "耗时 · 运行中",
-                                              "fill": "$text-muted",
-                                              "fontFamily": "Source Han Sans CN",
-                                              "fontSize": "$font-caption",
-                                              "fontWeight": "normal",
-                                              "lineHeight": 1.3333,
-                                              "content": "12.4s"
+                                              "type": "frame",
+                                              "id": "iYVdP",
+                                              "name": "耗时槽 · 运行中",
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "AucIF",
+                                                  "name": "耗时 · 运行中",
+                                                  "fill": "$text-muted",
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "normal",
+                                                  "lineHeight": 1.3333,
+                                                  "content": "12.4s"
+                                                }
+                                              ]
                                             },
                                             {
                                               "type": "icon",
@@ -95288,7 +95302,7 @@
                                               "fontSize": "$font-caption",
                                               "fontWeight": "normal",
                                               "lineHeight": 1.3333,
-                                              "content": "PowerShell"
+                                              "content": "内置Pwsh7"
                                             }
                                           ]
                                         }
@@ -95369,7 +95383,7 @@
                                       "width": "fill_container",
                                       "gap": "$space-inline",
                                       "padding": [
-                                        4,
+                                        2,
                                         0,
                                         0,
                                         0
@@ -95379,12 +95393,12 @@
                                           "type": "frame",
                                           "id": "YVQDB",
                                           "name": "图标与引导线列 · 成功",
-                                          "width": 16,
+                                          "width": 14,
                                           "height": "fill_container",
                                           "layout": "vertical",
                                           "gap": "$space-tight",
                                           "padding": [
-                                            3,
+                                            5,
                                             0,
                                             2,
                                             0
@@ -95395,8 +95409,8 @@
                                               "type": "icon",
                                               "id": "nANTr",
                                               "name": "结果状态图标 · 成功",
-                                              "width": 16,
-                                              "height": 16,
+                                              "width": 14,
+                                              "height": 14,
                                               "library": "lucide",
                                               "icon": "circle-check",
                                               "fill": "$status-success"
@@ -95425,7 +95439,7 @@
                                               "id": "VNcIF",
                                               "name": "展开状态行 · 成功",
                                               "width": "fill_container",
-                                              "height": 22,
+                                              "height": 24,
                                               "justifyContent": "space_between",
                                               "alignItems": "center",
                                               "children": [
@@ -95447,10 +95461,10 @@
                                                       "name": "展开标题 · 成功",
                                                       "fill": "$text-secondary",
                                                       "fontFamily": "Source Han Sans CN",
-                                                      "fontSize": "$font-ui",
+                                                      "fontSize": "$font-caption",
                                                       "fontWeight": "normal",
                                                       "lineHeight": 1.3333,
-                                                      "content": "PowerShell · 已完成"
+                                                      "content": "已完成"
                                                     }
                                                   ]
                                                 },
@@ -95462,22 +95476,36 @@
                                                   "alignItems": "center",
                                                   "children": [
                                                     {
-                                                      "type": "text",
-                                                      "id": "PYPtX",
-                                                      "name": "展开耗时 · 成功",
-                                                      "fill": "$text-muted",
-                                                      "fontFamily": "Source Han Sans CN",
-                                                      "fontSize": "$font-caption",
-                                                      "fontWeight": "normal",
-                                                      "lineHeight": 1.3333,
-                                                      "content": "1.4s"
+                                                      "type": "frame",
+                                                      "id": "BGfIX",
+                                                      "name": "展开耗时槽 · 成功",
+                                                      "padding": [
+                                                        0,
+                                                        0,
+                                                        "$space-micro",
+                                                        0
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "PYPtX",
+                                                          "name": "展开耗时 · 成功",
+                                                          "fill": "$text-muted",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-caption",
+                                                          "fontWeight": "normal",
+                                                          "lineHeight": 1.3333,
+                                                          "content": "1.4s"
+                                                        }
+                                                      ]
                                                     },
                                                     {
                                                       "type": "icon",
                                                       "id": "U23LNt",
                                                       "name": "收起箭头 · 成功",
-                                                      "width": 16,
-                                                      "height": 16,
+                                                      "width": 14,
+                                                      "height": 14,
                                                       "library": "lucide",
                                                       "icon": "chevron-down",
                                                       "fill": "$text-secondary"
@@ -96144,7 +96172,7 @@
                                               "fontSize": "$font-caption",
                                               "fontWeight": "normal",
                                               "lineHeight": 1.3333,
-                                              "content": "PowerShell"
+                                              "content": "内置Pwsh7"
                                             }
                                           ]
                                         }
@@ -96225,7 +96253,7 @@
                                       "width": "fill_container",
                                       "gap": "$space-inline",
                                       "padding": [
-                                        4,
+                                        2,
                                         0,
                                         0,
                                         0
@@ -96235,12 +96263,12 @@
                                           "type": "frame",
                                           "id": "JKTW1",
                                           "name": "图标与引导线列 · 失败",
-                                          "width": 16,
+                                          "width": 14,
                                           "height": "fill_container",
                                           "layout": "vertical",
                                           "gap": "$space-tight",
                                           "padding": [
-                                            3,
+                                            5,
                                             0,
                                             2,
                                             0
@@ -96251,8 +96279,8 @@
                                               "type": "icon",
                                               "id": "z8KV4",
                                               "name": "结果状态图标 · 失败",
-                                              "width": 16,
-                                              "height": 16,
+                                              "width": 14,
+                                              "height": 14,
                                               "library": "lucide",
                                               "icon": "circle-x",
                                               "fill": "$status-danger"
@@ -96281,7 +96309,7 @@
                                               "id": "EFH33",
                                               "name": "展开状态行 · 失败",
                                               "width": "fill_container",
-                                              "height": 22,
+                                              "height": 24,
                                               "justifyContent": "space_between",
                                               "alignItems": "center",
                                               "children": [
@@ -96303,10 +96331,10 @@
                                                       "name": "展开标题 · 失败",
                                                       "fill": "$text-secondary",
                                                       "fontFamily": "Source Han Sans CN",
-                                                      "fontSize": "$font-ui",
+                                                      "fontSize": "$font-caption",
                                                       "fontWeight": "normal",
                                                       "lineHeight": 1.3333,
-                                                      "content": "PowerShell · 执行失败"
+                                                      "content": "执行失败"
                                                     }
                                                   ]
                                                 },
@@ -96318,22 +96346,36 @@
                                                   "alignItems": "center",
                                                   "children": [
                                                     {
-                                                      "type": "text",
-                                                      "id": "h03FZ",
-                                                      "name": "展开耗时 · 失败",
-                                                      "fill": "$text-muted",
-                                                      "fontFamily": "Source Han Sans CN",
-                                                      "fontSize": "$font-caption",
-                                                      "fontWeight": "normal",
-                                                      "lineHeight": 1.3333,
-                                                      "content": "0.4s"
+                                                      "type": "frame",
+                                                      "id": "gKoGs",
+                                                      "name": "展开耗时槽 · 失败",
+                                                      "padding": [
+                                                        0,
+                                                        0,
+                                                        "$space-micro",
+                                                        0
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "h03FZ",
+                                                          "name": "展开耗时 · 失败",
+                                                          "fill": "$text-muted",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-caption",
+                                                          "fontWeight": "normal",
+                                                          "lineHeight": 1.3333,
+                                                          "content": "0.4s"
+                                                        }
+                                                      ]
                                                     },
                                                     {
                                                       "type": "icon",
                                                       "id": "YnSw0",
                                                       "name": "收起箭头 · 失败",
-                                                      "width": 16,
-                                                      "height": 16,
+                                                      "width": 14,
+                                                      "height": 14,
                                                       "library": "lucide",
                                                       "icon": "chevron-down",
                                                       "fill": "$text-secondary"
@@ -96606,7 +96648,7 @@
                                               "fontSize": "$font-caption",
                                               "fontWeight": "normal",
                                               "lineHeight": 1.3333,
-                                              "content": "PowerShell"
+                                              "content": "内置Pwsh7"
                                             }
                                           ]
                                         }
@@ -96688,7 +96730,7 @@
                                       "width": "fill_container",
                                       "gap": "$space-inline",
                                       "padding": [
-                                        4,
+                                        2,
                                         0,
                                         0,
                                         0
@@ -96698,12 +96740,12 @@
                                           "type": "frame",
                                           "id": "tHmgU",
                                           "name": "图标与引导线列 · 被拦截",
-                                          "width": 16,
+                                          "width": 14,
                                           "height": "fill_container",
                                           "layout": "vertical",
                                           "gap": "$space-tight",
                                           "padding": [
-                                            3,
+                                            5,
                                             0,
                                             2,
                                             0
@@ -96714,8 +96756,8 @@
                                               "type": "icon",
                                               "id": "mC3jt",
                                               "name": "结果状态图标 · 被拦截",
-                                              "width": 16,
-                                              "height": 16,
+                                              "width": 14,
+                                              "height": 14,
                                               "library": "lucide",
                                               "icon": "shield-alert",
                                               "fill": "$status-danger"
@@ -96744,7 +96786,7 @@
                                               "id": "rbzif",
                                               "name": "展开状态行 · 被拦截",
                                               "width": "fill_container",
-                                              "height": 22,
+                                              "height": 24,
                                               "justifyContent": "space_between",
                                               "alignItems": "center",
                                               "children": [
@@ -96766,10 +96808,10 @@
                                                       "name": "展开标题 · 被拦截",
                                                       "fill": "$text-secondary",
                                                       "fontFamily": "Source Han Sans CN",
-                                                      "fontSize": "$font-ui",
+                                                      "fontSize": "$font-caption",
                                                       "fontWeight": "normal",
                                                       "lineHeight": 1.3333,
-                                                      "content": "PowerShell · 未通过安全审查"
+                                                      "content": "未通过安全审查"
                                                     }
                                                   ]
                                                 },
@@ -96781,22 +96823,36 @@
                                                   "alignItems": "center",
                                                   "children": [
                                                     {
-                                                      "type": "text",
-                                                      "id": "mdbkx",
-                                                      "name": "展开耗时 · 被拦截",
-                                                      "fill": "$text-muted",
-                                                      "fontFamily": "Source Han Sans CN",
-                                                      "fontSize": "$font-caption",
-                                                      "fontWeight": "normal",
-                                                      "lineHeight": 1.3333,
-                                                      "content": "已拦截"
+                                                      "type": "frame",
+                                                      "id": "hEWGM",
+                                                      "name": "展开耗时槽 · 被拦截",
+                                                      "padding": [
+                                                        0,
+                                                        0,
+                                                        "$space-micro",
+                                                        0
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "mdbkx",
+                                                          "name": "展开耗时 · 被拦截",
+                                                          "fill": "$text-muted",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-caption",
+                                                          "fontWeight": "normal",
+                                                          "lineHeight": 1.3333,
+                                                          "content": "已拦截"
+                                                        }
+                                                      ]
                                                     },
                                                     {
                                                       "type": "icon",
                                                       "id": "tQny5",
                                                       "name": "收起箭头 · 被拦截",
-                                                      "width": 16,
-                                                      "height": 16,
+                                                      "width": 14,
+                                                      "height": 14,
                                                       "library": "lucide",
                                                       "icon": "chevron-down",
                                                       "fill": "$text-secondary"
@@ -97496,7 +97552,7 @@
                                               "fontSize": "$font-caption",
                                               "fontWeight": "normal",
                                               "lineHeight": 1.3333,
-                                              "content": "PowerShell"
+                                              "content": "内置Pwsh7"
                                             }
                                           ]
                                         }
@@ -97617,7 +97673,7 @@
                                                   "fontSize": "$font-caption",
                                                   "fontWeight": "normal",
                                                   "lineHeight": 1.3333,
-                                                  "content": "PowerShell · 已完成 · 退出码 0"
+                                                  "content": "已完成"
                                                 }
                                               ]
                                             }
@@ -97631,15 +97687,29 @@
                                           "alignItems": "center",
                                           "children": [
                                             {
-                                              "type": "text",
-                                              "id": "Fyito",
-                                              "name": "耗时 · 成功收起",
-                                              "fill": "$text-muted",
-                                              "fontFamily": "Source Han Sans CN",
-                                              "fontSize": "$font-caption",
-                                              "fontWeight": "normal",
-                                              "lineHeight": 1.3333,
-                                              "content": "1.4s"
+                                              "type": "frame",
+                                              "id": "VGeRw",
+                                              "name": "耗时槽 · 成功收起",
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "Fyito",
+                                                  "name": "耗时 · 成功收起",
+                                                  "fill": "$text-muted",
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "normal",
+                                                  "lineHeight": 1.3333,
+                                                  "content": "1.4s"
+                                                }
+                                              ]
                                             },
                                             {
                                               "type": "icon",
@@ -97721,7 +97791,7 @@
                                               "fontSize": "$font-caption",
                                               "fontWeight": "normal",
                                               "lineHeight": 1.3333,
-                                              "content": "PowerShell"
+                                              "content": "内置Pwsh7"
                                             }
                                           ]
                                         }
@@ -97842,7 +97912,7 @@
                                                   "fontSize": "$font-caption",
                                                   "fontWeight": "normal",
                                                   "lineHeight": 1.3333,
-                                                  "content": "PowerShell · 执行失败 · 退出码 1"
+                                                  "content": "执行失败 · 退出码 1"
                                                 }
                                               ]
                                             }
@@ -97856,15 +97926,29 @@
                                           "alignItems": "center",
                                           "children": [
                                             {
-                                              "type": "text",
-                                              "id": "gbg30",
-                                              "name": "耗时 · 失败收起",
-                                              "fill": "$text-muted",
-                                              "fontFamily": "Source Han Sans CN",
-                                              "fontSize": "$font-caption",
-                                              "fontWeight": "normal",
-                                              "lineHeight": 1.3333,
-                                              "content": "0.6s"
+                                              "type": "frame",
+                                              "id": "Y7NRpZ",
+                                              "name": "耗时槽 · 失败收起",
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "gbg30",
+                                                  "name": "耗时 · 失败收起",
+                                                  "fill": "$text-muted",
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "normal",
+                                                  "lineHeight": 1.3333,
+                                                  "content": "0.6s"
+                                                }
+                                              ]
                                             },
                                             {
                                               "type": "icon",
@@ -97946,7 +98030,7 @@
                                               "fontSize": "$font-caption",
                                               "fontWeight": "normal",
                                               "lineHeight": 1.3333,
-                                              "content": "PowerShell"
+                                              "content": "内置Pwsh7"
                                             }
                                           ]
                                         }
@@ -98068,7 +98152,7 @@
                                                   "fontSize": "$font-caption",
                                                   "fontWeight": "normal",
                                                   "lineHeight": 1.3333,
-                                                  "content": "PowerShell · 未通过安全审查"
+                                                  "content": "未通过安全审查"
                                                 }
                                               ]
                                             }
@@ -98082,15 +98166,29 @@
                                           "alignItems": "center",
                                           "children": [
                                             {
-                                              "type": "text",
-                                              "id": "Xx4l3",
-                                              "name": "耗时 · 拦截收起",
-                                              "fill": "$text-muted",
-                                              "fontFamily": "Source Han Sans CN",
-                                              "fontSize": "$font-caption",
-                                              "fontWeight": "normal",
-                                              "lineHeight": 1.3333,
-                                              "content": "已拦截"
+                                              "type": "frame",
+                                              "id": "w3cwA",
+                                              "name": "耗时槽 · 拦截收起",
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "Xx4l3",
+                                                  "name": "耗时 · 拦截收起",
+                                                  "fill": "$text-muted",
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "normal",
+                                                  "lineHeight": 1.3333,
+                                                  "content": "已拦截"
+                                                }
+                                              ]
                                             },
                                             {
                                               "type": "icon",
@@ -98605,7 +98703,7 @@
                                               "fontSize": "$font-caption",
                                               "fontWeight": "normal",
                                               "lineHeight": 1.3333,
-                                              "content": "PowerShell"
+                                              "content": "内置Pwsh7"
                                             }
                                           ]
                                         }
@@ -98797,7 +98895,7 @@
                                               "fontSize": "$font-caption",
                                               "fontWeight": "normal",
                                               "lineHeight": 1.3333,
-                                              "content": "PowerShell"
+                                              "content": "内置Pwsh7"
                                             }
                                           ]
                                         }
@@ -98878,7 +98976,7 @@
                                       "width": "fill_container",
                                       "gap": "$space-inline",
                                       "padding": [
-                                        4,
+                                        2,
                                         0,
                                         0,
                                         0
@@ -98888,12 +98986,12 @@
                                           "type": "frame",
                                           "id": "STbad",
                                           "name": "图标与引导线列 · 深色成功",
-                                          "width": 16,
+                                          "width": 14,
                                           "height": "fill_container",
                                           "layout": "vertical",
                                           "gap": "$space-tight",
                                           "padding": [
-                                            3,
+                                            5,
                                             0,
                                             2,
                                             0
@@ -98904,8 +99002,8 @@
                                               "type": "icon",
                                               "id": "Uiz8X",
                                               "name": "结果状态图标 · 深色成功",
-                                              "width": 16,
-                                              "height": 16,
+                                              "width": 14,
+                                              "height": 14,
                                               "library": "lucide",
                                               "icon": "circle-check",
                                               "fill": "$status-success"
@@ -98934,7 +99032,7 @@
                                               "id": "lq6MK",
                                               "name": "展开状态行 · 深色成功",
                                               "width": "fill_container",
-                                              "height": 22,
+                                              "height": 24,
                                               "justifyContent": "space_between",
                                               "alignItems": "center",
                                               "children": [
@@ -98956,10 +99054,10 @@
                                                       "name": "展开标题 · 深色成功",
                                                       "fill": "$text-secondary",
                                                       "fontFamily": "Source Han Sans CN",
-                                                      "fontSize": "$font-ui",
+                                                      "fontSize": "$font-caption",
                                                       "fontWeight": "normal",
                                                       "lineHeight": 1.3333,
-                                                      "content": "PowerShell · 已完成"
+                                                      "content": "已完成"
                                                     }
                                                   ]
                                                 },
@@ -98971,22 +99069,36 @@
                                                   "alignItems": "center",
                                                   "children": [
                                                     {
-                                                      "type": "text",
-                                                      "id": "Bb9ay",
-                                                      "name": "展开耗时 · 深色成功",
-                                                      "fill": "$text-muted",
-                                                      "fontFamily": "Source Han Sans CN",
-                                                      "fontSize": "$font-caption",
-                                                      "fontWeight": "normal",
-                                                      "lineHeight": 1.3333,
-                                                      "content": "1.4s"
+                                                      "type": "frame",
+                                                      "id": "C5xqO",
+                                                      "name": "展开耗时槽 · 深色成功",
+                                                      "padding": [
+                                                        0,
+                                                        0,
+                                                        "$space-micro",
+                                                        0
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "Bb9ay",
+                                                          "name": "展开耗时 · 深色成功",
+                                                          "fill": "$text-muted",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-caption",
+                                                          "fontWeight": "normal",
+                                                          "lineHeight": 1.3333,
+                                                          "content": "1.4s"
+                                                        }
+                                                      ]
                                                     },
                                                     {
                                                       "type": "icon",
                                                       "id": "DLHwo",
                                                       "name": "收起箭头 · 深色成功",
-                                                      "width": 16,
-                                                      "height": 16,
+                                                      "width": 14,
+                                                      "height": 14,
                                                       "library": "lucide",
                                                       "icon": "chevron-down",
                                                       "fill": "$text-secondary"
@@ -99226,7 +99338,7 @@
                                               "fontSize": "$font-caption",
                                               "fontWeight": "normal",
                                               "lineHeight": 1.3333,
-                                              "content": "PowerShell"
+                                              "content": "内置Pwsh7"
                                             }
                                           ]
                                         }
@@ -99374,7 +99486,7 @@
                                                   "fontSize": "$font-caption",
                                                   "fontWeight": "normal",
                                                   "lineHeight": 1.3333,
-                                                  "content": "PowerShell · 运行中"
+                                                  "content": "运行中"
                                                 }
                                               ]
                                             }
@@ -99388,15 +99500,29 @@
                                           "alignItems": "center",
                                           "children": [
                                             {
-                                              "type": "text",
-                                              "id": "MSGbG",
-                                              "name": "耗时 · 深色运行",
-                                              "fill": "$text-muted",
-                                              "fontFamily": "Source Han Sans CN",
-                                              "fontSize": "$font-caption",
-                                              "fontWeight": "normal",
-                                              "lineHeight": 1.3333,
-                                              "content": "12.4s"
+                                              "type": "frame",
+                                              "id": "O1dJM",
+                                              "name": "耗时槽 · 深色运行",
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "MSGbG",
+                                                  "name": "耗时 · 深色运行",
+                                                  "fill": "$text-muted",
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "normal",
+                                                  "lineHeight": 1.3333,
+                                                  "content": "12.4s"
+                                                }
+                                              ]
                                             },
                                             {
                                               "type": "icon",
@@ -99478,7 +99604,7 @@
                                               "fontSize": "$font-caption",
                                               "fontWeight": "normal",
                                               "lineHeight": 1.3333,
-                                              "content": "PowerShell"
+                                              "content": "内置Pwsh7"
                                             }
                                           ]
                                         }
@@ -99599,7 +99725,7 @@
                                                   "fontSize": "$font-caption",
                                                   "fontWeight": "normal",
                                                   "lineHeight": 1.3333,
-                                                  "content": "PowerShell · 执行失败 · 退出码 1"
+                                                  "content": "执行失败 · 退出码 1"
                                                 }
                                               ]
                                             }
@@ -99613,15 +99739,29 @@
                                           "alignItems": "center",
                                           "children": [
                                             {
-                                              "type": "text",
-                                              "id": "w4NUD",
-                                              "name": "耗时 · 深色失败",
-                                              "fill": "$text-muted",
-                                              "fontFamily": "Source Han Sans CN",
-                                              "fontSize": "$font-caption",
-                                              "fontWeight": "normal",
-                                              "lineHeight": 1.3333,
-                                              "content": "0.4s"
+                                              "type": "frame",
+                                              "id": "VLRHe",
+                                              "name": "耗时槽 · 深色失败",
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "w4NUD",
+                                                  "name": "耗时 · 深色失败",
+                                                  "fill": "$text-muted",
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "normal",
+                                                  "lineHeight": 1.3333,
+                                                  "content": "0.4s"
+                                                }
+                                              ]
                                             },
                                             {
                                               "type": "icon",
@@ -99703,7 +99843,7 @@
                                               "fontSize": "$font-caption",
                                               "fontWeight": "normal",
                                               "lineHeight": 1.3333,
-                                              "content": "PowerShell"
+                                              "content": "内置Pwsh7"
                                             }
                                           ]
                                         }
@@ -99825,7 +99965,7 @@
                                                   "fontSize": "$font-caption",
                                                   "fontWeight": "normal",
                                                   "lineHeight": 1.3333,
-                                                  "content": "PowerShell · 未通过安全审查"
+                                                  "content": "未通过安全审查"
                                                 }
                                               ]
                                             }
@@ -99839,15 +99979,29 @@
                                           "alignItems": "center",
                                           "children": [
                                             {
-                                              "type": "text",
-                                              "id": "SzGs9",
-                                              "name": "耗时 · 深色拦截",
-                                              "fill": "$text-muted",
-                                              "fontFamily": "Source Han Sans CN",
-                                              "fontSize": "$font-caption",
-                                              "fontWeight": "normal",
-                                              "lineHeight": 1.3333,
-                                              "content": "已拦截"
+                                              "type": "frame",
+                                              "id": "PgVdF",
+                                              "name": "耗时槽 · 深色拦截",
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "SzGs9",
+                                                  "name": "耗时 · 深色拦截",
+                                                  "fill": "$text-muted",
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "normal",
+                                                  "lineHeight": 1.3333,
+                                                  "content": "已拦截"
+                                                }
+                                              ]
                                             },
                                             {
                                               "type": "icon",
@@ -100060,7 +100214,7 @@
                           "fontSize": "$font-caption",
                           "fontWeight": "500",
                           "lineHeight": 1.3333,
-                          "content": "待运行（仅留 copy + play 图标，环境栏仅写 PowerShell，默认管理员终端执行）"
+                          "content": "待运行（仅留 copy + play 图标，环境栏写 内置Pwsh7，默认在内置终端执行）"
                         }
                       ]
                     },

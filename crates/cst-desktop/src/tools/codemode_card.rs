@@ -364,8 +364,8 @@ pub fn render_codemode_card<V: 'static>(
     cx: &mut Context<V>,
 ) -> gpui_kit::AnyElement {
     let (status_icon, status_color, default_summary) = match props.status {
-        SpecialStatus::Pending => (IconName::LoaderCircle, palette.accent_ink, "正在生成脚本"),
-        SpecialStatus::Running => (IconName::LoaderCircle, palette.accent_ink, "正在执行沙箱"),
+        SpecialStatus::Pending => (IconName::LoaderCircle, palette.accent_ink, "生成中"),
+        SpecialStatus::Running => (IconName::LoaderCircle, palette.accent_ink, "运行中"),
         SpecialStatus::Degraded => (IconName::CircleAlert, palette.status_warning, "部分失败"),
         SpecialStatus::Error => (IconName::CircleX, palette.status_danger, "执行失败"),
         SpecialStatus::Interrupted | SpecialStatus::Cancelled => {
@@ -638,9 +638,7 @@ pub fn render_codemode_card<V: 'static>(
                 let h = f32::from(bounds.size.height);
                 if (measure_handle.read(cx).natural_height - h).abs() > 0.5 {
                     measure_handle.update(cx, |m, _| m.natural_height = h);
-                    if !vp_settled {
-                        window.request_animation_frame();
-                    }
+                    window.request_animation_frame();
                 }
             })
             .child(code_element);
@@ -850,7 +848,7 @@ pub fn render_codemode_card<V: 'static>(
                     .read(cx);
                 motion::animated_status_label(
                     format!("cm-nest-status-{}-{}", props.call_id, item.id),
-                    "执行中",
+                    "运行中",
                     props.running_light_allowed,
                     row_started_at,
                     palette.text_secondary,

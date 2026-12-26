@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "runtimeVersion": "7.6.11-cst.1",
+  "runtimeVersion": "7.6.11-cst.2",
   "powershellVersion": "7.6.11",
   "dotnetSdkVersion": "10.0.405",
   "platform": "win-x64",
@@ -9,6 +9,17 @@
   "officialReleaseArchive": {
     "fileName": "PowerShell-7.6.11-win-x64.zip",
     "url": "https://github.com/PowerShell/PowerShell/releases/download/v7.6.11/PowerShell-7.6.11-win-x64.zip"
+  },
+  "presignedArchive": {
+    "tag": "pwsh-runtime-7.6.11-cst.2",
+    "fileName": "cst-pwsh-runtime-7.6.11-cst.2-win-x64.zip",
+    "url": "https://github.com/SCAU-Computer-Serving-Team/cst-pilot/releases/download/pwsh-runtime-7.6.11-cst.2/cst-pwsh-runtime-7.6.11-cst.2-win-x64.zip",
+    "bytes": 16989858,
+    "sha256": "4f415d087aaaa105eac1d632495dc06db3e87860177f115f9d7e04e4ba9fc00b",
+    "manifestSha256": "1c92916a7e303f2d7d6456ef1bede4c7a8ed1c8dd8424b4219ab4c594568acda",
+    "keyFingerprint": "146afb5bf759af97",
+    "fileCount": 31,
+    "totalBytes": 22903522
   },
   "expectedRootFiles": [
     "cst-pwsh.exe",
