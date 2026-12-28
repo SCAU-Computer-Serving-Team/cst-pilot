@@ -2,11 +2,69 @@ use http::{HeaderMap, HeaderValue, Method, Response, StatusCode};
 use serde_json::{Value, json};
 
 use crate::auth_guard::WEB_THEME_COOKIE_NAME;
+use crate::aux_llm::collect_unavailable_providers;
 use crate::mode::CallerIdentity;
 use crate::routes::{ApiError, SseOrBytesBody, json_response, parse_query_params, read_json_body};
 use crate::session::attachments::is_valid_session_id_key;
-use crate::settings::{KeyboardFocusStyle, ThemeMode};
+use crate::session::default_model_reference;
+use crate::settings::{
+    AutoNamingSettingsData, AutoNamingSettingsStore, KeyboardFocusStyle, ThemeMode,
+};
 use crate::state::ServerState;
+
+async fn build_auto_naming_settings_payload(
+    state: &ServerState,
+    data: &AutoNamingSettingsData,
+) -> Result<Value, ApiError> {
+    let settings_mgr = state
+        .pool
+        .refresh_services()
+        .await
+        .map_err(ApiError::from)?;
+    let runtime = state.host.auth().runtime();
+    let invalid = state
+        .pool
+        .invalid_auth
+        .lock()
+        .expect("invalid_auth lock")
+        .clone();
+    let unavailable = collect_unavailable_providers(&state.host, &invalid).await;
+
+    let (eff_provider, eff_model_id, following_default) = match &data.model {
+        Some(m) => (m.provider.clone(), m.model_id.clone(), false),
+        None => {
+            let (p, m) = default_model_reference(&settings_mgr);
+            (p, m, true)
+        }
+    };
+    let catalog_model = runtime.get_model(&eff_provider, &eff_model_id);
+    let provider_name = runtime
+        .models()
+        .get_providers()
+        .into_iter()
+        .find(|p| p.id() == eff_provider)
+        .map(|p| p.name().to_owned())
+        .unwrap_or_else(|| eff_provider.clone());
+    let model_name = catalog_model
+        .as_ref()
+        .map(|m| m.name.clone())
+        .unwrap_or_else(|| eff_model_id.clone());
+    let available = catalog_model.is_some()
+        && !unavailable.contains(&eff_provider)
+        && runtime.has_configured_auth(&eff_provider);
+
+    Ok(json!({
+        "model": data.model,
+        "followingDefault": following_default,
+        "effectiveModel": {
+            "provider": eff_provider,
+            "modelId": eff_model_id,
+            "name": model_name,
+            "providerName": provider_name,
+            "available": available,
+        },
+    }))
+}
 
 pub async fn handle_settings_route(
     state: &ServerState,
@@ -250,6 +308,68 @@ pub async fn handle_settings_route(
             .await
             .map_err(ApiError::from)?;
         return Ok(Some(json_response(StatusCode::OK, &probed, method)));
+    }
+
+    if pathname == "/api/settings/auto-naming" {
+        if *method == Method::GET || *method == Method::HEAD {
+            let saved = state
+                .auto_naming_settings
+                .read()
+                .await
+                .map_err(ApiError::from)?;
+            let payload = build_auto_naming_settings_payload(state, &saved).await?;
+            return Ok(Some(json_response(StatusCode::OK, &payload, method)));
+        }
+        if *method == Method::PATCH {
+            let body = read_json_body(raw_body, 64 * 1024)?;
+            let parsed_model =
+                AutoNamingSettingsStore::parse_patch_body(&body).map_err(ApiError::from)?;
+            let _ = state
+                .pool
+                .refresh_services()
+                .await
+                .map_err(ApiError::from)?;
+            if let Some(ref target) = parsed_model
+                && state
+                    .host
+                    .auth()
+                    .runtime()
+                    .get_model(&target.provider, &target.model_id)
+                    .is_none()
+            {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "请求的自动命名模型不存在",
+                ));
+            }
+            let result = state
+                .write_once_keyed(
+                    caller,
+                    method.as_str(),
+                    pathname,
+                    &body,
+                    headers,
+                    "settings-auto-naming",
+                    || async move {
+                        let saved = state
+                            .auto_naming_settings
+                            .save_model(parsed_model)
+                            .await
+                            .map_err(ApiError::from)?;
+                        state.pool.global_events.publish(
+                            "state",
+                            &json!({
+                                "type": "settings_changed",
+                                "scope": "auto_naming",
+                            }),
+                        );
+                        build_auto_naming_settings_payload(state, &saved).await
+                    },
+                )
+                .await?;
+            return Ok(Some(json_response(StatusCode::OK, &result, method)));
+        }
     }
 
     if pathname == "/api/settings/codemode" {

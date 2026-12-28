@@ -1,0 +1,1072 @@
+//! Session automatic naming & manual `AI 重命名` title generator.
+//!
+//! Responsibilities:
+//! - Extracts clean plain-text conversation context from the active branch (Turn 1 for automatic
+//!   trigger; recent 4 turns for manual `AI 重命名`), stripping thinking blocks, tool call arguments,
+//!   tool results, bash/runbook custom entries, `<skill>` wrappers, and `[附图环境信息]` snapshots.
+//! - Redacts sensitive credentials via `crate::aux_llm::redact_sensitive_text`.
+//! - Computes CJK/fullwidth=2, ASCII/narrow=1 display width weights, validates `<= 24` units with
+//!   at most 1 corrective retry, and safely truncates to `<= 21` units + `"..."` if retry still
+//!   exceeds the limit.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use pi_agent::AgentMessage;
+use pi_ai::{ContentBlock, Model, StopReason, UserContent, UserContentBlock};
+use pi_session::SessionEntry;
+use tokio_util::sync::CancellationToken;
+
+use crate::aux_llm::{
+    AuxLlmError, AuxLlmExecutor, AuxLlmRequest, AuxModelTarget, collect_unavailable_providers,
+    map_thinking_for_aux, redact_sensitive_text, resolve_aux_model,
+};
+use crate::session::default_model_reference;
+use crate::settings::AutoNamingSettingsStore;
+
+/// Prompt guidance target: <= 10 CJK chars or <= 20 Latin chars proportionally.
+pub const PROMPT_TARGET_WEIGHT: usize = 20;
+/// Hard code validation ceiling: <= 12 CJK chars or <= 24 Latin chars proportionally.
+pub const MAX_TITLE_WEIGHT: usize = 24;
+/// Truncated body budget before appending `"..."` (3 width units), guaranteeing `<= 24`.
+pub const TRUNCATED_BODY_MAX_WEIGHT: usize = 21;
+/// Number of recent turns included for manual `AI 重命名`.
+pub const MANUAL_RECENT_TURNS: usize = 4;
+/// Total wall-clock budget for title generation (including at most 1 retry).
+pub const AUTO_TITLE_TIMEOUT: Duration = Duration::from_secs(20);
+
+const IMAGE_ENV_CONTEXT_FENCE_PREFIX: &str = "[附图环境信息]\n";
+const MAX_USER_TURN_CHARS: usize = 500;
+const MAX_ASSISTANT_TURN_CHARS: usize = 600;
+const SHORT_ASSISTANT_TOOL_FALLBACK_THRESHOLD: usize = 10;
+
+pub const AUTO_TITLE_SYSTEM_PROMPT: &str = "\
+你是电脑排障与日常助手 CST Pilot 的会话标题生成器。请根据对话内容提炼一个简短、准确、自然的会话标题。
+
+硬性要求：
+1. 仅输出标题本身一行纯文本，不要输出引号、书名号、方括号、前缀（如「标题：」）、编号、解释或结尾句号。
+2. 严格控制显示宽度在 20 个单位以内（1 个中文或全角字符算 2 单位，1 个英文字母/数字/空格算 1 单位）：纯中文最多 10 个字，纯英文最多 20 个字符，中英混排按比例折算（例如「排查 C 盘空间不足」为 17 单位）。
+3. 直接概括核心问题、对象或任务（如故障现象、系统功能、报错码、软件名或核心诉求），去掉客套话（如「你好」「请问」「帮我看看」）。
+4. 与用户主要语言保持一致；常见技术词、缩写与错误码保留规范写法（如 Wi-Fi、DNS、BitLocker、PowerShell、0x80070005）。
+5. 若对话仅包含寒暄或无明确任务，输出极简短语（如「日常打招呼」）。";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleGenerationMode {
+    Automatic,
+    Manual,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TitleGenerationOutput {
+    pub title: String,
+    pub retried: bool,
+    pub truncated: bool,
+    pub attempts: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TitleGenerationError {
+    NoContent,
+    EmptyOutput,
+    Llm(AuxLlmError),
+}
+
+impl TitleGenerationError {
+    pub fn user_facing_reason(&self) -> String {
+        match self {
+            Self::NoContent => "当前会话暂无可用对话内容，无法生成标题。".to_owned(),
+            Self::EmptyOutput => "模型未返回有效标题，请稍后重试。".to_owned(),
+            Self::Llm(err) => err.user_facing_reason(),
+        }
+    }
+
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NoContent => "no_dialog_content",
+            Self::EmptyOutput => "empty_title_output",
+            Self::Llm(err) => match err.kind {
+                crate::aux_llm::AuxLlmErrorKind::Auth => "credentials_required",
+                crate::aux_llm::AuxLlmErrorKind::RateLimited => "rate_limited",
+                crate::aux_llm::AuxLlmErrorKind::Timeout => "timeout",
+                crate::aux_llm::AuxLlmErrorKind::Cancelled => "cancelled",
+                crate::aux_llm::AuxLlmErrorKind::ModelUnavailable => "model_unavailable",
+                crate::aux_llm::AuxLlmErrorKind::Provider => "provider_error",
+            },
+        }
+    }
+
+    pub fn http_status(&self) -> http::StatusCode {
+        match self {
+            Self::NoContent => http::StatusCode::CONFLICT,
+            Self::EmptyOutput => http::StatusCode::BAD_GATEWAY,
+            Self::Llm(err) => match err.kind {
+                crate::aux_llm::AuxLlmErrorKind::Auth
+                | crate::aux_llm::AuxLlmErrorKind::ModelUnavailable => http::StatusCode::CONFLICT,
+                crate::aux_llm::AuxLlmErrorKind::RateLimited => http::StatusCode::TOO_MANY_REQUESTS,
+                crate::aux_llm::AuxLlmErrorKind::Timeout => http::StatusCode::GATEWAY_TIMEOUT,
+                crate::aux_llm::AuxLlmErrorKind::Cancelled => http::StatusCode::CONFLICT,
+                crate::aux_llm::AuxLlmErrorKind::Provider => http::StatusCode::BAD_GATEWAY,
+            },
+        }
+    }
+}
+
+impl std::fmt::Display for TitleGenerationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.user_facing_reason())
+    }
+}
+
+impl std::error::Error for TitleGenerationError {}
+
+/// Returns `2` for CJK / fullwidth / emoji characters and `1` for ASCII / Latin / halfwidth chars.
+pub fn char_width_weight(c: char) -> usize {
+    let cp = c as u32;
+    let is_wide = matches!(
+        cp,
+        0x1100..=0x115F
+            | 0x2329..=0x232A
+            | 0x2600..=0x27BF
+            | 0x2E80..=0x303E
+            | 0x3040..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xA000..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE19
+            | 0xFE30..=0xFE6F
+            | 0xFF01..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x1F300..=0x1FAFF
+            | 0x20000..=0x3FFFF
+    );
+    if is_wide { 2 } else { 1 }
+}
+
+/// Calculates total display-width weight of a title string.
+pub fn title_weight(text: &str) -> usize {
+    text.chars().map(char_width_weight).sum()
+}
+
+fn strip_think_blocks(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(open_idx) = rest.to_ascii_lowercase().find("<think>") {
+        out.push_str(&rest[..open_idx]);
+        let after_open = &rest[open_idx + "<think>".len()..];
+        if let Some(close_idx) = after_open.to_ascii_lowercase().find("</think>") {
+            rest = &after_open[close_idx + "</think>".len()..];
+        } else {
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn strip_zero_width_and_control(s: &str) -> String {
+    s.chars()
+        .filter(|&c| {
+            !matches!(
+                c,
+                '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\u{2060}'
+            ) && (!c.is_control() || c == '\n' || c == '\r' || c == '\t')
+        })
+        .collect()
+}
+
+fn strip_known_prefix(s: &str) -> Option<&str> {
+    const CN_PREFIXES: &[&str] = &[
+        "会话标题：",
+        "会话标题:",
+        "会话名称：",
+        "会话名称:",
+        "建议标题：",
+        "建议标题:",
+        "最终标题：",
+        "最终标题:",
+        "精简标题：",
+        "精简标题:",
+        "标题：",
+        "标题:",
+        "题目：",
+        "题目:",
+        "名称：",
+        "名称:",
+        "输出结果：",
+        "输出结果:",
+        "输出：",
+        "输出:",
+        "### ",
+        "## ",
+        "# ",
+        "- ",
+        "* ",
+        "• ",
+        "> ",
+    ];
+    for &p in CN_PREFIXES {
+        if let Some(rest) = s.strip_prefix(p) {
+            return Some(rest);
+        }
+    }
+    const ASCII_CI_PREFIXES: &[&str] = &[
+        "session title:",
+        "session title：",
+        "title:",
+        "title：",
+        "output:",
+        "output：",
+    ];
+    for &p in ASCII_CI_PREFIXES {
+        if s.len() >= p.len() && s.is_char_boundary(p.len()) && s[..p.len()].eq_ignore_ascii_case(p)
+        {
+            return Some(&s[p.len()..]);
+        }
+    }
+    None
+}
+
+fn strip_matching_wrapper(s: &str) -> Option<&str> {
+    const PAIRS: &[(&str, &str)] = &[
+        ("“", "”"),
+        ("\"", "\""),
+        ("‘", "’"),
+        ("'", "'"),
+        ("「", "」"),
+        ("『", "』"),
+        ("《", "》"),
+        ("【", "】"),
+        ("[", "]"),
+        ("**", "**"),
+        ("*", "*"),
+        ("`", "`"),
+        ("（", "）"),
+        ("(", ")"),
+    ];
+    for &(open, close) in PAIRS {
+        if let Some(inner) = s.strip_prefix(open).and_then(|r| r.strip_suffix(close))
+            && !inner.is_empty()
+        {
+            return Some(inner);
+        }
+    }
+    None
+}
+
+/// Cleans raw LLM output into a single-line plain title without quotes, prefixes, or trailing dots.
+pub fn clean_raw_title(raw: &str) -> String {
+    let no_think = strip_think_blocks(raw);
+    let cleaned_chars = strip_zero_width_and_control(&no_think);
+
+    // Pick first meaningful line (if line 1 is just a bare label like "标题：", advance to line 2).
+    let mut chosen = String::new();
+    for line in cleaned_chars.lines() {
+        let mut cur = line.trim();
+        if cur.is_empty() {
+            continue;
+        }
+        let mut stripped_only_prefix = false;
+        while let Some(next) = strip_known_prefix(cur) {
+            cur = next.trim();
+            stripped_only_prefix = true;
+        }
+        if cur.is_empty() && stripped_only_prefix {
+            continue;
+        }
+        if !cur.is_empty() {
+            chosen = cur.to_owned();
+            break;
+        }
+    }
+
+    let mut cur = chosen.as_str();
+    loop {
+        let before = cur;
+        cur = cur.trim();
+        while let Some(next) = strip_known_prefix(cur) {
+            cur = next.trim();
+        }
+        cur = cur
+            .trim_end_matches(|c: char| {
+                matches!(
+                    c,
+                    '。' | '！' | '!' | '，' | ',' | '；' | ';' | '：' | ':' | '、' | '.'
+                )
+            })
+            .trim();
+        while let Some(inner) = strip_matching_wrapper(cur) {
+            cur = inner.trim();
+        }
+        if cur == before {
+            break;
+        }
+    }
+
+    // Collapse internal whitespace to a single ASCII space.
+    let collapsed = cur.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    // Strip trailing sentence-ending punctuation (keeping `?` / `？` if genuinely interrogative).
+    let trimmed_end = collapsed.trim_end_matches(|c: char| {
+        matches!(
+            c,
+            '。' | '！' | '!' | '，' | ',' | '；' | ';' | '：' | ':' | '、' | '.'
+        )
+    });
+    trimmed_end.trim().to_owned()
+}
+
+/// Truncates a cleaned title at a valid UTF-8 char boundary so that `body + "..."` has total
+/// display-width weight `<= MAX_TITLE_WEIGHT` (`24`).
+pub fn truncate_title_with_ellipsis(cleaned: &str) -> String {
+    if title_weight(cleaned) <= MAX_TITLE_WEIGHT {
+        return cleaned.to_owned();
+    }
+    let mut body = String::new();
+    let mut weight = 0usize;
+    for ch in cleaned.chars() {
+        let w = char_width_weight(ch);
+        if weight + w > TRUNCATED_BODY_MAX_WEIGHT {
+            break;
+        }
+        body.push(ch);
+        weight += w;
+    }
+    let trimmed = body.trim_end_matches(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '-' | '_'
+                    | '/'
+                    | '、'
+                    | '，'
+                    | ','
+                    | '：'
+                    | ':'
+                    | '('
+                    | '（'
+                    | '['
+                    | '「'
+                    | '《'
+                    | '“'
+                    | '"'
+            )
+    });
+    format!("{trimmed}...")
+}
+
+/// Returns `true` if the active branch already has at least one normally completed (`Stop`)
+/// assistant turn.
+pub fn branch_has_completed_turn(branch: &[SessionEntry]) -> bool {
+    branch.iter().any(|entry| {
+        matches!(
+            entry,
+            SessionEntry::Message(m)
+                if matches!(&m.message, AgentMessage::Assistant(a) if a.stop_reason == StopReason::Stop)
+        )
+    })
+}
+
+#[derive(Debug, Default)]
+struct ExtractedTurn {
+    user_parts: Vec<String>,
+    assistant_parts: Vec<String>,
+    tool_names: Vec<String>,
+    has_images: bool,
+    has_normal_stop: bool,
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_owned();
+    }
+    let mut out: String = s.chars().take(max_chars).collect();
+    out.push('…');
+    out
+}
+
+fn sanitize_dialog_fragment(raw: &str, max_chars: usize) -> String {
+    let redacted = redact_sensitive_text(raw);
+    let defenced = redacted
+        .replace("<conversation>", "[conversation]")
+        .replace("</conversation>", "[/conversation]");
+    let compact: Vec<&str> = defenced
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let joined = compact.join("\n");
+    truncate_chars(joined.trim(), max_chars)
+}
+
+/// Extracts denoised plain-text conversation context from the active branch.
+///
+/// - `Automatic`: first completed turn (or first turn with usable text/tools).
+/// - `Manual`: last 4 turns on the active branch.
+/// - Strips `thinking`, `toolCall` arguments, `toolResult`, `bashExecution`, `cst-runbook-exec`,
+///   `<skill>` wrappers, and `[附图环境信息]` hidden blocks.
+/// - If a turn has no user text (e.g. screenshot-only) and assistant text `< 10` chars, appends
+///   only the invoked tool names list (no arguments or outputs).
+pub fn extract_title_context(branch: &[SessionEntry], mode: TitleGenerationMode) -> Option<String> {
+    let mut turns: Vec<ExtractedTurn> = Vec::new();
+
+    for entry in branch {
+        let SessionEntry::Message(msg_entry) = entry else {
+            continue;
+        };
+        match &msg_entry.message {
+            AgentMessage::User(user) => {
+                let mut turn = ExtractedTurn::default();
+                match &user.content {
+                    UserContent::Text(t) => {
+                        if !t.starts_with(IMAGE_ENV_CONTEXT_FENCE_PREFIX) {
+                            let norm =
+                                pi_session::session_manager::normalize_session_first_message(t);
+                            if !norm.is_empty() {
+                                turn.user_parts.push(norm);
+                            }
+                        }
+                    }
+                    UserContent::Blocks(blocks) => {
+                        for block in blocks {
+                            match block {
+                                UserContentBlock::Image(_) => {
+                                    turn.has_images = true;
+                                }
+                                UserContentBlock::Text(tb) => {
+                                    if tb.text.starts_with(IMAGE_ENV_CONTEXT_FENCE_PREFIX) {
+                                        continue;
+                                    }
+                                    let norm =
+                                        pi_session::session_manager::normalize_session_first_message(
+                                            &tb.text,
+                                        );
+                                    if !norm.is_empty() {
+                                        turn.user_parts.push(norm);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                turns.push(turn);
+            }
+            AgentMessage::Assistant(assistant) => {
+                if assistant.stop_reason == StopReason::Error {
+                    continue;
+                }
+                let Some(turn) = turns.last_mut() else {
+                    continue;
+                };
+                if assistant.stop_reason == StopReason::Stop {
+                    turn.has_normal_stop = true;
+                }
+                for block in &assistant.content {
+                    match block {
+                        ContentBlock::Text(tb) => {
+                            let t = tb.text.trim();
+                            if !t.is_empty() {
+                                turn.assistant_parts.push(t.to_owned());
+                            }
+                        }
+                        ContentBlock::ToolCall(tc) => {
+                            let name = tc.name.trim();
+                            if !name.is_empty() && !turn.tool_names.iter().any(|n| n == name) {
+                                turn.tool_names.push(name.to_owned());
+                            }
+                        }
+                        ContentBlock::Thinking(_) => {}
+                    }
+                }
+            }
+            AgentMessage::ToolResult(_) | AgentMessage::Custom(_) | AgentMessage::System(_) => {}
+        }
+    }
+
+    if turns.is_empty() {
+        return None;
+    }
+
+    let selected: Vec<&ExtractedTurn> = match mode {
+        TitleGenerationMode::Automatic => {
+            // Prefer the first turn that completed normally (handles turn 1 error -> turn 2 stop);
+            // fallback to turn 0 if none flagged.
+            if let Some(t) = turns.iter().find(|t| t.has_normal_stop) {
+                vec![t]
+            } else {
+                vec![&turns[0]]
+            }
+        }
+        TitleGenerationMode::Manual => {
+            let start = turns.len().saturating_sub(MANUAL_RECENT_TURNS);
+            turns[start..].iter().collect()
+        }
+    };
+
+    let mut formatted_turns: Vec<String> = Vec::new();
+    for (idx, turn) in selected.iter().enumerate() {
+        let raw_user = turn.user_parts.join("\n");
+        let raw_assistant = turn.assistant_parts.join("\n");
+        let user_clean = sanitize_dialog_fragment(&raw_user, MAX_USER_TURN_CHARS);
+        let assistant_clean = sanitize_dialog_fragment(&raw_assistant, MAX_ASSISTANT_TURN_CHARS);
+
+        let include_tools_fallback = user_clean.is_empty()
+            && assistant_clean.chars().count() < SHORT_ASSISTANT_TOOL_FALLBACK_THRESHOLD
+            && !turn.tool_names.is_empty();
+
+        if user_clean.is_empty() && assistant_clean.is_empty() && !include_tools_fallback {
+            continue;
+        }
+
+        let mut lines = Vec::new();
+        if selected.len() > 1 {
+            lines.push(format!("[第 {} 轮]", idx + 1));
+        }
+        if !user_clean.is_empty() {
+            lines.push(format!("用户：{user_clean}"));
+        } else if turn.has_images {
+            lines.push("用户：[截图]".to_owned());
+        }
+        if !assistant_clean.is_empty() {
+            lines.push(format!("助手：{assistant_clean}"));
+        }
+        if include_tools_fallback {
+            lines.push(format!("调用工具：{}", turn.tool_names.join("、")));
+        }
+        formatted_turns.push(lines.join("\n"));
+    }
+
+    if formatted_turns.is_empty() {
+        None
+    } else {
+        Some(formatted_turns.join("\n\n"))
+    }
+}
+
+pub fn build_initial_user_prompt(conversation_context: &str) -> String {
+    format!(
+        "请根据以下对话内容提炼一个简短的会话标题（纯中文最多 10 字，纯英文最多 20 字符，中英混排总宽度不超过 20 单位，仅输出一行纯文本标题）：\n\n<conversation>\n{conversation_context}\n</conversation>"
+    )
+}
+
+pub fn build_retry_user_prompt(
+    conversation_context: &str,
+    previous_candidate: &str,
+    previous_weight: usize,
+) -> String {
+    if previous_candidate.is_empty() {
+        format!(
+            "上次输出为空。请根据下方对话重新仅输出一行纯文本会话标题，纯中文最多 10 字（或等宽 20 个西文字符），不要引号、前缀或解释：\n\n<conversation>\n{conversation_context}\n</conversation>"
+        )
+    } else {
+        format!(
+            "上次生成的标题「{previous_candidate}」过长（{previous_weight} 单位，超过 24 单位上限）。请大幅精简后重写：纯中文严格控制在 6–10 个字以内，总宽度不超过 20 单位（1 中文=2，1 英文/数字/空格=1），仅输出一行纯文本标题，不要引号或解释：\n\n<conversation>\n{conversation_context}\n</conversation>"
+        )
+    }
+}
+
+/// Runs title generation with up to 1 corrective retry and safe truncation fallback.
+pub async fn generate_title_with_executor(
+    executor: &dyn AuxLlmExecutor,
+    model: &Model,
+    conversation_context: &str,
+    deadline: Instant,
+    cancel: CancellationToken,
+) -> Result<TitleGenerationOutput, TitleGenerationError> {
+    let max_tokens = if map_thinking_for_aux(model).is_some() {
+        None
+    } else {
+        Some(64)
+    };
+
+    // Attempt 1
+    let prompt_1 = build_initial_user_prompt(conversation_context);
+    let raw_1 = executor
+        .complete(
+            model,
+            AuxLlmRequest {
+                kind: "auto_title",
+                system_prompt: AUTO_TITLE_SYSTEM_PROMPT,
+                user_prompt: &prompt_1,
+                temperature: 0.2,
+                max_tokens,
+                deadline,
+                cancel: cancel.clone(),
+            },
+        )
+        .await
+        .map_err(TitleGenerationError::Llm)?;
+
+    let cleaned_1 = clean_raw_title(&raw_1);
+    let weight_1 = title_weight(&cleaned_1);
+    if !cleaned_1.is_empty() && weight_1 <= MAX_TITLE_WEIGHT {
+        return Ok(TitleGenerationOutput {
+            title: cleaned_1,
+            retried: false,
+            truncated: false,
+            attempts: 1,
+        });
+    }
+
+    // Attempt 2 (at most 1 retry)
+    let prompt_2 = build_retry_user_prompt(conversation_context, &cleaned_1, weight_1);
+    let raw_2 = executor
+        .complete(
+            model,
+            AuxLlmRequest {
+                kind: "auto_title_retry",
+                system_prompt: AUTO_TITLE_SYSTEM_PROMPT,
+                user_prompt: &prompt_2,
+                temperature: 0.1,
+                max_tokens,
+                deadline,
+                cancel,
+            },
+        )
+        .await
+        .map_err(TitleGenerationError::Llm)?;
+
+    let cleaned_2 = clean_raw_title(&raw_2);
+    if cleaned_2.is_empty() {
+        return Err(TitleGenerationError::EmptyOutput);
+    }
+    if title_weight(&cleaned_2) <= MAX_TITLE_WEIGHT {
+        return Ok(TitleGenerationOutput {
+            title: cleaned_2,
+            retried: true,
+            truncated: false,
+            attempts: 2,
+        });
+    }
+
+    let truncated = truncate_title_with_ellipsis(&cleaned_2);
+    Ok(TitleGenerationOutput {
+        title: truncated,
+        retried: true,
+        truncated: true,
+        attempts: 2,
+    })
+}
+
+/// Server-level coordinator shared by automatic `AgentEnd` naming and manual `POST /api/sessions/:id/reset-title`.
+#[derive(Clone)]
+pub struct AutoTitleService {
+    host: cst_kit::KitHost,
+    settings: AutoNamingSettingsStore,
+    executor: Arc<dyn AuxLlmExecutor>,
+}
+
+impl AutoTitleService {
+    pub fn new(
+        host: cst_kit::KitHost,
+        settings: AutoNamingSettingsStore,
+        executor: Arc<dyn AuxLlmExecutor>,
+    ) -> Self {
+        Self {
+            host,
+            settings,
+            executor,
+        }
+    }
+
+    pub async fn resolve_model(
+        &self,
+        settings_mgr: &pi_runtime::SettingsManager,
+        invalid_auth: &BTreeSet<String>,
+    ) -> Result<Model, TitleGenerationError> {
+        let cfg = self.settings.read().await.map_err(|e| {
+            TitleGenerationError::Llm(AuxLlmError::model_unavailable(e.message().to_owned()))
+        })?;
+        let unavailable = collect_unavailable_providers(&self.host, invalid_auth).await;
+        let runtime = self.host.auth().runtime();
+        let (default_provider, default_model_id) = default_model_reference(settings_mgr);
+        let target = match cfg.model.as_ref() {
+            Some(explicit) => AuxModelTarget::Explicit {
+                provider: &explicit.provider,
+                model_id: &explicit.model_id,
+            },
+            None => AuxModelTarget::FollowDefault {
+                provider: &default_provider,
+                model_id: &default_model_id,
+            },
+        };
+        resolve_aux_model(runtime, target, &unavailable).map_err(TitleGenerationError::Llm)
+    }
+
+    /// Generates a title for the given branch entries and returns `(TitleGenerationOutput, provider_id)`.
+    pub async fn generate_for_branch(
+        &self,
+        branch: &[SessionEntry],
+        mode: TitleGenerationMode,
+        settings_mgr: &pi_runtime::SettingsManager,
+        invalid_auth: &BTreeSet<String>,
+        cancel: CancellationToken,
+    ) -> Result<(TitleGenerationOutput, String), TitleGenerationError> {
+        let context = extract_title_context(branch, mode).ok_or(TitleGenerationError::NoContent)?;
+        let model = self.resolve_model(settings_mgr, invalid_auth).await?;
+        let provider = model.provider.clone();
+        let deadline = Instant::now() + AUTO_TITLE_TIMEOUT;
+        let output = generate_title_with_executor(
+            self.executor.as_ref(),
+            &model,
+            &context,
+            deadline,
+            cancel,
+        )
+        .await?;
+        Ok((output, provider))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    use pi_agent::CustomAgentMessage;
+    use pi_ai::{
+        AssistantMessage, ModelCost, ModelInputModality, TextContent, ThinkingContent, ToolCall,
+        ToolResultMessage, UserMessage,
+    };
+    use pi_session::SessionMessageEntry;
+    use serde_json::json;
+
+    fn dummy_model() -> Model {
+        Model {
+            id: "deepseek-v4.1-flash".to_owned(),
+            name: "DeepSeek V4.1 Flash".to_owned(),
+            model_type: None,
+            api: "openai-completions".to_owned(),
+            provider: "cstoa".to_owned(),
+            base_url: "https://example.invalid".to_owned(),
+            reasoning: false,
+            thinking_level_map: None,
+            input: vec![ModelInputModality::Text],
+            input_limits: None,
+            cost: ModelCost::default(),
+            prompt_cache: None,
+            context_window: 128_000,
+            max_tokens: 4096,
+            sampling_params: None,
+            sampling_params_by_thinking_level: None,
+            headers: None,
+            compat: None,
+            rank: None,
+            label: None,
+        }
+    }
+
+    struct ScriptedExecutor {
+        responses: Mutex<Vec<Result<String, AuxLlmError>>>,
+        prompts: Mutex<Vec<String>>,
+    }
+
+    impl ScriptedExecutor {
+        fn new(responses: Vec<Result<String, AuxLlmError>>) -> Self {
+            Self {
+                responses: Mutex::new(responses),
+                prompts: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl AuxLlmExecutor for ScriptedExecutor {
+        fn complete<'a>(
+            &'a self,
+            _model: &'a Model,
+            req: AuxLlmRequest<'a>,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<String, AuxLlmError>> + Send + 'a>,
+        > {
+            self.prompts
+                .lock()
+                .unwrap()
+                .push(req.user_prompt.to_owned());
+            let next = {
+                let mut guard = self.responses.lock().unwrap();
+                if guard.is_empty() {
+                    Ok(String::new())
+                } else {
+                    guard.remove(0)
+                }
+            };
+            Box::pin(async move { next })
+        }
+    }
+
+    fn msg_entry(id: &str, message: AgentMessage) -> SessionEntry {
+        SessionEntry::Message(SessionMessageEntry {
+            id: id.to_owned(),
+            parent_id: None,
+            timestamp: "2026-12-28T10:00:00Z".to_owned(),
+            message,
+        })
+    }
+
+    fn assistant_msg(content: Vec<ContentBlock>, stop_reason: StopReason) -> AgentMessage {
+        let mut msg = AssistantMessage::new_pending(&dummy_model());
+        msg.content = content;
+        msg.stop_reason = stop_reason;
+        msg.timestamp = 1000;
+        AgentMessage::Assistant(msg)
+    }
+
+    fn json_obj(val: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        val.as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn weight_calculation_handles_cjk_ascii_and_mixed() {
+        assert_eq!(title_weight("清理系统盘缓存"), 14);
+        assert_eq!(title_weight("Fix WiFi DNS timeout"), 20);
+        assert_eq!(title_weight("排查 C 盘空间不足"), 17);
+        assert_eq!(title_weight("排查 0x80070005 更新错误"), 24);
+        assert_eq!(title_weight("十二个中文字刚刚好到达限"), 24);
+    }
+
+    #[test]
+    fn cleans_quotes_prefixes_think_blocks_and_trailing_punctuation() {
+        assert_eq!(
+            clean_raw_title("标题：「排查 Wi-Fi 断流问题。」"),
+            "排查 Wi-Fi 断流问题"
+        );
+        assert_eq!(
+            clean_raw_title("<think>让我思考一下</think>\nSession Title: \"Fix DNS Cache\"!"),
+            "Fix DNS Cache"
+        );
+        assert_eq!(
+            clean_raw_title("标题：\n**清理 C 盘临时文件**。"),
+            "清理 C 盘临时文件"
+        );
+        assert_eq!(
+            clean_raw_title("《BitLocker   解锁排查》；"),
+            "BitLocker 解锁排查"
+        );
+    }
+
+    #[test]
+    fn truncation_never_exceeds_24_units_and_appends_ellipsis() {
+        let long_cn = "排查电脑开机蓝屏与驱动冲突导致系统频繁重启的完整分析";
+        let truncated = truncate_title_with_ellipsis(long_cn);
+        assert!(truncated.ends_with("..."));
+        assert!(title_weight(&truncated) <= MAX_TITLE_WEIGHT);
+        assert_eq!(truncated, "排查电脑开机蓝屏与驱...");
+        assert_eq!(title_weight(&truncated), 23);
+
+        let long_en = "Troubleshooting Windows Update Error Code 0x80070005";
+        let truncated_en = truncate_title_with_ellipsis(long_en);
+        assert!(truncated_en.ends_with("..."));
+        assert!(title_weight(&truncated_en) <= MAX_TITLE_WEIGHT);
+    }
+
+    #[test]
+    fn context_extraction_strips_thinking_tool_args_env_fences_and_custom_entries() {
+        let branch = vec![
+            msg_entry(
+                "u1",
+                AgentMessage::User(UserMessage {
+                    content: UserContent::Blocks(vec![
+                        UserContentBlock::Text(TextContent::new(
+                            "[附图环境信息]\n窗口：任务管理器\n进程：Taskmgr.exe",
+                        )),
+                        UserContentBlock::Text(TextContent::new(
+                            "<skill name=\"net-diag\">隐藏技能说明</skill>\n\n帮我查下 0x80070005，密码：Secret123",
+                        )),
+                    ]),
+                    timestamp: 1,
+                }),
+            ),
+            msg_entry(
+                "a1",
+                assistant_msg(
+                    vec![
+                        ContentBlock::Thinking(ThinkingContent::new("内部思考过程不可泄露")),
+                        ContentBlock::ToolCall(ToolCall {
+                            id: "tc1".to_owned(),
+                            name: "system_inspect".to_owned(),
+                            arguments: json_obj(json!({ "secret_arg": "DO_NOT_INCLUDE" })),
+                            thought_signature: None,
+                            namespace: None,
+                            arguments_error: None,
+                        }),
+                    ],
+                    StopReason::ToolUse,
+                ),
+            ),
+            msg_entry(
+                "tr1",
+                AgentMessage::ToolResult(ToolResultMessage {
+                    tool_call_id: "tc1".to_owned(),
+                    tool_name: "system_inspect".to_owned(),
+                    content: vec![UserContentBlock::Text(TextContent::new("RAW_TOOL_OUTPUT"))],
+                    details: None,
+                    usage: None,
+                    nested_calls: None,
+                    is_error: false,
+                    timestamp: 2,
+                    duration_ms: None,
+                }),
+            ),
+            msg_entry(
+                "c1",
+                AgentMessage::Custom(CustomAgentMessage::new(
+                    "bashExecution",
+                    json_obj(json!({ "command": "ipconfig /all", "output": "RAW_BASH_OUTPUT" })),
+                    3,
+                )),
+            ),
+            msg_entry(
+                "a2",
+                assistant_msg(
+                    vec![ContentBlock::Text(TextContent::new(
+                        "已定位为权限不足导致的 Windows Update 错误。",
+                    ))],
+                    StopReason::Stop,
+                ),
+            ),
+        ];
+
+        let ctx = extract_title_context(&branch, TitleGenerationMode::Automatic).unwrap();
+        assert!(ctx.contains("帮我查下 0x80070005"));
+        assert!(ctx.contains("密码：[REDACTED]"));
+        assert!(!ctx.contains("Secret123"));
+        assert!(ctx.contains("已定位为权限不足导致的 Windows Update 错误"));
+        assert!(!ctx.contains("附图环境信息"));
+        assert!(!ctx.contains("隐藏技能说明"));
+        assert!(!ctx.contains("内部思考过程"));
+        assert!(!ctx.contains("DO_NOT_INCLUDE"));
+        assert!(!ctx.contains("RAW_TOOL_OUTPUT"));
+        assert!(!ctx.contains("RAW_BASH_OUTPUT"));
+        assert!(!ctx.contains("system_inspect"));
+    }
+
+    #[test]
+    fn screenshot_only_turn_with_short_reply_appends_tool_names_only() {
+        let branch = vec![
+            msg_entry(
+                "u1",
+                AgentMessage::User(UserMessage {
+                    content: UserContent::Blocks(vec![UserContentBlock::Image(
+                        pi_ai::ImageContent {
+                            mime_type: "image/png".to_owned(),
+                            data: "AAAA".to_owned(),
+                        },
+                    )]),
+                    timestamp: 1,
+                }),
+            ),
+            msg_entry(
+                "a1",
+                assistant_msg(
+                    vec![
+                        ContentBlock::ToolCall(ToolCall {
+                            id: "tc1".to_owned(),
+                            name: "storage_inspect".to_owned(),
+                            arguments: json_obj(json!({ "drive": "C:" })),
+                            thought_signature: None,
+                            namespace: None,
+                            arguments_error: None,
+                        }),
+                        ContentBlock::Text(TextContent::new("已查看完成。")),
+                    ],
+                    StopReason::Stop,
+                ),
+            ),
+        ];
+
+        let ctx = extract_title_context(&branch, TitleGenerationMode::Automatic).unwrap();
+        assert!(ctx.contains("用户：[截图]"));
+        assert!(ctx.contains("调用工具：storage_inspect"));
+        assert!(!ctx.contains("drive"));
+    }
+
+    #[test]
+    fn manual_mode_takes_only_recent_4_turns() {
+        let mut branch = Vec::new();
+        for i in 1..=6 {
+            branch.push(msg_entry(
+                &format!("u{i}"),
+                AgentMessage::User(UserMessage::new(format!("第{i}轮用户问题"))),
+            ));
+            branch.push(msg_entry(
+                &format!("a{i}"),
+                assistant_msg(
+                    vec![ContentBlock::Text(TextContent::new(format!(
+                        "第{i}轮助手答复"
+                    )))],
+                    StopReason::Stop,
+                ),
+            ));
+        }
+
+        let ctx_auto = extract_title_context(&branch, TitleGenerationMode::Automatic).unwrap();
+        assert!(ctx_auto.contains("第1轮用户问题"));
+        assert!(!ctx_auto.contains("第2轮用户问题"));
+
+        let ctx_manual = extract_title_context(&branch, TitleGenerationMode::Manual).unwrap();
+        assert!(!ctx_manual.contains("第1轮用户问题"));
+        assert!(!ctx_manual.contains("第2轮用户问题"));
+        assert!(ctx_manual.contains("第3轮用户问题"));
+        assert!(ctx_manual.contains("第6轮助手答复"));
+    }
+
+    #[tokio::test]
+    async fn retries_once_when_over_limit_then_truncates_with_ellipsis_if_still_long() {
+        let exec = ScriptedExecutor::new(vec![
+            Ok("这是一个非常非常长超过二十四单位上限的会话标题".to_owned()),
+            Ok("重试之后仍然非常长还是超过了二十四单位上限的会话标题".to_owned()),
+        ]);
+        let res = generate_title_with_executor(
+            &exec,
+            &dummy_model(),
+            "用户：测试\n助手：回复",
+            Instant::now() + Duration::from_secs(5),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(res.attempts, 2);
+        assert!(res.retried);
+        assert!(res.truncated);
+        assert!(res.title.ends_with("..."));
+        assert!(title_weight(&res.title) <= MAX_TITLE_WEIGHT);
+        assert_eq!(exec.prompts.lock().unwrap().len(), 2);
+        assert!(exec.prompts.lock().unwrap()[1].contains("超过 24 单位上限"));
+    }
+
+    #[tokio::test]
+    async fn retries_once_on_empty_then_succeeds_or_errors_when_still_empty() {
+        let exec_ok = ScriptedExecutor::new(vec![
+            Ok("   ".to_owned()),
+            Ok("「清理 C 盘缓存」".to_owned()),
+        ]);
+        let res = generate_title_with_executor(
+            &exec_ok,
+            &dummy_model(),
+            "用户：清理 C 盘",
+            Instant::now() + Duration::from_secs(5),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.title, "清理 C 盘缓存");
+        assert_eq!(res.attempts, 2);
+        assert!(res.retried);
+        assert!(!res.truncated);
+
+        let exec_empty = ScriptedExecutor::new(vec![Ok("".to_owned()), Ok("标题：".to_owned())]);
+        let err = generate_title_with_executor(
+            &exec_empty,
+            &dummy_model(),
+            "用户：清理 C 盘",
+            Instant::now() + Duration::from_secs(5),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, TitleGenerationError::EmptyOutput);
+    }
+}

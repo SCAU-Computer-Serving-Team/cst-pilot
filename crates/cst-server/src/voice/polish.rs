@@ -18,15 +18,15 @@ use std::time::{Duration, Instant};
 use cst_collect::{CollectedPayload, CollectionHub, EventDomain, SeverityLevel};
 use cst_kit::KitHost;
 use futures_util::{StreamExt, TryStreamExt, stream};
-use pi_ai::{
-    AssistantMessage, Context, Message, Model, ModelThinkingLevel, SimpleStreamOptions, StopReason,
-    StreamOptions, ThinkingLevel, UserMessage, clamp_thinking_level, is_thinking_level_supported,
-    normalize_context,
-};
+use pi_ai::{Model, ModelThinkingLevel, is_thinking_level_supported};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
+use crate::aux_llm::{
+    AuxLlmErrorKind, AuxLlmExecutor, AuxLlmRequest, RuntimeAuxLlmExecutor,
+    collect_unavailable_providers, redact_extra_credentials, redact_sensitive_text,
+};
 use crate::voice::settings::VoicePolishModel;
 
 /// Hard wall-clock deadline from the moment local polishing starts (4 seconds total).
@@ -117,100 +117,6 @@ pub(crate) fn contains_filler_or_correction_cue(text: &str) -> bool {
         .any(|cue| text.contains(cue))
 }
 
-fn redact_extra_credentials(input: &str) -> String {
-    const CN_CRED_LABELS: &[&str] = &[
-        "账号密码",
-        "登录密码",
-        "开机密码",
-        "密码",
-        "口令",
-        "密钥",
-        "秘钥",
-        "令牌",
-        "凭证",
-    ];
-    let mut out = String::with_capacity(input.len());
-    let mut i = 0usize;
-    let bytes = input.as_bytes();
-    while i < input.len() {
-        // 1. Bare JWT (`eyJ<header>.<payload>.<sig>`).
-        if input[i..].starts_with("eyJ")
-            && (i == 0 || {
-                let prev = input[..i].chars().next_back().unwrap_or(' ');
-                !(prev.is_ascii_alphanumeric() || prev == '_' || prev == '-')
-            })
-        {
-            let rest = &input[i..];
-            let token_len = rest
-                .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
-                .unwrap_or(rest.len());
-            let token = rest[..token_len].trim_end_matches('.');
-            let parts: Vec<&str> = token.split('.').collect();
-            if parts.len() == 3 && parts.iter().all(|p| !p.is_empty()) {
-                out.push_str("[REDACTED]");
-                i += token.len();
-                continue;
-            }
-        }
-
-        // 2. Chinese credential labels followed by `:` / `：` / `=` and a secret value.
-        let mut matched_cn = false;
-        for &label in CN_CRED_LABELS {
-            if let Some(after_label) = input[i..].strip_prefix(label) {
-                let mut offset = label.len();
-                let ws_before: usize = after_label
-                    .chars()
-                    .take_while(|&c| c == ' ' || c == '\t')
-                    .map(char::len_utf8)
-                    .sum();
-                let after_ws = &after_label[ws_before..];
-                let sep_len = if after_ws.starts_with('：') {
-                    '：'.len_utf8()
-                } else if after_ws.starts_with(':') || after_ws.starts_with('=') {
-                    1
-                } else {
-                    0
-                };
-                if sep_len > 0 {
-                    offset += ws_before + sep_len;
-                    let after_sep = &input[i + offset..];
-                    let ws_after: usize = after_sep
-                        .chars()
-                        .take_while(|&c| c == ' ' || c == '\t')
-                        .map(char::len_utf8)
-                        .sum();
-                    let val_start = i + offset + ws_after;
-                    let val_rest = &input[val_start..];
-                    let val_len = val_rest
-                        .find(|c: char| {
-                            c.is_whitespace() || matches!(c, '，' | '。' | '；' | '、' | ',' | ';')
-                        })
-                        .unwrap_or(val_rest.len());
-                    if val_len > 0 {
-                        out.push_str(&input[i..val_start]);
-                        out.push_str("[REDACTED]");
-                        i = val_start + val_len;
-                        matched_cn = true;
-                        break;
-                    }
-                }
-            }
-        }
-        if matched_cn {
-            continue;
-        }
-
-        if let Some(ch) = input[i..].chars().next() {
-            out.push(ch);
-            i += ch.len_utf8();
-        } else {
-            let _ = bytes;
-            break;
-        }
-    }
-    out
-}
-
 fn strip_xml_fence_tags(input: &str) -> String {
     const TAGS: &[&str] = &[
         "<context_prefix>",
@@ -256,13 +162,7 @@ pub struct ContextPrefix(String);
 
 impl ContextPrefix {
     pub fn sanitize(raw: &str) -> Option<Self> {
-        let cleaned: String = raw
-            .chars()
-            .map(|c| if c.is_control() && c != '\n' { ' ' } else { c })
-            .collect();
-        let masked = cst_collect::mask_bitlocker_recovery_passwords(&cleaned);
-        let redacted = cst_collect::redact_hard_credentials(&masked);
-        let extra = redact_extra_credentials(&redacted);
+        let extra = redact_sensitive_text(raw);
         let defenced = strip_xml_fence_tags(&extra);
         let trimmed = defenced.trim();
         if trimmed.is_empty() {
@@ -631,28 +531,14 @@ pub struct VoicePolishTestResponse {
 
 const POLISH_PROBE_SAMPLE: &str = "呃帮我看一下西盘空间";
 
+#[cfg(test)]
 pub(crate) fn is_polish_auth_error(msg: &str) -> bool {
-    let lower = msg.to_ascii_lowercase();
-    lower.contains("cstoa_login_required")
-        || lower.contains("401")
-        || lower.contains("403")
-        || lower.contains("unauthorized")
-        || lower.contains("invalid api key")
-        || lower.contains("invalid_api_key")
-        || lower.contains("authentication failed")
-        || lower.contains("authentication_failed")
-        || msg.contains("登录状态已失效")
-        || msg.contains("登录已失效")
-        || msg.contains("凭据无效")
+    crate::aux_llm::is_auth_error(msg)
 }
 
+#[cfg(test)]
 pub(crate) fn is_polish_rate_limit_error(msg: &str) -> bool {
-    let lower = msg.to_ascii_lowercase();
-    lower.contains("429")
-        || lower.contains("rate limit")
-        || lower.contains("rate_limit")
-        || lower.contains("too many requests")
-        || msg.contains("请求过于频繁")
+    crate::aux_llm::is_rate_limit_error(msg)
 }
 
 /// Collects providers that cannot currently authenticate (marked invalid or holding a locally
@@ -661,26 +547,7 @@ pub async fn collect_unavailable_polish_providers(
     host: &KitHost,
     invalid_auth: &BTreeSet<String>,
 ) -> BTreeSet<String> {
-    let mut blocked = invalid_auth.clone();
-    let runtime = host.auth().runtime();
-    let now = pi_ai::now_ms();
-    if let Ok(creds) = pi_ai::CredentialStore::list(runtime.credentials()).await {
-        for item in creds {
-            if item.auth_type != pi_ai::AuthType::OAuth {
-                continue;
-            }
-            if let Ok(Some(pi_ai::Credential::OAuth(oauth))) =
-                pi_ai::CredentialStore::read(runtime.credentials(), &item.provider_id).await
-                && oauth.refresh.trim().is_empty()
-                && now >= oauth.expires
-                && !runtime.credentials().has_runtime_api_key(&item.provider_id)
-                && pi_ai::get_env_api_key(&item.provider_id, None).is_none()
-            {
-                blocked.insert(item.provider_id);
-            }
-        }
-    }
-    blocked
+    collect_unavailable_providers(host, invalid_auth).await
 }
 
 fn is_cstoa_deepseek_flash(model: &Model) -> bool {
@@ -813,40 +680,30 @@ pub trait PolishChunkExecutor: Send + Sync {
 }
 
 pub struct RuntimePolishExecutor {
-    host: KitHost,
+    inner: RuntimeAuxLlmExecutor,
 }
 
 impl RuntimePolishExecutor {
     pub fn new(host: KitHost) -> Self {
-        Self { host }
+        Self {
+            inner: RuntimeAuxLlmExecutor::new(host),
+        }
     }
 }
 
-fn map_thinking_for_simple(model: &Model) -> Option<ThinkingLevel> {
-    match clamp_thinking_level(model, ModelThinkingLevel::Off) {
-        ModelThinkingLevel::Off => None,
-        ModelThinkingLevel::Minimal => Some(ThinkingLevel::Minimal),
-        ModelThinkingLevel::Low => Some(ThinkingLevel::Low),
-        ModelThinkingLevel::Medium => Some(ThinkingLevel::Medium),
-        ModelThinkingLevel::High => Some(ThinkingLevel::High),
-        ModelThinkingLevel::XHigh => Some(ThinkingLevel::XHigh),
-        ModelThinkingLevel::Max => Some(ThinkingLevel::Max),
+fn map_aux_err_to_polish_code(err: &crate::aux_llm::AuxLlmError) -> &'static str {
+    match err.kind {
+        AuxLlmErrorKind::Timeout => "timeout_4s",
+        AuxLlmErrorKind::Cancelled => "cancelled",
+        AuxLlmErrorKind::Auth => "auth_error",
+        AuxLlmErrorKind::RateLimited => "rate_limited",
+        AuxLlmErrorKind::ModelUnavailable | AuxLlmErrorKind::Provider => "provider_error",
     }
 }
 
-fn completed_polish_text(msg: &AssistantMessage) -> Result<String, &'static str> {
-    if msg.stop_reason == StopReason::Stop {
-        return Ok(msg.text());
-    }
-    if let Some(err_text) = msg.error_message.as_deref() {
-        if is_polish_auth_error(err_text) {
-            return Err("auth_error");
-        }
-        if is_polish_rate_limit_error(err_text) {
-            return Err("rate_limited");
-        }
-    }
-    Err("provider_error")
+#[cfg(test)]
+fn completed_polish_text(msg: &pi_ai::AssistantMessage) -> Result<String, &'static str> {
+    crate::aux_llm::classify_assistant_result(msg).map_err(|err| map_aux_err_to_polish_code(&err))
 }
 
 impl PolishChunkExecutor for RuntimePolishExecutor {
@@ -859,60 +716,19 @@ impl PolishChunkExecutor for RuntimePolishExecutor {
         cancel: CancellationToken,
     ) -> Pin<Box<dyn Future<Output = Result<String, &'static str>> + Send + 'a>> {
         Box::pin(async move {
-            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                return Err("timeout_4s");
+            let req = AuxLlmRequest {
+                kind: "voice_polish",
+                system_prompt,
+                user_prompt,
+                temperature: 0.1,
+                max_tokens: None,
+                deadline,
+                cancel,
             };
-            if remaining.is_zero() {
-                return Err("timeout_4s");
-            }
-            if cancel.is_cancelled() {
-                return Err("cancelled");
-            }
-
-            let ctx = normalize_context(&Context {
-                system_prompt: Some(system_prompt.to_owned()),
-                messages: vec![Message::User(UserMessage::new(user_prompt.to_owned()))],
-                tools: None,
-            });
-            let options = SimpleStreamOptions {
-                base: StreamOptions {
-                    cancel_token: Some(cancel.clone()),
-                    timeout_ms: Some(remaining.as_millis().max(1) as u64),
-                    max_retries: Some(0),
-                    temperature: Some(0.1),
-                    ..Default::default()
-                },
-                tool_choice: None,
-                reasoning: map_thinking_for_simple(model),
-                thinking_budgets: None,
-            };
-
-            let runtime = self.host.auth().runtime();
-            let stream_fut = runtime.stream_simple(model.clone(), ctx, options);
-            let stream = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Err("cancelled"),
-                _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
-                    cancel.cancel();
-                    return Err("timeout_4s");
-                }
-                stream = stream_fut => stream,
-            };
-
-            let msg = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Err("cancelled"),
-                _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
-                    cancel.cancel();
-                    return Err("timeout_4s");
-                }
-                msg = stream.result() => msg,
-            };
-
-            if cancel.is_cancelled() {
-                return Err("cancelled");
-            }
-            completed_polish_text(&msg)
+            self.inner
+                .complete(model, req)
+                .await
+                .map_err(|err| map_aux_err_to_polish_code(&err))
         })
     }
 }
@@ -1426,9 +1242,13 @@ mod tests {
 
     #[test]
     fn incomplete_responses_and_stale_segments_cannot_replace_the_draft() {
-        let mut msg =
-            AssistantMessage::new_pending(&sample_model("cstoa", "deepseek-flash", true, false));
-        msg.stop_reason = StopReason::Length;
+        let mut msg = pi_ai::AssistantMessage::new_pending(&sample_model(
+            "cstoa",
+            "deepseek-flash",
+            true,
+            false,
+        ));
+        msg.stop_reason = pi_ai::StopReason::Length;
         assert_eq!(completed_polish_text(&msg), Err("provider_error"));
         let text = "检查日志".repeat(110);
         assert_eq!(split_for_polish(&text, &["检查日志".into()]).concat(), text);

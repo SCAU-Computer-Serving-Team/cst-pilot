@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 
+use crate::aux_llm::{AuxLlmExecutor, RuntimeAuxLlmExecutor};
 use crate::capture::CaptureService;
 use crate::discovery::{
     cleanup_discovery_file, generate_random_hex_token, strip_windows_verbatim_prefix,
@@ -26,10 +27,12 @@ use crate::oauth::OAuthFlowManager;
 use crate::project_files::ProjectFileCache;
 use crate::pwsh_shell::{PwshShellTracker, ShellLauncherFn};
 use crate::runbook::{RunbookExecutorFn, RunbookOpenerFn, default_runbook_opener};
+use crate::session::auto_title::{AutoTitleService, TitleGenerationError, TitleGenerationMode};
 use crate::session::receipts::{ReceiptError, compute_request_signature};
 use crate::session::{DEFAULT_MAX_IDLE_SESSIONS, SessionPool};
 use crate::settings::{
-    DesktopSettingsStore, TuiSettingsStore, UiHintsStore, WebSearchSettingsStore, WebSettingsStore,
+    AutoNamingSettingsStore, DesktopSettingsStore, TuiSettingsStore, UiHintsStore,
+    WebSearchSettingsStore, WebSettingsStore,
 };
 use crate::voice::VoiceService;
 
@@ -53,6 +56,7 @@ pub struct ServerConfig {
     pub pwsh_shell_launcher: Option<ShellLauncherFn>,
     pub export_renderer: Option<Arc<dyn ExportRenderer>>,
     pub open_export_directory: Option<ExportDirectoryOpenerFn>,
+    pub auto_title_executor: Option<Arc<dyn AuxLlmExecutor>>,
     pub logger: Option<cst_log::LoggerHandle>,
 }
 
@@ -75,6 +79,7 @@ impl ServerConfig {
             pwsh_shell_launcher: None,
             export_renderer: None,
             open_export_directory: None,
+            auto_title_executor: None,
             logger: None,
         }
     }
@@ -98,11 +103,14 @@ pub struct ServerState {
     pub pool: SessionPool,
     pub web_settings: WebSettingsStore,
     pub web_search_settings: WebSearchSettingsStore,
+    pub auto_naming_settings: AutoNamingSettingsStore,
     pub desktop_settings: DesktopSettingsStore,
     pub tui_settings: TuiSettingsStore,
     pub ui_hints: UiHintsStore,
     pub capture: CaptureService,
     pub voice: Arc<VoiceService>,
+    pub auto_title_executor: Arc<dyn AuxLlmExecutor>,
+    pub auto_title: Arc<AutoTitleService>,
     pub oauth_flows: OAuthFlowManager,
     pub file_cache: ProjectFileCache,
     pub exports: SessionExportStore,
@@ -154,9 +162,123 @@ impl ServerState {
             .with_custom_runbook_executor(config.runbook_executor.is_some());
         let web_settings = WebSettingsStore::new(&config_dir);
         let web_search_settings = WebSearchSettingsStore::new(&config_dir, host.auth().clone());
+        let auto_naming_settings = AutoNamingSettingsStore::new(&config_dir);
         let desktop_settings = DesktopSettingsStore::new(&config_dir);
         let tui_settings = TuiSettingsStore::new(&config_dir);
         let ui_hints = UiHintsStore::new(&kit_root);
+        let auto_title_executor: Arc<dyn AuxLlmExecutor> = config
+            .auto_title_executor
+            .clone()
+            .unwrap_or_else(|| Arc::new(RuntimeAuxLlmExecutor::new(host.clone())));
+        let auto_title = Arc::new(AutoTitleService::new(
+            host.clone(),
+            auto_naming_settings.clone(),
+            auto_title_executor.clone(),
+        ));
+        let server_stop = CancellationToken::new();
+
+        {
+            let pool_for_title = pool.clone();
+            let locks_for_title = locks.clone();
+            let auto_title_for_hook = auto_title.clone();
+            let host_for_title = host.clone();
+            let stop_for_title = server_stop.clone();
+            pool.set_auto_title_hook(Arc::new(move |trigger| {
+                let pool = pool_for_title.clone();
+                let locks = locks_for_title.clone();
+                let auto_title = auto_title_for_hook.clone();
+                let host = host_for_title.clone();
+                let stop = stop_for_title.clone();
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(async move {
+                        let cancel = stop.child_token();
+                        let settings_mgr = match pool.refresh_services().await {
+                            Ok(mgr) => mgr,
+                            Err(err) => {
+                                if !stop.is_cancelled()
+                                    && pool
+                                        .is_auto_title_still_eligible(
+                                            &trigger.session_id,
+                                            trigger.manual_gen_before,
+                                        )
+                                        .await
+                                {
+                                    pool.global_events.publish(
+                                        "state",
+                                        &json!({
+                                            "type": "title_generation_failed",
+                                            "sessionId": trigger.session_id,
+                                            "title": trigger.fallback_title,
+                                            "reason": err.message(),
+                                            "automatic": true,
+                                        }),
+                                    );
+                                }
+                                return;
+                            }
+                        };
+                        let invalid = pool.invalid_auth.lock().expect("invalid_auth lock").clone();
+                        match auto_title
+                            .generate_for_branch(
+                                &trigger.branch,
+                                TitleGenerationMode::Automatic,
+                                &settings_mgr,
+                                &invalid,
+                                cancel,
+                            )
+                            .await
+                        {
+                            Ok((output, provider)) => {
+                                if provider == "cstoa"
+                                    && host.auth().invalidate_provider_account("cstoa")
+                                {
+                                    pool.global_events.publish(
+                                        "state",
+                                        &json!({
+                                            "type": "quota_changed",
+                                            "providerId": "cstoa",
+                                        }),
+                                    );
+                                }
+                                let _guard =
+                                    locks.lock(format!("session:{}", trigger.session_id)).await;
+                                let _ = pool
+                                    .rename_session_automatic(
+                                        &trigger.session_id,
+                                        trigger.manual_gen_before,
+                                        &output.title,
+                                    )
+                                    .await;
+                            }
+                            Err(TitleGenerationError::NoContent) => {}
+                            Err(TitleGenerationError::Llm(ref e))
+                                if e.kind == crate::aux_llm::AuxLlmErrorKind::Cancelled => {}
+                            Err(err) => {
+                                if !stop.is_cancelled()
+                                    && pool
+                                        .is_auto_title_still_eligible(
+                                            &trigger.session_id,
+                                            trigger.manual_gen_before,
+                                        )
+                                        .await
+                                {
+                                    pool.global_events.publish(
+                                        "state",
+                                        &json!({
+                                            "type": "title_generation_failed",
+                                            "sessionId": trigger.session_id,
+                                            "title": trigger.fallback_title,
+                                            "reason": err.user_facing_reason(),
+                                            "automatic": true,
+                                        }),
+                                    );
+                                }
+                            }
+                        }
+                    });
+                }
+            }));
+        }
         let data_dir = strip_windows_verbatim_prefix(host.kit().data_dir());
         let voice_dir = strip_windows_verbatim_prefix(&host.kit().layout().voice_dir());
         let voice_staging_dir =
@@ -292,11 +414,14 @@ impl ServerState {
             pool,
             web_settings,
             web_search_settings,
+            auto_naming_settings,
             desktop_settings,
             tui_settings,
             ui_hints,
             capture,
             voice,
+            auto_title_executor,
+            auto_title,
             oauth_flows,
             file_cache: ProjectFileCache::new(),
             exports,
@@ -312,7 +437,7 @@ impl ServerState {
                 .unwrap_or_else(default_export_directory_opener),
             logger: config.logger.clone(),
             web_log_rate: std::sync::Mutex::new(std::collections::HashMap::new()),
-            server_stop: CancellationToken::new(),
+            server_stop,
             shutdown_mutex: AsyncMutex::new(false),
         })
     }

@@ -1210,6 +1210,15 @@ impl ClientHandle {
             .await
     }
 
+    pub async fn reset_session_title(
+        &self,
+        session_id: String,
+    ) -> Result<crate::state::ResetSessionTitleResultDto, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move { http.reset_session_title(&session_id).await })
+            .await
+    }
+
     pub async fn delete_session(&self, session_id: String) -> Result<Value, ClientError> {
         let http = self.core.http.clone();
         self.spawn_tokio(async move { http.delete_session(&session_id).await })
@@ -2255,6 +2264,23 @@ impl ClientHandle {
     ) -> Result<crate::state::WebSearchSettingsDto, ClientError> {
         let http = self.core.http.clone();
         self.spawn_tokio(async move { http.patch_web_search_settings(&patch).await })
+            .await
+    }
+
+    pub async fn get_auto_naming_settings(
+        &self,
+    ) -> Result<crate::state::AutoNamingSettingsDto, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move { http.get_auto_naming_settings().await })
+            .await
+    }
+
+    pub async fn patch_auto_naming_settings(
+        &self,
+        model: Option<crate::state::AutoNamingModelRefDto>,
+    ) -> Result<crate::state::AutoNamingSettingsDto, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move { http.patch_auto_naming_settings(model.as_ref()).await })
             .await
     }
 
@@ -4384,6 +4410,17 @@ fn handle_global_state_payload(
                 drop(guard);
                 notify_revision(revision_tx, r);
             }
+            Some("auto_naming") => {
+                let mut guard = core.snapshot.lock().expect("snapshot lock");
+                let mut next = (**guard).clone();
+                next.auto_naming_settings_revision =
+                    next.auto_naming_settings_revision.wrapping_add(1);
+                next.revision = next.revision.wrapping_add(1);
+                let r = next.revision;
+                *guard = Arc::new(next);
+                drop(guard);
+                notify_revision(revision_tx, r);
+            }
             Some("web") => {}
             _ => {
                 dirty.desktop_settings = true;
@@ -4391,6 +4428,50 @@ fn handle_global_state_payload(
                 dirty.models = true;
             }
         },
+        "title_generation_failed" => {
+            const MAX_TITLE_FAILURES: usize = 16;
+            let session_id = payload
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let title = payload
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let reason = payload
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("自动生成会话标题失败，请稍后重试。")
+                .to_owned();
+            let automatic = payload
+                .get("automatic")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let mut guard = core.snapshot.lock().expect("snapshot lock");
+            let mut next = (**guard).clone();
+            let seq = next.title_failure_revision.wrapping_add(1);
+            next.title_failure_revision = seq;
+            let mut list = (*next.title_generation_failures).clone();
+            list.push(crate::state::TitleGenerationFailedEventDto {
+                seq,
+                session_id,
+                title,
+                reason,
+                automatic,
+            });
+            if list.len() > MAX_TITLE_FAILURES {
+                let drain = list.len() - MAX_TITLE_FAILURES;
+                list.drain(0..drain);
+            }
+            next.title_generation_failures = Arc::new(list);
+            next.revision = next.revision.wrapping_add(1);
+            let r = next.revision;
+            *guard = Arc::new(next);
+            drop(guard);
+            notify_revision(revision_tx, r);
+        }
         "channel_mode_changed" => {
             let new_mode = match payload.get("mode").and_then(Value::as_str) {
                 Some("web_active") => ChannelModeDto::WebActive,

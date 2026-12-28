@@ -53,18 +53,20 @@ pub use runtime::{
 };
 pub use session_store::{FinishLoadingOutcome, SessionStore, SessionViewSnapshot};
 pub use state::{
-    AccountStatusDto, AppHealthDto, ChannelModeDto, ClientSnapshot, CodemodeSettingsDto,
+    AccountStatusDto, AppHealthDto, AutoNamingEffectiveModelDto, AutoNamingModelRefDto,
+    AutoNamingSettingsDto, ChannelModeDto, ClientSnapshot, CodemodeSettingsDto,
     ConnectionProbeResultDto, DEFAULT_TUI_FONT_SIZE, DeepSeekSearchSettingsDto, DefaultViewDto,
     DesktopSettingsDto, DesktopSettingsPatchDto, ExaSettingsDto, KeyboardFocusStyleDto,
     LifecycleReportDto, MAX_TUI_FONT_SIZE, MIN_TUI_FONT_SIZE, MissingKeyClaimDto, ModelChoiceDto,
     ModelScopeMatchDto, ModelScopeRuleDto, ModelsSnapshot, ProviderStatusDto, PwshShellCloseAllDto,
-    PwshShellLaunchDto, RecentExportFileDto, RecentExportSummary, RunbookExecutionDto,
-    SessionSummary, ThemeModeDto, TuiSettingsDto, TuiSettingsPatchDto, UiHintsDto,
-    UpdateChannelDto, UpdatePhaseDto, UpdateStateDto, UpdateStatusDto, VoicePackageStateDto,
-    VoicePackageStatusDto, VoicePolishModelDto, VoicePolishModelOptionDto, VoicePolishRequestDto,
-    VoicePolishResponseDto, VoicePolishTestResponseDto, VoiceSettingsDto, VoiceStreamChunkDto,
-    VoiceStreamStartDto, VoiceTranscribeResultDto, VoiceTriggerModeDto, WebOpenDto,
-    WebSearchProvidersDto, WebSearchSettingsDto, WebSearchSsrfDto,
+    PwshShellLaunchDto, RecentExportFileDto, RecentExportSummary, ResetSessionTitleResultDto,
+    RunbookExecutionDto, SessionSummary, ThemeModeDto, TitleGenerationFailedEventDto,
+    TuiSettingsDto, TuiSettingsPatchDto, UiHintsDto, UpdateChannelDto, UpdatePhaseDto,
+    UpdateStateDto, UpdateStatusDto, VoicePackageStateDto, VoicePackageStatusDto,
+    VoicePolishModelDto, VoicePolishModelOptionDto, VoicePolishRequestDto, VoicePolishResponseDto,
+    VoicePolishTestResponseDto, VoiceSettingsDto, VoiceStreamChunkDto, VoiceStreamStartDto,
+    VoiceTranscribeResultDto, VoiceTriggerModeDto, WebOpenDto, WebSearchProvidersDto,
+    WebSearchSettingsDto, WebSearchSsrfDto,
 };
 pub use tool_presenter::{
     CardStatus, CodemodeNestedCallView, CommandItem, FieldRow, ListingItem, NoticeStatus,

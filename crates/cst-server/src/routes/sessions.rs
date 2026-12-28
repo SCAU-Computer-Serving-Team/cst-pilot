@@ -17,6 +17,7 @@ use crate::runbook::{
     resolve_or_find_exported_runbook_file, resolve_runbook_card, validate_and_open_runbook,
 };
 use crate::session::attachments::{is_valid_session_id_key, is_valid_sha256_hex};
+use crate::session::auto_title::TitleGenerationMode;
 use crate::session::events::browser_json_value;
 use crate::session::inbox::{Delivery, QueueEdit};
 use crate::session::interactions::UiRespondError;
@@ -1011,6 +1012,109 @@ pub async fn handle_sessions_route(
             )
             .await?;
         return Ok(Some(json_response(StatusCode::OK, &result, method)));
+    }
+
+    if suffix == "reset-title" && *method == Method::POST {
+        if !raw_body.iter().all(|b| b.is_ascii_whitespace()) {
+            let body = read_json_body(raw_body, 16 * 1024)?;
+            let Some(obj) = body.as_object() else {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "请求参数无效",
+                ));
+            };
+            if !obj.is_empty() {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "AI 重命名接口不接受额外参数",
+                ));
+            }
+        }
+        let (mode_guard, _activity_lease) = state
+            .mode
+            .admit_write(caller, Some(state.host.kit().activity_gate()))
+            .await
+            .map_err(ApiError::from)?
+            .into_parts();
+        drop(mode_guard);
+
+        let id_owned = id.to_owned();
+        let slot = state
+            .pool
+            .open_saved(&id_owned)
+            .await
+            .map_err(ApiError::from)?;
+        let branch = slot
+            .session()
+            .with_session_manager(|sm| sm.get_branch(None));
+        drop(slot);
+
+        let settings_mgr = state
+            .pool
+            .refresh_services()
+            .await
+            .map_err(ApiError::from)?;
+        let invalid = state
+            .pool
+            .invalid_auth
+            .lock()
+            .expect("invalid_auth lock")
+            .clone();
+
+        let cancel = state.server_stop.child_token();
+        let cancel_on_drop = cancel.clone();
+        let conn_watch = tokio::spawn(async move {
+            conn_cancel.cancelled().await;
+            cancel_on_drop.cancel();
+        });
+        let gen_result = state
+            .auto_title
+            .generate_for_branch(
+                &branch,
+                TitleGenerationMode::Manual,
+                &settings_mgr,
+                &invalid,
+                cancel,
+            )
+            .await;
+        conn_watch.abort();
+
+        let (output, provider) = gen_result.map_err(|err| {
+            ApiError::new(err.http_status(), err.code(), err.user_facing_reason())
+        })?;
+
+        if provider == "cstoa" && state.host.auth().invalidate_provider_account("cstoa") {
+            state.pool.global_events.publish(
+                "state",
+                &json!({
+                    "type": "quota_changed",
+                    "providerId": "cstoa",
+                }),
+            );
+        }
+
+        let _guard = state.locks.lock(format!("session:{id_owned}")).await;
+        let live_slot = state
+            .pool
+            .open_saved(&id_owned)
+            .await
+            .map_err(ApiError::from)?;
+        let updated_name = state
+            .pool
+            .rename_session(&live_slot, &output.title)
+            .map_err(ApiError::from)?;
+        return Ok(Some(json_response(
+            StatusCode::OK,
+            &json!({
+                "id": id_owned,
+                "name": updated_name,
+                "retried": output.retried,
+                "truncated": output.truncated,
+            }),
+            method,
+        )));
     }
 
     if suffix == "fork" && *method == Method::POST {

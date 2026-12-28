@@ -904,6 +904,171 @@ impl WebSearchSettingsStore {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoNamingModelRef {
+    pub provider: String,
+    pub model_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoNamingSettingsData {
+    pub model: Option<AutoNamingModelRef>,
+}
+
+fn parse_auto_naming_model_value(
+    value: &Value,
+) -> Result<Option<AutoNamingModelRef>, SettingsError> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let Some(obj) = value.as_object() else {
+        return Err(SettingsError::InvalidInput(
+            "请求的自动命名模型配置无效".to_owned(),
+        ));
+    };
+    if obj.keys().any(|k| k != "provider" && k != "modelId") {
+        return Err(SettingsError::InvalidInput(
+            "请求的自动命名模型配置包含不支持的字段".to_owned(),
+        ));
+    }
+    let provider = obj
+        .get("provider")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control));
+    let model_id = obj
+        .get("modelId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control));
+    match (provider, model_id) {
+        (Some(p), Some(m)) => Ok(Some(AutoNamingModelRef {
+            provider: p.to_owned(),
+            model_id: m.to_owned(),
+        })),
+        _ => Err(SettingsError::InvalidInput(
+            "请求的自动命名模型配置无效".to_owned(),
+        )),
+    }
+}
+
+/// Manages `data/config/auto-naming.json` shared across Desktop, Web, and TUI.
+/// `model: null` follows the global default model; an explicit `{ provider, modelId }` overrides it.
+#[derive(Clone)]
+pub struct AutoNamingSettingsStore {
+    file: PathBuf,
+    serial: Arc<AsyncMutex<()>>,
+}
+
+impl AutoNamingSettingsStore {
+    pub fn new(config_dir: impl AsRef<Path>) -> Self {
+        Self {
+            file: config_dir.as_ref().join("auto-naming.json"),
+            serial: Arc::new(AsyncMutex::new(())),
+        }
+    }
+
+    async fn read_raw_map(&self) -> Result<Option<serde_json::Map<String, Value>>, SettingsError> {
+        let path = self.file.clone();
+        tokio::task::spawn_blocking(move || match fs::read(&path) {
+            Ok(bytes) => {
+                let value: Value = serde_json::from_slice(&bytes).map_err(|_| {
+                    SettingsError::ConfigurationUnavailable(
+                        "自动命名配置无法读取，请检查 auto-naming.json 后重试。".to_owned(),
+                    )
+                })?;
+                let Some(obj) = value.as_object() else {
+                    return Err(SettingsError::ConfigurationUnavailable(
+                        "自动命名配置无法读取，请检查 auto-naming.json 后重试。".to_owned(),
+                    ));
+                };
+                Ok(Some(obj.clone()))
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(SettingsError::Storage(StorageError::from_io(
+                &err,
+                "读取自动命名配置",
+            ))),
+        })
+        .await
+        .map_err(|_| {
+            SettingsError::ConfigurationUnavailable("读取自动命名配置任务异常结束".to_owned())
+        })?
+    }
+
+    pub async fn read(&self) -> Result<AutoNamingSettingsData, SettingsError> {
+        let Some(map) = self.read_raw_map().await? else {
+            return Ok(AutoNamingSettingsData::default());
+        };
+        let model = match map.get("model") {
+            None | Some(Value::Null) => None,
+            Some(v) => parse_auto_naming_model_value(v).ok().flatten(),
+        };
+        Ok(AutoNamingSettingsData { model })
+    }
+
+    pub async fn save_model(
+        &self,
+        model: Option<AutoNamingModelRef>,
+    ) -> Result<AutoNamingSettingsData, SettingsError> {
+        if let Some(ref m) = model {
+            let p = m.provider.trim();
+            let id = m.model_id.trim();
+            if p.is_empty()
+                || p.len() > 128
+                || p.chars().any(char::is_control)
+                || id.is_empty()
+                || id.len() > 256
+                || id.chars().any(char::is_control)
+            {
+                return Err(SettingsError::InvalidInput(
+                    "请求的自动命名模型配置无效".to_owned(),
+                ));
+            }
+        }
+        let normalized = model.map(|m| AutoNamingModelRef {
+            provider: m.provider.trim().to_owned(),
+            model_id: m.model_id.trim().to_owned(),
+        });
+        let _guard = self.serial.lock().await;
+        let mut map = self.read_raw_map().await?.unwrap_or_default();
+        match &normalized {
+            Some(m) => {
+                map.insert(
+                    "model".to_owned(),
+                    serde_json::json!({
+                        "provider": m.provider,
+                        "modelId": m.model_id,
+                    }),
+                );
+            }
+            None => {
+                map.insert("model".to_owned(), Value::Null);
+            }
+        }
+        atomic_write_json(&self.file, &Value::Object(map), "保存自动命名配置")
+            .await
+            .map_err(SettingsError::Storage)?;
+        Ok(AutoNamingSettingsData { model: normalized })
+    }
+
+    pub fn parse_patch_body(body: &Value) -> Result<Option<AutoNamingModelRef>, SettingsError> {
+        let Some(obj) = body.as_object() else {
+            return Err(SettingsError::InvalidInput(
+                "请求的自动命名配置无效".to_owned(),
+            ));
+        };
+        if obj.len() != 1 || !obj.contains_key("model") {
+            return Err(SettingsError::InvalidInput(
+                "自动命名配置仅接受 model 字段".to_owned(),
+            ));
+        }
+        parse_auto_naming_model_value(obj.get("model").expect("checked contains_key"))
+    }
+}
+
 #[cfg(test)]
 mod tui_settings_tests {
     use super::*;
@@ -960,6 +1125,51 @@ mod tui_settings_tests {
             .unwrap_err();
         assert_eq!(patch_err.status_code(), 503);
         assert_eq!(fs::read_to_string(&file).unwrap(), "{broken json");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn auto_naming_settings_store_persists_preserves_unknown_and_guards_corrupt_file() {
+        let dir =
+            std::env::temp_dir().join(format!("cst-auto-naming-settings-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let store = AutoNamingSettingsStore::new(&dir);
+
+        // Missing file -> follows default (`model: None`)
+        assert_eq!(store.read().await.unwrap().model, None);
+
+        // Unknown keys preserved across updates
+        let file = dir.join("auto-naming.json");
+        fs::write(&file, r#"{"extra": 7}"#).unwrap();
+        let saved = store
+            .save_model(Some(AutoNamingModelRef {
+                provider: "cstoa".to_owned(),
+                model_id: "deepseek-v4.1-flash".to_owned(),
+            }))
+            .await
+            .unwrap();
+        assert_eq!(
+            saved.model,
+            Some(AutoNamingModelRef {
+                provider: "cstoa".to_owned(),
+                model_id: "deepseek-v4.1-flash".to_owned(),
+            })
+        );
+        let raw: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(raw["extra"], 7);
+        assert_eq!(raw["model"]["provider"], "cstoa");
+        assert_eq!(raw["model"]["modelId"], "deepseek-v4.1-flash");
+
+        // Reset to follow default (`model: null`)
+        let cleared = store.save_model(None).await.unwrap();
+        assert_eq!(cleared.model, None);
+
+        // Corrupt JSON returns 503 and does not overwrite file
+        fs::write(&file, "{corrupt").unwrap();
+        assert_eq!(store.read().await.unwrap_err().status_code(), 503);
+        assert_eq!(store.save_model(None).await.unwrap_err().status_code(), 503);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{corrupt");
 
         let _ = fs::remove_dir_all(&dir);
     }
