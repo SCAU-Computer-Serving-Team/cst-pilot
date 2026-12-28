@@ -137,8 +137,210 @@ fn markdown_cjk_wrapping_and_tables_never_overflow_viewport_width() {
 fn slash_command_catalog_and_parser_cover_all_commands_skills_and_7_thinking_levels() {
     assert_eq!(ALL_THINKING_LEVELS.len(), 7);
     assert!(ALL_THINKING_LEVELS.contains(&"xhigh"));
-    // 19 commands + 12 skills = 31 total entries
-    assert_eq!(TUI_SLASH_CATALOG.len(), 31);
+    // 20 commands + 12 skills = 32 total entries
+    assert_eq!(TUI_SLASH_CATALOG.len(), 32);
+    assert_eq!(
+        parse_slash_command("/context"),
+        Some(ParsedSlashCommand::Context)
+    );
+    let mut snap =
+        SessionViewSnapshot::from_http_payload(serde_json::json!({ "id": "test-ctx" }), 1).unwrap();
+    snap.context_usage = Some(serde_json::json!({
+        "tokens": 68_400,
+        "contextWindow": 256_000,
+        "percent": 26.7,
+        "source": "exact"
+    }));
+    snap.usage = Some(serde_json::json!({
+        "cacheHitRate": 0.927,
+        "sessionTotals": {
+            "totalTokens": 1_710_000,
+            "cacheHitRate": 0.927,
+            "avgOutputTokPerSec": 191.0,
+            "apiCost": { "cny": 1.72, "usd": 0.0, "pricedModels": 1, "totalModels": 1 },
+            "cstoaUsed": true,
+            "cstoaPoints": 680,
+            "compactionCount": 1
+        }
+    }));
+    let out = cst_tui::build_context_command_output(Some(&snap));
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(
+        lines.len(),
+        2,
+        "/context must render strictly 2 lines: {out}"
+    );
+    assert!(lines[0].contains("68.4k / 256.0k (26.7%)"));
+    assert!(lines[1].contains("计费 1.71M"));
+    assert!(lines[1].contains("缓存命中 92.7%"));
+    assert!(lines[1].contains("API计费 ¥1.72"));
+    assert!(lines[1].contains("CSTOA 680 积分"));
+    assert!(lines[1].contains("压缩 1 次"));
+    // Zero cstoa usage must omit CSTOA segment
+    snap.usage = Some(serde_json::json!({
+        "sessionTotals": {
+            "totalTokens": 5000,
+            "cacheHitRate": 0.5,
+            "apiCost": { "cny": 0.0, "usd": 0.05, "pricedModels": 1, "totalModels": 1 },
+            "cstoaUsed": false,
+            "cstoaPoints": 0,
+            "compactionCount": 0
+        }
+    }));
+    let out_no_oa = cst_tui::build_context_command_output(Some(&snap));
+    assert!(!out_no_oa.contains("CSTOA"));
+    assert!(out_no_oa.contains("API计费 $0.05"));
+
+    // R4-P1-04 & R4-P2-02: local fallback scans compactionSummary snapshots, skips error/aborted,
+    // falls back to component sum when totalTokens==0, never confuses last-turn hit rate with
+    // cumulative average, shows `未知` for unknown billing/CSTOA, and stays strictly 2 rows at 80 cols.
+    let mut fb_snap = SessionViewSnapshot::from_http_payload(
+        serde_json::json!({
+            "id": "test-ctx-fallback",
+            "entries": [
+                {
+                    "id": "e1",
+                    "message": {
+                        "role": "assistant",
+                        "provider": "cstoa",
+                        "stopReason": "stop",
+                        "usage": { "input": 1000, "output": 200, "cacheRead": 4000, "cacheWrite": 0, "totalTokens": 0 }
+                    }
+                },
+                {
+                    "id": "e2",
+                    "message": {
+                        "role": "assistant",
+                        "provider": "openai",
+                        "stopReason": "error",
+                        "usage": { "input": 9999, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 9999 }
+                    }
+                },
+                {
+                    "id": "e3",
+                    "message": {
+                        "role": "compactionSummary",
+                        "summary": "压缩摘要"
+                    }
+                }
+            ]
+        }),
+        2,
+    )
+    .unwrap();
+    fb_snap.context_usage = Some(serde_json::json!({
+        "tokens": 42_000,
+        "contextWindow": 200_000,
+        "percent": 21.0,
+        "source": "hybrid"
+    }));
+    // Last-turn cacheHitRate is 10%, while cumulative entries have 4000/(1000+4000) = 80.0%.
+    fb_snap.usage = Some(serde_json::json!({ "cacheHitRate": 0.1 }));
+    let fb_out = cst_tui::build_context_command_output(Some(&fb_snap));
+    let fb_lines: Vec<&str> = fb_out.lines().collect();
+    assert_eq!(fb_lines.len(), 2);
+    assert!(
+        fb_lines[1].contains("计费 5.2k"),
+        "expected component sum 5.2k, got: {fb_out}"
+    );
+    assert!(
+        fb_lines[1].contains("缓存命中 80.0%"),
+        "must not use last-turn 10%: {fb_out}"
+    );
+    assert!(
+        fb_lines[1].contains("API计费 未知"),
+        "must not fake ¥0.00: {fb_out}"
+    );
+    assert!(
+        fb_lines[1].contains("CSTOA 未知"),
+        "must surface CSTOA usage as unknown: {fb_out}"
+    );
+    assert!(
+        fb_lines[1].contains("压缩 1 次"),
+        "must count compactionSummary snapshot: {fb_out}"
+    );
+
+    // 80-col width budget with dual currency + speed + CSTOA + compaction must stay <= 80 cols per row.
+    let mut dense_snap = snap.clone();
+    dense_snap.usage = Some(serde_json::json!({
+        "sessionTotals": {
+            "totalTokens": 12_340_000,
+            "cacheHitRate": 0.927,
+            "avgOutputTokPerSec": 191.0,
+            "apiCost": { "cny": 12.34, "usd": 3.45, "pricedModels": 2, "totalModels": 2 },
+            "cstoaUsed": true,
+            "cstoaPoints": 1680,
+            "compactionCount": 4
+        }
+    }));
+    let narrow_out = cst_tui::build_context_command_output_for_width(Some(&dense_snap), 80);
+    let narrow_lines: Vec<&str> = narrow_out.lines().collect();
+    assert_eq!(narrow_lines.len(), 2);
+    for row in &narrow_lines {
+        assert!(
+            row.width() <= 80,
+            "row exceeded 80 cols (width={}): {row}",
+            row.width()
+        );
+    }
+    // R4-P2-05: Failed-only CSTOA attempt must still surface "CSTOA 未知" in fallback mode.
+    let mut failed_cstoa_snap = snap.clone();
+    failed_cstoa_snap.usage = None;
+    failed_cstoa_snap.entries = std::sync::Arc::new(vec![serde_json::json!({
+        "type": "message",
+        "message": {
+            "role": "assistant",
+            "provider": "cstoa",
+            "model": "k3-256k",
+            "stopReason": "error",
+            "usage": { "input": 100, "output": 0, "totalTokens": 100 }
+        }
+    })]);
+    let failed_out = cst_tui::build_context_command_output(Some(&failed_cstoa_snap));
+    assert!(
+        failed_out.contains("CSTOA 未知"),
+        "failed-only CSTOA attempt must display CSTOA 未知: {failed_out}"
+    );
+    // R4-P2-02: Rendered conversation grid for `/context` local notice must remain strictly 2 rows at 80 cols.
+    let empty_runbooks = std::collections::BTreeMap::new();
+    let empty_folds = std::collections::BTreeSet::new();
+    let conv_out = cst_tui::conversation::build_conversation_lines(
+        &cst_tui::conversation::ConversationBuildInput {
+            width: 80,
+            palette: cst_tui::TuiPalette::dark(),
+            branding: cst_tui::BrandingHeaderInput {
+                version: "0.0.0",
+                model_label: "k3-256k",
+                thinking_label: "high",
+                cwd: ".",
+                elapsed_secs: Some(0.0),
+            },
+            session: None,
+            outbox_items: &[],
+            pending_echo: None,
+            exported_runbooks: &empty_runbooks,
+            active_copied_key: None,
+            expanded_folds: &empty_folds,
+            collapsed_active_folds: &empty_folds,
+            local_notices: std::slice::from_ref(&narrow_out),
+            secret_buffer: None,
+            secret_focused: false,
+            spinner_frame: 0,
+        },
+    );
+    let notice_lines: Vec<_> = conv_out
+        .lines
+        .iter()
+        .filter(|l| l.block_id == "local-notice-0")
+        .collect();
+    assert_eq!(
+        notice_lines.len(),
+        2,
+        "rendered `/context` notice must stay strictly 2 ConvLines at 80 cols"
+    );
+    for l in &notice_lines {
+        assert!(l.line.width() <= 80, "rendered line exceeded 80 cols");
+    }
     assert!(
         filter_slash_commands("/shell")
             .iter()

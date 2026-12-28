@@ -194,6 +194,8 @@ enum SlotState {
         snapshot: Arc<SessionViewSnapshot>,
         last_touched: u64,
         usage_revision: u64,
+        totals_revision: u64,
+        totals_leaf_id: Option<Option<String>>,
     },
 }
 
@@ -400,6 +402,8 @@ impl SessionStore {
                         snapshot,
                         last_touched,
                         usage_revision: 0,
+                        totals_revision: 0,
+                        totals_leaf_id: None,
                     },
                 );
             }
@@ -410,6 +414,17 @@ impl SessionStore {
 
     pub fn remove(&mut self, session_id: &str) -> bool {
         self.slots.remove(session_id).is_some()
+    }
+
+    pub fn leaf_id(&self, session_id: &str) -> Option<Option<String>> {
+        match self.slots.get(session_id) {
+            Some(SlotState::Ready { snapshot, .. })
+            | Some(SlotState::Loading {
+                previous: Some((snapshot, _)),
+                ..
+            }) => Some(snapshot.leaf_id.clone()),
+            _ => None,
+        }
     }
 
     pub fn tracked_session_ids(&self) -> Vec<String> {
@@ -444,11 +459,22 @@ impl SessionStore {
             .get("usageRevision")
             .and_then(Value::as_u64)
             .unwrap_or(0);
+        let has_initial_totals = http_payload
+            .get("usage")
+            .and_then(|u| u.get("sessionTotals"))
+            .is_some_and(|v| !v.is_null());
+        let mut totals_revision = if has_initial_totals {
+            usage_revision
+        } else {
+            0
+        };
         let Some(mut snap) = SessionViewSnapshot::from_http_payload(http_payload, rev)
             .filter(|snapshot| snapshot.id == session_id)
         else {
             return FinishLoadingOutcome::InvalidPayload;
         };
+        let mut totals_leaf_id: Option<Option<String>> =
+            has_initial_totals.then(|| snap.leaf_id.clone());
 
         let Some(SlotState::Loading {
             buffered,
@@ -481,11 +507,23 @@ impl SessionStore {
                     return FinishLoadingOutcome::BufferOverflowNeedsReload;
                 }
                 CursorDisposition::ApplyAndAdvance => {
-                    apply_frame_to_snapshot(&mut snap, &mut usage_revision, frame);
+                    apply_frame_to_snapshot(
+                        &mut snap,
+                        &mut usage_revision,
+                        &mut totals_revision,
+                        &mut totals_leaf_id,
+                        frame,
+                    );
                     snap.event_cursor = frame_cursor;
                 }
                 CursorDisposition::ApplyWithoutCursor => {
-                    apply_frame_to_snapshot(&mut snap, &mut usage_revision, frame);
+                    apply_frame_to_snapshot(
+                        &mut snap,
+                        &mut usage_revision,
+                        &mut totals_revision,
+                        &mut totals_leaf_id,
+                        frame,
+                    );
                 }
             }
         }
@@ -498,6 +536,8 @@ impl SessionStore {
                 snapshot: Arc::clone(&arc),
                 last_touched: touch,
                 usage_revision,
+                totals_revision,
+                totals_leaf_id,
             },
         );
         FinishLoadingOutcome::Installed(arc)
@@ -606,38 +646,55 @@ impl SessionStore {
         approx_bytes: usize,
     ) -> bool {
         let mut fallback_usage_rev = 0u64;
-        let (snapshot, last_touched, usage_revision) = match self.slots.get_mut(session_id) {
-            Some(SlotState::Loading {
-                buffered,
-                buffered_bytes,
-                overflowed,
-                previous,
-                ..
-            }) => {
-                if !*overflowed {
-                    let cost = approx_bytes.max(64);
-                    if buffered_bytes.saturating_add(cost) > self.max_loading_buffer_bytes {
-                        buffered.clear();
-                        *buffered_bytes = 0;
-                        *overflowed = true;
-                    } else {
-                        *buffered_bytes += cost;
-                        buffered.push(frame.clone());
+        let mut fallback_totals_rev = 0u64;
+        let mut fallback_totals_leaf: Option<Option<String>> = None;
+        let (snapshot, last_touched, usage_revision, totals_revision, totals_leaf_id) =
+            match self.slots.get_mut(session_id) {
+                Some(SlotState::Loading {
+                    buffered,
+                    buffered_bytes,
+                    overflowed,
+                    previous,
+                    ..
+                }) => {
+                    if !*overflowed {
+                        let cost = approx_bytes.max(64);
+                        if buffered_bytes.saturating_add(cost) > self.max_loading_buffer_bytes {
+                            buffered.clear();
+                            *buffered_bytes = 0;
+                            *overflowed = true;
+                        } else {
+                            *buffered_bytes += cost;
+                            buffered.push(frame.clone());
+                        }
                     }
+                    let Some((snapshot, last_touched)) = previous else {
+                        return false;
+                    };
+                    (
+                        snapshot,
+                        last_touched,
+                        &mut fallback_usage_rev,
+                        &mut fallback_totals_rev,
+                        &mut fallback_totals_leaf,
+                    )
                 }
-                let Some((snapshot, last_touched)) = previous else {
-                    return false;
-                };
-                (snapshot, last_touched, &mut fallback_usage_rev)
-            }
-            Some(SlotState::Ready {
-                snapshot,
-                last_touched,
-                usage_revision,
-                ..
-            }) => (snapshot, last_touched, usage_revision),
-            None => return false,
-        };
+                Some(SlotState::Ready {
+                    snapshot,
+                    last_touched,
+                    usage_revision,
+                    totals_revision,
+                    totals_leaf_id,
+                    ..
+                }) => (
+                    snapshot,
+                    last_touched,
+                    usage_revision,
+                    totals_revision,
+                    totals_leaf_id,
+                ),
+                None => return false,
+            };
         let cursor = match &frame {
             BufferedSessionFrame::SessionEvent { cursor, .. }
             | BufferedSessionFrame::QueueSnapshot { cursor, .. } => cursor.clone(),
@@ -647,7 +704,13 @@ impl SessionStore {
             return false;
         }
         let mut updated = (**snapshot).clone();
-        apply_frame_to_snapshot(&mut updated, usage_revision, frame);
+        apply_frame_to_snapshot(
+            &mut updated,
+            usage_revision,
+            totals_revision,
+            totals_leaf_id,
+            frame,
+        );
         if matches!(
             disposition,
             CursorDisposition::ApplyAndAdvance | CursorDisposition::EpochMismatch
@@ -712,7 +775,14 @@ impl SessionStore {
         context_usage: Option<Value>,
         usage: Option<Value>,
     ) -> bool {
-        self.apply_session_usage_with_revision(session_id, generation, 0, context_usage, usage)
+        self.apply_session_usage_with_revision(
+            session_id,
+            generation,
+            0,
+            None,
+            context_usage,
+            usage,
+        )
     }
 
     pub(crate) fn apply_session_usage_with_revision(
@@ -720,6 +790,7 @@ impl SessionStore {
         session_id: &str,
         generation: u64,
         incoming_revision: u64,
+        incoming_leaf_id: Option<Option<&str>>,
         context_usage: Option<Value>,
         usage: Option<Value>,
     ) -> bool {
@@ -727,6 +798,8 @@ impl SessionStore {
             generation: current,
             snapshot,
             usage_revision,
+            totals_revision,
+            totals_leaf_id,
             ..
         }) = self.slots.get_mut(session_id)
         else {
@@ -735,18 +808,80 @@ impl SessionStore {
         if *current != generation {
             return false;
         }
-        if incoming_revision > 0 && incoming_revision < *usage_revision {
+        let incoming_totals = usage
+            .as_ref()
+            .and_then(|u| u.get("sessionTotals"))
+            .filter(|v| !v.is_null())
+            .cloned();
+        // 区分缺省(None)与明确空根(Some(None))，严格比对叶节点，禁止把空根当通配符（R4-P1-03）。
+        let normalized_incoming_leaf = incoming_leaf_id.map(|opt| opt.filter(|s| !s.is_empty()));
+        let leaf_matches = match normalized_incoming_leaf {
+            Some(inc) => inc == snapshot.leaf_id.as_deref(),
+            None => true,
+        };
+        let accept_live = incoming_revision == 0 || incoming_revision >= *usage_revision;
+        let accept_totals = incoming_totals.is_some()
+            && (accept_live || leaf_matches)
+            && (incoming_revision == 0 || incoming_revision >= *totals_revision);
+
+        if !accept_live && !accept_totals {
             return false;
         }
-        if incoming_revision > *usage_revision {
-            *usage_revision = incoming_revision;
-        }
-        if snapshot.context_usage == context_usage && snapshot.usage == usage {
-            return false;
-        }
+
         let mut updated = (**snapshot).clone();
-        updated.context_usage = context_usage;
-        updated.usage = usage;
+        if accept_live {
+            if incoming_revision > *usage_revision {
+                *usage_revision = incoming_revision;
+            }
+            if let Some(inc_leaf) = normalized_incoming_leaf {
+                let next_leaf = inc_leaf.map(str::to_owned);
+                if updated.leaf_id != next_leaf {
+                    *totals_revision = 0;
+                    *totals_leaf_id = None;
+                }
+                updated.leaf_id = next_leaf;
+            }
+            updated.context_usage = context_usage;
+            let mut next_usage = usage;
+            let keep_prev_totals = incoming_totals.is_none()
+                && leaf_matches
+                && totals_leaf_id
+                    .as_ref()
+                    .is_none_or(|tl| *tl == updated.leaf_id);
+            if keep_prev_totals
+                && let Some(prev_totals) = snapshot
+                    .usage
+                    .as_ref()
+                    .and_then(|u| u.get("sessionTotals"))
+                    .filter(|v| !v.is_null())
+                    .cloned()
+                && let Some(obj) = next_usage.as_mut().and_then(Value::as_object_mut)
+            {
+                obj.insert("sessionTotals".to_owned(), prev_totals);
+            }
+            updated.usage = next_usage;
+        }
+
+        if accept_totals && let Some(totals) = incoming_totals {
+            if incoming_revision > *totals_revision {
+                *totals_revision = incoming_revision;
+            }
+            *totals_leaf_id = Some(updated.leaf_id.clone());
+            let obj = updated
+                .usage
+                .get_or_insert_with(|| json!({}))
+                .as_object_mut();
+            if let Some(obj) = obj {
+                obj.insert("sessionTotals".to_owned(), totals);
+            }
+        }
+
+        if snapshot.context_usage == updated.context_usage
+            && snapshot.usage == updated.usage
+            && snapshot.leaf_id == updated.leaf_id
+        {
+            return false;
+        }
         updated.revision = self.next_revision;
         self.next_revision = self.next_revision.wrapping_add(1);
         *snapshot = Arc::new(updated);
@@ -781,6 +916,8 @@ impl SessionStore {
 fn apply_frame_to_snapshot(
     snap: &mut SessionViewSnapshot,
     usage_revision: &mut u64,
+    totals_revision: &mut u64,
+    totals_leaf_id: &mut Option<Option<String>>,
     frame: BufferedSessionFrame,
 ) {
     match frame {
@@ -885,18 +1022,53 @@ fn apply_frame_to_snapshot(
                         if incoming_rev > *usage_revision {
                             *usage_revision = incoming_rev;
                         }
-                        if let Some(leaf) = ev
-                            .get("leafId")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                        {
-                            snap.leaf_id = Some(leaf.to_owned());
+                        // 区分 leafId 字段缺失与显式 null（空根），确保切回空根也立刻失效旧分支累计（R4-P1-03）。
+                        let incoming_leaf: Option<Option<String>> = match ev.get("leafId") {
+                            None => None,
+                            Some(Value::Null) => Some(None),
+                            Some(Value::String(s)) => Some((!s.is_empty()).then(|| s.clone())),
+                            Some(_) => None,
+                        };
+                        let leaf_changed = match &incoming_leaf {
+                            Some(next) => *next != snap.leaf_id,
+                            None => false,
+                        };
+                        if let Some(next) = incoming_leaf {
+                            snap.leaf_id = next;
+                        }
+                        let totals_stale = leaf_changed
+                            || totals_leaf_id
+                                .as_ref()
+                                .is_some_and(|tl| *tl != snap.leaf_id);
+                        if totals_stale {
+                            *totals_revision = 0;
+                            *totals_leaf_id = None;
                         }
                         if let Some(ctx) = ev.get("contextUsage") {
                             snap.context_usage = (!ctx.is_null()).then(|| ctx.clone());
                         }
                         if let Some(u) = ev.get("usage") {
-                            snap.usage = (!u.is_null()).then(|| u.clone());
+                            let prev_totals = (!totals_stale)
+                                .then(|| {
+                                    snap.usage
+                                        .as_ref()
+                                        .and_then(|old| old.get("sessionTotals"))
+                                        .cloned()
+                                })
+                                .flatten();
+                            let mut next_usage = (!u.is_null()).then(|| u.clone());
+                            if let Some(totals) = prev_totals
+                                && let Some(obj) =
+                                    next_usage.as_mut().and_then(Value::as_object_mut)
+                                && !obj.contains_key("sessionTotals")
+                            {
+                                obj.insert("sessionTotals".to_owned(), totals);
+                            }
+                            snap.usage = next_usage;
+                        } else if totals_stale
+                            && let Some(obj) = snap.usage.as_mut().and_then(Value::as_object_mut)
+                        {
+                            obj.remove("sessionTotals");
                         }
                     }
                 }
@@ -927,7 +1099,26 @@ fn apply_frame_to_snapshot(
                             .and_then(Value::as_str)
                             .filter(|s| !s.is_empty())
                         {
-                            snap.leaf_id = Some(eid.to_owned());
+                            let parent_id = entry
+                                .get("parentId")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned);
+                            let old_leaf = snap.leaf_id.clone();
+                            let next_leaf = Some(eid.to_owned());
+                            // 先收到切分支后的 entry_appended 时立即失效旧分支累计，防止后续同叶 SSE 保留旧账（R4-P1-03）。
+                            if parent_id != old_leaf {
+                                *totals_revision = 0;
+                                *totals_leaf_id = None;
+                                if let Some(obj) =
+                                    snap.usage.as_mut().and_then(Value::as_object_mut)
+                                {
+                                    obj.remove("sessionTotals");
+                                }
+                            } else if *totals_leaf_id == Some(old_leaf) {
+                                *totals_leaf_id = Some(next_leaf.clone());
+                            }
+                            snap.leaf_id = next_leaf;
                         }
                         if let Some(normalized) = normalize_appended_entry(entry) {
                             let added_bytes = serde_json::to_vec(&normalized)
@@ -1900,20 +2091,176 @@ mod tests {
         assert_eq!(snap.context_usage.as_ref().unwrap()["source"], "hybrid");
         assert_eq!(snap.usage.as_ref().unwrap()["cacheHitRate"], 0.75);
 
-        // Stale HTTP response (revision 3 < 5) must NOT overwrite the newer SSE push.
+        // Stale HTTP response (revision 3 < 5) must NOT overwrite the newer SSE live occupancy,
+        // yet MUST still merge `sessionTotals` when leaf matches so cumulative totals are never lost.
         assert!(!store.apply_session_usage_with_revision(
             "s-live",
             generation,
             3,
+            Some(Some("leaf-5")),
             Some(json!({ "tokens": 1200, "contextWindow": 100000, "percent": 1.2 })),
             Some(json!({ "cacheHitRate": 0.5 })),
         ));
+        assert!(store.apply_session_usage_with_revision(
+            "s-live",
+            generation,
+            4,
+            Some(Some("leaf-5")),
+            Some(json!({ "tokens": 1800, "contextWindow": 100000, "percent": 1.8 })),
+            Some(json!({
+                "cacheHitRate": 0.6,
+                "sessionTotals": { "totalTokens": 9900, "compactionCount": 1 }
+            })),
+        ));
+        let merged = store.export_ready_map()["s-live"].clone();
+        assert_eq!(merged.context_usage.as_ref().unwrap()["tokens"], 2450);
+        assert_eq!(merged.usage.as_ref().unwrap()["cacheHitRate"], 0.75);
         assert_eq!(
-            store.export_ready_map()["s-live"]
-                .context_usage
+            merged.usage.as_ref().unwrap()["sessionTotals"]["totalTokens"],
+            9900
+        );
+
+        // Switching to a different branch via SSE invalidates stale branch sessionTotals.
+        assert!(store.apply_session_event(
+            "s-live",
+            Some(("ep".into(), 3)),
+            json!({
+                "type": "context_usage_updated",
+                "revision": 6,
+                "sessionId": "s-live",
+                "leafId": "leaf-branch-b",
+                "contextUsage": { "tokens": 900, "contextWindow": 100000, "percent": 0.9, "source": "exact" },
+                "usage": { "cacheHitRate": 0.2 },
+            }),
+            128,
+        ));
+        let switched = store.export_ready_map()["s-live"].clone();
+        assert_eq!(switched.leaf_id.as_deref(), Some("leaf-branch-b"));
+        assert!(
+            switched
+                .usage
                 .as_ref()
-                .unwrap()["tokens"],
-            2450
+                .unwrap()
+                .get("sessionTotals")
+                .is_none()
+        );
+
+        // Late HTTP totals from old leaf must be ignored on the new branch.
+        assert!(!store.apply_session_usage_with_revision(
+            "s-live",
+            generation,
+            5,
+            Some(Some("leaf-5")),
+            Some(json!({ "tokens": 2450, "contextWindow": 100000, "percent": 2.45 })),
+            Some(json!({
+                "cacheHitRate": 0.75,
+                "sessionTotals": { "totalTokens": 9900, "compactionCount": 1 }
+            })),
+        ));
+        assert!(
+            store.export_ready_map()["s-live"]
+                .usage
+                .as_ref()
+                .unwrap()
+                .get("sessionTotals")
+                .is_none()
+        );
+
+        // R4-P1-03: Install totals on branch B, then switch to empty root (explicit leafId: null).
+        // Empty root must NOT be treated as a wildcard; branch B totals must be invalidated.
+        assert!(store.apply_session_usage_with_revision(
+            "s-live",
+            generation,
+            6,
+            Some(Some("leaf-branch-b")),
+            Some(json!({ "tokens": 900, "contextWindow": 100000, "percent": 0.9 })),
+            Some(json!({
+                "cacheHitRate": 0.2,
+                "sessionTotals": { "totalTokens": 1200, "compactionCount": 0 }
+            })),
+        ));
+        assert!(store.apply_session_event(
+            "s-live",
+            Some(("ep".into(), 4)),
+            json!({
+                "type": "context_usage_updated",
+                "revision": 7,
+                "sessionId": "s-live",
+                "leafId": null,
+                "contextUsage": { "tokens": 0, "contextWindow": 100000, "percent": 0.0, "source": "exact" },
+                "usage": { "cacheHitRate": null },
+            }),
+            128,
+        ));
+        let empty_root = store.export_ready_map()["s-live"].clone();
+        assert_eq!(empty_root.leaf_id, None);
+        assert!(
+            empty_root
+                .usage
+                .as_ref()
+                .unwrap()
+                .get("sessionTotals")
+                .is_none(),
+            "switching to empty root (null leafId) must invalidate old branch totals"
+        );
+
+        // R4-P1-03: Branch jump where entry_appended(C) arrives BEFORE context_usage_updated(C).
+        assert!(store.apply_session_usage_with_revision(
+            "s-live",
+            generation,
+            7,
+            Some(None),
+            Some(json!({ "tokens": 0, "contextWindow": 100000, "percent": 0.0 })),
+            Some(json!({
+                "cacheHitRate": null,
+                "sessionTotals": { "totalTokens": 0, "compactionCount": 0 }
+            })),
+        ));
+        assert!(store.apply_session_event(
+            "s-live",
+            Some(("ep".into(), 5)),
+            json!({
+                "type": "entry_appended",
+                "entry": {
+                    "id": "leaf-branch-c",
+                    "parentId": "leaf-branch-b",
+                    "type": "message",
+                    "timestamp": "2026-12-20T00:00:00Z",
+                    "message": { "role": "user", "content": "branch c", "timestamp": 100 }
+                }
+            }),
+            128,
+        ));
+        assert!(
+            store.export_ready_map()["s-live"]
+                .usage
+                .as_ref()
+                .unwrap()
+                .get("sessionTotals")
+                .is_none(),
+            "entry_appended on another branch must invalidate stale totals immediately"
+        );
+        assert!(store.apply_session_event(
+            "s-live",
+            Some(("ep".into(), 6)),
+            json!({
+                "type": "context_usage_updated",
+                "revision": 8,
+                "sessionId": "s-live",
+                "leafId": "leaf-branch-c",
+                "contextUsage": { "tokens": 500, "contextWindow": 100000, "percent": 0.5, "source": "exact" },
+                "usage": { "cacheHitRate": 0.4 },
+            }),
+            128,
+        ));
+        assert!(
+            store.export_ready_map()["s-live"]
+                .usage
+                .as_ref()
+                .unwrap()
+                .get("sessionTotals")
+                .is_none(),
+            "subsequent same-leaf SSE after entry_appended branch jump must not resurrect stale totals"
         );
     }
 }

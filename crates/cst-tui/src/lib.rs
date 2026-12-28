@@ -28,7 +28,8 @@ pub use branding::{
 pub use code_syntax::{CodeLanguage, CodeTokenKind, tokenize_code_block, tokenize_code_lines};
 pub use commands::{
     ALL_THINKING_LEVELS, FontCommandArg, ParsedSlashCommand, SlashCategory, SlashCommandSpec,
-    TUI_SLASH_CATALOG, TuiPopup, filter_slash_commands, parse_slash_command,
+    TUI_SLASH_CATALOG, TuiPopup, build_context_command_output,
+    build_context_command_output_for_width, filter_slash_commands, parse_slash_command,
 };
 pub use conversation::{
     ConvLine, ConversationBuildInput, ConversationBuildOutput, LineHit, PendingBitlockerInfo,

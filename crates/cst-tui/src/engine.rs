@@ -23,8 +23,9 @@ use crate::branding::{
     BRANDING_FREEZE_AT_SECS, BrandingArtRow, BrandingHeaderInput, truncate_to_width_ellipsis,
 };
 use crate::commands::{
-    ALL_THINKING_LEVELS, FontCommandArg, ParsedSlashCommand, TuiPopup, build_help_text,
-    filter_slash_commands, parse_slash_command,
+    ALL_THINKING_LEVELS, FontCommandArg, ParsedSlashCommand, TuiPopup,
+    build_context_command_output_for_width, build_help_text, filter_slash_commands,
+    parse_slash_command,
 };
 use crate::conversation::{
     ConvLine, ConversationBuildInput, PendingBitlockerInfo, PendingUserEcho, ScrollAnchor,
@@ -3384,6 +3385,22 @@ impl TuiEngine {
                         instructions,
                     },
                 ]
+            }
+            ParsedSlashCommand::Context => {
+                self.editor.clear();
+                let active_session = active_sid.and_then(|sid| snapshot.loaded_sessions.get(sid));
+                let cols = if self.last_conv_rect.width > 0 {
+                    usize::from(self.last_conv_rect.width)
+                } else {
+                    80
+                };
+                let notice =
+                    build_context_command_output_for_width(active_session.map(|v| &**v), cols);
+                self.local_notices.push(notice);
+                self.local_rev = self.local_rev.wrapping_add(1);
+                self.scroll_mode = TuiScrollMode::FollowBottom;
+                self.scroll_sub_row = 0.0;
+                vec![TuiAction::DraftMutated]
             }
             ParsedSlashCommand::Fork => {
                 self.editor.clear();

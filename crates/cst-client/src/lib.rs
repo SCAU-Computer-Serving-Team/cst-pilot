@@ -12,6 +12,7 @@ pub mod bootstrap;
 pub mod conversation;
 pub mod error;
 pub mod http;
+pub mod insights;
 pub mod outbox;
 pub mod queue;
 pub mod runtime;
@@ -33,6 +34,18 @@ pub use cst_search::{
 };
 pub use error::ClientError;
 pub use http::AppHttpClient;
+pub use insights::{
+    ContextInsightsOverviewDto, ContextInsightsSessionDto, InsightsBranchOptionDto,
+    InsightsCompactionStatsDto, InsightsContextBreakdownDto, InsightsContextGroupDetailDto,
+    InsightsContextGroupItemDto, InsightsCstoaModelShareDto, InsightsCstoaOverviewDto,
+    InsightsCurrencyCostDto, InsightsDailyTrendBucketDto, InsightsDateRangeDto, InsightsDnaItemDto,
+    InsightsEvolutionStepDto, InsightsHeatmapDayDto, InsightsModelRowDto, InsightsNestedCallDto,
+    InsightsOverviewKpiDto, InsightsQualitySignalsDto, InsightsRunbookDto,
+    InsightsSessionCapacityDto, InsightsSessionCstoaDto, InsightsSessionDetailKpiDto,
+    InsightsSessionRowDto, InsightsSessionStepRecordDto, InsightsSkillRowDto,
+    InsightsStepNestedCallDto, InsightsStepSubCallDto, InsightsTimeBreakdownDto,
+    InsightsTimeSegmentDto, InsightsTokenCategoryDto, InsightsToolRowDto,
+};
 pub use outbox::{ExitCheckReport, OutboxItem, OutboxItemState, SessionOutbox, WebSwitchCheck};
 pub use runtime::{
     ClientBootstrapResult, ClientHandle, ClientRuntimeOptions, CstClient, OpReceipt,
