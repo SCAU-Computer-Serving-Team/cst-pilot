@@ -727,3 +727,219 @@ async fn oa_billing_uses_current_valid_credentials_and_checks_unit_ids_and_rejec
             .is_empty()
     );
 }
+
+#[test]
+fn billing_request_preserves_model_and_timestamp_and_merges_ledger() {
+    let f = Fixture::new();
+    let mut state = collector(&f);
+    state.before_request_with_model("cstoa", Some("k3-256k"), "high", 1_765_000_100_000);
+    state.after_response(
+        200,
+        &BTreeMap::from([("x-oneapi-request-id".into(), "req-k3-1".into())]),
+        1_765_000_101_000,
+    );
+    let mut reply = message("cstoa");
+    reply.model = "k3-256k".into();
+    state.turn_end(Some(&reply), None, 1_765_000_102_000);
+
+    let snap = state.billing.snapshot();
+    assert_eq!(snap.len(), 1);
+    assert_eq!(snap[0].request_id.as_deref(), Some("req-k3-1"));
+    assert_eq!(snap[0].model.as_deref(), Some("k3-256k"));
+    assert_eq!(snap[0].timestamp, Some(1_765_000_100_000));
+
+    let drafts = cst_kit::telemetry::draft::Drafts::new(
+        &f.0,
+        cst_kit::telemetry::owner::Owner::global().unwrap(),
+    )
+    .unwrap();
+    let mut settled = snap[0].clone();
+    settled.quota_points = Some(420);
+    drafts
+        .record_billing_ledger("sess-demo", &[settled], &CancellationToken::new())
+        .unwrap();
+
+    let entries = cst_kit::telemetry::billing::read_billing_ledger(&f.0.join("data"));
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].session_id, "sess-demo");
+    assert_eq!(entries[0].request_id, "req-k3-1");
+    assert_eq!(entries[0].model.as_deref(), Some("k3-256k"));
+    assert_eq!(entries[0].timestamp, Some(1_765_000_100_000));
+    assert_eq!(entries[0].quota_points, Some(420));
+
+    // R2-P0-01: Corrupt UTF-8 tail bytes must never wipe existing valid ledger lines on next write.
+    let ledger_path = f.0.join("data/telemetry/billing-ledger.jsonl");
+    let mut raw = std::fs::read(&ledger_path).unwrap();
+    raw.extend_from_slice(b"{\"sessionId\":\"bad\",\"requestId\":\"partial-");
+    raw.extend_from_slice(&[0xE4, 0xB8]); // truncated 3-byte UTF-8 sequence
+    std::fs::write(&ledger_path, raw).unwrap();
+
+    let next_req = cst_kit::telemetry::billing::BillingRequest {
+        request_id: Some("req-k3-2".into()),
+        quota_points: Some(150),
+        model: Some("k3-256k".into()),
+        timestamp: Some(1_765_000_200_000),
+        model_authoritative: true,
+        timestamp_authoritative: true,
+    };
+    drafts
+        .record_billing_ledger("sess-demo", &[next_req], &CancellationToken::new())
+        .unwrap();
+    let after_corrupt = cst_kit::telemetry::billing::read_billing_ledger(&f.0.join("data"));
+    assert_eq!(after_corrupt.len(), 2);
+    assert!(
+        after_corrupt
+            .iter()
+            .any(|e| e.request_id == "req-k3-1" && e.quota_points == Some(420))
+    );
+    assert!(
+        after_corrupt
+            .iter()
+            .any(|e| e.request_id == "req-k3-2" && e.quota_points == Some(150))
+    );
+
+    // R2-P1-03: Re-writing older snapshot with missing model/timestamp must not clobber richer metadata.
+    let stale_req = cst_kit::telemetry::billing::BillingRequest {
+        request_id: Some("req-k3-1".into()),
+        quota_points: Some(420),
+        model: None,
+        timestamp: None,
+        model_authoritative: false,
+        timestamp_authoritative: false,
+    };
+    drafts
+        .record_billing_ledger("sess-demo", &[stale_req], &CancellationToken::new())
+        .unwrap();
+    let after_stale = cst_kit::telemetry::billing::read_billing_ledger(&f.0.join("data"));
+    let req1 = after_stale
+        .iter()
+        .find(|e| e.request_id == "req-k3-1")
+        .unwrap();
+    assert_eq!(req1.model.as_deref(), Some("k3-256k"));
+    assert_eq!(req1.timestamp, Some(1_765_000_100_000));
+
+    // R2-P1-02: Multi-attempt turn preserves first attempt's physical model and backfills virtual model.
+    let mut multi = collector(&f);
+    multi.turn_start(1_765_000_300_000);
+    multi.before_request_with_model("cstoa", Some("k3-256k"), "high", 1_765_000_300_100);
+    multi.after_response(
+        500,
+        &BTreeMap::from([("x-oneapi-request-id".into(), "req-retry-1".into())]),
+        1_765_000_300_200,
+    );
+    multi.before_request_with_model("cstoa", Some("cstoa"), "high", 1_765_000_300_300);
+    multi.after_response(
+        200,
+        &BTreeMap::from([("x-oneapi-request-id".into(), "req-retry-2".into())]),
+        1_765_000_300_400,
+    );
+    let mut final_reply = message("cstoa");
+    final_reply.model = "deepseek-v4".into();
+    multi.turn_end(Some(&final_reply), None, 1_765_000_300_500);
+    let multi_snap = multi.billing.snapshot();
+    assert_eq!(multi_snap.len(), 2);
+    assert_eq!(multi_snap[0].model.as_deref(), Some("k3-256k"));
+    assert_eq!(multi_snap[1].model.as_deref(), Some("deepseek-v4"));
+
+    // R2-P1-02 / R2-P1-03: Single header-builder hook followed by cross-midnight internal HTTP retry
+    // (send at 23:59:59 -> 500 -> 200 at 00:00:02) captures BOTH IDs and keeps physical send day.
+    let send_235959 = 1_765_065_599_000u64;
+    let resp_000002 = 1_765_065_602_000u64;
+    let mut retry_same_hook = collector(&f);
+    retry_same_hook.turn_start(send_235959 - 100);
+    retry_same_hook.before_request_with_model("cstoa", Some("k3-256k"), "high", send_235959);
+    retry_same_hook.after_response(
+        500,
+        &BTreeMap::from([("x-oneapi-request-id".into(), "req-internal-500".into())]),
+        send_235959 + 500,
+    );
+    retry_same_hook.after_response(
+        200,
+        &BTreeMap::from([("x-oneapi-request-id".into(), "req-internal-200".into())]),
+        resp_000002,
+    );
+    retry_same_hook.turn_end(Some(&reply), None, resp_000002 + 100);
+    let internal_snap = retry_same_hook.billing.snapshot();
+    assert_eq!(internal_snap.len(), 2);
+    assert_eq!(
+        internal_snap[0].request_id.as_deref(),
+        Some("req-internal-500")
+    );
+    assert_eq!(
+        internal_snap[1].request_id.as_deref(),
+        Some("req-internal-200")
+    );
+    assert_eq!(internal_snap[0].model.as_deref(), Some("k3-256k"));
+    assert_eq!(internal_snap[1].model.as_deref(), Some("k3-256k"));
+    assert_eq!(
+        internal_snap[1].timestamp,
+        Some(send_235959),
+        "retry response crossing midnight must stay anchored to physical send timestamp"
+    );
+
+    // R2-P1-03: Authoritative route model "model-z" must beat lexicographically smaller backfilled
+    // model "model-a" AND authoritative day 2 00:01 must beat earlier fallback day 1 23:59 in BOTH orders!
+    let day1_2359 = 1_765_065_540_000u64;
+    let day2_0001 = 1_765_065_660_000u64;
+    for reverse in [false, true] {
+        let f_order = Fixture::new();
+        let d_order = cst_kit::telemetry::draft::Drafts::new(
+            &f_order.0,
+            cst_kit::telemetry::owner::Owner::global().unwrap(),
+        )
+        .unwrap();
+        let fallback_req = cst_kit::telemetry::billing::BillingRequest {
+            request_id: Some("req-midnight".into()),
+            quota_points: Some(200),
+            model: Some("model-a".into()),
+            timestamp: None,
+            model_authoritative: false,
+            timestamp_authoritative: false,
+        };
+        let auth_req = cst_kit::telemetry::billing::BillingRequest {
+            request_id: Some("req-midnight".into()),
+            quota_points: Some(200),
+            model: Some("model-z".into()),
+            timestamp: Some(day2_0001),
+            model_authoritative: true,
+            timestamp_authoritative: true,
+        };
+        if !reverse {
+            d_order
+                .record_billing_ledger_with_fallback(
+                    "sess-mid",
+                    &[fallback_req],
+                    Some(day1_2359),
+                    &CancellationToken::new(),
+                )
+                .unwrap();
+            d_order
+                .record_billing_ledger("sess-mid", &[auth_req], &CancellationToken::new())
+                .unwrap();
+        } else {
+            d_order
+                .record_billing_ledger("sess-mid", &[auth_req], &CancellationToken::new())
+                .unwrap();
+            d_order
+                .record_billing_ledger_with_fallback(
+                    "sess-mid",
+                    &[fallback_req],
+                    Some(day1_2359),
+                    &CancellationToken::new(),
+                )
+                .unwrap();
+        }
+        let rows = cst_kit::telemetry::billing::read_billing_ledger(&f_order.0.join("data"));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].timestamp,
+            Some(day2_0001),
+            "authoritative timestamp must win in both orders (reverse={reverse})"
+        );
+        assert_eq!(
+            rows[0].model.as_deref(),
+            Some("model-z"),
+            "authoritative route model-z must beat backfilled model-a in both orders (reverse={reverse})"
+        );
+    }
+}

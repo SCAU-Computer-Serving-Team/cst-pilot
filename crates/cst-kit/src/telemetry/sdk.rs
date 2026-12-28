@@ -113,14 +113,22 @@ impl TelemetryBinding {
             async { Ok(Some(InputEventResult::Continue)) }
         });
         let binding = self.clone();
-        api.on_before_provider_headers(Arc::new(move |_, ctx| {
+        api.on_before_provider_headers(Arc::new(move |event, ctx| {
             if let Some(s) = binding.submission() {
                 s.update(|c| {
-                    c.before_request(
-                        ctx.model()
-                            .as_ref()
-                            .map(|m| m.provider.as_str())
-                            .unwrap_or(""),
+                    let model = ctx.model();
+                    let provider = event
+                        .provider
+                        .as_deref()
+                        .or_else(|| model.as_ref().map(|m| m.provider.as_str()))
+                        .unwrap_or("");
+                    let model_id = event
+                        .model_id
+                        .as_deref()
+                        .or_else(|| model.as_ref().map(|m| m.id.as_str()));
+                    c.before_request_with_model(
+                        provider,
+                        model_id,
                         ctx.thinking_level().as_str(),
                         binding.service.now(),
                     )

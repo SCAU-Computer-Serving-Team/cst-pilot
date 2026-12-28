@@ -1169,4 +1169,178 @@ mod stream_result_guards {
         assert_eq!(events.len(), 2);
         assert_eq!(reader.result().await, first);
     }
+
+    #[tokio::test]
+    async fn event_stream_stamps_phase_timings_within_duration() {
+        let stream = create_assistant_message_event_stream();
+        tokio::time::sleep(std::time::Duration::from_millis(8)).await;
+        let partial = pi_ai::faux::faux_text_message("ok");
+        stream.push(AssistantMessageEvent::Start {
+            partial: partial.clone(),
+        });
+        stream.push(AssistantMessageEvent::ThinkingStart {
+            content_index: 0,
+            partial: partial.clone(),
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(6)).await;
+        stream.push(AssistantMessageEvent::ThinkingDelta {
+            content_index: 0,
+            delta: "plan".to_owned(),
+            partial: partial.clone(),
+        });
+        stream.push(AssistantMessageEvent::ThinkingEnd {
+            content_index: 0,
+            content: "plan".to_owned(),
+            partial: partial.clone(),
+        });
+        stream.push(AssistantMessageEvent::TextStart {
+            content_index: 1,
+            partial: partial.clone(),
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(6)).await;
+        stream.push(AssistantMessageEvent::TextDelta {
+            content_index: 1,
+            delta: "hello".to_owned(),
+            partial: partial.clone(),
+        });
+        stream.push(AssistantMessageEvent::TextEnd {
+            content_index: 1,
+            content: "hello".to_owned(),
+            partial: partial.clone(),
+        });
+        stream.push(AssistantMessageEvent::ToolCallStart {
+            content_index: 2,
+            partial: partial.clone(),
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(6)).await;
+        stream.push(AssistantMessageEvent::ToolCallEnd {
+            content_index: 2,
+            tool_call: pi_ai::ToolCall {
+                id: "call_1".to_owned(),
+                namespace: None,
+                name: "read".to_owned(),
+                arguments: serde_json::Map::new(),
+                arguments_error: None,
+                thought_signature: None,
+            },
+            partial: partial.clone(),
+        });
+        stream.push(AssistantMessageEvent::Done {
+            reason: StopReason::ToolUse,
+            message: partial,
+        });
+
+        let result = stream.result().await;
+        let total = result.duration_ms.expect("duration_ms stamped");
+        let ttft = result.ttft_ms.expect("ttft_ms stamped");
+        let thinking = result.thinking_ms.expect("thinking_ms stamped");
+        let reply = result.reply_ms.expect("reply_ms stamped");
+        let tool_args = result.tool_args_ms.expect("tool_args_ms stamped");
+        assert!(
+            ttft + thinking + reply + tool_args <= total,
+            "sum of phase timings ({ttft}+{thinking}+{reply}+{tool_args}) must not exceed total {total}"
+        );
+        let serialized = serde_json::to_value(&result).unwrap();
+        assert_eq!(serialized["ttftMs"], ttft);
+        assert_eq!(serialized["thinkingMs"], thinking);
+        assert_eq!(serialized["replyMs"], reply);
+        assert_eq!(serialized["toolArgsMs"], tool_args);
+    }
+
+    #[tokio::test]
+    async fn empty_start_does_not_end_ttft_early_and_preserves_prepopulated_budget() {
+        // 1. Empty slot followed by Error must leave ttft_ms as None.
+        let err_stream = create_assistant_message_event_stream();
+        let err_msg = pi_ai::faux::faux_assistant_message(vec![], Some(StopReason::Error));
+        err_stream.push(AssistantMessageEvent::TextStart {
+            content_index: 0,
+            partial: err_msg.clone(),
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(12)).await;
+        err_stream.push(AssistantMessageEvent::Error {
+            reason: StopReason::Error,
+            error: err_msg,
+        });
+        let res_err = err_stream.result().await;
+        assert_eq!(res_err.ttft_ms, None);
+        assert_eq!(res_err.reply_ms, None);
+
+        // 2. Empty Start at t=0, first non-empty delta after 25ms -> ttft_ms >= 20ms.
+        let delayed = create_assistant_message_event_stream();
+        let mut msg = pi_ai::faux::faux_text_message("hi");
+        delayed.push(AssistantMessageEvent::TextStart {
+            content_index: 0,
+            partial: msg.clone(),
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        delayed.push(AssistantMessageEvent::TextDelta {
+            content_index: 0,
+            delta: "hi".to_owned(),
+            partial: msg.clone(),
+        });
+        delayed.push(AssistantMessageEvent::TextEnd {
+            content_index: 0,
+            content: "hi".to_owned(),
+            partial: msg.clone(),
+        });
+        // Pre-populate reply_ms=80 inside duration_ms=100 -> total must stay <= 100.
+        msg.duration_ms = Some(100);
+        msg.reply_ms = Some(80);
+        delayed.push(AssistantMessageEvent::Done {
+            reason: StopReason::Stop,
+            message: msg,
+        });
+        let res_delayed = delayed.result().await;
+        let ttft = res_delayed.ttft_ms.expect("ttft stamped on first delta");
+        let reply = res_delayed.reply_ms.expect("prepopulated reply kept");
+        assert!(
+            ttft >= 15,
+            "ttft should reflect delayed content, got {ttft}"
+        );
+        assert!(
+            ttft + reply <= 100,
+            "sum ({ttft}+{reply}) must stay within duration_ms=100"
+        );
+
+        // 3. ToolCallStart carrying non-empty initial arguments starts ToolArgs timing immediately (R1-P2-04).
+        let tc_stream = create_assistant_message_event_stream();
+        let mut args = serde_json::Map::new();
+        args.insert("path".to_owned(), serde_json::json!("C:/test.txt"));
+        let tc = pi_ai::ToolCall {
+            id: "tc-init-1".to_owned(),
+            name: "read".to_owned(),
+            arguments: args,
+            thought_signature: None,
+            namespace: None,
+            arguments_error: None,
+        };
+        let tc_msg = pi_ai::faux::faux_assistant_message(
+            vec![pi_ai::ContentBlock::ToolCall(tc.clone())],
+            Some(StopReason::ToolUse),
+        );
+        tc_stream.push(AssistantMessageEvent::ToolCallStart {
+            content_index: 0,
+            partial: tc_msg.clone(),
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(22)).await;
+        tc_stream.push(AssistantMessageEvent::ToolCallEnd {
+            content_index: 0,
+            tool_call: tc,
+            partial: tc_msg.clone(),
+        });
+        tc_stream.push(AssistantMessageEvent::Done {
+            reason: StopReason::ToolUse,
+            message: tc_msg,
+        });
+        let res_tc = tc_stream.result().await;
+        assert!(
+            res_tc.ttft_ms.is_some(),
+            "ttft must be stamped on non-empty ToolCallStart"
+        );
+        assert!(
+            res_tc.tool_args_ms.unwrap_or(0) >= 15,
+            "tool_args_ms must capture delay between non-empty ToolCallStart and End, got {:?}",
+            res_tc.tool_args_ms
+        );
+    }
 }

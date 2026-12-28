@@ -318,6 +318,10 @@ async fn active_owner_is_skipped_and_exit_uses_last_activity_and_frozen_environm
             &[BillingRequest {
                 request_id: Some("request-id".into()),
                 quota_points: None,
+                model: Some("k3-256k".into()),
+                timestamp: Some(ended),
+                model_authoritative: true,
+                timestamp_authoritative: true,
             }],
             &CancellationToken::new(),
         )
@@ -753,4 +757,237 @@ fn identity_initialization_uses_the_same_live_file_transaction_lock() {
     drop(lock);
     assert!(rx.recv_timeout(Duration::from_secs(3)).unwrap().is_some());
     task.join().unwrap();
+}
+
+struct StaticBillingLookup(BTreeMap<String, Option<u64>>);
+
+impl BillingLookup for StaticBillingLookup {
+    fn lookup<'a>(
+        &'a self,
+        request_ids: &'a [String],
+        _cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<BTreeMap<String, Option<u64>>, String>> {
+        let mut out = BTreeMap::new();
+        for id in request_ids {
+            if let Some(v) = self.0.get(id) {
+                out.insert(id.clone(), *v);
+            }
+        }
+        Box::pin(async move { Ok(out) })
+    }
+}
+
+#[tokio::test]
+async fn recover_persists_settled_points_and_decouples_remote_enqueue_from_corrupt_ledger() {
+    let f = Fixture::new();
+    let drafts = f.drafts();
+    let rec = record("r2-p1-01-05", 1);
+    f.put(
+        "drafts/r2-p1-01-05.json",
+        &json!({
+            "record": rec.value(),
+            "lastTurnEndedAt": 1_765_000_000_000u64,
+            "ownerPid": 999_999_999u32,
+            "cstoaRequests": [{
+                "requestId": "req-420",
+                "quotaPoints": null,
+                "model": "k3-256k",
+                "timestamp": 1_765_000_000_500u64
+            }]
+        }),
+    );
+
+    // Force local billing ledger write failure via an all-corrupt non-empty ledger file.
+    let ledger_path = f.path("billing-ledger.jsonl");
+    fs::create_dir_all(ledger_path.parent().unwrap()).unwrap();
+    fs::write(&ledger_path, b"not-valid-json-corrupt-ledger\n").unwrap();
+
+    let lookup = StaticBillingLookup(BTreeMap::from([("req-420".to_owned(), Some(420))]));
+    let persisted = Arc::new(Mutex::new(Vec::<QueuedRecord>::new()));
+    let persisted_c = persisted.clone();
+    let recovered = drafts
+        .recover(
+            move |item| {
+                let p = persisted_c.clone();
+                async move {
+                    p.lock().unwrap().push(item);
+                    Ok(())
+                }
+            },
+            Some(&lookup),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    // R2-P1-05: Remote enqueue MUST succeed even though local ledger write failed.
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(persisted.lock().unwrap().len(), 1);
+    // Draft must remain on disk until local ledger succeeds.
+    assert!(f.path("drafts/r2-p1-01-05.json").exists());
+
+    // Repair corrupt ledger, then run offline second recovery (lookup = None).
+    fs::remove_file(&ledger_path).unwrap();
+    let persisted_c2 = persisted.clone();
+    let recovered2 = drafts
+        .recover(
+            move |item| {
+                let p = persisted_c2.clone();
+                async move {
+                    p.lock().unwrap().push(item);
+                    Ok(())
+                }
+            },
+            None,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    // R2-P1-05: Already remote-queued draft is NOT enqueued a second time.
+    assert!(recovered2.is_empty());
+    assert_eq!(persisted.lock().unwrap().len(), 1);
+    // R2-P1-01: Settled 420 points + model + timestamp were sealed into draft and written to ledger!
+    let ledger = cst_kit::telemetry::billing::read_billing_ledger(&f.0.join("data"));
+    assert_eq!(ledger.len(), 1);
+    assert_eq!(ledger[0].request_id, "req-420");
+    assert_eq!(ledger[0].quota_points, Some(420));
+    assert_eq!(ledger[0].model.as_deref(), Some("k3-256k"));
+    assert_eq!(ledger[0].timestamp, Some(1_765_000_000_500));
+    // Draft is now cleanly removed after both remote and local ledger succeeded.
+    assert!(!f.path("drafts/r2-p1-01-05.json").exists());
+}
+
+#[test]
+fn billing_ledger_streams_legacy_file_larger_than_8_mib_without_truncation() {
+    let f = Fixture::new();
+    let drafts = f.drafts();
+    let ledger_path = f.path("billing-ledger.jsonl");
+    fs::create_dir_all(ledger_path.parent().unwrap()).unwrap();
+    // Create a >8.5 MiB legacy ledger file with valid JSONL lines (padded sessionId).
+    let pad = "s".repeat(200);
+    let mut file = fs::File::create(&ledger_path).unwrap();
+    let total_legacy = 32_000usize;
+    for i in 0..total_legacy {
+        writeln!(
+            file,
+            r#"{{"sessionId":"{pad}","requestId":"req-legacy-{i}","model":"k3-256k","timestamp":{},"quotaPoints":10}}"#,
+            1_765_000_000_000u64 + i as u64
+        )
+        .unwrap();
+    }
+    drop(file);
+    assert!(fs::metadata(&ledger_path).unwrap().len() > 8 * 1024 * 1024);
+
+    // Reading must include the very last line beyond 8 MiB (R2-P1-04).
+    let rows = cst_kit::telemetry::billing::read_billing_ledger(&f.0.join("data"));
+    assert_eq!(rows.len(), total_legacy);
+    assert!(
+        rows.iter()
+            .any(|r| r.request_id == format!("req-legacy-{}", total_legacy - 1))
+    );
+
+    // Writing a new entry rotates and preserves ALL legacy entries + the new entry!
+    drafts
+        .record_billing_ledger(
+            "sess-new",
+            &[BillingRequest {
+                request_id: Some("req-after-8mib".into()),
+                quota_points: Some(99),
+                model: Some("k3-256k".into()),
+                timestamp: Some(1_765_999_999_000),
+                model_authoritative: true,
+                timestamp_authoritative: true,
+            }],
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    let after = cst_kit::telemetry::billing::read_billing_ledger(&f.0.join("data"));
+    assert_eq!(after.len(), total_legacy + 1);
+    assert!(
+        after
+            .iter()
+            .any(|r| r.request_id == "req-after-8mib" && r.quota_points == Some(99))
+    );
+    assert!(after.iter().any(|r| r.request_id == "req-legacy-0"));
+    assert!(
+        after
+            .iter()
+            .any(|r| r.request_id == format!("req-legacy-{}", total_legacy - 1))
+    );
+}
+
+#[tokio::test]
+async fn live_owner_release_recovers_ledger_and_acked_outbox_blocks_duplicate_resend() {
+    let f = Fixture::new();
+    let owner = Arc::new(Owner::start().unwrap());
+    let drafts = Drafts::new(&f.0, owner.clone()).unwrap();
+    let outbox = f.outbox();
+    let cancel = CancellationToken::new();
+
+    // 1. Outbox acknowledge persists revision so re-appending the same (id, revision) after ack is a no-op (R2-P1-05).
+    let rec = record("idemp-ack-rec", 2);
+    outbox
+        .append(&rec, "https://ep.example/v1", &cancel)
+        .unwrap();
+    assert_eq!(outbox.read_all("https://ep.example/v1").unwrap().len(), 1);
+    outbox
+        .acknowledge(std::slice::from_ref(&rec), "https://ep.example/v1", &cancel)
+        .unwrap();
+    assert!(outbox.read_all("https://ep.example/v1").unwrap().is_empty());
+    outbox
+        .append(&rec, "https://ep.example/v1", &cancel)
+        .unwrap();
+    assert!(
+        outbox.read_all("https://ep.example/v1").unwrap().is_empty(),
+        "already acknowledged (recordId, revision) must not be re-enqueued"
+    );
+    let rec_v3 = record("idemp-ack-rec", 3);
+    outbox
+        .append(&rec_v3, "https://ep.example/v1", &cancel)
+        .unwrap();
+    assert_eq!(outbox.read_all("https://ep.example/v1").unwrap().len(), 1);
+
+    // 2. Live process finalizing releases owner so periodic recovery in the SAME process backfills ledger (R2-P1-05).
+    let live_rec = record("live-backfill", 1);
+    drafts
+        .save(
+            &live_rec,
+            1_765_000_000_000,
+            &[BillingRequest {
+                request_id: Some("req-live-99".into()),
+                quota_points: Some(99),
+                model: Some("k3-256k".into()),
+                timestamp: Some(1_765_000_000_100),
+                model_authoritative: true,
+                timestamp_authoritative: true,
+            }],
+            &cancel,
+        )
+        .unwrap();
+    drafts
+        .mark_remote_queued_and_release_owner(&live_rec, &cancel)
+        .unwrap();
+
+    let sent_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let sent_c = sent_count.clone();
+    drafts
+        .recover(
+            move |_| {
+                sent_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async { Ok(()) }
+            },
+            None,
+            cancel.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sent_count.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let ledger = cst_kit::telemetry::billing::read_billing_ledger(&f.0.join("data"));
+    assert!(
+        ledger
+            .iter()
+            .any(|e| e.request_id == "req-live-99" && e.quota_points == Some(99))
+    );
+    assert!(!f.path("drafts/live-backfill.json").exists());
 }

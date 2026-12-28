@@ -602,10 +602,11 @@ impl AgentSession {
         branch_entries: &[SessionEntry],
         model: &Model,
         custom_instructions: Option<String>,
-        _reason: CompactionReason,
+        reason: CompactionReason,
         _will_retry: bool,
         cancel_token: CancellationToken,
     ) -> Result<CompactionResult, (bool, String)> {
+        let started = std::time::Instant::now();
         let mut from_extension = false;
         let mut ext_compaction: Option<CompactionResult> = None;
 
@@ -657,12 +658,21 @@ impl AgentSession {
             return Err((true, "Compaction cancelled".to_owned()));
         }
 
+        let duration_ms = started.elapsed().as_millis() as u64;
+        let trigger = match reason {
+            CompactionReason::Manual => "manual",
+            CompactionReason::Threshold => "threshold",
+            CompactionReason::Overflow => "overflow",
+        };
         let comp_id = self
             .with_session_manager_internal(|sm| {
-                sm.append_compaction(
+                sm.append_compaction_with_metrics(
                     &base_result.summary,
                     Some(base_result.first_kept_entry_id.clone()),
                     base_result.tokens_before,
+                    base_result.estimated_tokens_after,
+                    Some(duration_ms),
+                    Some(trigger.to_owned()),
                     base_result.details.clone(),
                     Some(from_extension),
                     base_result.usage.clone(),

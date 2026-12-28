@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_core::Stream;
 use serde::{Deserialize, Serialize};
@@ -747,6 +747,14 @@ pub struct AssistantMessage {
     pub timestamp: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttft_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_args_ms: Option<u64>,
 }
 
 impl AssistantMessage {
@@ -770,6 +778,10 @@ impl AssistantMessage {
             end_turn: None,
             timestamp: now_ms(),
             duration_ms: None,
+            ttft_ms: None,
+            thinking_ms: None,
+            reply_ms: None,
+            tool_args_ms: None,
         }
     }
 
@@ -1495,12 +1507,183 @@ impl std::fmt::Debug for ClassifierOptions {
 // AssistantMessageEventStream (对照 src/utils/event-stream.ts)
 // =============================================================================
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StreamTimingPhase {
+    Thinking,
+    Reply,
+    ToolArgs,
+}
+
+#[derive(Default)]
+struct StreamTimingTracker {
+    ttft_ms: Option<u64>,
+    active_phase: Option<(StreamTimingPhase, Instant)>,
+    thinking: Duration,
+    reply: Duration,
+    tool_args: Duration,
+    saw_thinking: bool,
+    saw_reply: bool,
+    saw_tool_args: bool,
+}
+
+impl StreamTimingTracker {
+    fn flush_phase(&mut self, now: Instant) {
+        if let Some((phase, since)) = self.active_phase.take() {
+            let delta = now.saturating_duration_since(since);
+            match phase {
+                StreamTimingPhase::Thinking => self.thinking += delta,
+                StreamTimingPhase::Reply => self.reply += delta,
+                StreamTimingPhase::ToolArgs => self.tool_args += delta,
+            }
+        }
+    }
+
+    fn record_first_content(&mut self, started_instant: Instant, now: Instant) {
+        if self.ttft_ms.is_none() {
+            self.ttft_ms = Some(now.saturating_duration_since(started_instant).as_millis() as u64);
+        }
+    }
+
+    fn enter_phase(&mut self, phase: StreamTimingPhase, started_instant: Instant, now: Instant) {
+        self.record_first_content(started_instant, now);
+        match phase {
+            StreamTimingPhase::Thinking => self.saw_thinking = true,
+            StreamTimingPhase::Reply => self.saw_reply = true,
+            StreamTimingPhase::ToolArgs => self.saw_tool_args = true,
+        }
+        if self.active_phase.is_some_and(|(cur, _)| cur == phase) {
+            return;
+        }
+        self.flush_phase(now);
+        self.active_phase = Some((phase, now));
+    }
+
+    fn leave_phase(&mut self, phase: StreamTimingPhase, now: Instant) {
+        if self.active_phase.is_some_and(|(cur, _)| cur == phase) {
+            self.flush_phase(now);
+        }
+    }
+
+    fn observe(&mut self, event: &AssistantMessageEvent, started_instant: Instant) {
+        let now = Instant::now();
+        match event {
+            // 空 Start 只登记内容槽，不提前结束首 Token 等待，也不打开阶段计时；
+            // 若 ToolCallStart 已携带非空初始参数（如 Responses 首包直出参数），则立即启动 ToolArgs 计时（R1-P2-04）。
+            AssistantMessageEvent::ThinkingStart { .. }
+            | AssistantMessageEvent::TextStart { .. }
+            | AssistantMessageEvent::Start { .. } => {}
+            AssistantMessageEvent::ToolCallStart {
+                content_index,
+                partial,
+            } => {
+                if let Some(ContentBlock::ToolCall(tc)) = partial.content.get(*content_index)
+                    && !tc.arguments.is_empty()
+                {
+                    self.enter_phase(StreamTimingPhase::ToolArgs, started_instant, now);
+                }
+            }
+            AssistantMessageEvent::ThinkingDelta { delta, .. } => {
+                if !delta.is_empty() {
+                    self.enter_phase(StreamTimingPhase::Thinking, started_instant, now);
+                }
+            }
+            AssistantMessageEvent::ThinkingEnd { content, .. } => {
+                if !content.is_empty() && !self.saw_thinking {
+                    self.record_first_content(started_instant, now);
+                    self.saw_thinking = true;
+                }
+                self.leave_phase(StreamTimingPhase::Thinking, now);
+            }
+            AssistantMessageEvent::TextDelta { delta, .. } => {
+                if !delta.is_empty() {
+                    self.enter_phase(StreamTimingPhase::Reply, started_instant, now);
+                }
+            }
+            AssistantMessageEvent::TextEnd { content, .. } => {
+                if !content.is_empty() && !self.saw_reply {
+                    self.record_first_content(started_instant, now);
+                    self.saw_reply = true;
+                }
+                self.leave_phase(StreamTimingPhase::Reply, now);
+            }
+            AssistantMessageEvent::ToolCallDelta { delta, .. } => {
+                if !delta.is_empty() {
+                    self.enter_phase(StreamTimingPhase::ToolArgs, started_instant, now);
+                }
+            }
+            AssistantMessageEvent::ToolCallEnd { tool_call, .. } => {
+                if !tool_call.name.is_empty() && !self.saw_tool_args {
+                    self.record_first_content(started_instant, now);
+                    self.saw_tool_args = true;
+                }
+                self.leave_phase(StreamTimingPhase::ToolArgs, now);
+            }
+            AssistantMessageEvent::Done { .. } | AssistantMessageEvent::Error { .. } => {
+                self.flush_phase(now);
+            }
+        }
+    }
+
+    fn stamp(
+        &mut self,
+        message: &mut AssistantMessage,
+        started_at_ms: u64,
+        started_instant: Instant,
+    ) {
+        let now = Instant::now();
+        self.flush_phase(now);
+        if message.duration_ms.is_none() && message.timestamp >= started_at_ms {
+            message.duration_ms =
+                Some(now.saturating_duration_since(started_instant).as_millis() as u64);
+        }
+        let total_cap = message.duration_ms.unwrap_or(u64::MAX);
+
+        // 先对上游已有字段做预算预留与上限归一化，避免后置已有字段导致四项之和超过 duration_ms。
+        let mut remaining = total_cap;
+        for existing in [
+            &mut message.ttft_ms,
+            &mut message.thinking_ms,
+            &mut message.reply_ms,
+            &mut message.tool_args_ms,
+        ] {
+            if let Some(val) = existing.as_mut() {
+                *val = (*val).min(remaining);
+                remaining = remaining.saturating_sub(*val);
+            }
+        }
+
+        let Some(raw_ttft) = self.ttft_ms else {
+            return;
+        };
+        if message.ttft_ms.is_none() {
+            let ms = raw_ttft.min(remaining);
+            message.ttft_ms = Some(ms);
+            remaining = remaining.saturating_sub(ms);
+        }
+        if message.thinking_ms.is_none() && self.saw_thinking {
+            let ms = (self.thinking.as_millis() as u64).min(remaining);
+            message.thinking_ms = Some(ms);
+            remaining = remaining.saturating_sub(ms);
+        }
+        if message.reply_ms.is_none() && self.saw_reply {
+            let ms = (self.reply.as_millis() as u64).min(remaining);
+            message.reply_ms = Some(ms);
+            remaining = remaining.saturating_sub(ms);
+        }
+        if message.tool_args_ms.is_none() && self.saw_tool_args {
+            let ms = (self.tool_args.as_millis() as u64).min(remaining);
+            message.tool_args_ms = Some(ms);
+        }
+    }
+}
+
 struct EventStreamState {
     queue: VecDeque<AssistantMessageEvent>,
     discard_events: bool,
     done: bool,
     final_result: Option<AssistantMessage>,
     waker: Option<Waker>,
+    timing: StreamTimingTracker,
 }
 
 struct EventStreamInner {
@@ -1537,15 +1720,10 @@ impl AssistantMessageEventStream {
                     done: false,
                     final_result: None,
                     waker: None,
+                    timing: StreamTimingTracker::default(),
                 }),
                 result_notify: Notify::new(),
             }),
-        }
-    }
-
-    fn stamp_duration(&self, message: &mut AssistantMessage) {
-        if message.duration_ms.is_none() && message.timestamp >= self.inner.started_at_ms {
-            message.duration_ms = Some(self.inner.started_instant.elapsed().as_millis() as u64);
         }
     }
 
@@ -1555,15 +1733,23 @@ impl AssistantMessageEventStream {
             return;
         }
 
+        guard.timing.observe(&event, self.inner.started_instant);
+
         match &mut event {
             AssistantMessageEvent::Done { message, .. } => {
-                self.stamp_duration(message);
+                guard.timing.stamp(
+                    message,
+                    self.inner.started_at_ms,
+                    self.inner.started_instant,
+                );
                 guard.done = true;
                 guard.final_result = Some(message.clone());
                 self.inner.result_notify.notify_waiters();
             }
             AssistantMessageEvent::Error { error, .. } => {
-                self.stamp_duration(error);
+                guard
+                    .timing
+                    .stamp(error, self.inner.started_at_ms, self.inner.started_instant);
                 guard.done = true;
                 guard.final_result = Some(error.clone());
                 self.inner.result_notify.notify_waiters();
@@ -1583,7 +1769,11 @@ impl AssistantMessageEventStream {
         let mut guard = self.inner.state.lock().expect("event stream lock poisoned");
         if let Some(mut msg) = result {
             if !guard.done {
-                self.stamp_duration(&mut msg);
+                guard.timing.stamp(
+                    &mut msg,
+                    self.inner.started_at_ms,
+                    self.inner.started_instant,
+                );
             }
             if guard.final_result.is_none() {
                 guard.final_result = Some(msg);

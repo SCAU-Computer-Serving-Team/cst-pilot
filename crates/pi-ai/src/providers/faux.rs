@@ -65,6 +65,10 @@ pub fn faux_assistant_message(
         end_turn: None,
         timestamp: now_ms(),
         duration_ms: None,
+        ttft_ms: None,
+        thinking_ms: None,
+        reply_ms: None,
+        tool_args_ms: None,
     }
 }
 

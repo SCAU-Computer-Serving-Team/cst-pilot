@@ -378,6 +378,8 @@ impl AgentSession {
                             .as_ref()
                             .map_or(0, |s| Arc::as_ptr(&s.inner) as usize);
                         Box::pin(RUN_SESSION.scope(id, async move {
+                            let model_provider = model.provider.clone();
+                            let model_id = model.id.clone();
                             let headers = match previous {
                                 Some(cb) => {
                                     let changed = cb(headers.clone(), model).await;
@@ -385,7 +387,13 @@ impl AgentSession {
                                 }
                                 None => headers,
                             };
-                            let headers = runner.emit_before_provider_headers(headers).await;
+                            let headers = runner
+                                .emit_before_provider_headers_with_model(
+                                    headers,
+                                    Some(model_provider.as_str()),
+                                    Some(model_id.as_str()),
+                                )
+                                .await;
                             if runner.runtime().check_active().is_err()
                                 || session.is_none_or(|s| s.ensure_runtime_writable().is_err())
                             {

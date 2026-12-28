@@ -1078,6 +1078,10 @@ mod tests {
                 end_turn: None,
                 timestamp: ts,
                 duration_ms: None,
+                ttft_ms: None,
+                thinking_ms: None,
+                reply_ms: None,
+                tool_args_ms: None,
             }),
         })
     }
@@ -1153,6 +1157,9 @@ mod tests {
                 first_kept_entry_id: "a_cur".into(),
                 first_kept_entry_index: None,
                 tokens_before: 1000,
+                tokens_after: None,
+                duration_ms: None,
+                trigger: None,
                 details: None,
                 usage: None,
                 from_hook: None,

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use pi_agent::{AgentMessage, AgentStreamFn, get_agent_current_system_message};
 use pi_ai::{
@@ -349,6 +349,29 @@ pub fn live_context_usage_for_branch(
     context_window: u64,
     streaming_delta_tokens: u64,
 ) -> Option<LiveContextUsage> {
+    live_context_usage_for_branch_with_options(
+        projection,
+        branch,
+        context_window,
+        streaming_delta_tokens,
+        None,
+        None,
+        None,
+    )
+}
+
+/// Live context monitor snapshot allowing callers to supply exact hash-verified image hook
+/// character mappings (or `Some(&HashMap::new())` when `projection.messages` are already expanded),
+/// the verified `app/skills` root directory, and the session working directory for relative paths.
+pub fn live_context_usage_for_branch_with_options(
+    projection: &SessionProjection,
+    branch: &[SessionEntry],
+    context_window: u64,
+    streaming_delta_tokens: u64,
+    extra_hook_chars_by_msg_index: Option<&HashMap<usize, usize>>,
+    skills_root: Option<&std::path::Path>,
+    session_cwd: Option<&std::path::Path>,
+) -> Option<LiveContextUsage> {
     if context_window == 0 {
         return None;
     }
@@ -366,35 +389,14 @@ pub fn live_context_usage_for_branch(
         ContextUsageSource::Estimated
     };
 
-    let mut breakdown = ContextBreakdown {
-        system: get_agent_current_system_message(&projection.messages)
-            .as_ref()
-            .map_or(0, estimate_system_message_tokens),
-        streaming_delta: streaming_delta_tokens,
-        ..ContextBreakdown::default()
-    };
-    for msg in &projection.messages {
-        match msg {
-            AgentMessage::System(_) => {}
-            AgentMessage::ToolResult(_) => {
-                breakdown.tool_results =
-                    breakdown.tool_results.saturating_add(estimate_tokens(msg));
-            }
-            AgentMessage::Custom(c) if c.role == "compactionSummary" => {
-                breakdown.compaction_summary = breakdown
-                    .compaction_summary
-                    .saturating_add(estimate_tokens(msg));
-            }
-            AgentMessage::Custom(c) if c.role == "branchSummary" => {
-                breakdown.branch_summary = breakdown
-                    .branch_summary
-                    .saturating_add(estimate_tokens(msg));
-            }
-            _ => {
-                breakdown.messages = breakdown.messages.saturating_add(estimate_tokens(msg));
-            }
-        }
-    }
+    let breakdown = compute_context_breakdown_with_options(
+        &projection.messages,
+        branch,
+        streaming_delta_tokens,
+        extra_hook_chars_by_msg_index,
+        skills_root,
+        session_cwd,
+    );
 
     Some(LiveContextUsage {
         tokens,
@@ -404,6 +406,432 @@ pub fn live_context_usage_for_branch(
         streaming_delta_tokens,
         breakdown,
     })
+}
+
+const IMAGE_ENV_CONTEXT_CUSTOM_TYPE: &str = "cst-image-env-context";
+const IMAGE_ENV_CONTEXT_FENCE_PREFIX: &str = "[附图环境信息]\n";
+
+/// 若 `read` 工具路径指向 `.../app/skills/<name>/SKILL.md`（拒绝 `.`/`..` 等路径穿越段），返回对应技能名。
+pub fn extract_skill_name_from_read_path(path: &str) -> Option<String> {
+    let normalized = path.trim().replace('\\', "/");
+    let parts: Vec<&str> = normalized.split('/').filter(|p| !p.is_empty()).collect();
+    if parts.len() < 4 || parts.iter().any(|p| *p == "." || *p == "..") {
+        return None;
+    }
+    if !parts[parts.len() - 1].eq_ignore_ascii_case("SKILL.md") {
+        return None;
+    }
+    if !parts[parts.len() - 3].eq_ignore_ascii_case("skills")
+        || !parts[parts.len() - 4].eq_ignore_ascii_case("app")
+    {
+        return None;
+    }
+    let name = parts[parts.len() - 2].trim();
+    if name.is_empty() || name == "." || name == ".." {
+        return None;
+    }
+    Some(name.to_owned())
+}
+
+/// 在已知应用 `app/skills` 根目录时，优先按绝对路径或 `session_cwd` 解析后严格核对路径归属（R1-P2-02）。
+/// 无法确认相对路径属于套件技能根时返回 `None`，保留为普通工具结果。
+pub fn extract_skill_name_under_root(
+    path: &str,
+    skills_root: Option<&std::path::Path>,
+    session_cwd: Option<&std::path::Path>,
+) -> Option<String> {
+    let name = extract_skill_name_from_read_path(path)?;
+    let Some(root) = skills_root else {
+        return Some(name);
+    };
+    let normalize_for_cmp = |raw: &str| -> String {
+        let s = raw.trim().replace('\\', "/");
+        let s = s.strip_prefix("//?/").unwrap_or(&s);
+        let collapsed: Vec<&str> = s.split('/').filter(|p| !p.is_empty()).collect();
+        let leading_slash = s.starts_with('/');
+        let mut out = if leading_slash {
+            format!("/{}", collapsed.join("/"))
+        } else {
+            collapsed.join("/")
+        };
+        out.make_ascii_lowercase();
+        out
+    };
+    let root_norm = normalize_for_cmp(&root.to_string_lossy());
+    if root_norm.is_empty() {
+        return Some(name);
+    }
+    let expected = format!("{root_norm}/{}/skill.md", name.to_ascii_lowercase());
+    let raw_trimmed = path.trim().replace('\\', "/");
+    let is_absolute =
+        raw_trimmed.starts_with('/') || raw_trimmed.as_bytes().get(1).is_some_and(|b| *b == b':');
+    if is_absolute {
+        let path_norm = normalize_for_cmp(path);
+        return (path_norm == expected).then_some(name);
+    }
+    // 相对路径必须通过实际工作目录解析并严格命中套件技能根，未知工作目录时绝不误计（R1-P2-02）。
+    let cwd = session_cwd?;
+    if cwd.to_string_lossy().trim().is_empty() {
+        return None;
+    }
+    let joined_norm = normalize_for_cmp(&cwd.join(path.trim()).to_string_lossy());
+    (joined_norm == expected).then_some(name)
+}
+
+/// 优先从 `read` 工具结果 `details.path`（规范化绝对路径）核对技能归属，旧日志缺失时回退调用参数与 `session_cwd`（R1-P2-02）。
+pub fn resolve_skill_name_for_read(
+    details_path: Option<&str>,
+    call_path: Option<&str>,
+    skills_root: Option<&std::path::Path>,
+    session_cwd: Option<&std::path::Path>,
+) -> Option<String> {
+    if let Some(dp) = details_path.map(str::trim).filter(|s| !s.is_empty()) {
+        return extract_skill_name_under_root(dp, skills_root, session_cwd);
+    }
+    let cp = call_path.map(str::trim).filter(|s| !s.is_empty())?;
+    extract_skill_name_under_root(cp, skills_root, session_cwd)
+}
+
+struct ImageEnvBindingLite {
+    image_index: Option<usize>,
+    summary: String,
+}
+
+fn collect_image_env_bindings_by_timestamp(
+    branch: &[SessionEntry],
+) -> HashMap<u64, Vec<ImageEnvBindingLite>> {
+    let user_ts_by_entry_id: HashMap<&str, u64> = branch
+        .iter()
+        .filter_map(|e| match e {
+            SessionEntry::Message(m) if m.message.role() == "user" => {
+                Some((m.id.as_str(), m.message.timestamp()))
+            }
+            _ => None,
+        })
+        .collect();
+
+    let mut bindings_by_ts: HashMap<u64, Vec<ImageEnvBindingLite>> = HashMap::new();
+    for entry in branch {
+        let SessionEntry::Custom(custom) = entry else {
+            continue;
+        };
+        if custom.custom_type != IMAGE_ENV_CONTEXT_CUSTOM_TYPE {
+            continue;
+        }
+        let Some(data) = custom.data.as_ref() else {
+            continue;
+        };
+        let ts = if let Some(user_id) = data.get("userEntryId").and_then(Value::as_str) {
+            let Some(&resolved) = user_ts_by_entry_id.get(user_id) else {
+                continue;
+            };
+            resolved
+        } else if let Some(raw_ts) = data.get("messageTimestamp").and_then(Value::as_u64) {
+            raw_ts
+        } else {
+            continue;
+        };
+        let Some(images) = data.get("images").and_then(Value::as_array) else {
+            continue;
+        };
+        for item in images {
+            let Some(env_ctx) = item.get("envContext") else {
+                continue;
+            };
+            // 仅计入实际会注入模型的非空 summaryText，绝不将原始 JSON 计入 Hooks。
+            let Some(summary) = env_ctx
+                .get("summaryText")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let image_index = item
+                .get("imageIndex")
+                .or_else(|| item.get("image_index"))
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok());
+            bindings_by_ts
+                .entry(ts)
+                .or_default()
+                .push(ImageEnvBindingLite {
+                    image_index,
+                    summary: summary.to_owned(),
+                });
+        }
+    }
+    bindings_by_ts
+}
+
+fn estimate_matched_image_env_chars(image_count: usize, bindings: &[ImageEnvBindingLite]) -> usize {
+    if image_count == 0 || bindings.is_empty() {
+        return 0;
+    }
+    let mut used_slots = vec![false; image_count];
+    let mut summaries = Vec::new();
+    for b in bindings {
+        let slot = if let Some(idx) = b.image_index {
+            (idx < image_count && !used_slots[idx]).then_some(idx)
+        } else {
+            used_slots.iter().position(|used| !*used)
+        };
+        let Some(slot) = slot else {
+            continue;
+        };
+        used_slots[slot] = true;
+        summaries.push(b.summary.as_str());
+    }
+    if summaries.is_empty() {
+        0
+    } else {
+        IMAGE_ENV_CONTEXT_FENCE_PREFIX.len() + summaries.join("\n---\n").len()
+    }
+}
+
+fn split_user_text_skill_and_dialog_chars(text: &str) -> (usize, usize) {
+    if let Some(parsed) = crate::agent_session::parse_skill_block(text) {
+        let user_chars = parsed.user_message.as_ref().map_or(0, String::len);
+        let skill_chars = text.len().saturating_sub(user_chars);
+        (skill_chars, user_chars)
+    } else {
+        (0, text.len())
+    }
+}
+
+/// 计算上下文各构成大类 Token 分布（覆盖 8 类原始分项，支持 `cst-image-env-context` 静态与内存展开去重）。
+pub fn compute_context_breakdown(
+    messages: &[AgentMessage],
+    branch: &[SessionEntry],
+    streaming_delta_tokens: u64,
+) -> ContextBreakdown {
+    compute_context_breakdown_with_hooks(messages, branch, streaming_delta_tokens, None)
+}
+
+/// 允许业务层传入经真实图片哈希与槽位匹配后的每条消息有效注入字符数（`msg_index -> fenced_len`）。
+pub fn compute_context_breakdown_with_hooks(
+    messages: &[AgentMessage],
+    branch: &[SessionEntry],
+    streaming_delta_tokens: u64,
+    extra_hook_chars_by_msg_index: Option<&HashMap<usize, usize>>,
+) -> ContextBreakdown {
+    compute_context_breakdown_with_options(
+        messages,
+        branch,
+        streaming_delta_tokens,
+        extra_hook_chars_by_msg_index,
+        None,
+        None,
+    )
+}
+
+/// 支持同时传入精确附图注入映射（已展开消息传 `Some(&HashMap::new())`）、校验后的 `app/skills` 根目录与会话工作目录。
+pub fn compute_context_breakdown_with_options(
+    messages: &[AgentMessage],
+    branch: &[SessionEntry],
+    streaming_delta_tokens: u64,
+    extra_hook_chars_by_msg_index: Option<&HashMap<usize, usize>>,
+    skills_root: Option<&std::path::Path>,
+    session_cwd: Option<&std::path::Path>,
+) -> ContextBreakdown {
+    let mut breakdown = ContextBreakdown {
+        streaming_delta: streaming_delta_tokens,
+        ..ContextBreakdown::default()
+    };
+
+    if let Some(sys) = get_agent_current_system_message(messages) {
+        breakdown.system = estimate_system_prompt_only_tokens(&sys);
+        breakdown.tool_definitions = estimate_tool_definitions_tokens(&sys);
+    }
+
+    let image_env_bindings = if extra_hook_chars_by_msg_index.is_none() {
+        Some(collect_image_env_bindings_by_timestamp(branch))
+    } else {
+        None
+    };
+    let mut read_call_paths: HashMap<String, String> = HashMap::new();
+
+    for (msg_idx, msg) in messages.iter().enumerate() {
+        match msg {
+            AgentMessage::System(_) => {}
+            AgentMessage::User(u) => {
+                let mut dialog_chars = 0usize;
+                let mut skill_chars = 0usize;
+                let mut hook_chars = 0usize;
+                let mut image_count = 0usize;
+                let mut has_expanded_env_fence = false;
+                match &u.content {
+                    UserContent::Text(text) => {
+                        if text.starts_with(IMAGE_ENV_CONTEXT_FENCE_PREFIX) {
+                            hook_chars += text.len();
+                            has_expanded_env_fence = true;
+                        } else {
+                            let (sk, dl) = split_user_text_skill_and_dialog_chars(text);
+                            skill_chars += sk;
+                            dialog_chars += dl;
+                        }
+                    }
+                    UserContent::Blocks(blocks) => {
+                        for block in blocks {
+                            match block {
+                                UserContentBlock::Text(t) => {
+                                    if t.text.starts_with(IMAGE_ENV_CONTEXT_FENCE_PREFIX) {
+                                        hook_chars += t.text.len();
+                                        has_expanded_env_fence = true;
+                                    } else {
+                                        let (sk, dl) =
+                                            split_user_text_skill_and_dialog_chars(&t.text);
+                                        skill_chars += sk;
+                                        dialog_chars += dl;
+                                    }
+                                }
+                                UserContentBlock::Image(_) => {
+                                    image_count += 1;
+                                    dialog_chars += ESTIMATED_IMAGE_CHARS;
+                                }
+                            }
+                        }
+                    }
+                }
+                if image_count > 0 && !has_expanded_env_fence {
+                    if let Some(exact_map) = extra_hook_chars_by_msg_index {
+                        if let Some(&extra_chars) = exact_map.get(&msg_idx) {
+                            hook_chars += extra_chars;
+                        }
+                    } else if let Some(bindings) = image_env_bindings
+                        .as_ref()
+                        .and_then(|map| map.get(&u.timestamp))
+                    {
+                        hook_chars += estimate_matched_image_env_chars(image_count, bindings);
+                    }
+                }
+                if dialog_chars > 0 {
+                    breakdown.messages = breakdown
+                        .messages
+                        .saturating_add((dialog_chars as u64).div_ceil(4));
+                }
+                if skill_chars > 0 {
+                    breakdown.skills = breakdown
+                        .skills
+                        .saturating_add((skill_chars as u64).div_ceil(4));
+                }
+                if hook_chars > 0 {
+                    breakdown.hooks = breakdown
+                        .hooks
+                        .saturating_add((hook_chars as u64).div_ceil(4));
+                }
+            }
+            AgentMessage::Assistant(a) => {
+                let mut text_chars = 0usize;
+                let mut thinking_chars = 0usize;
+                let mut tool_call_chars = 0usize;
+                for block in &a.content {
+                    match block {
+                        ContentBlock::Text(t) => text_chars += t.text.len(),
+                        ContentBlock::Thinking(th) => thinking_chars += th.thinking.len(),
+                        ContentBlock::ToolCall(tc) => {
+                            tool_call_chars += tc.name.len()
+                                + serde_json::to_string(&tc.arguments).map_or(0, |s| s.len());
+                            if tc.name == "read"
+                                && let Some(path) = tc
+                                    .arguments
+                                    .get("path")
+                                    .or_else(|| tc.arguments.get("file_path"))
+                                    .or_else(|| tc.arguments.get("filePath"))
+                                    .and_then(Value::as_str)
+                            {
+                                read_call_paths.insert(tc.id.clone(), path.to_owned());
+                            }
+                        }
+                    }
+                }
+                if text_chars > 0 {
+                    breakdown.messages = breakdown
+                        .messages
+                        .saturating_add((text_chars as u64).div_ceil(4));
+                }
+                if thinking_chars > 0 {
+                    breakdown.thinking = breakdown
+                        .thinking
+                        .saturating_add((thinking_chars as u64).div_ceil(4));
+                }
+                if tool_call_chars > 0 {
+                    breakdown.tool_calls = breakdown
+                        .tool_calls
+                        .saturating_add((tool_call_chars as u64).div_ceil(4));
+                }
+            }
+            AgentMessage::ToolResult(tr) => {
+                let tokens = estimate_tokens(msg);
+                let details_path = tr
+                    .details
+                    .as_ref()
+                    .and_then(|d| d.get("path"))
+                    .and_then(Value::as_str);
+                let call_path = read_call_paths.get(&tr.tool_call_id).map(String::as_str);
+                if !tr.is_error
+                    && tr.tool_name == "read"
+                    && resolve_skill_name_for_read(
+                        details_path,
+                        call_path,
+                        skills_root,
+                        session_cwd,
+                    )
+                    .is_some()
+                {
+                    breakdown.skills = breakdown.skills.saturating_add(tokens);
+                } else {
+                    breakdown.tool_results = breakdown.tool_results.saturating_add(tokens);
+                }
+            }
+            AgentMessage::Custom(c) => {
+                let tokens = estimate_tokens(msg);
+                match c.role.as_str() {
+                    "compactionSummary" => {
+                        breakdown.compaction_summary =
+                            breakdown.compaction_summary.saturating_add(tokens);
+                    }
+                    "branchSummary" => {
+                        breakdown.branch_summary = breakdown.branch_summary.saturating_add(tokens);
+                    }
+                    "custom" => {
+                        breakdown.hooks = breakdown.hooks.saturating_add(tokens);
+                    }
+                    "bashExecution" => {
+                        breakdown.tool_results = breakdown.tool_results.saturating_add(tokens);
+                    }
+                    _ => {
+                        breakdown.messages = breakdown.messages.saturating_add(tokens);
+                    }
+                }
+            }
+        }
+    }
+
+    breakdown
+}
+
+pub fn estimate_system_prompt_only_tokens(sys: &pi_ai::SystemMessage) -> u64 {
+    let mut chars = match &sys.content {
+        SystemContent::Text(s) => s.len(),
+        SystemContent::Blocks(blocks) => blocks
+            .iter()
+            .map(|SystemTextBlock::Text(t)| t.text.len())
+            .sum(),
+    };
+    if let Some(sections) = &sys.sections {
+        for val in sections.values().flatten() {
+            chars += val.len();
+        }
+    }
+    (chars as u64).div_ceil(4)
+}
+
+pub fn estimate_tool_definitions_tokens(sys: &pi_ai::SystemMessage) -> u64 {
+    let chars = sys.tools_added.as_ref().map_or(0, |tools| {
+        serde_json::to_string(tools).map_or(0, |s| s.len())
+    });
+    (chars as u64).div_ceil(4)
 }
 
 fn estimate_blocks_chars(blocks: &[UserContentBlock]) -> usize {
@@ -1455,5 +1883,359 @@ mod live_context_tests {
         let live = live_context_usage_for_branch(&projection, &branch, 200_000, 0).unwrap();
         assert_eq!(live.source, ContextUsageSource::Hybrid);
         assert_eq!(live.tokens, 20_200);
+    }
+
+    #[test]
+    fn compute_context_breakdown_splits_all_eight_categories_and_image_env_context() {
+        let mut manager = SessionManager::in_memory("/tmp".to_owned(), None, None).unwrap();
+        let mut sections = std::collections::BTreeMap::new();
+        sections.insert("preamble".to_owned(), Some("p".repeat(400)));
+        sections.insert("skills".to_owned(), Some("<skills>s</skills>".repeat(20)));
+        sections.insert("cwd".to_owned(), Some("<cwd>/tmp</cwd>".to_owned()));
+        let sys_msg = pi_ai::SystemMessage {
+            content: SystemContent::Text(String::new()),
+            sections: Some(sections),
+            tools_added: Some(vec![pi_ai::Tool {
+                name: "disk".to_owned(),
+                description: "inspect disks".to_owned(),
+                parameters: serde_json::json!({"type":"object"}),
+                constrained_sampling: None,
+            }]),
+            tools_removed: None,
+            timestamp: 1,
+        };
+        let _ = manager
+            .append_message(AgentMessage::System(sys_msg))
+            .unwrap();
+        let _ = manager
+            .append_custom_message_entry(
+                "cst-env-snapshot",
+                "[运行环境快照] Win11 24H2".to_owned(),
+                true,
+                None,
+            )
+            .unwrap();
+        let _ = manager
+            .append_message(AgentMessage::User(UserMessage {
+                content: UserContent::Text(
+                    "<skill name=\"disk\" location=\"app/skills/disk/SKILL.md\">\nDisk skill body\n</skill>\n\n帮我看 C 盘".to_owned(),
+                ),
+                timestamp: 10,
+            }))
+            .unwrap();
+        let img_user_id = manager
+            .append_message(AgentMessage::User(UserMessage {
+                content: UserContent::Blocks(vec![
+                    UserContentBlock::text("看图"),
+                    UserContentBlock::Image(pi_ai::ImageContent {
+                        mime_type: "image/png".to_owned(),
+                        data: "AAAA".to_owned(),
+                    }),
+                ]),
+                timestamp: 20,
+            }))
+            .unwrap();
+        let _ = manager
+            .append_custom_entry(
+                "cst-image-env-context",
+                Some(serde_json::json!({
+                    "userEntryId": img_user_id,
+                    "messageTimestamp": 20,
+                    "images": [{
+                        "imageIndex": 0,
+                        "imageSha256": "deadbeef",
+                        "envContext": {
+                            "summaryText": "前台窗口：任务管理器 | 进程：Taskmgr.exe (PID 1234)"
+                        }
+                    }]
+                })),
+            )
+            .unwrap();
+
+        let mut args_skill = serde_json::Map::new();
+        args_skill.insert(
+            "path".to_owned(),
+            serde_json::json!("E:\\kit\\app\\skills\\event-log\\SKILL.md"),
+        );
+        let mut args_disk = serde_json::Map::new();
+        args_disk.insert("scope".to_owned(), serde_json::json!("volumes"));
+        let assistant = pi_ai::faux::faux_assistant_message(
+            vec![
+                ContentBlock::Thinking(pi_ai::ThinkingContent::new("t".repeat(120))),
+                ContentBlock::Text(TextContent::new("正在读取")),
+                ContentBlock::ToolCall(pi_ai::ToolCall {
+                    id: "tc-skill".to_owned(),
+                    namespace: None,
+                    name: "read".to_owned(),
+                    arguments: args_skill,
+                    arguments_error: None,
+                    thought_signature: None,
+                }),
+                ContentBlock::ToolCall(pi_ai::ToolCall {
+                    id: "tc-disk".to_owned(),
+                    namespace: None,
+                    name: "disk".to_owned(),
+                    arguments: args_disk,
+                    arguments_error: None,
+                    thought_signature: None,
+                }),
+            ],
+            Some(StopReason::ToolUse),
+        );
+        let _ = manager
+            .append_message(AgentMessage::Assistant(assistant))
+            .unwrap();
+        let _ = manager
+            .append_message(AgentMessage::ToolResult(pi_ai::ToolResultMessage {
+                tool_call_id: "tc-skill".to_owned(),
+                tool_name: "read".to_owned(),
+                content: vec![UserContentBlock::text("s".repeat(200))],
+                details: None,
+                usage: None,
+                nested_calls: None,
+                is_error: false,
+                timestamp: 30,
+                duration_ms: Some(4),
+            }))
+            .unwrap();
+        let _ = manager
+            .append_message(AgentMessage::ToolResult(pi_ai::ToolResultMessage {
+                tool_call_id: "tc-disk".to_owned(),
+                tool_name: "disk".to_owned(),
+                content: vec![UserContentBlock::text("d".repeat(300))],
+                details: None,
+                usage: None,
+                nested_calls: None,
+                is_error: false,
+                timestamp: 31,
+                duration_ms: Some(12),
+            }))
+            .unwrap();
+
+        let branch = manager.get_branch(None);
+        let projection = manager.build_session_projection();
+        let breakdown = compute_context_breakdown(&projection.messages, &branch, 0);
+        assert!(breakdown.system > 0);
+        assert!(breakdown.tool_definitions > 0);
+        assert!(breakdown.messages > 0);
+        assert!(breakdown.thinking > 0);
+        assert!(breakdown.tool_calls > 0);
+        assert!(breakdown.tool_results > 0);
+        assert!(
+            breakdown.skills > 50,
+            "both <skill> and read SKILL.md must enter skills"
+        );
+        assert!(
+            breakdown.hooks > 20,
+            "env snapshot + cst-image-env-context must enter hooks"
+        );
+
+        // Expanded in-memory fence must not double-count cst-image-env-context.
+        let mut expanded_msgs = projection.messages.clone();
+        for msg in &mut expanded_msgs {
+            if let AgentMessage::User(u) = msg
+                && u.timestamp == 20
+                && let UserContent::Blocks(blocks) = &mut u.content
+            {
+                blocks.push(UserContentBlock::text(
+                    "[附图环境信息]\n前台窗口：任务管理器 | 进程：Taskmgr.exe (PID 1234)",
+                ));
+            }
+        }
+        let breakdown_expanded = compute_context_breakdown(&expanded_msgs, &branch, 0);
+        assert_eq!(breakdown.hooks, breakdown_expanded.hooks);
+    }
+
+    #[test]
+    fn append_compaction_with_metrics_populates_tokens_after_and_duration_ms() {
+        let mut manager = SessionManager::in_memory("/tmp".to_owned(), None, None).unwrap();
+        let u1 = manager
+            .append_message(AgentMessage::User(UserMessage {
+                content: UserContent::Text("x".repeat(800)),
+                timestamp: 1,
+            }))
+            .unwrap();
+        let comp_id = manager
+            .append_compaction_with_metrics(
+                "compressed summary",
+                Some(u1),
+                12_000,
+                None,
+                Some(345),
+                Some("threshold".to_owned()),
+                None,
+                Some(false),
+                None,
+            )
+            .unwrap();
+        let Some(SessionEntry::Compaction(saved)) = manager.get_entry(&comp_id) else {
+            panic!("expected compaction entry");
+        };
+        assert_eq!(saved.tokens_before, 12_000);
+        assert!(saved.tokens_after.is_some_and(|v| v > 0));
+        assert_eq!(saved.duration_ms, Some(345));
+        assert_eq!(saved.trigger.as_deref(), Some("threshold"));
+        // Non-app/skills SKILL.md path must not be classified as a skill read.
+        assert_eq!(
+            extract_skill_name_from_read_path("E:\\project\\skills\\demo\\SKILL.md"),
+            None
+        );
+        assert_eq!(
+            extract_skill_name_from_read_path("E:\\kit\\app\\skills\\disk\\SKILL.md").as_deref(),
+            Some("disk")
+        );
+        // R1-P2-02: reject dot-segments and foreign app/skills directories when root is known.
+        assert_eq!(
+            extract_skill_name_from_read_path("E:\\kit\\app\\skills\\..\\SKILL.md"),
+            None
+        );
+        assert_eq!(
+            extract_skill_name_from_read_path("E:\\kit\\app\\skills\\.\\disk\\SKILL.md"),
+            None
+        );
+        let root = std::path::Path::new("E:\\kit\\app\\skills");
+        let kit_cwd = std::path::Path::new("E:\\kit");
+        let other_cwd = std::path::Path::new("E:\\other-project");
+        assert_eq!(
+            extract_skill_name_under_root(
+                "E:\\kit\\app\\skills\\disk\\SKILL.md",
+                Some(root),
+                Some(other_cwd)
+            )
+            .as_deref(),
+            Some("disk")
+        );
+        // Same 4-segment relative path resolves ONLY when cwd is the kit root, NOT another project or unknown cwd.
+        assert_eq!(
+            extract_skill_name_under_root("app/skills/disk/SKILL.md", Some(root), Some(kit_cwd))
+                .as_deref(),
+            Some("disk")
+        );
+        assert_eq!(
+            extract_skill_name_under_root("app/skills/disk/SKILL.md", Some(root), Some(other_cwd)),
+            None
+        );
+        assert_eq!(
+            extract_skill_name_under_root("app/skills/disk/SKILL.md", Some(root), None),
+            None
+        );
+        assert_eq!(
+            extract_skill_name_under_root(
+                "E:\\other\\app\\skills\\disk\\SKILL.md",
+                Some(root),
+                Some(kit_cwd)
+            ),
+            None
+        );
+        // details.path canonical absolute path takes precedence over relative call path.
+        assert_eq!(
+            resolve_skill_name_for_read(
+                Some("E:\\other-project\\app\\skills\\disk\\SKILL.md"),
+                Some("app/skills/disk/SKILL.md"),
+                Some(root),
+                Some(kit_cwd),
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_skill_name_for_read(
+                Some("E:\\kit\\app\\skills\\disk\\SKILL.md"),
+                Some("app/skills/disk/SKILL.md"),
+                Some(root),
+                Some(other_cwd),
+            )
+            .as_deref(),
+            Some("disk")
+        );
+    }
+
+    #[test]
+    fn compute_context_breakdown_with_options_respects_empty_hook_map_and_skills_root() {
+        let mut manager = SessionManager::in_memory("/tmp".to_owned(), None, None).unwrap();
+        let u_id = manager
+            .append_message(AgentMessage::User(UserMessage {
+                content: UserContent::Blocks(vec![
+                    UserContentBlock::text("check image"),
+                    UserContentBlock::Image(pi_ai::ImageContent {
+                        data: "AAAA".to_owned(),
+                        mime_type: "image/png".to_owned(),
+                    }),
+                ]),
+                timestamp: 50,
+            }))
+            .unwrap();
+        // Attach an env context entry for slot 0 (e.g. from an earlier replaced image whose hash no longer matches).
+        manager
+            .append_custom_entry(
+                "cst-image-env-context",
+                Some(serde_json::json!({
+                    "userEntryId": u_id,
+                    "images": [{
+                        "imageIndex": 0,
+                        "imageSha256": "deadbeef",
+                        "envContext": { "summaryText": "Stale screenshot summary that was NOT injected" }
+                    }]
+                })),
+            )
+            .unwrap();
+        // Read a foreign app/skills SKILL.md outside the kit skills root.
+        let mut read_args = serde_json::Map::new();
+        read_args.insert(
+            "path".to_owned(),
+            serde_json::Value::String("E:\\other-repo\\app\\skills\\demo\\SKILL.md".to_owned()),
+        );
+        let assistant_msg: pi_ai::AssistantMessage = serde_json::from_value(serde_json::json!({
+            "role": "assistant",
+            "content": [{
+                "type": "toolCall",
+                "id": "tc-foreign",
+                "name": "read",
+                "arguments": read_args
+            }],
+            "api": "openai-completions",
+            "provider": "cstoa",
+            "model": "k3-256k",
+            "usage": {
+                "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0,
+                "cost": { "input": 0.0, "output": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0, "total": 0.0 }
+            },
+            "stopReason": "toolUse",
+            "timestamp": 51
+        }))
+        .unwrap();
+        manager
+            .append_message(AgentMessage::Assistant(assistant_msg))
+            .unwrap();
+        manager
+            .append_message(AgentMessage::ToolResult(pi_ai::ToolResultMessage {
+                tool_call_id: "tc-foreign".to_owned(),
+                tool_name: "read".to_owned(),
+                content: vec![UserContentBlock::text("s".repeat(400))],
+                details: None,
+                usage: None,
+                nested_calls: None,
+                is_error: false,
+                timestamp: 52,
+                duration_ms: Some(5),
+            }))
+            .unwrap();
+
+        let branch = manager.get_branch(None);
+        let projection = manager.build_session_projection();
+        let empty_hooks = HashMap::new();
+        let skills_root = std::path::Path::new("E:\\kit\\app\\skills");
+        let bd = compute_context_breakdown_with_options(
+            &projection.messages,
+            &branch,
+            0,
+            Some(&empty_hooks),
+            Some(skills_root),
+            Some(std::path::Path::new("E:\\other-repo")),
+        );
+        // With exact hook map empty (because hash did not match during expansion), hooks must be 0.
+        assert_eq!(bd.hooks, 0);
+        // Foreign app/skills read must go to tool_results, not skills.
+        assert_eq!(bd.skills, 0);
+        assert!(bd.tool_results >= 100);
     }
 }
