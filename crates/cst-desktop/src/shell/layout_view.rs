@@ -117,6 +117,7 @@ impl AppShell {
                     }
                 }
             },
+            ShellRoute::Insights => mount_body_entity(&self.insights_view, allow_body_cache),
             ShellRoute::AllSessions => mount_body_entity(&self.all_sessions_view, allow_body_cache),
             ShellRoute::Settings => mount_body_entity(&self.settings_view, allow_body_cache),
             ShellRoute::Login => mount_body_entity(&self.login_view, allow_body_cache),
@@ -373,7 +374,9 @@ impl AppShell {
                         e4.update(cx, |this, cx| {
                             this.sidebar_batch_mode = false;
                             this.sidebar_selected_ids.clear();
-                            this.show_top_notice("本地用量仪表盘将在后续版本开放。", cx);
+                            this.set_route(ShellRoute::Insights, cx);
+                            this.insights_view
+                                .update(cx, |view, cx| view.open_overview(cx));
                         });
                     }),
                     on_select_view: Rc::new(move |view, w, cx| {

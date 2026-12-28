@@ -50,6 +50,7 @@ pub enum WorkbenchEvent {
         from_keyboard: bool,
     },
     OpenAccountPage,
+    OpenSessionInsights(Option<String>),
     VoicePackNotInstalled,
     LightboxChanged,
     WorkspaceError(String),
@@ -651,6 +652,9 @@ impl WorkbenchView {
             }
             ComposerHostEvent::OpenAccountPage => {
                 cx.emit(WorkbenchEvent::OpenAccountPage);
+            }
+            ComposerHostEvent::OpenSessionInsights(sid) => {
+                cx.emit(WorkbenchEvent::OpenSessionInsights(sid.clone()));
             }
             ComposerHostEvent::VoicePackNotInstalled => {
                 cx.emit(WorkbenchEvent::VoicePackNotInstalled);

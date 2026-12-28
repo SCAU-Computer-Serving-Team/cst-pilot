@@ -108,7 +108,9 @@ impl AppShell {
                         s4.update(cx, |this, cx| {
                             this.sidebar_batch_mode = false;
                             this.sidebar_selected_ids.clear();
-                            this.show_top_notice("本地用量仪表盘将在后续版本开放。", cx);
+                            this.set_route(ShellRoute::Insights, cx);
+                            this.insights_view
+                                .update(cx, |view, cx| view.open_overview(cx));
                         });
                     }),
                     on_select_session: Rc::new(move |sid, window, cx| {

@@ -80,6 +80,13 @@ impl AppShell {
                 self.set_route(ShellRoute::Account, cx);
                 cx.notify();
             }
+            WorkbenchEvent::OpenSessionInsights(sid) => {
+                self.set_route(ShellRoute::Insights, cx);
+                let sid_clone = sid.clone();
+                self.insights_view
+                    .update(cx, |iv, cx| iv.open_for_session(sid_clone, cx));
+                cx.notify();
+            }
             WorkbenchEvent::VoicePackNotInstalled => {
                 if self.missing_voice_pack_modal.is_none() {
                     self.missing_voice_pack_modal = Some(MissingVoicePackModalState {
@@ -414,6 +421,21 @@ impl AppShell {
             }
             AccountViewEvent::ErrorMessage(msg) => {
                 self.show_workspace_error(msg.clone(), cx);
+            }
+        }
+    }
+
+    pub(super) fn on_insights_view_event(
+        &mut self,
+        _iv: &Entity<InsightsView>,
+        event: &InsightsViewEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InsightsViewEvent::OpenSessionChat(sid) => {
+                self.activate_session_by_id(sid.clone(), cx);
+                self.focus_active_workspace(window, cx);
             }
         }
     }

@@ -1634,7 +1634,9 @@ pub mod motion {
         offset
     }
 
-    pub use super::tooltip::{DesktopTooltipExt, DesktopTooltips, window_tooltip_overlay};
+    pub use super::tooltip::{
+        DesktopTooltipExt, DesktopTooltips, TooltipHoverCallback, window_tooltip_overlay,
+    };
 
     /// Segment of an inline status label partitioned into stationary text vs contiguous ASCII digits.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]

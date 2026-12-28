@@ -3,6 +3,7 @@
 mod accessibility;
 pub mod auth;
 pub mod background;
+pub mod insights;
 pub mod palette;
 pub mod sessions;
 pub mod settings;

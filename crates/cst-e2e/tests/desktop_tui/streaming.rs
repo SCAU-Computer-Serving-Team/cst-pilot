@@ -308,3 +308,55 @@ async fn model_http_faults_keep_session_and_unsent_draft(cx: &mut TestAppContext
     })
     .await;
 }
+
+#[gpui_kit::test]
+async fn insights_sidebar_and_popover_flow_with_esc_date_dismiss(cx: &mut TestAppContext) {
+    let mut app = DesktopHarness::launch(cx, "desktop_insights_flow").unwrap();
+    app.run(cx, async |app, cx| {
+        app.wait_connected(cx, UI).await;
+        // 1. Open Context Insights from sidebar navigation.
+        app.click(cx, "sidebar-dashboard-btn");
+        app.wait_for_element(cx, "insights-view", UI).await;
+
+        // 2. Open date picker popover -> verify calendar grid (`gML5y`), toggle draft "截至当前",
+        // then press Esc -> popover closes while applied range stays unchanged (`R5-P1-03`).
+        app.click(cx, "insights-date-trigger");
+        app.wait_for_element(cx, "insights-date-popover", UI).await;
+        app.wait_for_element(cx, "insights-date-cal-grid", UI).await;
+        app.click(cx, "insights-date-until-now");
+        app.press(cx, "escape");
+        app.wait_for(cx, UI, |win, _| {
+            win.try_find("insights-date-popover").is_none()
+                && win.try_find("insights-view").is_some_and(|n| n.visible())
+                && win.try_find("insights-cstoa-col").is_none()
+        })
+        .await;
+
+        // 3. Second Esc navigates back to Home workspace.
+        app.press(cx, "escape");
+        app.wait_for(cx, UI, |win, _| win.try_find("insights-view").is_none())
+            .await;
+
+        // 4. Create a session, open context popover, and jump directly to Insights Session tab.
+        app.enqueue_llm_turn(MockTurn::text("已采集系统上下文用于洞察验证"));
+        app.send_prompt(cx, "排查上下文洞察").await;
+        app.wait_for_assistant_text(cx, "已采集系统上下文用于洞察验证", UI)
+            .await;
+        app.click(cx, "composer-context-ring-btn");
+        app.wait_for_element(cx, "context-popover-open-insights-btn", UI)
+            .await;
+        app.click(cx, "context-popover-open-insights-btn");
+        app.wait_for_element(cx, "insights-view", UI).await;
+        // R5-P2-04: Assert real session detail loaded (not failed/mismatched), not merely open-chat btn.
+        app.wait_for_element(cx, "ci-session-detail-loaded", UI)
+            .await;
+        app.wait_for_element(cx, "ci-open-chat-btn", UI).await;
+        app.wait_for(cx, UI, |win, _| {
+            win.try_find("ci-session-detail-loaded")
+                .is_some_and(|n| n.visible())
+                && win.try_find("insights-cstoa-col").is_none()
+        })
+        .await;
+    })
+    .await;
+}

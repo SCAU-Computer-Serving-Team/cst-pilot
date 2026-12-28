@@ -301,8 +301,10 @@ async fn desktop_bombadil_monkey_property_invariants(cx: &mut TestAppContext) {
                             let cancel_id = app.frame(cx, |win, _| {
                                 snapshots(win).into_iter().find_map(|n| {
                                     let id = n.path().last()?.to_string();
-                                    (n.visible() && (id.contains("cancel") || id.contains("close")))
-                                        .then_some(id)
+                                    (n.visible()
+                                        && !id.starts_with("window-btn-")
+                                        && (id.contains("cancel") || id.contains("close")))
+                                    .then_some(id)
                                 })
                             });
                             if let Some(id) = cancel_id {

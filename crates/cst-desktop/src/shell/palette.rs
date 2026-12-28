@@ -226,6 +226,13 @@ impl AppShell {
                     .detach();
                 cx.notify();
             }
+            PaletteCommandTarget::OpenInsights => {
+                self.sidebar_batch_mode = false;
+                self.sidebar_selected_ids.clear();
+                self.set_route(ShellRoute::Insights, cx);
+                self.insights_view
+                    .update(cx, |view, cx| view.open_overview(cx));
+            }
             PaletteCommandTarget::OpenAllSessions => {
                 self.sidebar_batch_mode = false;
                 self.sidebar_selected_ids.clear();

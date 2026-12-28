@@ -12,6 +12,7 @@ fn desktop_and_tui_ui_tree_exhaustive_witnesses_match_registry() {
     for route in [
         ShellRoute::Home,
         ShellRoute::Session,
+        ShellRoute::Insights,
         ShellRoute::AllSessions,
         ShellRoute::Settings,
         ShellRoute::Login,

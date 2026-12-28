@@ -231,6 +231,8 @@ impl Render for DesktopTooltipContentView {
     }
 }
 
+pub type TooltipHoverCallback = Box<dyn Fn(bool, &mut Window, &mut App)>;
+
 /// Installs one GPUI hover listener. Pass the animated hover state here rather
 /// than attaching a second `on_hover` to the same element.
 pub trait DesktopTooltipExt: StatefulInteractiveElement + ElementExt + Sized {
@@ -254,6 +256,17 @@ pub trait DesktopTooltipExt: StatefulInteractiveElement + ElementExt + Sized {
         frosted: bool,
         hover_state: Option<Entity<PointerFlag>>,
     ) -> Self {
+        self.desktop_tooltip_with_hover_cb(tooltip_elem_id, text, frosted, hover_state, None)
+    }
+
+    fn desktop_tooltip_with_hover_cb(
+        self,
+        tooltip_elem_id: SharedString,
+        text: SharedString,
+        frosted: bool,
+        hover_state: Option<Entity<PointerFlag>>,
+        on_hover_cb: Option<TooltipHoverCallback>,
+    ) -> Self {
         let anchor = Rc::new(RefCell::new(None::<TooltipAnchor>));
         let writer = anchor.clone();
         self.on_prepaint(move |bounds, window, _| {
@@ -266,6 +279,9 @@ pub trait DesktopTooltipExt: StatefulInteractiveElement + ElementExt + Sized {
             writer.replace(Some(TooltipAnchor { lifetime, bounds }));
         })
         .on_hover(move |hovered, window, cx| {
+            if let Some(cb) = &on_hover_cb {
+                cb(*hovered, window, cx);
+            }
             if let Some(state) = &hover_state {
                 if *hovered {
                     PointerFlag::enter(state, window, cx);

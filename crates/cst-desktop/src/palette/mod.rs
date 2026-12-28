@@ -58,6 +58,7 @@ pub enum PaletteCommandTarget {
     OpenSession(String),
     OpenExport(String),
     NewSession,
+    OpenInsights,
     OpenAllSessions,
     ToggleSidebar,
     OpenSettings,
@@ -276,6 +277,13 @@ impl CommandPaletteModal {
                 kws: &["new", "新建", "对话", "主页", "home", "ctrl+n"],
                 icon: IconName::SquarePen,
                 target: PaletteCommandTarget::NewSession,
+            },
+            NavSpec {
+                title: "打开上下文洞察",
+                kbd: None,
+                kws: &["insights", "context", "上下文洞察", "用量", "token", "统计"],
+                icon: IconName::LayoutDashboard,
+                target: PaletteCommandTarget::OpenInsights,
             },
             NavSpec {
                 title: "打开全部会话",

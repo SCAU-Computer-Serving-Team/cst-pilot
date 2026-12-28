@@ -55,6 +55,7 @@ use crate::background::{
     FrostedGlassSpec, ShaderFrameScheduler, SkyPreset, has_active_hardware_diagnostic,
     render_frosted_scrim, render_frosted_surface, render_sky_background_rounded,
 };
+use crate::insights::{InsightsView, InsightsViewEvent};
 use crate::palette::{CommandPaletteEvent, CommandPaletteModal, PaletteCommandTarget, PaletteMode};
 use crate::sessions::all_sessions::{AllSessionsEvent, AllSessionsView};
 use crate::sessions::branch_tree::{BranchTreeEvent, BranchTreeView};
@@ -209,6 +210,7 @@ pub struct AppShell {
     return_to_view: Option<WorkspaceView>,
     workbench: Entity<WorkbenchView>,
     tui_view: Entity<TuiView>,
+    insights_view: Entity<InsightsView>,
     all_sessions_view: Entity<AllSessionsView>,
     branch_tree_view: Entity<BranchTreeView>,
     export_view: Entity<ExportView>,

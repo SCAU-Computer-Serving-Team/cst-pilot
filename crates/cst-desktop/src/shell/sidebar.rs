@@ -32,6 +32,7 @@ pub const MAX_RECENT_SIDEBAR_SESSIONS: usize = 20;
 pub enum ShellRoute {
     Home,
     Session,
+    Insights,
     AllSessions,
     Settings,
     Login,
@@ -886,8 +887,8 @@ pub fn render_sidebar(
                                     .child(sidebar_nav_item(
                                         "sidebar-dashboard-btn",
                                         IconName::LayoutDashboard,
-                                        "仪表盘",
-                                        false,
+                                        "上下文洞察",
+                                        !batch_mode && matches!(route, ShellRoute::Insights),
                                         dashboard_btn_focus,
                                         palette,
                                         on_dash,
@@ -1373,7 +1374,11 @@ pub fn render_sidebar_exiting(
                                 .flex()
                                 .flex_col()
                                 .gap(space::TIGHT)
-                                .child(nav_row(IconName::LayoutDashboard, "仪表盘", false))
+                                .child(nav_row(
+                                    IconName::LayoutDashboard,
+                                    "上下文洞察",
+                                    !batch_mode && matches!(route, ShellRoute::Insights),
+                                ))
                                 .child(nav_row(
                                     IconName::RotateCcwClock,
                                     "全部会话",
