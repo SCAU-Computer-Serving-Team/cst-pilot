@@ -355,6 +355,7 @@ impl AppShell {
             last_missing_key: None,
             last_missing_voice_pack: None,
             last_title_failure: None,
+            ai_rename_in_flight: BTreeSet::new(),
             last_update_dialog: None,
             last_exit_dialog: None,
             banner_presence: TransitionState::default(),

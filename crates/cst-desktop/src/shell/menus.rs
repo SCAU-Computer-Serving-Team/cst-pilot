@@ -48,7 +48,10 @@ impl AppShell {
         let visible = self.all_sessions_view.read(cx).visible_sessions();
         let mut targets: Vec<(String, String)> = Vec::new();
         for sid in session_ids {
-            if !sid.is_empty() && seen.insert(sid.clone()) {
+            if !sid.is_empty()
+                && !self.ai_rename_in_flight.contains(&sid)
+                && seen.insert(sid.clone())
+            {
                 let title = visible
                     .iter()
                     .find(|s| s.id == sid)
@@ -61,29 +64,35 @@ impl AppShell {
         if targets.is_empty() {
             return;
         }
+        for (sid, _) in &targets {
+            self.ai_rename_in_flight.insert(sid.clone());
+        }
 
         let client = self.client.clone();
         if targets.len() == 1 {
             let (sid, title) = targets.remove(0);
+            let done_sid = sid.clone();
             cx.spawn_in(window, async move |weak, cx| {
                 let res = client.reset_session_title(sid).await;
                 let _ = client.refresh_globals().await;
-                if let Err(err) = res {
-                    let _ = weak.update_in(cx, |this, window, cx| {
+                let _ = weak.update_in(cx, |this, window, cx| {
+                    this.ai_rename_in_flight.remove(&done_sid);
+                    if let Err(err) = res {
                         let prior = window.focused(cx);
                         this.show_title_failure_modal(
                             TitleFailureModalState::manual_single(title, err.to_string(), prior),
                             window,
                             cx,
                         );
-                    });
-                }
+                    }
+                });
             })
             .detach();
             return;
         }
 
         let total = targets.len();
+        let tracked_ids: Vec<String> = targets.iter().map(|(sid, _)| sid.clone()).collect();
         let semaphore = Arc::new(tokio::sync::Semaphore::new(AI_RENAME_BATCH_CONCURRENCY));
         let mut tasks = Vec::with_capacity(total);
         for (idx, (sid, title)) in targets.into_iter().enumerate() {
@@ -92,6 +101,9 @@ impl AppShell {
             tasks.push(cx.background_executor().spawn(async move {
                 let _permit = sem.acquire_owned().await.ok();
                 let res = client.reset_session_title(sid).await;
+                if res.is_ok() {
+                    let _ = client.refresh_globals().await;
+                }
                 (idx, title, res)
             }));
         }
@@ -112,16 +124,19 @@ impl AppShell {
                 })
                 .collect();
             let _ = client.refresh_globals().await;
-            if !failures.is_empty() {
-                let _ = weak.update_in(cx, |this, window, cx| {
+            let _ = weak.update_in(cx, |this, window, cx| {
+                for sid in &tracked_ids {
+                    this.ai_rename_in_flight.remove(sid);
+                }
+                if !failures.is_empty() {
                     let prior = window.focused(cx);
                     this.show_title_failure_modal(
                         TitleFailureModalState::manual_batch(total, failures, prior),
                         window,
                         cx,
                     );
-                });
-            }
+                }
+            });
         })
         .detach();
     }

@@ -1096,6 +1096,11 @@ pub async fn handle_sessions_route(
         }
 
         let _guard = state.locks.lock(format!("session:{id_owned}")).await;
+        let _commit_admission = state
+            .mode
+            .admit_write(caller, Some(state.host.kit().activity_gate()))
+            .await
+            .map_err(ApiError::from)?;
         let live_slot = state
             .pool
             .open_saved(&id_owned)

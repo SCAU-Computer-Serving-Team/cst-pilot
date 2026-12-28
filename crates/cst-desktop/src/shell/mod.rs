@@ -359,6 +359,7 @@ pub struct AppShell {
     last_missing_key: Option<MissingKeyModalState>,
     last_missing_voice_pack: Option<MissingVoicePackModalState>,
     last_title_failure: Option<TitleFailureModalState>,
+    ai_rename_in_flight: BTreeSet<String>,
     last_update_dialog: Option<UpdateDialogInertSnapshot>,
     last_exit_dialog: Option<(ExitCheckReport, bool)>,
     banner_presence: TransitionState<f32>,
