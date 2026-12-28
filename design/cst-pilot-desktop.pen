@@ -38318,7 +38318,7 @@
                                   "name": "浮层 · 上下文容量与会话洞察",
                                   "width": 336,
                                   "x": 20,
-                                  "y": 364,
+                                  "y": 376,
                                   "padding": 14,
                                   "stroke": "$border-hairline",
                                   "layout": "vertical",
@@ -38346,7 +38346,7 @@
                                               "fill": "$text-secondary",
                                               "fontFamily": "Source Han Sans CN",
                                               "fontSize": "$font-ui",
-                                              "fontWeight": "500",
+                                              "fontWeight": "400",
                                               "lineHeight": 1.4286,
                                               "content": "上下文容量"
                                             },
@@ -38584,38 +38584,6 @@
                                           ]
                                         },
                                         {
-                                          "type": "frame",
-                                          "id": "xefhJ",
-                                          "name": "缓存行",
-                                          "width": "fill_container",
-                                          "justifyContent": "space_between",
-                                          "alignItems": "center",
-                                          "children": [
-                                            {
-                                              "type": "text",
-                                              "id": "zuzRV",
-                                              "name": "缓存标",
-                                              "fill": "$text-secondary",
-                                              "fontFamily": "Source Han Sans CN",
-                                              "fontSize": "$font-ui",
-                                              "fontWeight": "400",
-                                              "lineHeight": 1.4286,
-                                              "content": "平均缓存命中率"
-                                            },
-                                            {
-                                              "type": "text",
-                                              "id": "UKZgZ",
-                                              "name": "缓存值",
-                                              "fill": "$status-success",
-                                              "fontFamily": "Source Han Sans CN",
-                                              "fontSize": "$font-ui",
-                                              "fontWeight": "400",
-                                              "lineHeight": 1.4286,
-                                              "content": "92.7%"
-                                            }
-                                          ]
-                                        },
-                                        {
                                           "type": "rectangle",
                                           "id": "MjdmV",
                                           "name": "分隔线1",
@@ -38649,7 +38617,7 @@
                                               "fill": "$text-primary",
                                               "fontFamily": "Source Han Sans CN",
                                               "fontSize": "$font-ui",
-                                              "fontWeight": "500",
+                                              "fontWeight": "400",
                                               "lineHeight": 1.4286,
                                               "content": "¥1.72"
                                             }
@@ -38683,7 +38651,39 @@
                                               "fontSize": "$font-ui",
                                               "fontWeight": "400",
                                               "lineHeight": 1.4286,
-                                              "content": "680 积分"
+                                              "content": "680"
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "xefhJ",
+                                          "name": "缓存行",
+                                          "width": "fill_container",
+                                          "justifyContent": "space_between",
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "text",
+                                              "id": "zuzRV",
+                                              "name": "缓存标",
+                                              "fill": "$text-secondary",
+                                              "fontFamily": "Source Han Sans CN",
+                                              "fontSize": "$font-ui",
+                                              "fontWeight": "400",
+                                              "lineHeight": 1.4286,
+                                              "content": "平均缓存命中率"
+                                            },
+                                            {
+                                              "type": "text",
+                                              "id": "UKZgZ",
+                                              "name": "缓存值",
+                                              "fill": "$status-success",
+                                              "fontFamily": "Source Han Sans CN",
+                                              "fontSize": "$font-ui",
+                                              "fontWeight": "400",
+                                              "lineHeight": 1.4286,
+                                              "content": "92.7%"
                                             }
                                           ]
                                         },
@@ -38700,49 +38700,24 @@
                                           "id": "c2Wiqk",
                                           "name": "直达此会话洞察按钮",
                                           "width": "fill_container",
-                                          "height": 32,
-                                          "fill": "$accent-tint",
-                                          "cornerRadius": "$radius-control",
-                                          "padding": [
-                                            0,
-                                            10
-                                          ],
-                                          "justifyContent": "space_between",
+                                          "gap": 4,
+                                          "justifyContent": "end",
                                           "alignItems": "center",
                                           "children": [
                                             {
-                                              "type": "frame",
-                                              "id": "zwg9o",
-                                              "name": "钮左",
-                                              "gap": 6,
-                                              "alignItems": "center",
-                                              "children": [
-                                                {
-                                                  "type": "icon",
-                                                  "id": "NXTbM",
-                                                  "name": "钮图",
-                                                  "width": 12,
-                                                  "height": 12,
-                                                  "library": "lucide",
-                                                  "icon": "activity",
-                                                  "fill": "$accent-ink"
-                                                },
-                                                {
-                                                  "type": "text",
-                                                  "id": "pqivw",
-                                                  "name": "钮文",
-                                                  "fill": "$accent-ink",
-                                                  "fontFamily": "Source Han Sans CN",
-                                                  "fontSize": "$font-ui",
-                                                  "fontWeight": "600",
-                                                  "lineHeight": 1.4286,
-                                                  "content": "查看此会话上下文洞察"
-                                                }
-                                              ]
+                                              "type": "text",
+                                              "id": "str3V",
+                                              "name": "钮文",
+                                              "fill": "$accent-ink",
+                                              "fontFamily": "Source Han Sans CN",
+                                              "fontSize": "$font-ui",
+                                              "fontWeight": "500",
+                                              "lineHeight": 1.4286,
+                                              "content": "更多"
                                             },
                                             {
                                               "type": "icon",
-                                              "id": "EFeH9",
+                                              "id": "r33vxG",
                                               "name": "钮箭",
                                               "width": 12,
                                               "height": 12,
@@ -58858,6 +58833,511 @@
                                           ]
                                         }
                                       ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "ESzBd",
+                  "x": 2720,
+                  "y": 944,
+                  "name": "分支总结 · 生成中与展开态",
+                  "theme": {
+                    "mode": "light"
+                  },
+                  "width": 1280,
+                  "height": 800,
+                  "stroke": "$border-strong",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "fill": "$bg-shell",
+                  "cornerRadius": "$radius-row",
+                  "clip": true,
+                  "children": [
+                    {
+                      "id": "O3tor4",
+                      "type": "ref",
+                      "ref": "L081M1",
+                      "name": "通顶侧边栏 · 实例",
+                      "height": "fill_container",
+                      "descendants": {
+                        "rWDPV": {
+                          "fill": "$bg-item-active"
+                        },
+                        "jReIx": {
+                          "fill": "$text-primary",
+                          "fontWeight": "500"
+                        }
+                      }
+                    },
+                    {
+                      "type": "frame",
+                      "id": "v3kUr7",
+                      "name": "右侧工作区列",
+                      "width": "fill_container",
+                      "height": "fill_container",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "id": "h1gf8",
+                          "type": "ref",
+                          "ref": "GElS8",
+                          "name": "展开态工作区顶栏 · 实例",
+                          "width": "fill_container"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "lTajd",
+                          "name": "工作区主体包装",
+                          "width": "fill_container",
+                          "height": "fill_container",
+                          "padding": [
+                            0,
+                            "$space-inline",
+                            "$space-inline",
+                            0
+                          ],
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "L4gDIx",
+                              "name": "工作区主容器",
+                              "width": "fill_container",
+                              "height": "fill_container",
+                              "stroke": "$border-subtle",
+                              "strokeWidth": 1,
+                              "strokeAlignment": "inner",
+                              "fill": "$bg-workspace",
+                              "cornerRadius": "$radius-row",
+                              "layout": "vertical",
+                              "clip": true,
+                              "children": [
+                                {
+                                  "id": "KOHi0",
+                                  "type": "ref",
+                                  "ref": "HUkqs",
+                                  "name": "会话标题栏 · 实例",
+                                  "width": "fill_container"
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "q9zof",
+                                  "name": "消息滚动视口",
+                                  "width": "fill_container",
+                                  "height": "fill_container",
+                                  "layout": "vertical",
+                                  "padding": [
+                                    24,
+                                    24,
+                                    16,
+                                    24
+                                  ],
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "frame",
+                                      "id": "Dmpzl",
+                                      "name": "对话内容列 · 816px",
+                                      "width": 816,
+                                      "layout": "vertical",
+                                      "gap": "$space-group",
+                                      "children": [
+                                        {
+                                          "id": "xJgyH",
+                                          "type": "ref",
+                                          "ref": "CpxAu",
+                                          "name": "分支切换前用户消息",
+                                          "descendants": {
+                                            "L8Maqb": {
+                                              "content": "切回磁盘扫描前的节点，把刚才排查休眠文件和缓存占用的结论总结带过来。"
+                                            }
+                                          }
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "DQyCJ",
+                                          "name": "分支总结 · 进行中",
+                                          "width": "fill_container",
+                                          "height": 28,
+                                          "justifyContent": "space_between",
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "frame",
+                                              "id": "e1kvOZ",
+                                              "name": "总结进行中左组",
+                                              "gap": "$space-inline",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "icon",
+                                                  "id": "C6Wxc",
+                                                  "name": "总结加载图标",
+                                                  "width": 16,
+                                                  "height": 16,
+                                                  "library": "lucide",
+                                                  "icon": "loader-circle",
+                                                  "fill": "$accent-ink"
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "FOtyL",
+                                                  "name": "总结状态文字槽",
+                                                  "padding": [
+                                                    0,
+                                                    0,
+                                                    "$space-micro",
+                                                    0
+                                                  ],
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "text",
+                                                      "id": "iza2v",
+                                                      "name": "总结状态文字",
+                                                      "fill": "$text-secondary",
+                                                      "fontFamily": "Source Han Sans CN",
+                                                      "fontSize": "$font-ui",
+                                                      "fontWeight": "normal",
+                                                      "lineHeight": 1.4286,
+                                                      "content": "正在总结所选分支…"
+                                                    }
+                                                  ]
+                                                }
+                                              ]
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "wwSmb",
+                                              "name": "取消总结按钮",
+                                              "width": 28,
+                                              "height": 28,
+                                              "cornerRadius": "$radius-control",
+                                              "justifyContent": "center",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "icon",
+                                                  "id": "yNMEZ",
+                                                  "name": "取消总结图标",
+                                                  "width": 14,
+                                                  "height": 14,
+                                                  "library": "lucide",
+                                                  "icon": "x",
+                                                  "fill": "$text-secondary"
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "l7ATs",
+                                          "name": "分支总结消息 · 默认折叠态",
+                                          "width": "fill_container",
+                                          "height": 28,
+                                          "justifyContent": "space_between",
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "frame",
+                                              "id": "oyRc6",
+                                              "name": "折叠状态左组",
+                                              "gap": "$space-inline",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "icon",
+                                                  "id": "TeasL",
+                                                  "name": "分支状态图标",
+                                                  "width": 16,
+                                                  "height": 16,
+                                                  "library": "lucide",
+                                                  "icon": "git-branch",
+                                                  "fill": "$accent-ink"
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "L10lZd",
+                                                  "name": "折叠标题槽",
+                                                  "padding": [
+                                                    0,
+                                                    0,
+                                                    "$space-micro",
+                                                    0
+                                                  ],
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "text",
+                                                      "id": "d4AUn",
+                                                      "name": "折叠标题",
+                                                      "fill": "$text-secondary",
+                                                      "fontFamily": "Source Han Sans CN",
+                                                      "fontSize": "$font-ui",
+                                                      "fontWeight": "normal",
+                                                      "lineHeight": 1.4286,
+                                                      "content": "分支已总结"
+                                                    }
+                                                  ]
+                                                }
+                                              ]
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "Z67w0H",
+                                              "name": "时间与箭头组",
+                                              "gap": "$space-inline",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "R3Qn4",
+                                                  "name": "总结时间",
+                                                  "fill": "$text-muted",
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "normal",
+                                                  "lineHeight": 1.3333,
+                                                  "content": "14:26"
+                                                },
+                                                {
+                                                  "type": "icon",
+                                                  "id": "b6izF3",
+                                                  "name": "折叠箭头",
+                                                  "width": 16,
+                                                  "height": 16,
+                                                  "library": "lucide",
+                                                  "icon": "chevron-right",
+                                                  "fill": "$text-secondary"
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "sKIzV",
+                                          "name": "分支总结消息 · 展开态",
+                                          "width": "fill_container",
+                                          "layout": "vertical",
+                                          "children": [
+                                            {
+                                              "type": "frame",
+                                              "id": "X9dKb",
+                                              "name": "展开状态行",
+                                              "width": "fill_container",
+                                              "height": 28,
+                                              "justifyContent": "space_between",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "frame",
+                                                  "id": "zzJPz",
+                                                  "name": "展开状态左组",
+                                                  "gap": "$space-inline",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "icon",
+                                                      "id": "IpMb3",
+                                                      "name": "展开分支图标",
+                                                      "width": 16,
+                                                      "height": 16,
+                                                      "library": "lucide",
+                                                      "icon": "git-branch",
+                                                      "fill": "$accent-ink"
+                                                    },
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "fhWqt",
+                                                      "name": "展开标题槽",
+                                                      "padding": [
+                                                        0,
+                                                        0,
+                                                        "$space-micro",
+                                                        0
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "GSGFn",
+                                                          "name": "展开标题",
+                                                          "fill": "$text-secondary",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-ui",
+                                                          "fontWeight": "normal",
+                                                          "lineHeight": 1.4286,
+                                                          "content": "分支已总结"
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "VWKBN",
+                                                  "name": "展开时间与箭头组",
+                                                  "gap": "$space-inline",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "text",
+                                                      "id": "KfKwP",
+                                                      "name": "展开总结时间",
+                                                      "fill": "$text-muted",
+                                                      "fontFamily": "Source Han Sans CN",
+                                                      "fontSize": "$font-caption",
+                                                      "fontWeight": "normal",
+                                                      "lineHeight": 1.3333,
+                                                      "content": "14:26"
+                                                    },
+                                                    {
+                                                      "type": "icon",
+                                                      "id": "Rus7u",
+                                                      "name": "展开箭头",
+                                                      "width": 16,
+                                                      "height": 16,
+                                                      "library": "lucide",
+                                                      "icon": "chevron-down",
+                                                      "fill": "$text-secondary"
+                                                    }
+                                                  ]
+                                                }
+                                              ]
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "vfEZj",
+                                              "name": "引导线与总结主体",
+                                              "width": "fill_container",
+                                              "gap": "$space-inline",
+                                              "children": [
+                                                {
+                                                  "type": "frame",
+                                                  "id": "Es0De",
+                                                  "name": "引导线列",
+                                                  "width": 16,
+                                                  "padding": [
+                                                    2,
+                                                    0,
+                                                    4,
+                                                    0
+                                                  ],
+                                                  "justifyContent": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "rectangle",
+                                                      "id": "a4UYnd",
+                                                      "name": "引导线",
+                                                      "width": 2,
+                                                      "height": 130,
+                                                      "fill": "$border-subtle",
+                                                      "cornerRadius": "$radius-full"
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "HuHJ2",
+                                                  "name": "总结内容列",
+                                                  "width": "fill_container",
+                                                  "layout": "vertical",
+                                                  "padding": [
+                                                    "$space-micro",
+                                                    0
+                                                  ],
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "I5v50",
+                                                      "name": "分支总结原文块",
+                                                      "width": "fill_container",
+                                                      "fill": "$bg-surface",
+                                                      "cornerRadius": "$radius-control",
+                                                      "gap": "$space-component",
+                                                      "padding": "$space-component",
+                                                      "justifyContent": "space_between",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "OwOJj",
+                                                          "name": "分支总结正文",
+                                                          "width": "fill_container",
+                                                          "fill": "$text-secondary",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-caption",
+                                                          "fontWeight": "normal",
+                                                          "lineHeight": 1.5,
+                                                          "content": "Goal\n排查 C 盘空间占用并对比清理方案。\n\nProgress\n- 已确认休眠文件（25.4 GB）与更新缓存（18.2 GB）为主要占用，已排除硬件坏道。\n- 现切回节点重新评估安全清理顺序。",
+                                                          "textGrowth": "fixed-width"
+                                                        },
+                                                        {
+                                                          "type": "frame",
+                                                          "id": "vrBqL",
+                                                          "name": "复制总结按钮",
+                                                          "width": 28,
+                                                          "height": 28,
+                                                          "cornerRadius": "$radius-control",
+                                                          "justifyContent": "center",
+                                                          "alignItems": "center",
+                                                          "children": [
+                                                            {
+                                                              "type": "icon",
+                                                              "id": "rDr8U",
+                                                              "name": "复制总结图标",
+                                                              "width": 14,
+                                                              "height": 14,
+                                                              "library": "lucide",
+                                                              "icon": "copy",
+                                                              "fill": "$text-secondary"
+                                                            }
+                                                          ]
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "BzlV4",
+                                  "name": "底部输入栏包装",
+                                  "width": "fill_container",
+                                  "padding": [
+                                    0,
+                                    24,
+                                    12,
+                                    24
+                                  ],
+                                  "justifyContent": "center",
+                                  "children": [
+                                    {
+                                      "id": "Z1uRFz",
+                                      "type": "ref",
+                                      "ref": "ZWAs1",
+                                      "name": "聊天消息输入框",
+                                      "descendants": {
+                                        "cjJe9": {
+                                          "content": "继续提问，或补充这台电脑的情况…"
+                                        }
+                                      }
                                     }
                                   ]
                                 }
@@ -156718,38 +157198,6 @@
                                       ]
                                     },
                                     {
-                                      "type": "frame",
-                                      "id": "ULcS1",
-                                      "name": "缓存行",
-                                      "width": "fill_container",
-                                      "justifyContent": "space_between",
-                                      "alignItems": "center",
-                                      "children": [
-                                        {
-                                          "type": "text",
-                                          "id": "I7mm8D",
-                                          "name": "缓存标",
-                                          "fill": "$text-secondary",
-                                          "fontFamily": "Source Han Sans CN",
-                                          "fontSize": "$font-ui",
-                                          "fontWeight": "400",
-                                          "lineHeight": 1.4286,
-                                          "content": "平均缓存命中率"
-                                        },
-                                        {
-                                          "type": "text",
-                                          "id": "wiU4P",
-                                          "name": "缓存值",
-                                          "fill": "$status-success",
-                                          "fontFamily": "Source Han Sans CN",
-                                          "fontSize": "$font-ui",
-                                          "fontWeight": "400",
-                                          "lineHeight": 1.4286,
-                                          "content": "92.7%"
-                                        }
-                                      ]
-                                    },
-                                    {
                                       "type": "rectangle",
                                       "id": "tPrYy",
                                       "name": "分隔线1",
@@ -156817,7 +157265,39 @@
                                           "fontSize": "$font-ui",
                                           "fontWeight": "400",
                                           "lineHeight": 1.4286,
-                                          "content": "680 积分"
+                                          "content": "680"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "ULcS1",
+                                      "name": "缓存行",
+                                      "width": "fill_container",
+                                      "justifyContent": "space_between",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "I7mm8D",
+                                          "name": "缓存标",
+                                          "fill": "$text-secondary",
+                                          "fontFamily": "Source Han Sans CN",
+                                          "fontSize": "$font-ui",
+                                          "fontWeight": "400",
+                                          "lineHeight": 1.4286,
+                                          "content": "平均缓存命中率"
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "wiU4P",
+                                          "name": "缓存值",
+                                          "fill": "$status-success",
+                                          "fontFamily": "Source Han Sans CN",
+                                          "fontSize": "$font-ui",
+                                          "fontWeight": "400",
+                                          "lineHeight": 1.4286,
+                                          "content": "92.7%"
                                         }
                                       ]
                                     },
@@ -156834,49 +157314,24 @@
                                       "id": "O4QMr",
                                       "name": "直达此会话洞察按钮",
                                       "width": "fill_container",
-                                      "height": 32,
-                                      "fill": "$accent-tint",
-                                      "cornerRadius": "$radius-control",
-                                      "padding": [
-                                        0,
-                                        10
-                                      ],
-                                      "justifyContent": "space_between",
+                                      "gap": 4,
+                                      "justifyContent": "end",
                                       "alignItems": "center",
                                       "children": [
                                         {
-                                          "type": "frame",
-                                          "id": "R0FXn3",
-                                          "name": "钮左",
-                                          "gap": 6,
-                                          "alignItems": "center",
-                                          "children": [
-                                            {
-                                              "type": "icon",
-                                              "id": "uDEtB",
-                                              "name": "钮图",
-                                              "width": 12,
-                                              "height": 12,
-                                              "library": "lucide",
-                                              "icon": "activity",
-                                              "fill": "$accent-ink"
-                                            },
-                                            {
-                                              "type": "text",
-                                              "id": "GGPVZ",
-                                              "name": "钮文",
-                                              "fill": "$accent-ink",
-                                              "fontFamily": "Source Han Sans CN",
-                                              "fontSize": "$font-ui",
-                                              "fontWeight": "500",
-                                              "lineHeight": 1.4286,
-                                              "content": "查看此会话上下文洞察"
-                                            }
-                                          ]
+                                          "type": "text",
+                                          "id": "g5Cun",
+                                          "name": "钮文",
+                                          "fill": "$accent-ink",
+                                          "fontFamily": "Source Han Sans CN",
+                                          "fontSize": "$font-ui",
+                                          "fontWeight": "500",
+                                          "lineHeight": 1.4286,
+                                          "content": "更多"
                                         },
                                         {
                                           "type": "icon",
-                                          "id": "GqQOe",
+                                          "id": "OVKWm",
                                           "name": "钮箭",
                                           "width": 12,
                                           "height": 12,
@@ -157257,38 +157712,6 @@
                                       ]
                                     },
                                     {
-                                      "type": "frame",
-                                      "id": "f2cSr",
-                                      "name": "缓存行",
-                                      "width": "fill_container",
-                                      "justifyContent": "space_between",
-                                      "alignItems": "center",
-                                      "children": [
-                                        {
-                                          "type": "text",
-                                          "id": "EJvrL",
-                                          "name": "缓存标",
-                                          "fill": "$text-secondary",
-                                          "fontFamily": "Source Han Sans CN",
-                                          "fontSize": "$font-ui",
-                                          "fontWeight": "400",
-                                          "lineHeight": 1.4286,
-                                          "content": "平均缓存命中率"
-                                        },
-                                        {
-                                          "type": "text",
-                                          "id": "StQHA",
-                                          "name": "缓存值",
-                                          "fill": "$status-success",
-                                          "fontFamily": "Source Han Sans CN",
-                                          "fontSize": "$font-ui",
-                                          "fontWeight": "400",
-                                          "lineHeight": 1.4286,
-                                          "content": "92.7%"
-                                        }
-                                      ]
-                                    },
-                                    {
                                       "type": "rectangle",
                                       "id": "HeyIM",
                                       "name": "分隔线1",
@@ -157356,7 +157779,39 @@
                                           "fontSize": "$font-ui",
                                           "fontWeight": "400",
                                           "lineHeight": 1.4286,
-                                          "content": "680 积分"
+                                          "content": "680"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "f2cSr",
+                                      "name": "缓存行",
+                                      "width": "fill_container",
+                                      "justifyContent": "space_between",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "EJvrL",
+                                          "name": "缓存标",
+                                          "fill": "$text-secondary",
+                                          "fontFamily": "Source Han Sans CN",
+                                          "fontSize": "$font-ui",
+                                          "fontWeight": "400",
+                                          "lineHeight": 1.4286,
+                                          "content": "平均缓存命中率"
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "StQHA",
+                                          "name": "缓存值",
+                                          "fill": "$status-success",
+                                          "fontFamily": "Source Han Sans CN",
+                                          "fontSize": "$font-ui",
+                                          "fontWeight": "400",
+                                          "lineHeight": 1.4286,
+                                          "content": "92.7%"
                                         }
                                       ]
                                     },
@@ -157373,49 +157828,24 @@
                                       "id": "QAy4c",
                                       "name": "直达此会话洞察按钮",
                                       "width": "fill_container",
-                                      "height": 32,
-                                      "fill": "$accent-tint",
-                                      "cornerRadius": "$radius-control",
-                                      "padding": [
-                                        0,
-                                        10
-                                      ],
-                                      "justifyContent": "space_between",
+                                      "gap": 4,
+                                      "justifyContent": "end",
                                       "alignItems": "center",
                                       "children": [
                                         {
-                                          "type": "frame",
-                                          "id": "wFkX4",
-                                          "name": "钮左",
-                                          "gap": 6,
-                                          "alignItems": "center",
-                                          "children": [
-                                            {
-                                              "type": "icon",
-                                              "id": "L3QgB",
-                                              "name": "钮图",
-                                              "width": 12,
-                                              "height": 12,
-                                              "library": "lucide",
-                                              "icon": "activity",
-                                              "fill": "$accent-ink"
-                                            },
-                                            {
-                                              "type": "text",
-                                              "id": "IRHEn",
-                                              "name": "钮文",
-                                              "fill": "$accent-ink",
-                                              "fontFamily": "Source Han Sans CN",
-                                              "fontSize": "$font-ui",
-                                              "fontWeight": "500",
-                                              "lineHeight": 1.4286,
-                                              "content": "查看此会话上下文洞察"
-                                            }
-                                          ]
+                                          "type": "text",
+                                          "id": "ArrZq",
+                                          "name": "钮文",
+                                          "fill": "$accent-ink",
+                                          "fontFamily": "Source Han Sans CN",
+                                          "fontSize": "$font-ui",
+                                          "fontWeight": "500",
+                                          "lineHeight": 1.4286,
+                                          "content": "更多"
                                         },
                                         {
                                           "type": "icon",
-                                          "id": "PRyNF",
+                                          "id": "T3sTIR",
                                           "name": "钮箭",
                                           "width": 12,
                                           "height": 12,
@@ -163041,7 +163471,7 @@
                                           "fontSize": "$font-ui",
                                           "fontWeight": "400",
                                           "lineHeight": 1.4286,
-                                          "content": "Ctrl+K"
+                                          "content": "Ctrl+P"
                                         }
                                       ]
                                     },
@@ -163103,7 +163533,7 @@
                                           "fontSize": "$font-ui",
                                           "fontWeight": "400",
                                           "lineHeight": 1.4286,
-                                          "content": "全部会话 · 概览"
+                                          "content": "会话内 · 明细 / 其他 · 概览"
                                         }
                                       ]
                                     },
@@ -163244,7 +163674,7 @@
                                           "fontSize": "$font-ui",
                                           "fontWeight": "400",
                                           "lineHeight": 1.4286,
-                                          "content": "h5jG6d 浮层底栏"
+                                          "content": "h5jG6d 浮层「更多」"
                                         }
                                       ]
                                     }
