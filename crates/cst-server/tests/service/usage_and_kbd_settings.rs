@@ -449,3 +449,353 @@ async fn settings_persist_keyboard_focus_style_for_desktop_and_web() {
 
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn insights_overview_session_and_usage_totals_http_contract() {
+    let fixture = test_kit_dir();
+    let server = start_server(&fixture).await;
+    let client = reqwest::Client::new();
+    let host_header = format!("127.0.0.1:{}", server.port());
+    let auth_header = format!("Bearer {}", server.app_token());
+
+    let session_id = "01a20927-1668-71fb-b50e-f0001f03f3bf";
+    let clean_cwd_str = fixture
+        .0
+        .to_string_lossy()
+        .strip_prefix(r"\\?\")
+        .map(str::to_owned)
+        .unwrap_or_else(|| fixture.0.to_string_lossy().into_owned());
+    let clean_cwd = PathBuf::from(&clean_cwd_str);
+    let session_dir =
+        pi_runtime::get_default_session_dir_in(&clean_cwd, &clean_cwd.join("data/sessions"));
+    fs::create_dir_all(&session_dir).unwrap();
+    let session_file = session_dir.join(format!("2026-11-24T00-00-00-000Z_{session_id}.jsonl"));
+    fs::write(
+        &session_file,
+        build_branching_session_jsonl(session_id, &clean_cwd_str),
+    )
+    .unwrap();
+
+    // 1. `/api/sessions/:id/usage` exposes `sessionTotals` alongside `usage` & `contextUsage`.
+    let usage_body: Value = client
+        .get(format!(
+            "{}/api/sessions/{session_id}/usage",
+            server.base_url()
+        ))
+        .header("Host", &host_header)
+        .header("Authorization", &auth_header)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(usage_body["sessionTotals"]["cstoaUsed"], false);
+    assert!(usage_body["sessionTotals"]["apiCost"]["cny"].is_number());
+    assert!(usage_body["sessionTotals"]["cacheHitRate"].is_number());
+
+    // 2. `/api/insights/overview` aggregates local sessions & filters by date.
+    let overview_resp = client
+        .get(format!(
+            "{}/api/insights/overview?date=2026-11-24&tzOffsetMinutes=0",
+            server.base_url()
+        ))
+        .header("Host", &host_header)
+        .header("Authorization", &auth_header)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(overview_resp.status(), 200);
+    let overview: Value = overview_resp.json().await.unwrap();
+    assert_eq!(overview["range"]["sessionCount"], 1);
+    assert!(overview["kpi"]["totalTokens"].as_u64().unwrap() > 0);
+    assert_eq!(overview["cstoa"]["usedInRange"], false);
+    assert!(overview["cstoa"]["balance"].is_null());
+    assert_eq!(overview["activityHeatmap"].as_array().unwrap().len(), 182);
+    assert_eq!(overview["tokenComposition"].as_array().unwrap().len(), 8);
+    assert_eq!(
+        overview["timeBreakdown"]["segments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        6
+    );
+    assert_eq!(overview["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(overview["sessions"][0]["id"], session_id);
+
+    let empty_day: Value = client
+        .get(format!(
+            "{}/api/insights/overview?date=2026-11-25&tzOffsetMinutes=0",
+            server.base_url()
+        ))
+        .header("Host", &host_header)
+        .header("Authorization", &auth_header)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(empty_day["range"]["sessionCount"], 0);
+
+    // 3. `/api/insights/sessions/:id` returns capacity, evolution, breakdown groups, DNA, and steps.
+    let detail_resp = client
+        .get(format!(
+            "{}/api/insights/sessions/{session_id}",
+            server.base_url()
+        ))
+        .header("Host", &host_header)
+        .header("Authorization", &auth_header)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(detail_resp.status(), 200);
+    let detail: Value = detail_resp.json().await.unwrap();
+    assert_eq!(detail["sessionId"], session_id);
+    assert_eq!(detail["capacity"]["reserveCompactTokens"], 16384);
+    assert_eq!(detail["cstoa"]["used"], false);
+    assert!(!detail["branches"].as_array().unwrap().is_empty());
+    assert!(!detail["evolution"].as_array().unwrap().is_empty());
+    assert!(!detail["breakdownGroups"].as_array().unwrap().is_empty());
+    assert!(!detail["dna"].as_array().unwrap().is_empty());
+    assert!(!detail["steps"].as_array().unwrap().is_empty());
+
+    // 4. Unknown session ID returns 404.
+    let not_found = client
+        .get(format!(
+            "{}/api/insights/sessions/does-not-exist",
+            server.base_url()
+        ))
+        .header("Host", &host_header)
+        .header("Authorization", &auth_header)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(not_found.status(), 404);
+
+    // 5. Invalid date / out-of-range tzOffsetMinutes returns 400 (R3-P2-01).
+    let bad_date = client
+        .get(format!(
+            "{}/api/insights/overview?date=2026-02-30&tzOffsetMinutes=0",
+            server.base_url()
+        ))
+        .header("Host", &host_header)
+        .header("Authorization", &auth_header)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_date.status(), 400);
+
+    let bad_tz = client
+        .get(format!(
+            "{}/api/insights/overview?tzOffsetMinutes=9999",
+            server.base_url()
+        ))
+        .header("Host", &host_header)
+        .header("Authorization", &auth_header)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_tz.status(), 400);
+
+    // 6. Explicit empty query parameters must be rejected with 400 (R3-P2-01).
+    for url in [
+        format!("{}/api/insights/overview?from=", server.base_url()),
+        format!("{}/api/insights/overview?to=", server.base_url()),
+        format!("{}/api/insights/overview?date=", server.base_url()),
+        format!(
+            "{}/api/insights/overview?tzOffsetMinutes=",
+            server.base_url()
+        ),
+        format!(
+            "{}/api/insights/sessions/{session_id}?leafId=",
+            server.base_url()
+        ),
+    ] {
+        let resp = client
+            .get(&url)
+            .header("Host", &host_header)
+            .header("Authorization", &auth_header)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            400,
+            "explicit empty param must return 400: {url}"
+        );
+    }
+
+    // 7. R3-P0-02: Duplicate session ID where one file has leading blank lines must be rejected
+    // consistently by BOTH overview and detail; an invalid header ID file must not break overview.
+    let dup_id = "01a20927-1668-71fb-b50e-f0001f03f3c0";
+    let dup_jsonl = build_branching_session_jsonl(dup_id, &clean_cwd_str);
+    fs::write(
+        session_dir.join(format!("2026-11-24T00-01-00-000Z_{dup_id}.jsonl")),
+        &dup_jsonl,
+    )
+    .unwrap();
+    fs::write(
+        session_dir.join(format!("2026-11-24T00-02-00-000Z_{dup_id}_dup.jsonl")),
+        format!("\n   \n{dup_jsonl}"),
+    )
+    .unwrap();
+    fs::write(
+        session_dir.join("2026-11-24T00-03-00-000Z_invalid_id.jsonl"),
+        format!(
+            "{{\"type\":\"session\",\"version\":3,\"id\":\"../bad-id\",\"timestamp\":\"2026-11-24T00:00:00.000Z\",\"cwd\":\"{}\"}}\n",
+            clean_cwd_str.replace('\\', "\\\\")
+        ),
+    )
+    .unwrap();
+
+    let overview_after_dup: Value = client
+        .get(format!(
+            "{}/api/insights/overview?date=2026-11-24&tzOffsetMinutes=0",
+            server.base_url()
+        ))
+        .header("Host", &host_header)
+        .header("Authorization", &auth_header)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let returned_ids: Vec<&str> = overview_after_dup["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["id"].as_str())
+        .collect();
+    assert_eq!(
+        returned_ids,
+        vec![session_id],
+        "duplicate ID with leading blank line must be excluded and invalid ID must not break overview"
+    );
+
+    let dup_detail = client
+        .get(format!(
+            "{}/api/insights/sessions/{dup_id}",
+            server.base_url()
+        ))
+        .header("Host", &host_header)
+        .header("Authorization", &auth_header)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dup_detail.status(), 404);
+
+    // 8. R3-P0-02 (loaded slot): Load `session_id` into memory via GET /api/sessions/:id,
+    // verify /api/models?sessionId matches /usage (R1-P1-02), then drop a duplicate JSONL
+    // with the same ID into another project directory and confirm ALL THREE endpoints
+    // (/usage, /api/insights/overview, /api/insights/sessions/:id) reject/exclude it!
+    let load_resp = client
+        .get(format!("{}/api/sessions/{session_id}", server.base_url()))
+        .header("Host", &host_header)
+        .header("Authorization", &auth_header)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(load_resp.status(), 200);
+
+    let models_with_sess: Value = client
+        .get(format!(
+            "{}/api/models?sessionId={session_id}",
+            server.base_url()
+        ))
+        .header("Host", &host_header)
+        .header("Authorization", &auth_header)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let usage_before_dup: Value = client
+        .get(format!(
+            "{}/api/sessions/{session_id}/usage",
+            server.base_url()
+        ))
+        .header("Host", &host_header)
+        .header("Authorization", &auth_header)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        models_with_sess["contextUsage"]["breakdown"],
+        usage_before_dup["contextUsage"]["breakdown"],
+        "R1-P1-02: /api/models?sessionId must share context_monitor verified breakdown with /usage"
+    );
+
+    let other_proj_dir = server
+        .state
+        .kit_root()
+        .join("data")
+        .join("sessions")
+        .join("other-project");
+    fs::create_dir_all(&other_proj_dir).unwrap();
+    fs::write(
+        other_proj_dir.join(format!("2026-11-24T00-09-00-000Z_{session_id}.jsonl")),
+        build_branching_session_jsonl(session_id, &clean_cwd_str),
+    )
+    .unwrap();
+
+    let usage_after_dup = client
+        .get(format!(
+            "{}/api/sessions/{session_id}/usage",
+            server.base_url()
+        ))
+        .header("Host", &host_header)
+        .header("Authorization", &auth_header)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        usage_after_dup.status(),
+        404,
+        "loaded session slot must still reject duplicate disk session ID on /usage"
+    );
+
+    let detail_after_dup = client
+        .get(format!(
+            "{}/api/insights/sessions/{session_id}",
+            server.base_url()
+        ))
+        .header("Host", &host_header)
+        .header("Authorization", &auth_header)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        detail_after_dup.status(),
+        404,
+        "loaded session slot must still reject duplicate disk session ID on /api/insights/sessions/:id"
+    );
+
+    let overview_after_loaded_dup: Value = client
+        .get(format!(
+            "{}/api/insights/overview?date=2026-11-24&tzOffsetMinutes=0",
+            server.base_url()
+        ))
+        .header("Host", &host_header)
+        .header("Authorization", &auth_header)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        overview_after_loaded_dup["sessions"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "loaded session slot with duplicate disk ID must also be excluded from overview"
+    );
+
+    server.shutdown().await;
+}

@@ -445,7 +445,8 @@ impl SessionSlot {
         let search_for_session = search_index;
         let auto_retry: Arc<Mutex<Option<AutoRetrySnapshot>>> = Arc::new(Mutex::new(None));
         let auto_retry_for_session = auto_retry.clone();
-        let context_monitor = ContextMonitor::new(id.clone(), &session);
+        let context_monitor =
+            ContextMonitor::new(id.clone(), &session, kit_root.join("app").join("skills"));
         let context_monitor_for_session = context_monitor.clone();
 
         let unsub = session.subscribe(Arc::new(move |event| {

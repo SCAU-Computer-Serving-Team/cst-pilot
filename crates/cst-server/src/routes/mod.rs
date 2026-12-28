@@ -3,6 +3,7 @@ pub mod auth;
 pub mod capture;
 pub mod events;
 pub mod exports;
+pub mod insights;
 pub mod lifecycle;
 pub mod logs;
 pub mod models;
@@ -898,6 +899,18 @@ async fn dispatch_api_route(
 
     if let Some(resp) = Box::pin(exports::handle_exports_route(
         state, caller, method, pathname, query, headers, raw_body,
+    ))
+    .await?
+    {
+        return Ok(Some(resp));
+    }
+
+    if let Some(resp) = Box::pin(insights::handle_insights_route(
+        state,
+        method,
+        pathname,
+        query,
+        conn_cancel.clone(),
     ))
     .await?
     {

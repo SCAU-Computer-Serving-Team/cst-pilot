@@ -4,6 +4,7 @@ pub mod decorators;
 pub mod events;
 pub mod inbox;
 pub mod index;
+pub mod insights;
 pub mod interactions;
 pub mod receipts;
 pub mod runbook_exec;

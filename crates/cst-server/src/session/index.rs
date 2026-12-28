@@ -64,7 +64,8 @@ impl SessionIndexStore {
             return Ok(true);
         }
         let path = self.deleted_file(id)?;
-        Ok(path.exists())
+        path.try_exists()
+            .map_err(|e| SessionPoolError::Storage(StorageError::from_io(&e, "检查会话删除墓碑")))
     }
 
     pub fn mark_deleted_sync(&self, id: &str) -> Result<(), SessionPoolError> {

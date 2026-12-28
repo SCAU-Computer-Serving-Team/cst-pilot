@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -7,6 +8,7 @@ use pi_agent::{AgentMessage, AgentToolResult};
 use pi_ai::{AssistantMessageEvent, UserContentBlock};
 use pi_session::{
     AgentSession, AgentSessionEvent, ContextUsageSource, LiveContextUsage, SessionEntry,
+    SessionProjection, live_context_usage_for_branch_with_options,
 };
 use serde_json::json;
 use tokio::task::JoinHandle;
@@ -78,21 +80,48 @@ impl MonitorState {
 /// session mutations and throttled (~350ms) during streaming output.
 pub struct ContextMonitor {
     session_id: String,
+    skills_root: PathBuf,
+    session_cwd: PathBuf,
     revision: AtomicU64,
     closed: AtomicBool,
     inner: Mutex<MonitorState>,
 }
 
+fn verified_live_context(
+    branch: &[SessionEntry],
+    projection: Option<SessionProjection>,
+    context_window: u64,
+    skills_root: &Path,
+    session_cwd: &Path,
+) -> Option<LiveContextUsage> {
+    let mut proj = projection?;
+    cst_kit::image_context::expand_image_env_contexts(branch, &mut proj.messages);
+    let empty_hooks = HashMap::new();
+    live_context_usage_for_branch_with_options(
+        &proj,
+        branch,
+        context_window,
+        0,
+        Some(&empty_hooks),
+        Some(skills_root),
+        Some(session_cwd),
+    )
+}
+
 impl ContextMonitor {
-    pub fn new(session_id: String, session: &AgentSession) -> Arc<Self> {
+    pub fn new(session_id: String, session: &AgentSession, skills_root: PathBuf) -> Arc<Self> {
+        let session_cwd = session.with_session_manager(|sm| PathBuf::from(sm.get_cwd().to_owned()));
         let mut initial = MonitorState::default();
-        session.with_live_context_branch(0, |leaf, branch, ctx| {
+        session.with_live_context_projection(|leaf, branch, projection, window| {
             initial.leaf_id = leaf.map(str::to_owned);
-            initial.base_context = ctx;
+            initial.base_context =
+                verified_live_context(&branch, projection, window, &skills_root, &session_cwd);
             initial.usage = compute_branch_usage(&branch);
         });
         Arc::new(Self {
             session_id,
+            skills_root,
+            session_cwd,
             revision: AtomicU64::new(1),
             closed: AtomicBool::new(false),
             inner: Mutex::new(initial),
@@ -105,9 +134,15 @@ impl ContextMonitor {
 
     pub fn current_payload(&self, session: &AgentSession) -> SessionUsagePayload {
         let mut guard = self.inner.lock().expect("context_monitor lock");
-        session.with_live_context_branch(0, |leaf, branch, ctx| {
+        session.with_live_context_projection(|leaf, branch, projection, window| {
             guard.leaf_id = leaf.map(str::to_owned);
-            guard.base_context = ctx;
+            guard.base_context = verified_live_context(
+                &branch,
+                projection,
+                window,
+                &self.skills_root,
+                &self.session_cwd,
+            );
             guard.usage = compute_branch_usage(&branch);
         });
         let context_usage = guard.effective_context();
@@ -117,6 +152,7 @@ impl ContextMonitor {
             leaf_id: guard.leaf_id.clone(),
             context_usage,
             usage: guard.usage.clone(),
+            session_totals: None,
         }
     }
 
@@ -131,8 +167,15 @@ impl ContextMonitor {
         u64,
     ) {
         let mut guard = self.inner.lock().expect("context_monitor lock");
-        let (leaf_id, branch, base_ctx) = session
-            .with_live_context_branch(0, |leaf, branch, ctx| {
+        let (leaf_id, branch, base_ctx) =
+            session.with_live_context_projection(|leaf, branch, projection, window| {
+                let ctx = verified_live_context(
+                    &branch,
+                    projection,
+                    window,
+                    &self.skills_root,
+                    &self.session_cwd,
+                );
                 (leaf.map(str::to_owned), branch, ctx)
             });
         let usage = compute_branch_usage(&branch);
@@ -235,9 +278,15 @@ impl ContextMonitor {
         let payload_to_emit = {
             let mut guard = self.inner.lock().expect("context_monitor lock");
             guard.cancel_timer();
-            session.with_live_context_branch(0, |leaf, branch, ctx| {
+            session.with_live_context_projection(|leaf, branch, projection, window| {
                 guard.leaf_id = leaf.map(str::to_owned);
-                guard.base_context = ctx;
+                guard.base_context = verified_live_context(
+                    &branch,
+                    projection,
+                    window,
+                    &self.skills_root,
+                    &self.session_cwd,
+                );
                 guard.usage = compute_branch_usage(&branch);
             });
             let context_usage = guard.effective_context();
@@ -259,6 +308,7 @@ impl ContextMonitor {
                     leaf_id: guard.leaf_id.clone(),
                     context_usage,
                     usage: guard.usage.clone(),
+                    session_totals: None,
                 })
             }
         };
@@ -308,6 +358,7 @@ impl ContextMonitor {
                     leaf_id: guard.leaf_id.clone(),
                     context_usage: Some(context_usage),
                     usage: guard.usage.clone(),
+                    session_totals: None,
                 });
             } else if guard.pending_timer.is_none() {
                 let remaining = match elapsed {
@@ -366,6 +417,7 @@ impl ContextMonitor {
                     leaf_id: guard.leaf_id.clone(),
                     context_usage: Some(context_usage),
                     usage: guard.usage.clone(),
+                    session_totals: None,
                 })
             }
         };
