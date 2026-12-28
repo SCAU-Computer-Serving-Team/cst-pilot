@@ -10460,6 +10460,26 @@
                           }
                         },
                         {
+                          "id": "Fw178",
+                          "type": "ref",
+                          "ref": "UyJBj",
+                          "name": "菜单项 · AI 重命名",
+                          "width": "fill_container",
+                          "layout": "horizontal",
+                          "descendants": {
+                            "c4kHX": {
+                              "icon": "sparkles",
+                              "fill": "$text-secondary"
+                            },
+                            "cru2C": {
+                              "content": "AI 重命名"
+                            },
+                            "QbMDc": {
+                              "enabled": false
+                            }
+                          }
+                        },
+                        {
                           "id": "u3Z1dj",
                           "type": "ref",
                           "ref": "UyJBj",
@@ -10483,6 +10503,7 @@
                           "id": "ALrkv",
                           "name": "菜单分隔容器",
                           "width": "fill_container",
+                          "layout": "vertical",
                           "padding": [
                             "$space-micro",
                             "$space-tight"
@@ -29227,6 +29248,86 @@
                                               ]
                                             }
                                           ]
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "G1MNKT",
+                                          "name": "条目 · AI 重命名",
+                                          "width": "fill_container",
+                                          "height": 36,
+                                          "cornerRadius": "$radius-control",
+                                          "padding": [
+                                            0,
+                                            "$space-component"
+                                          ],
+                                          "justifyContent": "space_between",
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "frame",
+                                              "id": "uevs2",
+                                              "name": "左侧图文",
+                                              "gap": "$space-inline",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "icon",
+                                                  "id": "itYPR",
+                                                  "name": "条目图标",
+                                                  "width": 14,
+                                                  "height": 14,
+                                                  "library": "lucide",
+                                                  "icon": "sparkles",
+                                                  "fill": "$text-secondary"
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "onu6n",
+                                                  "name": "命令列",
+                                                  "width": 72,
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "text",
+                                                      "id": "zXA5F",
+                                                      "name": "命令名",
+                                                      "fill": "$text-primary",
+                                                      "fontFamily": "Source Han Sans CN",
+                                                      "fontSize": "$font-ui",
+                                                      "fontWeight": "normal",
+                                                      "lineHeight": 1.4286,
+                                                      "content": "AI 重命名"
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "T8svh",
+                                                  "name": "命令描述对齐槽",
+                                                  "padding": [
+                                                    0,
+                                                    0,
+                                                    "$space-micro",
+                                                    0
+                                                  ],
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "text",
+                                                      "id": "z5VHe",
+                                                      "name": "命令描述",
+                                                      "fill": "$text-secondary",
+                                                      "fontFamily": "Source Han Sans CN",
+                                                      "fontSize": "$font-caption",
+                                                      "fontWeight": "normal",
+                                                      "lineHeight": 1.3333,
+                                                      "content": "根据当前对话重新生成会话标题"
+                                                    }
+                                                  ]
+                                                }
+                                              ]
+                                            }
+                                          ]
                                         }
                                       ]
                                     },
@@ -39176,17 +39277,6 @@
                                               ]
                                             }
                                           ]
-                                        },
-                                        {
-                                          "id": "lw9J6",
-                                          "type": "ref",
-                                          "ref": "PP59g",
-                                          "name": "按钮 · 管理",
-                                          "descendants": {
-                                            "wkufn": {
-                                              "content": "管理"
-                                            }
-                                          }
                                         }
                                       ]
                                     },
@@ -39208,6 +39298,37 @@
                                           "layout": "vertical",
                                           "gap": "$space-group",
                                           "children": [
+                                            {
+                                              "type": "frame",
+                                              "id": "l4Vab9",
+                                              "name": "列表操作工具栏",
+                                              "width": "fill_container",
+                                              "height": 32,
+                                              "padding": [
+                                                0,
+                                                "$space-component"
+                                              ],
+                                              "justifyContent": "end",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "id": "mUz83",
+                                                  "type": "ref",
+                                                  "ref": "PP59g",
+                                                  "name": "按钮 · 管理",
+                                                  "descendants": {
+                                                    "QB2pH": {
+                                                      "icon": "list-checks",
+                                                      "fill": "$text-secondary"
+                                                    },
+                                                    "wkufn": {
+                                                      "content": "管理",
+                                                      "fill": "$text-secondary"
+                                                    }
+                                                  }
+                                                }
+                                              ]
+                                            },
                                             {
                                               "type": "frame",
                                               "id": "A1VGn",
@@ -39448,7 +39569,7 @@
                                   "name": "会话右键菜单浮层",
                                   "layoutPosition": "absolute",
                                   "x": 728,
-                                  "y": 190,
+                                  "y": 246,
                                   "width": 200,
                                   "padding": 6,
                                   "children": [
@@ -39513,6 +39634,57 @@
                                         },
                                         {
                                           "type": "frame",
+                                          "id": "h6IDmh",
+                                          "name": "菜单项 · AI 重命名",
+                                          "width": "fill_container",
+                                          "height": 32,
+                                          "cornerRadius": "$radius-control",
+                                          "gap": "$space-inline",
+                                          "padding": [
+                                            0,
+                                            "$space-inline"
+                                          ],
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "icon",
+                                              "id": "bGoJw",
+                                              "name": "菜单图标",
+                                              "width": 16,
+                                              "height": 16,
+                                              "library": "lucide",
+                                              "icon": "sparkles",
+                                              "fill": "$text-secondary"
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "h6vRt",
+                                              "name": "菜单文字对齐槽",
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "j8Zfab",
+                                                  "name": "菜单文字",
+                                                  "fill": "$text-primary",
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-ui",
+                                                  "fontWeight": "normal",
+                                                  "lineHeight": 1.4286,
+                                                  "content": "AI 重命名"
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "frame",
                                           "id": "snLCl",
                                           "name": "菜单项 · 管理",
                                           "width": "fill_container",
@@ -39567,6 +39739,7 @@
                                           "id": "WKmIp",
                                           "name": "菜单分隔容器",
                                           "width": "fill_container",
+                                          "layout": "vertical",
                                           "padding": [
                                             2,
                                             "$space-inline"
@@ -39778,22 +39951,6 @@
                                               ]
                                             }
                                           ]
-                                        },
-                                        {
-                                          "id": "fdslM",
-                                          "type": "ref",
-                                          "ref": "PP59g",
-                                          "name": "按钮 · 管理激活态",
-                                          "fill": "$bg-item-active",
-                                          "descendants": {
-                                            "QB2pH": {
-                                              "fill": "$text-primary"
-                                            },
-                                            "wkufn": {
-                                              "content": "管理",
-                                              "fill": "$text-primary"
-                                            }
-                                          }
                                         }
                                       ]
                                     },
@@ -39888,6 +40045,21 @@
                                                         "wkufn": {
                                                           "content": "删除",
                                                           "fill": "$status-danger"
+                                                        }
+                                                      }
+                                                    },
+                                                    {
+                                                      "id": "eoz7x",
+                                                      "type": "ref",
+                                                      "ref": "PP59g",
+                                                      "name": "按钮 · 完成",
+                                                      "descendants": {
+                                                        "QB2pH": {
+                                                          "enabled": false
+                                                        },
+                                                        "wkufn": {
+                                                          "content": "完成",
+                                                          "fill": "$text-primary"
                                                         }
                                                       }
                                                     }
@@ -40305,6 +40477,153 @@
                                       ]
                                     }
                                   ]
+                                },
+                                {
+                                  "id": "neYaJ",
+                                  "type": "ref",
+                                  "ref": "H2p2z",
+                                  "name": "批量会话右键菜单浮层",
+                                  "width": 164,
+                                  "x": 560,
+                                  "y": 246,
+                                  "layoutPosition": "absolute",
+                                  "padding": 6,
+                                  "height": "fit_content",
+                                  "children": [
+                                    {
+                                      "type": "frame",
+                                      "id": "g7R2n",
+                                      "name": "内容容器",
+                                      "width": "fill_container",
+                                      "layout": "vertical",
+                                      "gap": "$space-micro",
+                                      "children": [
+                                        {
+                                          "type": "frame",
+                                          "id": "oOmxQ",
+                                          "name": "菜单项 · AI 重命名",
+                                          "width": "fill_container",
+                                          "height": 32,
+                                          "cornerRadius": "$radius-control",
+                                          "gap": "$space-inline",
+                                          "padding": [
+                                            0,
+                                            "$space-inline"
+                                          ],
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "icon",
+                                              "id": "f4fdk4",
+                                              "name": "菜单图标",
+                                              "width": 16,
+                                              "height": 16,
+                                              "library": "lucide",
+                                              "icon": "sparkles",
+                                              "fill": "$text-secondary"
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "M0yv6S",
+                                              "name": "菜单文字对齐槽",
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "p5mNd",
+                                                  "name": "菜单文字",
+                                                  "fill": "$text-primary",
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-ui",
+                                                  "fontWeight": "normal",
+                                                  "lineHeight": 1.4286,
+                                                  "content": "AI 重命名"
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "LN9OH",
+                                          "name": "菜单分隔容器",
+                                          "width": "fill_container",
+                                          "layout": "vertical",
+                                          "padding": [
+                                            2,
+                                            "$space-inline"
+                                          ],
+                                          "children": [
+                                            {
+                                              "type": "rectangle",
+                                              "id": "EXAen",
+                                              "name": "分隔线",
+                                              "width": "fill_container",
+                                              "height": 1,
+                                              "fill": "$border-subtle"
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "wVn21",
+                                          "name": "菜单项 · 删除",
+                                          "width": "fill_container",
+                                          "height": 32,
+                                          "cornerRadius": "$radius-control",
+                                          "gap": "$space-inline",
+                                          "padding": [
+                                            0,
+                                            "$space-inline"
+                                          ],
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "icon",
+                                              "id": "y4aJi",
+                                              "name": "删除图标",
+                                              "width": 16,
+                                              "height": 16,
+                                              "library": "lucide",
+                                              "icon": "trash-2",
+                                              "fill": "$status-danger"
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "zHNul",
+                                              "name": "文字对齐槽",
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "D2rdVX",
+                                                  "name": "删除文字",
+                                                  "fill": "$status-danger",
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-ui",
+                                                  "fontWeight": "500",
+                                                  "lineHeight": 1.4286,
+                                                  "content": "删除"
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
                                 }
                               ]
                             }
@@ -40447,22 +40766,6 @@
                                               ]
                                             }
                                           ]
-                                        },
-                                        {
-                                          "id": "Ikbvh",
-                                          "type": "ref",
-                                          "ref": "PP59g",
-                                          "name": "按钮 · 管理激活态",
-                                          "fill": "$bg-item-active",
-                                          "descendants": {
-                                            "QB2pH": {
-                                              "fill": "$text-primary"
-                                            },
-                                            "wkufn": {
-                                              "content": "管理",
-                                              "fill": "$text-primary"
-                                            }
-                                          }
                                         }
                                       ]
                                     },
@@ -40557,6 +40860,21 @@
                                                         "wkufn": {
                                                           "content": "删除",
                                                           "fill": "$status-danger"
+                                                        }
+                                                      }
+                                                    },
+                                                    {
+                                                      "id": "i9chu",
+                                                      "type": "ref",
+                                                      "ref": "PP59g",
+                                                      "name": "按钮 · 完成",
+                                                      "descendants": {
+                                                        "QB2pH": {
+                                                          "enabled": false
+                                                        },
+                                                        "wkufn": {
+                                                          "content": "完成",
+                                                          "fill": "$text-primary"
                                                         }
                                                       }
                                                     }
@@ -41711,8 +42029,9 @@
                       "layoutPosition": "absolute",
                       "x": 156,
                       "y": 312,
-                      "width": 156,
+                      "width": 164,
                       "padding": 6,
+                      "height": "fit_content",
                       "children": [
                         {
                           "type": "frame",
@@ -41720,7 +42039,80 @@
                           "name": "内容容器",
                           "width": "fill_container",
                           "layout": "vertical",
+                          "gap": "$space-micro",
                           "children": [
+                            {
+                              "type": "frame",
+                              "id": "nOJzY",
+                              "name": "菜单项 · AI 重命名",
+                              "width": "fill_container",
+                              "height": 32,
+                              "cornerRadius": "$radius-control",
+                              "gap": "$space-inline",
+                              "padding": [
+                                0,
+                                "$space-inline"
+                              ],
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "icon",
+                                  "id": "y3ukzc",
+                                  "name": "菜单图标",
+                                  "width": 16,
+                                  "height": 16,
+                                  "library": "lucide",
+                                  "icon": "sparkles",
+                                  "fill": "$text-secondary"
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "Yijyr",
+                                  "name": "菜单文字对齐槽",
+                                  "padding": [
+                                    0,
+                                    0,
+                                    "$space-micro",
+                                    0
+                                  ],
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "RRBjt",
+                                      "name": "菜单文字",
+                                      "fill": "$text-primary",
+                                      "fontFamily": "Source Han Sans CN",
+                                      "fontSize": "$font-ui",
+                                      "fontWeight": "normal",
+                                      "lineHeight": 1.4286,
+                                      "content": "AI 重命名"
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "R8ctg",
+                              "name": "菜单分隔容器",
+                              "width": "fill_container",
+                              "layout": "vertical",
+                              "padding": [
+                                2,
+                                "$space-inline"
+                              ],
+                              "children": [
+                                {
+                                  "type": "rectangle",
+                                  "id": "AQXBt",
+                                  "name": "分隔线",
+                                  "width": "fill_container",
+                                  "height": 1,
+                                  "fill": "$border-subtle"
+                                }
+                              ]
+                            },
                             {
                               "type": "frame",
                               "id": "hm5Ni",
@@ -41911,17 +42303,6 @@
                                               ]
                                             }
                                           ]
-                                        },
-                                        {
-                                          "id": "eW5yS",
-                                          "type": "ref",
-                                          "ref": "PP59g",
-                                          "name": "按钮 · 管理",
-                                          "descendants": {
-                                            "wkufn": {
-                                              "content": "管理"
-                                            }
-                                          }
                                         }
                                       ]
                                     },
@@ -41943,6 +42324,37 @@
                                           "layout": "vertical",
                                           "gap": "$space-group",
                                           "children": [
+                                            {
+                                              "type": "frame",
+                                              "id": "L26D5P",
+                                              "name": "列表操作工具栏",
+                                              "width": "fill_container",
+                                              "height": 32,
+                                              "padding": [
+                                                0,
+                                                "$space-component"
+                                              ],
+                                              "justifyContent": "end",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "id": "DM1b8",
+                                                  "type": "ref",
+                                                  "ref": "PP59g",
+                                                  "name": "按钮 · 管理",
+                                                  "descendants": {
+                                                    "QB2pH": {
+                                                      "icon": "list-checks",
+                                                      "fill": "$text-secondary"
+                                                    },
+                                                    "wkufn": {
+                                                      "content": "管理",
+                                                      "fill": "$text-secondary"
+                                                    }
+                                                  }
+                                                }
+                                              ]
+                                            },
                                             {
                                               "type": "frame",
                                               "id": "V87zW",
@@ -58861,6 +59273,97 @@
                                                   ]
                                                 }
                                               ]
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "Zazlp",
+                                              "name": "行 · 自动命名模型",
+                                              "width": "fill_container",
+                                              "height": 52,
+                                              "stroke": "$border-subtle",
+                                              "strokeWidth": {
+                                                "bottom": 1
+                                              },
+                                              "justifyContent": "space_between",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "frame",
+                                                  "id": "d4uEeo",
+                                                  "name": "设置项标题对齐槽",
+                                                  "padding": [
+                                                    0,
+                                                    0,
+                                                    "$space-micro",
+                                                    0
+                                                  ],
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "text",
+                                                      "id": "TTell",
+                                                      "name": "设置项标题",
+                                                      "fill": "$text-primary",
+                                                      "fontFamily": "Source Han Sans CN",
+                                                      "fontSize": "$font-body",
+                                                      "fontWeight": "normal",
+                                                      "lineHeight": 1.5,
+                                                      "content": "自动命名模型"
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "ZqXQl",
+                                                  "name": "无框自动命名模型触发器",
+                                                  "height": 28,
+                                                  "gap": "$space-inline",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "EiHGA",
+                                                      "name": "自动命名模型名组",
+                                                      "gap": "$space-detail",
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "U8hpuW",
+                                                          "name": "自动命名策略",
+                                                          "fill": "$text-primary",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-ui",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.4286,
+                                                          "content": "跟随默认"
+                                                        },
+                                                        {
+                                                          "type": "text",
+                                                          "id": "ymGAL",
+                                                          "name": "生效模型名",
+                                                          "fill": "$text-muted",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-ui",
+                                                          "fontWeight": "normal",
+                                                          "lineHeight": 1.4286,
+                                                          "content": "DeepSeek V4.1 Flash"
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "type": "icon",
+                                                      "id": "k1dzn1",
+                                                      "name": "自动命名模型下拉箭头",
+                                                      "width": 14,
+                                                      "height": 14,
+                                                      "library": "lucide",
+                                                      "icon": "chevron-down",
+                                                      "fill": "$text-muted"
+                                                    }
+                                                  ]
+                                                }
+                                              ]
                                             }
                                           ]
                                         }
@@ -65695,7 +66198,7 @@
                                         {
                                           "type": "frame",
                                           "id": "TYlpN",
-                                          "name": "区块 1 · 新会话默认模型",
+                                          "name": "区块 1 · 默认模型",
                                           "width": "fill_container",
                                           "stroke": "$border-subtle",
                                           "layout": "vertical",
@@ -65740,7 +66243,7 @@
                                                       "fontSize": "$font-body",
                                                       "fontWeight": "600",
                                                       "lineHeight": 1.5,
-                                                      "content": "新会话默认模型"
+                                                      "content": "默认模型"
                                                     }
                                                   ]
                                                 },
@@ -67161,7 +67664,7 @@
                                         {
                                           "type": "frame",
                                           "id": "XuU3q",
-                                          "name": "区块 1 · 新会话默认模型",
+                                          "name": "区块 1 · 默认模型",
                                           "width": "fill_container",
                                           "stroke": "$border-subtle",
                                           "layout": "vertical",
@@ -67206,7 +67709,7 @@
                                                       "fontSize": "$font-body",
                                                       "fontWeight": "600",
                                                       "lineHeight": 1.5,
-                                                      "content": "新会话默认模型"
+                                                      "content": "默认模型"
                                                     }
                                                   ]
                                                 },
@@ -77888,6 +78391,7 @@
                                           "id": "xogEM",
                                           "name": "菜单分隔容器",
                                           "width": "fill_container",
+                                          "layout": "vertical",
                                           "padding": [
                                             "$space-micro",
                                             "$space-tight"
