@@ -25,6 +25,7 @@ pub(crate) const AI_RENAME_BATCH_CONCURRENCY: usize = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TitleFailureItem {
+    pub session_id: String,
     pub title: String,
     pub reason: String,
 }
@@ -33,7 +34,7 @@ pub(crate) struct TitleFailureItem {
 pub(crate) enum TitleFailureKind {
     Automatic,
     ManualSingle,
-    ManualBatch { total: usize },
+    ManualBatch { succeeded: usize },
 }
 
 #[derive(Debug, Clone)]
@@ -79,6 +80,7 @@ impl TitleFailureModalState {
         let items = events
             .iter()
             .map(|ev| TitleFailureItem {
+                session_id: ev.session_id.clone(),
                 title: normalize_session_title(&ev.title),
                 reason: sanitize_failure_text(&ev.reason, "自动生成会话标题失败，请稍后重试。"),
             })
@@ -91,6 +93,7 @@ impl TitleFailureModalState {
     }
 
     pub(crate) fn manual_single(
+        session_id: String,
         title: String,
         reason: String,
         prior_focus: Option<FocusHandle>,
@@ -98,6 +101,7 @@ impl TitleFailureModalState {
         Self {
             kind: TitleFailureKind::ManualSingle,
             items: vec![TitleFailureItem {
+                session_id,
                 title: normalize_session_title(&title),
                 reason: sanitize_failure_text(&reason, "生成会话标题失败，请稍后重试。"),
             }],
@@ -110,29 +114,59 @@ impl TitleFailureModalState {
         items: Vec<TitleFailureItem>,
         prior_focus: Option<FocusHandle>,
     ) -> Self {
-        let normalized = items
+        let normalized: Vec<TitleFailureItem> = items
             .into_iter()
             .map(|item| TitleFailureItem {
+                session_id: item.session_id,
                 title: normalize_session_title(&item.title),
                 reason: sanitize_failure_text(&item.reason, "生成会话标题失败，请稍后重试。"),
             })
             .collect();
+        let succeeded = total.saturating_sub(normalized.len());
         Self {
-            kind: TitleFailureKind::ManualBatch { total },
+            kind: TitleFailureKind::ManualBatch { succeeded },
             items: normalized,
             prior_focus,
         }
     }
 
-    pub(crate) fn merge_from(&mut self, mut incoming: Self) {
-        self.items.append(&mut incoming.items);
-        if let (
-            TitleFailureKind::ManualBatch { total: cur_total },
-            TitleFailureKind::ManualBatch { total: add_total },
-        ) = (&mut self.kind, incoming.kind)
-        {
-            *cur_total = cur_total.saturating_add(add_total);
+    pub(crate) fn merge_from(&mut self, incoming: Self) {
+        for item in incoming.items {
+            let duplicate = self.items.iter().any(|existing| {
+                if !item.session_id.is_empty() && !existing.session_id.is_empty() {
+                    existing.session_id == item.session_id && existing.reason == item.reason
+                } else {
+                    existing.title == item.title && existing.reason == item.reason
+                }
+            });
+            if !duplicate {
+                self.items.push(item);
+            }
         }
+        self.kind = match (self.kind, incoming.kind) {
+            (TitleFailureKind::Automatic, TitleFailureKind::Automatic) => {
+                TitleFailureKind::Automatic
+            }
+            (
+                TitleFailureKind::ManualBatch { succeeded: a },
+                TitleFailureKind::ManualBatch { succeeded: b },
+            ) => TitleFailureKind::ManualBatch {
+                succeeded: a.saturating_add(b),
+            },
+            (TitleFailureKind::ManualBatch { succeeded }, _)
+            | (_, TitleFailureKind::ManualBatch { succeeded }) => {
+                TitleFailureKind::ManualBatch { succeeded }
+            }
+            (TitleFailureKind::ManualSingle, TitleFailureKind::ManualSingle)
+            | (TitleFailureKind::ManualSingle, TitleFailureKind::Automatic)
+            | (TitleFailureKind::Automatic, TitleFailureKind::ManualSingle) => {
+                if self.items.len() > 1 {
+                    TitleFailureKind::ManualBatch { succeeded: 0 }
+                } else {
+                    TitleFailureKind::ManualSingle
+                }
+            }
+        };
     }
 }
 
@@ -167,6 +201,16 @@ pub(crate) fn format_title_failure_dialog_copy(
             }
         }
         TitleFailureKind::ManualSingle => {
+            if items.len() > 1 {
+                return TitleFailureDialogCopy {
+                    heading: "AI 重命名失败".to_owned(),
+                    lead: format!("以下 {} 个会话未能生成标题：", items.len()),
+                    rows: items
+                        .iter()
+                        .map(|i| (i.title.clone(), i.reason.clone()))
+                        .collect(),
+                };
+            }
             let item = items.first();
             let title = item.map(|i| i.title.as_str()).unwrap_or("新对话");
             let reason = item
@@ -178,10 +222,9 @@ pub(crate) fn format_title_failure_dialog_copy(
                 rows: Vec::new(),
             }
         }
-        TitleFailureKind::ManualBatch { total } => {
+        TitleFailureKind::ManualBatch { succeeded } => {
             let failed = items.len();
-            let succeeded = total.saturating_sub(failed);
-            if failed == 1 && total <= 1 {
+            if failed == 1 && succeeded == 0 {
                 let item = &items[0];
                 return TitleFailureDialogCopy {
                     heading: "AI 重命名失败".to_owned(),
@@ -609,8 +652,12 @@ mod tests {
         assert!(copy.rows.is_empty());
 
         let raw_with_bang = format!("模型未返回有效标题，请稍后重试{}", '\u{FF01}');
-        let manual =
-            TitleFailureModalState::manual_single("排查校园网代理".into(), raw_with_bang, None);
+        let manual = TitleFailureModalState::manual_single(
+            "s-m1".into(),
+            "排查校园网代理".into(),
+            raw_with_bang,
+            None,
+        );
         let manual_copy = format_title_failure_dialog_copy(manual.kind, &manual.items);
         assert_eq!(manual_copy.heading, "AI 重命名失败");
         assert!(manual_copy.lead.contains("排查校园网代理"));
@@ -619,15 +666,47 @@ mod tests {
     }
 
     #[test]
+    fn merging_consecutive_single_failures_preserves_all_items_and_dedups() {
+        let mut first = TitleFailureModalState::manual_single(
+            "s-1".into(),
+            "会话一".into(),
+            "模型响应超时，请稍后重试。".into(),
+            None,
+        );
+        let second = TitleFailureModalState::manual_single(
+            "s-2".into(),
+            "会话二".into(),
+            "模型请求过于频繁，请稍后重试。".into(),
+            None,
+        );
+        let dup = TitleFailureModalState::manual_single(
+            "s-2".into(),
+            "会话二".into(),
+            "模型请求过于频繁，请稍后重试。".into(),
+            None,
+        );
+        first.merge_from(second);
+        first.merge_from(dup);
+        let copy = format_title_failure_dialog_copy(first.kind, &first.items);
+        assert_eq!(copy.heading, "AI 重命名失败");
+        assert_eq!(copy.lead, "以下 2 个会话未能生成标题：");
+        assert_eq!(copy.rows.len(), 2);
+        assert_eq!(copy.rows[0].0, "会话一");
+        assert_eq!(copy.rows[1].0, "会话二");
+    }
+
+    #[test]
     fn formats_batch_failure_summary_with_partial_and_full_failure_counts() {
         let partial = TitleFailureModalState::manual_batch(
             5,
             vec![
                 TitleFailureItem {
+                    session_id: "s-1".into(),
                     title: "网络排障".into(),
                     reason: "请求过于频繁，请稍后重试。".into(),
                 },
                 TitleFailureItem {
+                    session_id: "s-2".into(),
                     title: "".into(),
                     reason: "当前会话暂无可用对话内容，无法生成标题。".into(),
                 },
@@ -645,10 +724,12 @@ mod tests {
             2,
             vec![
                 TitleFailureItem {
+                    session_id: "s-a".into(),
                     title: "A".into(),
                     reason: "超时".into(),
                 },
                 TitleFailureItem {
+                    session_id: "s-b".into(),
                     title: "B".into(),
                     reason: "限流".into(),
                 },

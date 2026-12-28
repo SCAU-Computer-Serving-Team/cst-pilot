@@ -73,6 +73,7 @@ impl AppShell {
             || self.missing_key_modal.is_some()
             || self.missing_voice_pack_modal.is_some()
             || self.title_failure_modal.is_some()
+            || self.sidebar_batch_delete_confirm.is_some()
             || self.web_switch_confirm.is_some()
             || self.command_palette.is_some()
             || self.rename_modal.is_some()
@@ -122,6 +123,11 @@ impl AppShell {
             )
         } else if self.title_failure_modal.is_some() {
             keep(&self.title_failure_trap_focus, &self.title_failure_ok_focus)
+        } else if self.sidebar_batch_delete_confirm.is_some() {
+            keep(
+                &self.sidebar_batch_delete_trap_focus,
+                &self.sidebar_batch_delete_cancel_focus,
+            )
         } else if let Some(ref rm) = self.rename_modal {
             keep(&self.rename_trap_focus, &rm.input.read(cx).focus_handle(cx))
         } else if let Some(ref cp) = self.command_palette {

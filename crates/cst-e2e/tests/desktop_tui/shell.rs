@@ -540,7 +540,7 @@ async fn auto_naming_and_manage_mode_alignment(cx: &mut TestAppContext) {
         app.wait_for_element(cx, "all-sessions-manage-btn", UI)
             .await;
 
-        // 5. Settings -> 常规 shows 自动命名模型 row and opens popover
+        // 5. Settings -> 常规 shows 自动命名模型 row, opens popover, and Esc dismisses it cleanly
         app.click(cx, "sidebar-settings-btn");
         app.wait_for_element(cx, "account-menu-settings-btn", UI)
             .await;
@@ -551,6 +551,10 @@ async fn auto_naming_and_manage_mode_alignment(cx: &mut TestAppContext) {
         app.wait_for_element(cx, "settings-auto-naming-popover", UI)
             .await;
         app.press(cx, "escape");
+        app.wait_for(cx, UI, |win, _| {
+            win.try_find("settings-auto-naming-popover").is_none()
+        })
+        .await;
     })
     .await;
 }

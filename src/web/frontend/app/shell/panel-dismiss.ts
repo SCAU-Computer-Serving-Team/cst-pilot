@@ -49,7 +49,8 @@ export function handleEscapeDismiss(
 		event.defaultPrevented ||
 		event.isComposing ||
 		event.keyCode === 229 ||
-		!dismissStack.length
+		!dismissStack.length ||
+		(typeof document !== "undefined" && document.querySelector("dialog[open]"))
 	) {
 		return false;
 	}

@@ -14,6 +14,7 @@ import {
 	useKeyboardFocusStyle,
 	usePointerMutex,
 } from "../shell/kbd-focus";
+import { scrollRowIntoView } from "../shell/keyboard-navigation";
 import { usePanelDismiss } from "../shell/panel-dismiss";
 import { useSmoothWheel } from "../shell/smooth-wheel";
 import { currentTheme, type Theme } from "../shell/theme";
@@ -100,7 +101,10 @@ export default function GeneralSettings() {
 			const target =
 				list.querySelector<HTMLButtonElement>('button[role="option"][aria-selected="true"]') ??
 				list.querySelector<HTMLButtonElement>('button[role="option"]');
-			target?.focus({ preventScroll: true });
+			if (target) {
+				target.focus({ preventScroll: true });
+				scrollRowIntoView(list, target);
+			}
 		};
 		const frame = window.requestAnimationFrame(focusSelected);
 		const onPointerDown = (event: PointerEvent) => {
@@ -132,6 +136,7 @@ export default function GeneralSettings() {
 					const oid = el.dataset.optionId ?? null;
 					setMenuFocusedId(oid);
 					el.focus({ preventScroll: true });
+					if (list) scrollRowIntoView(list, el);
 				}
 			}
 		};

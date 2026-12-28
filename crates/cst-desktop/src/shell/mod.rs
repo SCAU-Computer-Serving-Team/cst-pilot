@@ -27,6 +27,7 @@ pub use lifecycle::open_url_in_trusted_browser;
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use cst_client::{
@@ -173,6 +174,13 @@ enum TopNoticeActionKind {
 }
 
 #[derive(Clone)]
+struct SidebarBatchDeleteModalState {
+    targets: Vec<String>,
+    clear_batch_mode: bool,
+    prior_focus: Option<FocusHandle>,
+}
+
+#[derive(Clone)]
 struct TopNoticeAction {
     label: SharedString,
     kind: TopNoticeActionKind,
@@ -258,6 +266,9 @@ pub struct AppShell {
     sidebar_menu_last_pointer: Option<Point<Pixels>>,
     sidebar_menu_tracker: crate::theme::kbd_focus::KbdDynamicBoundsTracker,
     rename_modal: Option<RenameSessionModalState>,
+    sidebar_batch_delete_confirm: Option<SidebarBatchDeleteModalState>,
+    sidebar_batch_delete_trap_focus: FocusHandle,
+    sidebar_batch_delete_cancel_focus: FocusHandle,
     rename_trap_focus: FocusHandle,
     recent_drawer_open: bool,
     recent_drawer_prior_focus: Option<FocusHandle>,
@@ -360,6 +371,8 @@ pub struct AppShell {
     last_missing_voice_pack: Option<MissingVoicePackModalState>,
     last_title_failure: Option<TitleFailureModalState>,
     ai_rename_in_flight: BTreeSet<String>,
+    ai_rename_semaphore: Arc<tokio::sync::Semaphore>,
+    ai_rename_epoch_tx: tokio::sync::watch::Sender<u64>,
     last_update_dialog: Option<UpdateDialogInertSnapshot>,
     last_exit_dialog: Option<(ExitCheckReport, bool)>,
     banner_presence: TransitionState<f32>,

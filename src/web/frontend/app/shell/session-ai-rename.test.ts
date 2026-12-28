@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
 	aiRenameSessions,
+	createAiRenameScheduler,
 	MAX_AI_RENAME_CONCURRENCY,
 	type ResetTitleResponse,
 	resetSessionTitle,
@@ -189,4 +190,67 @@ test("resolveBatchMenuTargets：右键行在已选集合内作用于全部已选
 		resolveBatchMenuTargets(sessions, new Set(), sessions[0]!).map((s) => s.id),
 		["s1"],
 	);
+});
+
+test("createAiRenameScheduler 跨重叠批次严格限制总并发 <= 3，AbortSignal 中断后停止继续拉取", async () => {
+	const scheduler = createAiRenameScheduler(MAX_AI_RENAME_CONCURRENCY);
+	const ac = new AbortController();
+	const gates = new Map<string, ReturnType<typeof deferred<ResetTitleResponse>>>();
+	const started: string[] = [];
+	let active = 0;
+	let peak = 0;
+
+	const rename = async (id: string, signal?: AbortSignal) => {
+		started.push(id);
+		const gate = deferred<ResetTitleResponse>();
+		gates.set(id, gate);
+		active++;
+		peak = Math.max(peak, active);
+		const onAbort = () => gate.reject(new DOMException("Aborted", "AbortError"));
+		signal?.addEventListener("abort", onAbort, { once: true });
+		try {
+			return await gate.promise;
+		} finally {
+			signal?.removeEventListener("abort", onAbort);
+			active--;
+		}
+	};
+
+	const b1 = aiRenameSessions(
+		[
+			{ id: "a1", title: "A1" },
+			{ id: "a2", title: "A2" },
+			{ id: "a3", title: "A3" },
+		],
+		{ scheduler, signal: ac.signal, rename },
+	);
+	const b2 = aiRenameSessions(
+		[
+			{ id: "b1", title: "B1" },
+			{ id: "b2", title: "B2" },
+			{ id: "b3", title: "B3" },
+		],
+		{ scheduler, signal: ac.signal, rename },
+	);
+
+	await Promise.resolve();
+	await Promise.resolve();
+	assert.equal(active, 3);
+	assert.equal(peak, 3);
+	assert.deepEqual(started, ["a1", "a2", "a3"]);
+
+	// 放行 a1 后 b1 才能进入，随后触发通道切换中断，剩余 b2/b3 不应启动
+	gates.get("a1")!.resolve({ id: "a1", name: "标题A1", retried: false, truncated: false });
+	await Promise.resolve();
+	await Promise.resolve();
+	await Promise.resolve();
+	assert.equal(peak, 3);
+
+	ac.abort();
+	const [r1, r2] = await Promise.all([b1, b2]);
+	assert.equal(r1.succeeded.length, 1);
+	assert.equal(r1.failed.length, 0);
+	assert.equal(r2.failed.length, 0);
+	assert.ok(!started.includes("b2"));
+	assert.ok(!started.includes("b3"));
 });

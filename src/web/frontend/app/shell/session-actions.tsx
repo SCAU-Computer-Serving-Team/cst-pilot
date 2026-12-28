@@ -131,7 +131,8 @@ export function useSessionActions(
 				event.defaultPrevented ||
 				event.isComposing ||
 				event.keyCode === 229 ||
-				management.targets
+				management.targets ||
+				document.querySelector("dialog[open], .standby-scrim, .palette-scrim")
 			)
 				return;
 			if (menu) {

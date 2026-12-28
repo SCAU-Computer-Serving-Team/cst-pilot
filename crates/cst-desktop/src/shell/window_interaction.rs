@@ -493,6 +493,7 @@ impl AppShell {
             || self.missing_key_modal.is_some()
             || self.missing_voice_pack_modal.is_some()
             || self.title_failure_modal.is_some()
+            || self.sidebar_batch_delete_confirm.is_some()
             || self.web_switch_confirm.is_some()
             || self.floating_lightbox_index.is_some()
         {
@@ -612,6 +613,11 @@ impl AppShell {
         }
         if let Some(tf) = self.title_failure_modal.take() {
             self.restore_surface_focus(tf.prior_focus, window, cx);
+            cx.notify();
+            return true;
+        }
+        if let Some(confirm) = self.sidebar_batch_delete_confirm.take() {
+            self.restore_surface_focus(confirm.prior_focus, window, cx);
             cx.notify();
             return true;
         }

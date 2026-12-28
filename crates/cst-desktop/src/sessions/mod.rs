@@ -9,8 +9,9 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::{App, Entity, Focusable, Window};
 
 /// Resolves the target session IDs for a batch-mode context menu action:
-/// if the right-clicked session is currently checked, act on all checked sessions (preserving
-/// visible list order); otherwise act only on the clicked session.
+/// if the right-clicked session is currently checked, act on checked sessions that are currently
+/// visible (preserving visible list order and never deleting hidden/off-list IDs); otherwise act
+/// only on the clicked session.
 pub(crate) fn resolve_batch_context_targets(
     clicked_session_id: &str,
     selected_ids: &BTreeSet<String>,
@@ -26,10 +27,8 @@ pub(crate) fn resolve_batch_context_targets(
             ordered.push(id.clone());
         }
     }
-    for id in selected_ids {
-        if seen.insert(id.as_str()) {
-            ordered.push(id.clone());
-        }
+    if ordered.is_empty() {
+        ordered.push(clicked_session_id.to_owned());
     }
     ordered
 }
@@ -90,7 +89,7 @@ mod tests {
     }
 
     #[test]
-    fn batch_context_targets_handles_empty_selection_and_missing_visible_entries() {
+    fn batch_context_targets_handles_empty_selection_and_excludes_off_list_selected_ids() {
         let empty = BTreeSet::new();
         let visible: Vec<String> = ["s-1", "s-2"].into_iter().map(str::to_owned).collect();
         assert_eq!(
@@ -98,10 +97,18 @@ mod tests {
             vec!["s-1".to_owned()]
         );
 
-        let selected: BTreeSet<String> = ["s-b", "s-a"].into_iter().map(str::to_owned).collect();
+        // Selected IDs that fell out of the visible list (e.g. outside recent 20) must never be deleted.
+        let selected: BTreeSet<String> = ["s-visible", "s-hidden"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
         assert_eq!(
-            resolve_batch_context_targets("s-a", &selected, &[]),
-            vec!["s-a".to_owned(), "s-b".to_owned()]
+            resolve_batch_context_targets("s-visible", &selected, &["s-visible".to_owned()]),
+            vec!["s-visible".to_owned()]
+        );
+        assert_eq!(
+            resolve_batch_context_targets("s-visible", &selected, &[]),
+            vec!["s-visible".to_owned()]
         );
     }
 }

@@ -338,6 +338,7 @@ pub struct SettingsView {
     auto_naming_loaded_rev: Option<u64>,
     auto_naming_models_ptr: usize,
     auto_naming_loading: bool,
+    auto_naming_dirty: bool,
     auto_naming_saving: bool,
     optimistic_auto_naming: Option<Option<AutoNamingModelRefDto>>,
     pending_auto_naming: Option<Option<AutoNamingModelRefDto>>,
@@ -573,6 +574,7 @@ impl SettingsView {
             auto_naming_loaded_rev: None,
             auto_naming_models_ptr: initial_models_ptr,
             auto_naming_loading: false,
+            auto_naming_dirty: false,
             auto_naming_saving: false,
             optimistic_auto_naming: None,
             pending_auto_naming: None,
@@ -797,10 +799,17 @@ impl SettingsView {
     fn load_auto_naming_settings(&mut self, force: bool, cx: &mut Context<Self>) {
         let snap = self.client.snapshot();
         let rev = snap.auto_naming_settings_revision;
-        if self.auto_naming_loading || (!force && self.auto_naming_loaded_rev == Some(rev)) {
+        if self.auto_naming_loading {
+            if force || self.auto_naming_loaded_rev != Some(rev) {
+                self.auto_naming_dirty = true;
+            }
+            return;
+        }
+        if !force && self.auto_naming_loaded_rev == Some(rev) {
             return;
         }
         self.auto_naming_loading = true;
+        self.auto_naming_dirty = false;
         let client = self.client.clone();
         cx.spawn(async move |weak, cx| {
             let result = client.get_auto_naming_settings().await;
@@ -818,8 +827,10 @@ impl SettingsView {
                     cx.notify();
                 }
                 let latest_rev = this.client.snapshot().auto_naming_settings_revision;
-                if latest_rev != rev {
-                    this.load_auto_naming_settings(false, cx);
+                let needs_reload = this.auto_naming_dirty || latest_rev != rev;
+                this.auto_naming_dirty = false;
+                if needs_reload {
+                    this.load_auto_naming_settings(true, cx);
                 }
             });
         })

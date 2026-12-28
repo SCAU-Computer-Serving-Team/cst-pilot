@@ -134,13 +134,18 @@ pub struct AllSessionsView {
     scroll_handle: VirtualListScrollHandle,
     smooth_scroll: SmoothWheelController,
     batch_mode: bool,
-    confirm_batch_delete: bool,
+    pending_confirm_delete_targets: Option<Vec<String>>,
+    confirm_delete_clears_batch: bool,
     confirm_delete_trap_focus: FocusHandle,
     selected_ids: BTreeSet<String>,
     optimistically_hidden_ids: BTreeSet<String>,
     optimistic_titles: BTreeMap<String, String>,
     context_menu: Option<ContextMenuTarget>,
     last_context_menu: Option<(ContextMenuTarget, Pixels)>,
+    context_menu_focus: FocusHandle,
+    context_menu_idx: usize,
+    context_menu_kbd_active: bool,
+    context_menu_prior_focus: Option<FocusHandle>,
     content_col_left: Rc<Cell<f32>>,
     content_col_width: Rc<Cell<f32>>,
     renaming_session_id: Option<String>,
@@ -165,13 +170,18 @@ impl AllSessionsView {
             scroll_handle: VirtualListScrollHandle::new(),
             smooth_scroll: SmoothWheelController::new(),
             batch_mode: false,
-            confirm_batch_delete: false,
+            pending_confirm_delete_targets: None,
+            confirm_delete_clears_batch: false,
             confirm_delete_trap_focus: cx.focus_handle(),
             selected_ids: BTreeSet::new(),
             optimistically_hidden_ids: BTreeSet::new(),
             optimistic_titles: BTreeMap::new(),
             context_menu: None,
             last_context_menu: None,
+            context_menu_focus: cx.focus_handle(),
+            context_menu_idx: 0,
+            context_menu_kbd_active: false,
+            context_menu_prior_focus: None,
             content_col_left: Rc::new(Cell::new(0.0)),
             content_col_width: Rc::new(Cell::new(0.0)),
             renaming_session_id: None,
@@ -189,7 +199,10 @@ impl AllSessionsView {
     }
 
     pub fn is_batch_mode(&self) -> bool {
-        self.batch_mode || self.context_menu.is_some() || self.renaming_session_id.is_some()
+        self.batch_mode
+            || self.pending_confirm_delete_targets.is_some()
+            || self.context_menu.is_some()
+            || self.renaming_session_id.is_some()
     }
 
     pub(crate) fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -212,14 +225,103 @@ impl AllSessionsView {
 
     pub(crate) fn dismiss_context_menu(&mut self, cx: &mut Context<Self>) -> bool {
         if self.context_menu.take().is_some() {
+            self.context_menu_kbd_active = false;
+            self.context_menu_prior_focus = None;
             cx.notify();
             return true;
         }
         false
     }
 
+    fn open_context_menu(
+        &mut self,
+        target: ContextMenuTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu_prior_focus = window.focused(cx);
+        self.context_menu_idx = 0;
+        self.context_menu_kbd_active = false;
+        self.context_menu = Some(target);
+        self.context_menu_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn close_context_menu_restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            self.context_menu_kbd_active = false;
+            if let Some(prior) = self.context_menu_prior_focus.take() {
+                prior.focus(window, cx);
+            } else {
+                self.focus.focus(window, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn activate_context_menu_item(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(menu) = self.context_menu.take() else {
+            return;
+        };
+        self.context_menu_kbd_active = false;
+        self.context_menu_prior_focus = None;
+        if menu.batch {
+            let ordered_ids: Vec<String> =
+                self.visible_sessions().into_iter().map(|s| s.id).collect();
+            let resolved =
+                resolve_batch_context_targets(&menu.session_id, &self.selected_ids, &ordered_ids);
+            let clicked_in_selection = self.selected_ids.contains(&menu.session_id);
+            match idx {
+                0 => {
+                    if clicked_in_selection {
+                        self.selected_ids.clear();
+                        self.batch_mode = false;
+                    }
+                    cx.emit(AllSessionsEvent::AiRenameSessions(resolved));
+                    self.focus.focus(window, cx);
+                    cx.notify();
+                }
+                1 => {
+                    self.request_delete_confirm_for_targets(
+                        resolved,
+                        clicked_in_selection,
+                        window,
+                        cx,
+                    );
+                }
+                _ => {}
+            }
+        } else {
+            match idx {
+                0 => self.open_rename_modal(menu.session_id, menu.current_title, window, cx),
+                1 => {
+                    cx.emit(AllSessionsEvent::AiRenameSessions(vec![menu.session_id]));
+                    self.focus.focus(window, cx);
+                    cx.notify();
+                }
+                2 => {
+                    self.batch_mode = true;
+                    self.selected_ids.clear();
+                    self.selected_ids.insert(menu.session_id);
+                    self.focus.focus(window, cx);
+                    cx.notify();
+                }
+                3 => {
+                    self.delete_sessions_optimistic(vec![menu.session_id], false, cx);
+                    self.focus.focus(window, cx);
+                }
+                _ => {}
+            }
+        }
+    }
+
     pub(crate) fn has_rename_modal(&self) -> bool {
-        self.renaming_session_id.is_some()
+        self.renaming_session_id.is_some() || self.pending_confirm_delete_targets.is_some()
     }
 
     pub(crate) fn focus_primary_input(
@@ -237,8 +339,12 @@ impl AllSessionsView {
 
     pub(crate) fn reset_surface(&mut self, cx: &mut Context<Self>) {
         self.batch_mode = false;
+        self.pending_confirm_delete_targets = None;
+        self.confirm_delete_clears_batch = false;
         self.selected_ids.clear();
         self.context_menu = None;
+        self.context_menu_kbd_active = false;
+        self.context_menu_prior_focus = None;
         self.renaming_session_id = None;
         self.rename_input = None;
         self.rename_prior_focus = None;
@@ -296,7 +402,7 @@ impl AllSessionsView {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.has_rename_modal()
-            || self.confirm_batch_delete
+            || self.pending_confirm_delete_targets.is_some()
             || self.context_menu.is_some()
             || !self.focus.is_focused(window)
             || event.keystroke.modifiers != gpui::Modifiers::default()
@@ -362,13 +468,14 @@ impl AllSessionsView {
     }
 
     pub fn dismiss_batch_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.confirm_batch_delete {
-            self.confirm_batch_delete = false;
+        if self.pending_confirm_delete_targets.take().is_some() {
+            self.confirm_delete_clears_batch = false;
             self.focus.focus(window, cx);
-        } else if self.has_rename_modal() {
+        } else if self.renaming_session_id.is_some() {
             self.close_rename(window, cx);
-        } else if self.context_menu.take().is_some() {
-            self.focus.focus(window, cx);
+        } else if self.context_menu.is_some() {
+            self.close_context_menu_restore_focus(window, cx);
+            return true;
         } else if self.batch_mode {
             self.batch_mode = false;
             self.selected_ids.clear();
@@ -415,34 +522,63 @@ impl AllSessionsView {
     }
 
     fn request_batch_delete_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.prune_selection(&self.visible_sessions());
-        if self.selected_ids.is_empty() {
+        let visible = self.visible_sessions();
+        self.prune_selection(&visible);
+        let targets: Vec<String> = visible
+            .into_iter()
+            .filter(|s| self.selected_ids.contains(&s.id))
+            .map(|s| s.id)
+            .collect();
+        self.request_delete_confirm_for_targets(targets, true, window, cx);
+    }
+
+    fn request_delete_confirm_for_targets(
+        &mut self,
+        targets: Vec<String>,
+        clears_batch: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let visible = self.visible_sessions();
+        let frozen: Vec<String> = targets
+            .into_iter()
+            .filter(|id| visible.iter().any(|s| &s.id == id))
+            .collect();
+        if frozen.is_empty() {
             return;
         }
-        self.confirm_batch_delete = true;
+        self.pending_confirm_delete_targets = Some(frozen);
+        self.confirm_delete_clears_batch = clears_batch;
         self.confirm_delete_trap_focus.focus(window, cx);
         cx.notify();
     }
 
     fn execute_batch_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.prune_selection(&self.visible_sessions());
-        self.confirm_batch_delete = false;
-        if self.selected_ids.is_empty() {
+        let Some(targets) = self.pending_confirm_delete_targets.take() else {
+            return;
+        };
+        let clears_batch = std::mem::take(&mut self.confirm_delete_clears_batch);
+        if targets.is_empty() {
             self.focus.focus(window, cx);
             cx.notify();
             return;
         }
-        let targets: Vec<String> = std::mem::take(&mut self.selected_ids).into_iter().collect();
-        let count = targets.len();
-        self.batch_mode = false;
+        if clears_batch {
+            self.selected_ids.clear();
+            self.batch_mode = false;
+        } else {
+            for id in &targets {
+                self.selected_ids.remove(id);
+            }
+        }
         self.focus.focus(window, cx);
-        self.delete_sessions_optimistic(targets, cx);
-        cx.emit(AllSessionsEvent::Notice(format!("已删除 {count} 个会话")));
+        self.delete_sessions_optimistic(targets, true, cx);
     }
 
     pub(crate) fn delete_sessions_optimistic(
         &mut self,
         mut targets: Vec<String>,
+        notify_on_success: bool,
         cx: &mut Context<Self>,
     ) {
         self.context_menu = None;
@@ -463,9 +599,11 @@ impl AllSessionsView {
         let client = self.client.clone();
         cx.spawn(async move |weak, cx| {
             let mut failures = BTreeSet::new();
+            let mut succeeded = 0usize;
             for sid in &targets {
                 match client.delete_session(sid.clone()).await {
                     Ok(_) => {
+                        succeeded += 1;
                         let _ = weak.update(cx, |_, cx| {
                             cx.emit(AllSessionsEvent::SessionDeleted(sid.clone()))
                         });
@@ -492,6 +630,10 @@ impl AllSessionsView {
                     )));
                 } else if let Err(err) = refreshed {
                     cx.emit(AllSessionsEvent::ErrorMessage(err.to_string()));
+                } else if notify_on_success && succeeded > 0 {
+                    cx.emit(AllSessionsEvent::Notice(format!(
+                        "已删除 {succeeded} 个会话"
+                    )));
                 }
                 cx.notify();
             });
@@ -771,7 +913,7 @@ impl AllSessionsView {
                                     crate::shell::keep_popover_open_on_mouse_down,
                                 )
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(move |_, _, cx| {
+                                .on_click(move |_, window, cx| {
                                     cx.stop_propagation();
                                     let s_id = sid_more.clone();
                                     let t_cur = title_more.clone();
@@ -781,16 +923,19 @@ impl AllSessionsView {
                                             .as_ref()
                                             .is_some_and(|m| m.session_id == s_id);
                                         if closing {
-                                            this.context_menu = None;
+                                            this.close_context_menu_restore_focus(window, cx);
                                         } else {
-                                            this.context_menu = Some(ContextMenuTarget {
-                                                session_id: s_id,
-                                                current_title: t_cur,
-                                                batch: false,
-                                                anchor_x: None,
-                                            });
+                                            this.open_context_menu(
+                                                ContextMenuTarget {
+                                                    session_id: s_id,
+                                                    current_title: t_cur,
+                                                    batch: false,
+                                                    anchor_x: None,
+                                                },
+                                                window,
+                                                cx,
+                                            );
                                         }
-                                        cx.notify();
                                     });
                                 })
                                 .child(
@@ -844,7 +989,7 @@ impl AllSessionsView {
                                 crate::shell::keep_popover_open_on_mouse_down(event, window, cx);
                             }
                         })
-                        .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+                        .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
                             cx.stop_propagation();
                             let s_id = sid_rclick.clone();
                             let t_cur = title_rclick.clone();
@@ -852,13 +997,16 @@ impl AllSessionsView {
                             ent_rclick.update(cx, |this, cx| {
                                 let batch = this.batch_mode;
                                 let anchor_x = this.resolved_menu_anchor_x(pos_x, batch);
-                                this.context_menu = Some(ContextMenuTarget {
-                                    session_id: s_id,
-                                    current_title: t_cur,
-                                    batch,
-                                    anchor_x,
-                                });
-                                cx.notify();
+                                this.open_context_menu(
+                                    ContextMenuTarget {
+                                        session_id: s_id,
+                                        current_title: t_cur,
+                                        batch,
+                                        anchor_x,
+                                    },
+                                    window,
+                                    cx,
+                                );
                             });
                         })
                         .on_click(move |_, window, cx| {
@@ -903,11 +1051,10 @@ impl AllSessionsView {
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let batch = menu.batch;
-        let sid_rename = menu.session_id.clone();
-        let title_rename = menu.current_title.clone();
-        let sid_ai_rename = menu.session_id.clone();
-        let sid_manage = menu.session_id.clone();
-        let sid_delete = menu.session_id.clone();
+        let active_idx = self.context_menu_idx;
+        let kbd_active = interactive && self.context_menu_kbd_active;
+        let ai_slot = if batch { 0 } else { 1 };
+        let delete_slot = if batch { 1 } else { 3 };
 
         let ai_rename_row = {
             let row = apply_scale(div(), scale::UI)
@@ -916,6 +1063,9 @@ impl AllSessionsView {
                 .px(space::SM)
                 .rounded(radius::CONTROL)
                 .text_color(palette.text_primary)
+                .when(kbd_active && active_idx == ai_slot, |el| {
+                    el.bg(palette.bg_item_active)
+                })
                 .flex()
                 .items_center()
                 .gap(space::SM)
@@ -930,26 +1080,8 @@ impl AllSessionsView {
                     .test_support()
                     .a11y_menuitem("all-sessions-ctx-ai-rename", "AI 重命名")
                     .hover(|s| s.bg(palette.bg_item_active))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.context_menu = None;
-                        let targets = if batch {
-                            let ordered_ids: Vec<String> =
-                                this.visible_sessions().into_iter().map(|s| s.id).collect();
-                            let resolved = resolve_batch_context_targets(
-                                &sid_ai_rename,
-                                &this.selected_ids,
-                                &ordered_ids,
-                            );
-                            if this.selected_ids.contains(&sid_ai_rename) {
-                                this.selected_ids.clear();
-                                this.batch_mode = false;
-                            }
-                            resolved
-                        } else {
-                            vec![sid_ai_rename.clone()]
-                        };
-                        cx.emit(AllSessionsEvent::AiRenameSessions(targets));
-                        cx.notify();
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.activate_context_menu_item(ai_slot, window, cx);
                     }))
                     .into_any_element()
             } else {
@@ -964,6 +1096,9 @@ impl AllSessionsView {
                 .px(space::SM)
                 .rounded(radius::CONTROL)
                 .text_color(palette.status_danger)
+                .when(kbd_active && active_idx == delete_slot, |el| {
+                    el.bg(palette.status_danger_subtle)
+                })
                 .flex()
                 .items_center()
                 .gap(space::SM)
@@ -978,29 +1113,8 @@ impl AllSessionsView {
                     .test_support()
                     .a11y_menuitem("all-sessions-ctx-delete", "删除")
                     .hover(|s| s.bg(palette.status_danger_subtle))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.context_menu = None;
-                        let targets = if batch {
-                            let ordered_ids: Vec<String> =
-                                this.visible_sessions().into_iter().map(|s| s.id).collect();
-                            let resolved = resolve_batch_context_targets(
-                                &sid_delete,
-                                &this.selected_ids,
-                                &ordered_ids,
-                            );
-                            if this.selected_ids.contains(&sid_delete) {
-                                this.selected_ids.clear();
-                                this.batch_mode = false;
-                            }
-                            resolved
-                        } else {
-                            vec![sid_delete.clone()]
-                        };
-                        let count = targets.len();
-                        this.delete_sessions_optimistic(targets, cx);
-                        if batch && count > 1 {
-                            cx.emit(AllSessionsEvent::Notice(format!("已删除 {count} 个会话")));
-                        }
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.activate_context_menu_item(delete_slot, window, cx);
                     }))
                     .into_any_element()
             } else {
@@ -1038,6 +1152,9 @@ impl AllSessionsView {
                     .px(space::SM)
                     .rounded(radius::CONTROL)
                     .text_color(palette.text_primary)
+                    .when(kbd_active && active_idx == 0, |el| {
+                        el.bg(palette.bg_item_active)
+                    })
                     .flex()
                     .items_center()
                     .gap(space::SM)
@@ -1053,7 +1170,7 @@ impl AllSessionsView {
                         .a11y_menuitem("all-sessions-ctx-rename", "重命名")
                         .hover(|s| s.bg(palette.bg_item_active))
                         .on_click(cx.listener(move |this, _, w, cx| {
-                            this.open_rename_modal(sid_rename.clone(), title_rename.clone(), w, cx);
+                            this.activate_context_menu_item(0, w, cx);
                         }))
                         .into_any_element()
                 } else {
@@ -1073,6 +1190,9 @@ impl AllSessionsView {
                     .px(space::SM)
                     .rounded(radius::CONTROL)
                     .text_color(palette.text_primary)
+                    .when(kbd_active && active_idx == 2, |el| {
+                        el.bg(palette.bg_item_active)
+                    })
                     .flex()
                     .items_center()
                     .gap(space::SM)
@@ -1087,12 +1207,8 @@ impl AllSessionsView {
                         .test_support()
                         .a11y_menuitem("all-sessions-ctx-manage", "管理")
                         .hover(|s| s.bg(palette.bg_item_active))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.context_menu = None;
-                            this.batch_mode = true;
-                            this.selected_ids.clear();
-                            this.selected_ids.insert(sid_manage.clone());
-                            cx.notify();
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.activate_context_menu_item(2, w, cx);
                         }))
                         .into_any_element()
                 } else {
@@ -1112,9 +1228,11 @@ impl AllSessionsView {
             )
             .child(delete_row);
 
+        let menu_len = if batch { 2usize } else { 4usize };
         let menu_box = if interactive {
             menu_box
                 .test_support()
+                .track_focus(&self.context_menu_focus)
                 .role(gpui_kit::Role::Menu)
                 .accessibility_id("all-sessions-context-menu")
                 .aria_label(if batch {
@@ -1127,6 +1245,48 @@ impl AllSessionsView {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
                 })
+                .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                    if ev.keystroke.modifiers != gpui::Modifiers::default() {
+                        return;
+                    }
+                    match ev.keystroke.key.as_str() {
+                        "escape" => {
+                            cx.stop_propagation();
+                            this.close_context_menu_restore_focus(window, cx);
+                        }
+                        "down" => {
+                            cx.stop_propagation();
+                            this.context_menu_kbd_active = true;
+                            this.context_menu_idx = (this.context_menu_idx + 1) % menu_len;
+                            cx.notify();
+                        }
+                        "up" => {
+                            cx.stop_propagation();
+                            this.context_menu_kbd_active = true;
+                            this.context_menu_idx =
+                                (this.context_menu_idx + menu_len - 1) % menu_len;
+                            cx.notify();
+                        }
+                        "home" => {
+                            cx.stop_propagation();
+                            this.context_menu_kbd_active = true;
+                            this.context_menu_idx = 0;
+                            cx.notify();
+                        }
+                        "end" => {
+                            cx.stop_propagation();
+                            this.context_menu_kbd_active = true;
+                            this.context_menu_idx = menu_len.saturating_sub(1);
+                            cx.notify();
+                        }
+                        "enter" | "space" => {
+                            cx.stop_propagation();
+                            let idx = this.context_menu_idx.min(menu_len.saturating_sub(1));
+                            this.activate_context_menu_item(idx, window, cx);
+                        }
+                        _ => {}
+                    }
+                }))
                 .into_any_element()
         } else {
             menu_box.into_any_element()
@@ -1753,7 +1913,7 @@ impl Render for AllSessionsView {
 
         let kbd_style = self.client.snapshot().desktop_settings.keyboard_focus_style;
         let kbd_target = if self.has_rename_modal()
-            || self.confirm_batch_delete
+            || self.pending_confirm_delete_targets.is_some()
             || self.context_menu.is_some()
             || !self.focus.is_focused(window)
         {
@@ -1891,146 +2051,159 @@ impl Render for AllSessionsView {
             None
         };
 
-        let batch_delete_confirm_overlay = self.confirm_batch_delete.then(|| {
-            let count = selected_count.max(1);
-            let card = render_frosted_surface(
-                "all-sessions-batch-delete-modal",
-                FrostedGlassSpec::modal(&palette, 8.0),
-                palette.bg_modal,
-                transparency_enabled,
-                scale_factor,
-            )
-            .test_support()
-            .a11y_dialog(
-                "all-sessions-batch-delete-modal",
-                format!("确认删除 {count} 个会话"),
-            )
-            .w(layout::MODAL_STANDARD_WIDTH)
-            .rounded(radius::ROW)
-            .border_1()
-            .border_color(palette.border_subtle)
-            .p(px(20.0))
-            .flex()
-            .flex_col()
-            .gap(space::MD)
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if ev.keystroke.key.as_str() == "escape" {
-                    cx.stop_propagation();
-                    this.confirm_batch_delete = false;
-                    this.focus.focus(window, cx);
-                    cx.notify();
-                }
-            }))
-            .child(
-                div()
+        let batch_delete_confirm_overlay =
+            self.pending_confirm_delete_targets
+                .as_ref()
+                .map(|frozen_targets| {
+                    let count = frozen_targets.len().max(1);
+                    let card = render_frosted_surface(
+                        "all-sessions-batch-delete-modal",
+                        FrostedGlassSpec::modal(&palette, 8.0),
+                        palette.bg_modal,
+                        transparency_enabled,
+                        scale_factor,
+                    )
+                    .test_support()
+                    .a11y_dialog(
+                        "all-sessions-batch-delete-modal",
+                        format!("确认删除 {count} 个会话"),
+                    )
+                    .w(layout::MODAL_STANDARD_WIDTH)
+                    .rounded(radius::ROW)
+                    .border_1()
+                    .border_color(palette.border_subtle)
+                    .p(px(20.0))
                     .flex()
                     .flex_col()
-                    .gap(space::SM)
+                    .gap(space::MD)
+                    .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                        if ev.keystroke.key.as_str() == "escape" {
+                            cx.stop_propagation();
+                            this.pending_confirm_delete_targets = None;
+                            this.confirm_delete_clears_batch = false;
+                            this.focus.focus(window, cx);
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(space::SM)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(space::SM)
+                                    .child(
+                                        Icon::new(IconName::CircleAlert)
+                                            .size(px(16.0))
+                                            .text_color(palette.status_danger),
+                                    )
+                                    .child(
+                                        apply_scale(div(), scale::BODY_SEMIBOLD)
+                                            .text_color(palette.text_primary)
+                                            .child(cjk_inline_label(format!(
+                                                "删除 {count} 个会话？"
+                                            ))),
+                                    ),
+                            )
+                            .child(
+                                apply_scale(div(), scale::UI)
+                                    .text_color(palette.text_secondary)
+                                    .child("删除后无法恢复。"),
+                            ),
+                    )
                     .child(
                         div()
                             .flex()
                             .items_center()
+                            .justify_end()
                             .gap(space::SM)
                             .child(
-                                Icon::new(IconName::CircleAlert)
-                                    .size(px(16.0))
-                                    .text_color(palette.status_danger),
+                                apply_scale(div(), scale::UI_MEDIUM)
+                                    .id("all-sessions-cancel-batch-delete-btn")
+                                    .test_support()
+                                    .a11y_button("all-sessions-cancel-batch-delete-btn", "取消")
+                                    .h(height::CONTROL)
+                                    .px(space::MD)
+                                    .rounded(radius::CONTROL)
+                                    .border_1()
+                                    .border_color(palette.border_strong)
+                                    .bg(palette.bg_elevated)
+                                    .text_color(palette.text_primary)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .hover(|s| s.bg(palette.bg_item_hover))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.pending_confirm_delete_targets = None;
+                                        this.confirm_delete_clears_batch = false;
+                                        this.focus.focus(window, cx);
+                                        cx.notify();
+                                    }))
+                                    .child(cjk_inline_label("取消")),
                             )
                             .child(
-                                apply_scale(div(), scale::BODY_SEMIBOLD)
-                                    .text_color(palette.text_primary)
-                                    .child(cjk_inline_label(format!("删除 {count} 个会话？"))),
+                                apply_scale(div(), scale::UI_MEDIUM)
+                                    .id("all-sessions-confirm-batch-delete-btn")
+                                    .test_support()
+                                    .a11y_button(
+                                        "all-sessions-confirm-batch-delete-btn",
+                                        "确认删除",
+                                    )
+                                    .h(height::CONTROL)
+                                    .px(space::LG)
+                                    .rounded(radius::CONTROL)
+                                    .bg(palette.status_danger)
+                                    .text_color(palette.text_on_accent)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .hover(|s| s.opacity(0.9))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.execute_batch_delete(window, cx);
+                                    }))
+                                    .child(cjk_inline_label("确认删除")),
                             ),
+                    );
+                    render_frosted_scrim(
+                        "all-sessions-batch-delete-scrim",
+                        FrostedGlassSpec::scrim(&palette),
+                        palette.bg_scrim,
+                        transparency_enabled,
+                        scale_factor,
                     )
-                    .child(
-                        apply_scale(div(), scale::UI)
-                            .text_color(palette.text_secondary)
-                            .child("删除后无法恢复。"),
-                    ),
-            )
-            .child(
-                div()
+                    .test_support()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
                     .flex()
                     .items_center()
-                    .justify_end()
-                    .gap(space::SM)
-                    .child(
-                        apply_scale(div(), scale::UI_MEDIUM)
-                            .id("all-sessions-cancel-batch-delete-btn")
-                            .test_support()
-                            .a11y_button("all-sessions-cancel-batch-delete-btn", "取消")
-                            .h(height::CONTROL)
-                            .px(space::MD)
-                            .rounded(radius::CONTROL)
-                            .border_1()
-                            .border_color(palette.border_strong)
-                            .bg(palette.bg_elevated)
-                            .text_color(palette.text_primary)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .hover(|s| s.bg(palette.bg_item_hover))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.confirm_batch_delete = false;
-                                this.focus.focus(window, cx);
-                                cx.notify();
-                            }))
-                            .child(cjk_inline_label("取消")),
+                    .justify_center()
+                    .occlude()
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.pending_confirm_delete_targets = None;
+                            this.confirm_delete_clears_batch = false;
+                            this.focus.focus(window, cx);
+                            cx.notify();
+                        }),
                     )
                     .child(
-                        apply_scale(div(), scale::UI_MEDIUM)
-                            .id("all-sessions-confirm-batch-delete-btn")
-                            .test_support()
-                            .a11y_button("all-sessions-confirm-batch-delete-btn", "确认删除")
-                            .h(height::CONTROL)
-                            .px(space::LG)
-                            .rounded(radius::CONTROL)
-                            .bg(palette.status_danger)
-                            .text_color(palette.text_on_accent)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .hover(|s| s.opacity(0.9))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.execute_batch_delete(window, cx);
-                            }))
-                            .child(cjk_inline_label("确认删除")),
-                    ),
-            );
-            render_frosted_scrim(
-                "all-sessions-batch-delete-scrim",
-                FrostedGlassSpec::scrim(&palette),
-                palette.bg_scrim,
-                transparency_enabled,
-                scale_factor,
-            )
-            .test_support()
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .occlude()
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.confirm_batch_delete = false;
-                    this.focus.focus(window, cx);
-                    cx.notify();
-                }),
-            )
-            .child(
-                div()
-                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(card.focus_trap(
-                        "all-sessions-batch-delete-focus-trap",
-                        &self.confirm_delete_trap_focus,
-                    )),
-            )
-        });
+                        div()
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
+                            .child(card.focus_trap(
+                                "all-sessions-batch-delete-focus-trap",
+                                &self.confirm_delete_trap_focus,
+                            )),
+                    )
+                });
 
         div()
             .id("all-sessions-view")

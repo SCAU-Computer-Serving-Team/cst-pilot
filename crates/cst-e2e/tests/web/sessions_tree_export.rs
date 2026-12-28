@@ -231,7 +231,9 @@ async fn web_auto_naming_and_manage_mode_alignment() {
     let executor = Arc::new(ScriptedTitleExecutor(Mutex::new(VecDeque::from([
         Ok("排查网卡断流".to_owned()),
         Ok("无线网卡修复".to_owned()),
-        Err(AuxLlmError::provider("simulated web failure")),
+        Ok("磁盘清理排查".to_owned()),
+        Ok("批量新标题一".to_owned()),
+        Err(AuxLlmError::provider("simulated web batch failure")),
     ]))));
     let options = ServerHarnessOptions {
         auto_title_executor: Some(executor),
@@ -261,9 +263,19 @@ async fn web_auto_naming_and_manage_mode_alignment() {
         page.click("#palette-opt-cmd-ai-rename").await.unwrap();
         page.wait_for_text("无线网卡修复").await.unwrap();
 
-        browser.step("All Sessions manage mode keeps 0px vertical shift and shows batch right-click menu");
+        // Create a second session so batch manage mode tests true multi-session mixed success + failure
+        navigate(&page, server, "/").await;
+        server
+            .mock_llm()
+            .enqueue(MockTurn::text("已统计 C 盘临时文件。"));
+        send(&page, "帮我清理 C 盘临时文件").await;
+        page.wait_for_text("已统计 C 盘临时文件。").await.unwrap();
+        page.wait_for_text("磁盘清理排查").await.unwrap();
+
+        browser.step("All Sessions manage mode keeps 0px vertical shift and runs batch right-click AI 重命名");
         navigate(&page, server, "/sessions").await;
         page.wait_for_text("无线网卡修复").await.unwrap();
+        page.wait_for_text("磁盘清理排查").await.unwrap();
         let before_top: f64 = page
             .eval_json("document.querySelector('.session-list-content [data-session-id]').getBoundingClientRect().top")
             .await
@@ -296,7 +308,9 @@ async fn web_auto_naming_and_manage_mode_alignment() {
             "完成 button must be right of 删除 button: {layout_check}"
         );
 
-        // Right-click in manage mode opens batch menu with AI 重命名 + 删除 -> clicking AI 重命名 triggers failure modal
+        // Select all (2 sessions) and trigger batch right-click AI 重命名 -> 1 succeeds, 1 fails -> summary modal
+        click_text(&page, ".session-list-toolbar button", "全选").await;
+        page.wait_for_text("已选择 2 个").await.unwrap();
         page.eval_json::<serde_json::Value>(
             "document.querySelector('.session-list-content [data-session-id]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 300, clientY: 220 }))",
         )
@@ -304,27 +318,46 @@ async fn web_auto_naming_and_manage_mode_alignment() {
         .unwrap();
         page.wait_for_text("AI 重命名").await.unwrap();
         click_text(&page, "[role='menu'] button", "AI 重命名").await;
+        page.wait_for_text("批量新标题一").await.unwrap();
         page.wait_for_text("知道了").await.unwrap();
         click_text(&page, "dialog[open] button", "知道了").await;
 
-        browser.step("Settings -> 常规 persists 自动命名模型 override across reload");
+        browser.step("Settings -> 常规 persists distinct 自动命名模型 override across reload");
         navigate(&page, server, "/settings/general").await;
         page.wait_for_text("自动命名模型").await.unwrap();
         page.click(".settings-autonaming-trigger").await.unwrap();
         page.wait_for_selector(".settings-autonaming-menu").await.unwrap();
-        page.click(".settings-autonaming-menu button[data-option-id='deepseek/deepseek-flash']")
+        let chosen_id: String = page
+            .eval_json(
+                r#"(async () => {
+                    const cur = await (await fetch('/api/settings/auto-naming')).json();
+                    const defKey = `${cur.effectiveModel.provider}/${cur.effectiveModel.modelId}`;
+                    const opts = [...document.querySelectorAll(".settings-autonaming-menu button[role='option']")];
+                    const distinct = opts.find(b => b.dataset.optionId && b.dataset.optionId !== '__follow_default__' && b.dataset.optionId !== defKey)
+                        ?? opts.find(b => b.dataset.optionId && b.dataset.optionId !== '__follow_default__');
+                    distinct.click();
+                    return distinct.dataset.optionId;
+                })()"#,
+            )
             .await
             .unwrap();
+        let expected_model_id = chosen_id.split('/').nth(1).unwrap().to_owned();
         page.wait_for(
-            "auto-naming saved explicitly",
-            "(async () => (await (await fetch('/api/settings/auto-naming')).json()).followingDefault === false)()",
+            "auto-naming saved explicitly with selected modelId",
+            &format!(
+                "(async () => {{ const j = await (await fetch('/api/settings/auto-naming')).json(); return j.followingDefault === false && j.model?.modelId === '{}'; }})()",
+                expected_model_id
+            ),
         )
         .await
         .unwrap();
         page.reload().await.unwrap();
         page.wait_for(
-            "explicit auto-naming model survived reload",
-            "Boolean(document.querySelector('.settings-autonaming-trigger')?.textContent?.includes('DeepSeek'))",
+            "explicit auto-naming model survived reload with followingDefault === false",
+            &format!(
+                "(async () => {{ const j = await (await fetch('/api/settings/auto-naming')).json(); return j.followingDefault === false && j.model?.modelId === '{}'; }})()",
+                expected_model_id
+            ),
         )
         .await
         .unwrap();

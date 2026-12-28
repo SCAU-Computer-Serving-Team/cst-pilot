@@ -22,7 +22,12 @@ import { focusableElements, resolveDialogTabTarget } from "../shell/dialog-focus
 import { captureFirstTurnHandoff, subscribeFirstTurnExit } from "../shell/first-turn-transition";
 import { hasActiveBlockingModal, hasActiveBlockingPopover, resolveGlobalShellShortcut } from "../shell/input-shortcuts";
 import { Notification, NotificationRegion } from "../shell/notification";
-import { type AiRenameTarget, aiRenameSessions, MAX_AI_RENAME_CONCURRENCY } from "../shell/session-ai-rename";
+import {
+	type AiRenameTarget,
+	aiRenameSessions,
+	createAiRenameScheduler,
+	MAX_AI_RENAME_CONCURRENCY,
+} from "../shell/session-ai-rename";
 import { SessionsProvider, useWorkspaceSessions } from "../shell/sessions-context";
 import { BrandArcs, Sidebar } from "../shell/shell";
 import { useSidebarMotion } from "../shell/sidebar-motion";
@@ -381,11 +386,15 @@ function WorkspaceShell({
 	const forkBusyRef = useRef(false);
 	const exportOpenBusyRef = useRef(false);
 	const aiRenameInFlightRef = useRef(new Set<string>());
+	const aiRenameSchedulerRef = useRef(createAiRenameScheduler(MAX_AI_RENAME_CONCURRENCY));
+	const aiRenameAbortRef = useRef<AbortController | null>(null);
 	const mountedRef = useRef(true);
 	useEffect(() => {
 		mountedRef.current = true;
 		return () => {
 			mountedRef.current = false;
+			aiRenameAbortRef.current?.abort();
+			aiRenameAbortRef.current = null;
 		};
 	}, []);
 	const showShellToast = useCallback(
@@ -425,12 +434,18 @@ function WorkspaceShell({
 			}
 			for (const item of eligible) aiRenameInFlightRef.current.add(item.id);
 			const originEpoch = channelEpochRef.current;
+			if (!aiRenameAbortRef.current || aiRenameAbortRef.current.signal.aborted) {
+				aiRenameAbortRef.current = new AbortController();
+			}
+			const signal = aiRenameAbortRef.current.signal;
 			void (async () => {
 				try {
 					const result = await aiRenameSessions(eligible, {
 						concurrency: MAX_AI_RENAME_CONCURRENCY,
+						signal,
+						scheduler: aiRenameSchedulerRef.current,
 						onItemSuccess: () => {
-							if (mountedRef.current && !appActiveRef.current) {
+							if (mountedRef.current && !appActiveRef.current && channelEpochRef.current === originEpoch) {
 								void refreshSessions();
 							}
 						},
@@ -465,6 +480,8 @@ function WorkspaceShell({
 
 	useEffect(() => {
 		if (appActive) {
+			aiRenameAbortRef.current?.abort();
+			aiRenameAbortRef.current = null;
 			setPaletteMode(null);
 			setTitleFailures([]);
 			return;

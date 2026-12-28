@@ -12,9 +12,10 @@ impl Render for AppShell {
         let viewport_size = window.viewport_size();
 
         let sidebar_sessions = self.all_sessions_view.read(cx).visible_sessions();
+        let recent_sidebar = sidebar::filter_recent_sidebar_sessions(&sidebar_sessions, "");
         self.completed_unread.retain_existing(&sidebar_sessions);
         self.sidebar_selected_ids
-            .retain(|id| sidebar_sessions.iter().any(|session| &session.id == id));
+            .retain(|id| recent_sidebar.iter().any(|session| &session.id == id));
         if self
             .sidebar_context_menu
             .as_ref()

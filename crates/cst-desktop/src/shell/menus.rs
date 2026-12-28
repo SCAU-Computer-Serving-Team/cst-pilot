@@ -69,23 +69,56 @@ impl AppShell {
         }
 
         let client = self.client.clone();
+        let sem = Arc::clone(&self.ai_rename_semaphore);
+        let run_epoch = *self.ai_rename_epoch_tx.borrow();
+        let epoch_tx = self.ai_rename_epoch_tx.clone();
+
         if targets.len() == 1 {
             let (sid, title) = targets.remove(0);
             let done_sid = sid.clone();
+            let mut epoch_rx = epoch_tx.subscribe();
+            let client_refresh = client.clone();
             cx.spawn_in(window, async move |weak, cx| {
-                let res = client.reset_session_title(sid).await;
-                let _ = client.refresh_globals().await;
+                let res = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let permit = tokio::select! {
+                            biased;
+                            _ = epoch_rx.wait_for(|e| *e != run_epoch) => return None,
+                            p = sem.acquire_owned() => p.ok()?,
+                        };
+                        let outcome = tokio::select! {
+                            biased;
+                            _ = epoch_rx.wait_for(|e| *e != run_epoch) => None,
+                            r = client.reset_session_title(sid) => Some(r),
+                        };
+                        drop(permit);
+                        outcome
+                    })
+                    .await;
+                let succeeded = res.as_ref().is_some_and(Result::is_ok);
                 let _ = weak.update_in(cx, |this, window, cx| {
                     this.ai_rename_in_flight.remove(&done_sid);
-                    if let Err(err) = res {
+                    if let Some(Err(err)) = res
+                        && *this.ai_rename_epoch_tx.borrow() == run_epoch
+                        && this.snapshot.channel_mode != cst_client::ChannelModeDto::WebActive
+                    {
                         let prior = window.focused(cx);
                         this.show_title_failure_modal(
-                            TitleFailureModalState::manual_single(title, err.to_string(), prior),
+                            TitleFailureModalState::manual_single(
+                                done_sid,
+                                title,
+                                err.to_string(),
+                                prior,
+                            ),
                             window,
                             cx,
                         );
                     }
                 });
+                if succeeded {
+                    let _ = client_refresh.refresh_globals().await;
+                }
             })
             .detach();
             return;
@@ -93,50 +126,93 @@ impl AppShell {
 
         let total = targets.len();
         let tracked_ids: Vec<String> = targets.iter().map(|(sid, _)| sid.clone()).collect();
-        let semaphore = Arc::new(tokio::sync::Semaphore::new(AI_RENAME_BATCH_CONCURRENCY));
-        let mut tasks = Vec::with_capacity(total);
-        for (idx, (sid, title)) in targets.into_iter().enumerate() {
-            let sem = Arc::clone(&semaphore);
+        let worker_count = AI_RENAME_BATCH_CONCURRENCY.min(total);
+        let queue = Arc::new(std::sync::Mutex::new(
+            targets
+                .into_iter()
+                .enumerate()
+                .collect::<std::collections::VecDeque<_>>(),
+        ));
+        let mut workers = Vec::with_capacity(worker_count);
+        for _ in 0..worker_count {
+            let queue = Arc::clone(&queue);
+            let sem = Arc::clone(&sem);
             let client = client.clone();
-            tasks.push(cx.background_executor().spawn(async move {
-                let _permit = sem.acquire_owned().await.ok();
-                let res = client.reset_session_title(sid).await;
-                if res.is_ok() {
-                    let _ = client.refresh_globals().await;
+            let mut epoch_rx = epoch_tx.subscribe();
+            workers.push(cx.background_executor().spawn(async move {
+                let mut local = Vec::new();
+                loop {
+                    if *epoch_rx.borrow() != run_epoch {
+                        break;
+                    }
+                    let next = { queue.lock().expect("ai rename queue").pop_front() };
+                    let Some((idx, (sid, title))) = next else {
+                        break;
+                    };
+                    let permit = tokio::select! {
+                        biased;
+                        _ = epoch_rx.wait_for(|e| *e != run_epoch) => break,
+                        p = Arc::clone(&sem).acquire_owned() => match p {
+                            Ok(p) => p,
+                            Err(_) => break,
+                        },
+                    };
+                    if *epoch_rx.borrow() != run_epoch {
+                        drop(permit);
+                        break;
+                    }
+                    let res = tokio::select! {
+                        biased;
+                        _ = epoch_rx.wait_for(|e| *e != run_epoch) => {
+                            drop(permit);
+                            break;
+                        }
+                        r = client.reset_session_title(sid.clone()) => r,
+                    };
+                    drop(permit);
+                    if res.is_ok() {
+                        let _ = client.refresh_globals().await;
+                    }
+                    local.push((idx, sid, title, res));
                 }
-                (idx, title, res)
+                local
             }));
         }
 
         cx.spawn_in(window, async move |weak, cx| {
-            let mut results = Vec::with_capacity(tasks.len());
-            for task in tasks {
-                results.push(task.await);
+            let mut results = Vec::with_capacity(total);
+            for worker in workers {
+                results.extend(worker.await);
             }
-            results.sort_by_key(|(idx, _, _)| *idx);
+            results.sort_by_key(|(idx, _, _, _)| *idx);
+            let completed_total = results.len();
             let failures: Vec<TitleFailureItem> = results
                 .into_iter()
-                .filter_map(|(_, title, res)| {
+                .filter_map(|(_, sid, title, res)| {
                     res.err().map(|err| TitleFailureItem {
+                        session_id: sid,
                         title,
                         reason: err.to_string(),
                     })
                 })
                 .collect();
-            let _ = client.refresh_globals().await;
             let _ = weak.update_in(cx, |this, window, cx| {
                 for sid in &tracked_ids {
                     this.ai_rename_in_flight.remove(sid);
                 }
-                if !failures.is_empty() {
+                if !failures.is_empty()
+                    && *this.ai_rename_epoch_tx.borrow() == run_epoch
+                    && this.snapshot.channel_mode != cst_client::ChannelModeDto::WebActive
+                {
                     let prior = window.focused(cx);
                     this.show_title_failure_modal(
-                        TitleFailureModalState::manual_batch(total, failures, prior),
+                        TitleFailureModalState::manual_batch(completed_total, failures, prior),
                         window,
                         cx,
                     );
                 }
             });
+            let _ = client.refresh_globals().await;
         })
         .detach();
     }
@@ -164,15 +240,22 @@ impl AppShell {
                     self.trigger_ai_rename_sessions(targets, window, cx);
                 }
                 1 => {
-                    self.dismiss_sidebar_menu(window, cx);
-                    if clicked_in_selection {
-                        self.sidebar_selected_ids.clear();
-                        self.sidebar_batch_mode = false;
-                        self.sidebar_collapse_focus.focus(window, cx);
-                        cx.notify();
+                    let prior = self
+                        .sidebar_menu_prior_focus
+                        .take()
+                        .or_else(|| Some(self.sidebar_collapse_focus.clone()));
+                    self.sidebar_context_menu = None;
+                    self.sidebar_menu_kbd_active = false;
+                    if !targets.is_empty() {
+                        self.sidebar_batch_delete_confirm =
+                            Some(super::SidebarBatchDeleteModalState {
+                                targets,
+                                clear_batch_mode: clicked_in_selection,
+                                prior_focus: prior,
+                            });
+                        self.sidebar_batch_delete_cancel_focus.focus(window, cx);
                     }
-                    self.all_sessions_view
-                        .update(cx, |view, cx| view.delete_sessions_optimistic(targets, cx));
+                    cx.notify();
                 }
                 _ => {}
             }
@@ -223,7 +306,7 @@ impl AppShell {
             3 => {
                 self.dismiss_sidebar_menu(window, cx);
                 self.all_sessions_view.update(cx, |view, cx| {
-                    view.delete_sessions_optimistic(vec![sid], cx)
+                    view.delete_sessions_optimistic(vec![sid], false, cx)
                 });
             }
             _ => {}

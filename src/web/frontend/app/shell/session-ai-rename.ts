@@ -33,11 +33,86 @@ export type AiRenameBatchResult = {
 	failed: AiRenameFailure[];
 };
 
-export async function resetSessionTitle(id: string): Promise<ResetTitleResponse> {
+export async function resetSessionTitle(
+	id: string,
+	options: { signal?: AbortSignal } = {},
+): Promise<ResetTitleResponse> {
 	return apiJson<ResetTitleResponse>(sessionPath(id, "/reset-title"), {
 		method: "POST",
 		body: {},
+		signal: options.signal,
 	});
+}
+
+/**
+ * 跨批次共享并发闸门：即使多次触发批量 AI 重命名，壳级全局在途请求数仍严格 <= maxConcurrency。
+ */
+export type AiRenameScheduler = {
+	run: <T>(signal: AbortSignal | undefined, task: () => Promise<T>) => Promise<T>;
+};
+
+export function createAiRenameScheduler(maxConcurrency = MAX_AI_RENAME_CONCURRENCY): AiRenameScheduler {
+	const limit = Math.max(1, Math.min(MAX_AI_RENAME_CONCURRENCY, maxConcurrency));
+	let active = 0;
+	const queue: Array<() => void> = [];
+
+	function acquire(signal: AbortSignal | undefined): Promise<void> {
+		if (signal?.aborted) {
+			return Promise.reject(new DOMException("Aborted", "AbortError"));
+		}
+		if (active < limit) {
+			active++;
+			return Promise.resolve();
+		}
+		return new Promise<void>((resolve, reject) => {
+			let settled = false;
+			const onAbort = () => {
+				if (settled) return;
+				settled = true;
+				const idx = queue.indexOf(grant);
+				if (idx >= 0) queue.splice(idx, 1);
+				reject(new DOMException("Aborted", "AbortError"));
+			};
+			const grant = () => {
+				if (settled) return;
+				settled = true;
+				signal?.removeEventListener("abort", onAbort);
+				if (signal?.aborted) {
+					reject(new DOMException("Aborted", "AbortError"));
+					release();
+					return;
+				}
+				active++;
+				resolve();
+			};
+			signal?.addEventListener("abort", onAbort, { once: true });
+			queue.push(grant);
+		});
+	}
+
+	function release(): void {
+		active = Math.max(0, active - 1);
+		const next = queue.shift();
+		if (next) next();
+	}
+
+	return {
+		async run<T>(signal: AbortSignal | undefined, task: () => Promise<T>): Promise<T> {
+			await acquire(signal);
+			try {
+				if (signal?.aborted) {
+					throw new DOMException("Aborted", "AbortError");
+				}
+				return await task();
+			} finally {
+				release();
+			}
+		},
+	};
+}
+
+function isAbortError(cause: unknown): boolean {
+	return cause instanceof Error && cause.name === "AbortError";
 }
 
 /**
@@ -58,14 +133,16 @@ export function resolveBatchMenuTargets<T extends { id: string }>(
 }
 
 /**
- * 批量执行 AI 重命名：严格限并发 3，单条成功后即时回调刷新列表，
- * 全部结束后按原顺序汇总成功项与失败项。
+ * 批量执行 AI 重命名：严格限并发 3，支持跨批次共享闸门与通道切换取消信号；
+ * 单条成功后即时回调刷新列表，全部结束后按原顺序汇总成功项与失败项。
  */
 export async function aiRenameSessions(
 	targets: readonly AiRenameTarget[],
 	options: {
 		concurrency?: number;
-		rename?: (id: string) => Promise<ResetTitleResponse>;
+		signal?: AbortSignal;
+		scheduler?: AiRenameScheduler;
+		rename?: (id: string, signal?: AbortSignal) => Promise<ResetTitleResponse>;
 		onItemSuccess?: (item: AiRenameSuccess) => void | Promise<void>;
 	} = {},
 ): Promise<AiRenameBatchResult> {
@@ -76,23 +153,31 @@ export async function aiRenameSessions(
 		seen.add(target.id);
 		unique.push(target);
 	}
-	if (!unique.length) return { succeeded: [], failed: [] };
+	if (!unique.length || options.signal?.aborted) return { succeeded: [], failed: [] };
 
 	const requested = options.concurrency ?? MAX_AI_RENAME_CONCURRENCY;
 	const limit = Math.max(1, Math.min(MAX_AI_RENAME_CONCURRENCY, requested, unique.length));
-	const rename = options.rename ?? resetSessionTitle;
+	const rename = options.rename ?? ((id: string, signal?: AbortSignal) => resetSessionTitle(id, { signal }));
+	const signal = options.signal;
+	const scheduler = options.scheduler;
 
-	type SlotOutcome = { ok: true; item: AiRenameSuccess } | { ok: false; item: AiRenameFailure };
+	type SlotOutcome = { ok: true; item: AiRenameSuccess } | { ok: false; item: AiRenameFailure } | { aborted: true };
 	const slots = new Array<SlotOutcome>(unique.length);
 	let cursor = 0;
 
 	async function worker(): Promise<void> {
 		while (true) {
+			if (signal?.aborted) return;
 			const index = cursor++;
 			if (index >= unique.length) return;
 			const target = unique[index]!;
 			try {
-				const response = await rename(target.id);
+				const invoke = () => rename(target.id, signal);
+				const response = scheduler ? await scheduler.run(signal, invoke) : await invoke();
+				if (signal?.aborted) {
+					slots[index] = { aborted: true };
+					return;
+				}
 				const item: AiRenameSuccess = {
 					id: response.id || target.id,
 					title: target.title,
@@ -107,6 +192,10 @@ export async function aiRenameSessions(
 					/* 单次列表刷新异常不影响其余批量任务。 */
 				}
 			} catch (cause) {
+				if (signal?.aborted || isAbortError(cause)) {
+					slots[index] = { aborted: true };
+					return;
+				}
 				const reason =
 					cause instanceof Error && cause.message.trim() ? cause.message.trim() : "生成会话标题失败，请稍后重试。";
 				slots[index] = {
@@ -126,6 +215,7 @@ export async function aiRenameSessions(
 	const succeeded: AiRenameSuccess[] = [];
 	const failed: AiRenameFailure[] = [];
 	for (const slot of slots) {
+		if (!slot || "aborted" in slot) continue;
 		if (slot.ok) succeeded.push(slot.item);
 		else failed.push(slot.item);
 	}

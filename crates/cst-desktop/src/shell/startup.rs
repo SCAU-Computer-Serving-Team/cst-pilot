@@ -252,6 +252,9 @@ impl AppShell {
             sidebar_menu_last_pointer: None,
             sidebar_menu_tracker: crate::theme::kbd_focus::KbdDynamicBoundsTracker::new(),
             rename_modal: None,
+            sidebar_batch_delete_confirm: None,
+            sidebar_batch_delete_trap_focus: cx.focus_handle(),
+            sidebar_batch_delete_cancel_focus: cx.focus_handle().tab_stop(true),
             rename_trap_focus: cx.focus_handle(),
             recent_drawer_open: false,
             recent_drawer_prior_focus: None,
@@ -356,6 +359,10 @@ impl AppShell {
             last_missing_voice_pack: None,
             last_title_failure: None,
             ai_rename_in_flight: BTreeSet::new(),
+            ai_rename_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                title_failure_modal::AI_RENAME_BATCH_CONCURRENCY,
+            )),
+            ai_rename_epoch_tx: tokio::sync::watch::channel(0u64).0,
             last_update_dialog: None,
             last_exit_dialog: None,
             banner_presence: TransitionState::default(),
@@ -769,8 +776,13 @@ impl AppShell {
                         }
                     }
                     if prev_mode != this.snapshot.channel_mode {
+                        this.ai_rename_epoch_tx
+                            .send_modify(|e| *e = e.wrapping_add(1));
                         if this.snapshot.channel_mode == ChannelModeDto::WebActive {
                             this.last_title_failure_seq = this.snapshot.title_failure_revision;
+                            this.title_failure_modal = None;
+                            this.last_title_failure = None;
+                            this.sidebar_batch_delete_confirm = None;
                             this.client
                                 .with_workspace_mut(|ws| ws.invalidate_activation_intent());
                             this.clear_workspace_secrets(cx);
