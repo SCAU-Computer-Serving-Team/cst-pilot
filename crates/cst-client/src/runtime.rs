@@ -2526,6 +2526,7 @@ struct DirtyRefreshFlags {
     tui_settings: bool,
     update_status: bool,
     voice: bool,
+    auto_naming: bool,
 }
 
 impl DirtyRefreshFlags {
@@ -2538,6 +2539,7 @@ impl DirtyRefreshFlags {
             || self.tui_settings
             || self.update_status
             || self.voice
+            || self.auto_naming
     }
 
     fn mark_all(&mut self) {
@@ -2549,6 +2551,7 @@ impl DirtyRefreshFlags {
         self.tui_settings = true;
         self.update_status = true;
         self.voice = true;
+        self.auto_naming = true;
     }
 
     fn mark_config_reconcile(&mut self) {
@@ -2556,6 +2559,7 @@ impl DirtyRefreshFlags {
         self.auth = true;
         self.desktop_settings = true;
         self.tui_settings = true;
+        self.auto_naming = true;
     }
 }
 
@@ -4245,6 +4249,12 @@ async fn run_state_reducer_loop(
                         let _ = client.get_voice_settings().await;
                     });
                 }
+                if flags.auto_naming {
+                    core.publish(|snapshot| {
+                        snapshot.auto_naming_settings_revision =
+                            snapshot.auto_naming_settings_revision.wrapping_add(1);
+                    });
+                }
                 let is_web_active = core.snapshot.lock().expect("snapshot lock").channel_mode == ChannelModeDto::WebActive;
                 let active_sid = core
                     .workspace
@@ -4366,6 +4376,7 @@ fn handle_global_state_payload(
         }
         "models_changed" => {
             dirty.models = true;
+            dirty.auto_naming = true;
             bump_web_search_rev();
         }
         "usage_changed" => {
@@ -4383,6 +4394,7 @@ fn handle_global_state_payload(
             dirty.auth = true;
             dirty.account = true;
             dirty.models = true;
+            dirty.auto_naming = true;
             bump_web_search_rev();
         }
         "settings_changed" => match payload.get("scope").and_then(Value::as_str) {
@@ -4450,6 +4462,11 @@ fn handle_global_state_payload(
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
             let mut guard = core.snapshot.lock().expect("snapshot lock");
+            // Drop background title failures generated while Web owns the active channel so a
+            // rapid Web -> App transition cannot replay Web errors on Desktop after watch coalescing.
+            if guard.channel_mode == ChannelModeDto::WebActive {
+                return None;
+            }
             let mut next = (**guard).clone();
             let seq = next.title_failure_revision.wrapping_add(1);
             next.title_failure_revision = seq;
@@ -4482,6 +4499,11 @@ fn handle_global_state_payload(
             if guard.channel_mode != new_mode {
                 let mut next = (**guard).clone();
                 next.channel_mode = new_mode;
+                if new_mode == ChannelModeDto::WebActive
+                    && !next.title_generation_failures.is_empty()
+                {
+                    next.title_generation_failures = Arc::new(Vec::new());
+                }
                 next.revision = next.revision.wrapping_add(1);
                 let revision = next.revision;
                 *guard = Arc::new(next);

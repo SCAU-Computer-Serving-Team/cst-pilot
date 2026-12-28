@@ -156,6 +156,7 @@ impl RunningServer {
                 let stop_for_conn = stop_token.clone();
 
                 tokio::spawn(async move {
+                    let _conn_drop_guard = conn_cancel.clone().drop_guard();
                     let svc = service_fn(move |req| {
                         handle_http_request(
                             state_for_conn.clone(),

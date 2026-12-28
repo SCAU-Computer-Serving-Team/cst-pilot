@@ -936,8 +936,9 @@ impl SessionPool {
         slot: &SessionSlot,
         name: &str,
     ) -> Result<Option<String>, SessionPoolError> {
+        let updated = self.rename_session_inner(slot, name)?;
         slot.mark_manually_named();
-        self.rename_session_inner(slot, name)
+        Ok(updated)
     }
 
     /// Writes an automatically generated title only if the session still exists, has not been
@@ -1638,6 +1639,7 @@ impl SessionPool {
         for slot in drained {
             slot.close().await;
         }
+        *self.auto_title_hook.lock().expect("auto_title_hook lock") = None;
         self.search.close();
         self.multiplex_hub.close_all();
         self.global_events.close_all();

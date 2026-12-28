@@ -1004,7 +1004,11 @@ impl AutoNamingSettingsStore {
         };
         let model = match map.get("model") {
             None | Some(Value::Null) => None,
-            Some(v) => parse_auto_naming_model_value(v).ok().flatten(),
+            Some(v) => parse_auto_naming_model_value(v).map_err(|_| {
+                SettingsError::ConfigurationUnavailable(
+                    "自动命名配置损坏，请检查 auto-naming.json 后重试。".to_owned(),
+                )
+            })?,
         };
         Ok(AutoNamingSettingsData { model })
     }

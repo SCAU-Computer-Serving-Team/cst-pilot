@@ -26,6 +26,7 @@ struct ScriptedAuxExecutor {
     seen_models: Mutex<Vec<(String, String)>>,
     gate_started: Option<Arc<Notify>>,
     gate_release: Option<Arc<Notify>>,
+    gate_done: Option<Arc<Notify>>,
 }
 
 impl ScriptedAuxExecutor {
@@ -36,6 +37,7 @@ impl ScriptedAuxExecutor {
             seen_models: Mutex::new(Vec::new()),
             gate_started: None,
             gate_release: None,
+            gate_done: None,
         })
     }
 
@@ -43,6 +45,7 @@ impl ScriptedAuxExecutor {
         responses: Vec<Result<String, AuxLlmError>>,
         gate_started: Arc<Notify>,
         gate_release: Arc<Notify>,
+        gate_done: Arc<Notify>,
     ) -> Arc<Self> {
         Arc::new(Self {
             responses: Mutex::new(responses.into()),
@@ -50,6 +53,7 @@ impl ScriptedAuxExecutor {
             seen_models: Mutex::new(Vec::new()),
             gate_started: Some(gate_started),
             gate_release: Some(gate_release),
+            gate_done: Some(gate_done),
         })
     }
 }
@@ -76,12 +80,16 @@ impl AuxLlmExecutor for ScriptedAuxExecutor {
             .unwrap_or_else(|| Ok("默认标题".to_owned()));
         let started = self.gate_started.clone();
         let release = self.gate_release.clone();
+        let done = self.gate_done.clone();
         Box::pin(async move {
             if let Some(s) = started {
                 s.notify_one();
             }
             if let Some(r) = release {
                 r.notified().await;
+            }
+            if let Some(d) = done {
+                d.notify_one();
             }
             next
         })
@@ -499,11 +507,10 @@ async fn manual_reset_title_uses_recent_4_turns_retries_truncates_and_handles_er
         .unwrap();
     assert_eq!(resp3.status(), 502);
     let err_body: Value = resp3.json().await.unwrap();
+    let err_msg = err_body["error"]["message"].as_str().unwrap();
     assert!(
-        err_body["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("模型调用失败")
+        err_msg.contains("mockprov") && err_msg.contains("调用失败"),
+        "unexpected error message: {err_msg}"
     );
 
     // 4. Empty brand-new session returns 409 no_dialog_content
@@ -712,10 +719,12 @@ async fn automatic_first_turn_triggers_once_handles_error_recovery_and_manual_re
     let fixture_b = prepare_kit_with_custom_provider("cst-auto-naming-race", &base_url_b);
     let started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
+    let done = Arc::new(Notify::new());
     let exec_b = ScriptedAuxExecutor::with_gate(
         vec![Ok("迟到的自动标题".to_owned())],
         started.clone(),
         release.clone(),
+        done.clone(),
     );
     let server_b = start_server_with_executor(&fixture_b, exec_b).await;
     let host_b = format!("127.0.0.1:{}", server_b.port());
@@ -767,9 +776,14 @@ async fn automatic_first_turn_triggers_once_handles_error_recovery_and_manual_re
         .unwrap();
     assert_eq!(ren.status(), 200);
 
-    // Release delayed auto-title executor and confirm manual title survives
+    // Release delayed auto-title executor and wait deterministically for executor completion
     release.notify_one();
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    tokio::time::timeout(Duration::from_secs(5), done.notified())
+        .await
+        .unwrap();
+    // Acquire the session lock once to synchronize past the post-executor commit critical section
+    let _sync_guard = server_b.state.locks.lock(format!("session:{sid_b}")).await;
+    drop(_sync_guard);
     let slot_b = server_b.state.pool.open_saved(&sid_b).await.unwrap();
     assert_eq!(
         slot_b.session().session_name().as_deref(),
@@ -838,4 +852,286 @@ async fn automatic_first_turn_triggers_once_handles_error_recovery_and_manual_re
         .unregister_multiplex_forwarder(sub_c_id);
     assert!(saw_fail_event, "expected title_generation_failed SSE event");
     server_c.shutdown().await;
+}
+
+#[tokio::test]
+async fn hardening_corrupt_config_app_web_app_roundtrip_idempotency_and_real_executor_redaction() {
+    // 1. Corrupt auto-naming.json must return 503 configuration_unavailable instead of silently falling back
+    let fixture_corrupt =
+        prepare_kit_with_custom_provider("cst-auto-naming-corrupt", "http://127.0.0.1:1");
+    fs::write(
+        fixture_corrupt.0.join("data/config/auto-naming.json"),
+        br#"{"model":{"provider":"mockprov"}}"#,
+    )
+    .unwrap();
+    let exec_corrupt = ScriptedAuxExecutor::new(vec![Ok("绝不应生成".to_owned())]);
+    let server_corrupt = start_server_with_executor(&fixture_corrupt, exec_corrupt.clone()).await;
+    let client = reqwest::Client::new();
+    let host_c = format!("127.0.0.1:{}", server_corrupt.port());
+    let auth_c = format!("Bearer {}", server_corrupt.app_token());
+
+    let get_corrupt = client
+        .get(format!(
+            "{}/api/settings/auto-naming",
+            server_corrupt.base_url()
+        ))
+        .header("Host", &host_c)
+        .header("Authorization", &auth_c)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(get_corrupt.status(), 503);
+
+    let sid_c = "019c0000-0000-7000-8000-000000000099";
+    write_six_turn_session(&fixture_corrupt, sid_c);
+    let reset_corrupt = client
+        .post(format!(
+            "{}/api/sessions/{sid_c}/reset-title",
+            server_corrupt.base_url()
+        ))
+        .header("Host", &host_c)
+        .header("Authorization", &auth_c)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reset_corrupt.status(), 503);
+    assert_eq!(exec_corrupt.seen_prompts.lock().unwrap().len(), 0);
+    server_corrupt.shutdown().await;
+
+    // 2. App -> Web -> App full roundtrip rejects stale in-flight App reset-title AND Idempotency-Key replays cached result
+    let fixture_epoch =
+        prepare_kit_with_custom_provider("cst-auto-naming-epoch", "http://127.0.0.1:1");
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let done = Arc::new(Notify::new());
+    let exec_epoch = ScriptedAuxExecutor::with_gate(
+        vec![Ok("过期桌面标题".to_owned()), Ok("幂等缓存标题".to_owned())],
+        started.clone(),
+        release.clone(),
+        done.clone(),
+    );
+    let server_epoch = start_server_with_executor(&fixture_epoch, exec_epoch.clone()).await;
+    let host_e = format!("127.0.0.1:{}", server_epoch.port());
+    let auth_e = format!("Bearer {}", server_epoch.app_token());
+    let sid_e = "019c0000-0000-7000-8000-000000000088";
+    write_six_turn_session(&fixture_epoch, sid_e);
+
+    let req_client = client.clone();
+    let req_url = format!(
+        "{}/api/sessions/{sid_e}/reset-title",
+        server_epoch.base_url()
+    );
+    let req_host = host_e.clone();
+    let req_auth = auth_e.clone();
+    let inflight = tokio::spawn(async move {
+        req_client
+            .post(req_url)
+            .header("Host", req_host)
+            .header("Authorization", req_auth)
+            .send()
+            .await
+            .unwrap()
+    });
+    tokio::time::timeout(Duration::from_secs(5), started.notified())
+        .await
+        .unwrap();
+
+    // Perform full App -> Web -> App channel transition while the App request is in-flight
+    let (_open, _ticket) = server_epoch
+        .state
+        .mode
+        .open_web(server_epoch.port())
+        .await
+        .unwrap();
+    let _new_epoch = server_epoch.state.mode.close_web().await.unwrap();
+    release.notify_one();
+
+    let stale_resp = inflight.await.unwrap();
+    assert_eq!(
+        stale_resp.status(),
+        409,
+        "stale App request across App->Web->App must be rejected"
+    );
+
+    // Next request with Idempotency-Key succeeds once and replays cached JSON without calling LLM twice
+    let idem = uuid::Uuid::new_v4().to_string();
+    let first_fut = {
+        let c = client.clone();
+        let u = format!(
+            "{}/api/sessions/{sid_e}/reset-title",
+            server_epoch.base_url()
+        );
+        let h = host_e.clone();
+        let a = auth_e.clone();
+        let k = idem.clone();
+        tokio::spawn(async move {
+            c.post(u)
+                .header("Host", h)
+                .header("Authorization", a)
+                .header("Idempotency-Key", k)
+                .send()
+                .await
+                .unwrap()
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(5), started.notified())
+        .await
+        .unwrap();
+    release.notify_one();
+    let first_resp = first_fut.await.unwrap();
+    assert_eq!(first_resp.status(), 200);
+    assert_eq!(
+        first_resp.json::<Value>().await.unwrap()["name"],
+        "幂等缓存标题"
+    );
+    assert_eq!(exec_epoch.seen_prompts.lock().unwrap().len(), 2);
+
+    let replay_resp = client
+        .post(format!(
+            "{}/api/sessions/{sid_e}/reset-title",
+            server_epoch.base_url()
+        ))
+        .header("Host", &host_e)
+        .header("Authorization", &auth_e)
+        .header("Idempotency-Key", &idem)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(replay_resp.status(), 200);
+    assert_eq!(
+        replay_resp.json::<Value>().await.unwrap()["name"],
+        "幂等缓存标题"
+    );
+    assert_eq!(
+        exec_epoch.seen_prompts.lock().unwrap().len(),
+        2,
+        "idempotent replay must not invoke LLM a second time"
+    );
+    server_epoch.shutdown().await;
+
+    // 3. Real RuntimeAuxLlmExecutor over local HTTP server verifies end-to-end streaming + zero secret leak
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let captured_bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let cap_clone = captured_bodies.clone();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let cap = cap_clone.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 64 * 1024];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&buf[..n]).into_owned();
+                cap.lock().unwrap().push(req_str);
+                let chunk1 = json!({
+                    "id": "chatcmpl-real-aux",
+                    "object": "chat.completion.chunk",
+                    "created": 1700000000,
+                    "model": "mock-fast",
+                    "choices": [{"index": 0, "delta": {"role": "assistant", "content": "指纹登录排查"}, "finish_reason": null}]
+                });
+                let chunk2 = json!({
+                    "id": "chatcmpl-real-aux",
+                    "object": "chat.completion.chunk",
+                    "created": 1700000000,
+                    "model": "mock-fast",
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]
+                });
+                let body = format!("data: {chunk1}\n\ndata: {chunk2}\n\ndata: [DONE]\n\n");
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let mock_http_url = format!("http://127.0.0.1:{port}/v1");
+    let fixture_real =
+        prepare_kit_with_custom_provider("cst-auto-naming-real-http", &mock_http_url);
+    let oa = OaClient::new("https://oa.example").unwrap();
+    let kit = Kit::new(&fixture_real.0).unwrap();
+    let auth = AuthRuntime::create(&fixture_real.0, Channel::Gui, oa)
+        .await
+        .unwrap();
+    let host = KitHost::new(
+        kit,
+        auth,
+        TelemetryOptions::default(),
+        UpdateOptions::Disabled,
+    )
+    .await
+    .unwrap();
+    let mut cfg = ServerConfig::new(&fixture_real.0);
+    cfg.port = Some(0);
+    cfg.cwd = Some(fixture_real.0.clone());
+    cfg.acquire_instance_lock = false;
+    // Note: auto_title_executor left None -> uses real RuntimeAuxLlmExecutor!
+    let server_real = RunningServer::start(host, cfg).await.unwrap();
+    let host_r = format!("127.0.0.1:{}", server_real.port());
+    let auth_r = format!("Bearer {}", server_real.app_token());
+
+    let sid_r = "019c0000-0000-7000-8000-000000000077";
+    let clean_cwd = fixture_real
+        .0
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .strip_prefix(r"\\?\")
+        .map(str::to_owned)
+        .unwrap_or_else(|| fixture_real.0.to_string_lossy().into_owned());
+    let session_dir = pi_runtime::get_default_session_dir_in(
+        &PathBuf::from(&clean_cwd),
+        &PathBuf::from(&clean_cwd).join("data/sessions"),
+    );
+    fs::create_dir_all(&session_dir).unwrap();
+    let lines = [
+        json!({"type":"session","version":3,"id":sid_r,"timestamp":"2026-12-28T10:00:00.000Z","cwd":clean_cwd}),
+        json!({"type":"model_change","id":"m0","parentId":null,"timestamp":"2026-12-28T10:00:00.100Z","provider":"mockprov","modelId":"mock-fast"}),
+        json!({"type":"message","id":"u1","parentId":"m0","timestamp":"2026-12-28T10:00:01.000Z","message":{"role":"user","content":"appToken：live_tok_987654，开机密码：「my multi word secret」，指纹登录不可用怎么修","timestamp":1000}}),
+        json!({"type":"message","id":"a1","parentId":"u1","timestamp":"2026-12-28T10:00:02.000Z","message":{"role":"assistant","content":[{"type":"text","text":"请检查生物识别服务状态。"}],"api":"openai-completions","provider":"mockprov","model":"mock-fast","usage":{"input":10,"output":10,"cacheRead":0,"cacheWrite":0,"totalTokens":20,"cost":{"input":0.0,"output":0.0,"cacheRead":0.0,"cacheWrite":0.0,"total":0.0}},"stopReason":"stop","timestamp":2000}}),
+    ];
+    fs::write(
+        session_dir.join(format!("2026-12-28T10-00-00-000Z_{sid_r}.jsonl")),
+        lines
+            .iter()
+            .map(|v| serde_json::to_string(v).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
+    )
+    .unwrap();
+
+    let real_resp = client
+        .post(format!(
+            "{}/api/sessions/{sid_r}/reset-title",
+            server_real.base_url()
+        ))
+        .header("Host", &host_r)
+        .header("Authorization", &auth_r)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(real_resp.status(), 200);
+    assert_eq!(
+        real_resp.json::<Value>().await.unwrap()["name"],
+        "指纹登录排查"
+    );
+
+    {
+        let wire_reqs = captured_bodies.lock().unwrap();
+        assert_eq!(wire_reqs.len(), 1);
+        let body = &wire_reqs[0];
+        assert!(
+            !body.contains("live_tok_987654"),
+            "fullwidth appToken leaked on wire: {body}"
+        );
+        assert!(
+            !body.contains("multi word secret"),
+            "quoted CN password leaked on wire: {body}"
+        );
+        assert!(body.contains("[REDACTED]"));
+    }
+    server_real.shutdown().await;
 }

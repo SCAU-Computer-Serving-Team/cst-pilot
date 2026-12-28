@@ -47,6 +47,7 @@ pub enum CallerIdentity {
 pub struct ModeState {
     pub mode: ChannelMode,
     pub web_cookie_epoch: u64,
+    pub channel_epoch: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,6 +127,10 @@ pub struct WriteAdmissionGuard {
 }
 
 impl WriteAdmissionGuard {
+    pub fn channel_epoch(&self) -> u64 {
+        self._mode_guard.channel_epoch
+    }
+
     pub(crate) fn into_parts(self) -> (OwnedRwLockReadGuard<ModeState>, Option<ActivityLease>) {
         (self._mode_guard, self._activity_lease)
     }
@@ -173,6 +178,7 @@ impl ModeController {
             state: Arc::new(RwLock::new(ModeState {
                 mode: initial_mode,
                 web_cookie_epoch: 1,
+                channel_epoch: 1,
             })),
             presence: Arc::new(Mutex::new(PresenceInner {
                 active_app_connections: 0,
@@ -373,6 +379,7 @@ impl ModeController {
         }
         if guard.mode == ChannelMode::AppActive {
             leave_app.await;
+            guard.channel_epoch = guard.channel_epoch.wrapping_add(1);
         }
         guard.mode = ChannelMode::WebActive;
         let ticket = crate::discovery::generate_random_hex_token();
@@ -408,6 +415,7 @@ impl ModeController {
         }
         if guard.mode == ChannelMode::WebActive {
             leave_web.await;
+            guard.channel_epoch = guard.channel_epoch.wrapping_add(1);
         }
         guard.mode = ChannelMode::AppActive;
         guard.web_cookie_epoch = guard.web_cookie_epoch.wrapping_add(1);
@@ -529,19 +537,46 @@ impl ModeController {
         caller: CallerIdentity,
         gate: Option<&Arc<ActivityGate>>,
     ) -> Result<WriteAdmissionGuard, ModeRejection> {
+        self.admit_write_inner(caller, gate, None).await
+    }
+
+    /// Re-verifies channel admission AND asserts that no `App <-> Web` transition occurred since
+    /// `expected_channel_epoch` (preventing stale in-flight requests from committing across a full
+    /// `App -> Web -> App` or `Web -> App -> Web` roundtrip).
+    pub async fn admit_write_at_epoch(
+        &self,
+        caller: CallerIdentity,
+        gate: Option<&Arc<ActivityGate>>,
+        expected_channel_epoch: u64,
+    ) -> Result<WriteAdmissionGuard, ModeRejection> {
+        self.admit_write_inner(caller, gate, Some(expected_channel_epoch))
+            .await
+    }
+
+    async fn admit_write_inner(
+        &self,
+        caller: CallerIdentity,
+        gate: Option<&Arc<ActivityGate>>,
+        expected_channel_epoch: Option<u64>,
+    ) -> Result<WriteAdmissionGuard, ModeRejection> {
         let mode_guard = self.state.clone().read_owned().await;
         if self.is_stopping() {
             return Err(ModeRejection::Stopping);
         }
         match caller {
             CallerIdentity::App => {
-                if mode_guard.mode != ChannelMode::AppActive {
+                if mode_guard.mode != ChannelMode::AppActive
+                    || expected_channel_epoch
+                        .is_some_and(|expected| mode_guard.channel_epoch != expected)
+                {
                     return Err(ModeRejection::WebModeActive);
                 }
             }
             CallerIdentity::Web { cookie_epoch } => {
                 if mode_guard.mode != ChannelMode::WebActive
                     || cookie_epoch != mode_guard.web_cookie_epoch
+                    || expected_channel_epoch
+                        .is_some_and(|expected| mode_guard.channel_epoch != expected)
                 {
                     return Err(ModeRejection::WebModeInactive);
                 }

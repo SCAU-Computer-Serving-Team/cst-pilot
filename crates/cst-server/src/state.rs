@@ -191,10 +191,15 @@ impl ServerState {
                 let stop = stop_for_title.clone();
                 if let Ok(handle) = tokio::runtime::Handle::try_current() {
                     handle.spawn(async move {
+                        let Ok(_activity_lease) = host.kit().activity_gate().enter() else {
+                            return;
+                        };
                         let cancel = stop.child_token();
+                        let safe_fallback_title =
+                            crate::aux_llm::redact_sensitive_text(&trigger.fallback_title);
                         let settings_mgr = match pool.refresh_services().await {
                             Ok(mgr) => mgr,
-                            Err(err) => {
+                            Err(_) => {
                                 if !stop.is_cancelled()
                                     && pool
                                         .is_auto_title_still_eligible(
@@ -208,8 +213,8 @@ impl ServerState {
                                         &json!({
                                             "type": "title_generation_failed",
                                             "sessionId": trigger.session_id,
-                                            "title": trigger.fallback_title,
-                                            "reason": err.message(),
+                                            "title": safe_fallback_title,
+                                            "reason": "无法读取模型配置，请检查配置后重试。",
                                             "automatic": true,
                                         }),
                                     );
@@ -218,7 +223,7 @@ impl ServerState {
                             }
                         };
                         let invalid = pool.invalid_auth.lock().expect("invalid_auth lock").clone();
-                        match auto_title
+                        let (gen_result, invoked_provider) = auto_title
                             .generate_for_branch(
                                 &trigger.branch,
                                 TitleGenerationMode::Automatic,
@@ -226,33 +231,54 @@ impl ServerState {
                                 &invalid,
                                 cancel,
                             )
-                            .await
+                            .await;
+                        if invoked_provider.as_deref() == Some("cstoa")
+                            && host.auth().invalidate_provider_account("cstoa")
                         {
-                            Ok((output, provider)) => {
-                                if provider == "cstoa"
-                                    && host.auth().invalidate_provider_account("cstoa")
-                                {
-                                    pool.global_events.publish(
-                                        "state",
-                                        &json!({
-                                            "type": "quota_changed",
-                                            "providerId": "cstoa",
-                                        }),
-                                    );
-                                }
+                            pool.global_events.publish(
+                                "state",
+                                &json!({
+                                    "type": "quota_changed",
+                                    "providerId": "cstoa",
+                                }),
+                            );
+                        }
+                        match gen_result {
+                            Ok(output) => {
                                 let _guard =
                                     locks.lock(format!("session:{}", trigger.session_id)).await;
-                                let _ = pool
+                                if let Err(err) = pool
                                     .rename_session_automatic(
                                         &trigger.session_id,
                                         trigger.manual_gen_before,
                                         &output.title,
                                     )
-                                    .await;
+                                    .await
+                                {
+                                    let _ = err;
+                                    if !stop.is_cancelled()
+                                        && pool
+                                            .is_auto_title_still_eligible(
+                                                &trigger.session_id,
+                                                trigger.manual_gen_before,
+                                            )
+                                            .await
+                                    {
+                                        pool.global_events.publish(
+                                            "state",
+                                            &json!({
+                                                "type": "title_generation_failed",
+                                                "sessionId": trigger.session_id,
+                                                "title": safe_fallback_title,
+                                                "reason": "会话标题保存失败，请稍后重试。",
+                                                "automatic": true,
+                                            }),
+                                        );
+                                    }
+                                }
                             }
                             Err(TitleGenerationError::NoContent) => {}
-                            Err(TitleGenerationError::Llm(ref e))
-                                if e.kind == crate::aux_llm::AuxLlmErrorKind::Cancelled => {}
+                            Err(ref err) if err.is_cancelled() => {}
                             Err(err) => {
                                 if !stop.is_cancelled()
                                     && pool
@@ -267,7 +293,7 @@ impl ServerState {
                                         &json!({
                                             "type": "title_generation_failed",
                                             "sessionId": trigger.session_id,
-                                            "title": trigger.fallback_title,
+                                            "title": safe_fallback_title,
                                             "reason": err.user_facing_reason(),
                                             "automatic": true,
                                         }),

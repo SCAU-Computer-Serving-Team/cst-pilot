@@ -496,7 +496,7 @@ impl SessionSlot {
         let manual_name_gen_for_session = manual_name_gen.clone();
         let initially_claimed = session.session_name().is_some()
             || session.with_session_manager(|sm| {
-                crate::session::auto_title::branch_has_completed_turn(&sm.get_branch(None))
+                crate::session::auto_title::session_has_completed_turn(&sm.get_entries())
             });
         let auto_title_claimed = Arc::new(AtomicBool::new(initially_claimed));
         let auto_title_claimed_for_session = auto_title_claimed.clone();
@@ -673,7 +673,8 @@ impl SessionSlot {
                 {
                     let sess = hosted_for_session.session();
                     let branch = sess.with_session_manager(|sm| sm.get_branch(None));
-                    let fallback_title = display_title_for_session(sess);
+                    let fallback_title =
+                        crate::aux_llm::redact_sensitive_text(&display_title_for_session(sess));
                     let manual_gen_before = manual_name_gen_for_session.load(Ordering::Acquire);
                     trigger_fn(AutoTitleTrigger {
                         session_id: id_for_session.clone(),

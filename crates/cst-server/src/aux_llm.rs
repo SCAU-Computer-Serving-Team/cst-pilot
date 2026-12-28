@@ -72,12 +72,27 @@ impl AuxLlmError {
 
     /// Standard Chinese user-facing error message conforming to `DESIGN.md` tone rules.
     pub fn user_facing_reason(&self) -> String {
+        self.user_facing_reason_with_provider(None)
+    }
+
+    pub fn user_facing_reason_with_provider(&self, provider_label: Option<&str>) -> String {
+        let svc = provider_label
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("（{s}）"))
+            .unwrap_or_default();
         match self.kind {
             AuxLlmErrorKind::Auth => {
-                "模型登录态或 API 密钥无效，请前往「设置 · 提供商」检查凭据后重试。".to_owned()
+                format!(
+                    "模型服务{svc}登录态或 API 密钥无效，请前往「设置 · 提供商」检查凭据后重试。"
+                )
             }
-            AuxLlmErrorKind::RateLimited => "模型请求过于频繁，请稍后重试。".to_owned(),
-            AuxLlmErrorKind::Timeout => "模型响应超时，请稍后重试。".to_owned(),
+            AuxLlmErrorKind::RateLimited => {
+                format!("模型服务{svc}请求过于频繁，请稍后重试。")
+            }
+            AuxLlmErrorKind::Timeout => {
+                format!("模型服务{svc}响应超时，请稍后重试。")
+            }
             AuxLlmErrorKind::Cancelled => "已取消本次生成。".to_owned(),
             AuxLlmErrorKind::ModelUnavailable => {
                 if self.raw_message.trim().is_empty() {
@@ -87,7 +102,7 @@ impl AuxLlmError {
                 }
             }
             AuxLlmErrorKind::Provider => {
-                "模型调用失败，请检查网络连接或模型配置后重试。".to_owned()
+                format!("模型服务{svc}调用失败，请检查网络连接或模型配置后重试。")
             }
         }
     }
@@ -165,7 +180,8 @@ pub fn redact_extra_credentials(input: &str) -> String {
             }
         }
 
-        // 2. Chinese credential labels followed by `:` / `：` / `=` and a secret value.
+        // 2. Chinese credential labels followed by `:` / `：` / `=` / `＝` and a secret value
+        // (supports both unquoted single tokens and quoted multi-word values).
         let mut matched_cn = false;
         for &label in CN_CRED_LABELS {
             if let Some(after_label) = input[i..].strip_prefix(label) {
@@ -176,12 +192,11 @@ pub fn redact_extra_credentials(input: &str) -> String {
                     .map(char::len_utf8)
                     .sum();
                 let after_ws = &after_label[ws_before..];
-                let sep_len = if after_ws.starts_with('：') {
-                    '：'.len_utf8()
-                } else if after_ws.starts_with(':') || after_ws.starts_with('=') {
-                    1
-                } else {
-                    0
+                let sep_len = match after_ws.chars().next() {
+                    Some('：') => '：'.len_utf8(),
+                    Some('＝') => '＝'.len_utf8(),
+                    Some(':' | '=') => 1,
+                    _ => 0,
                 };
                 if sep_len > 0 {
                     offset += ws_before + sep_len;
@@ -193,17 +208,51 @@ pub fn redact_extra_credentials(input: &str) -> String {
                         .sum();
                     let val_start = i + offset + ws_after;
                     let val_rest = &input[val_start..];
-                    let val_len = val_rest
-                        .find(|c: char| {
-                            c.is_whitespace() || matches!(c, '，' | '。' | '；' | '、' | ',' | ';')
-                        })
-                        .unwrap_or(val_rest.len());
-                    if val_len > 0 {
-                        out.push_str(&input[i..val_start]);
-                        out.push_str("[REDACTED]");
-                        i = val_start + val_len;
-                        matched_cn = true;
-                        break;
+                    let quote_pair: Option<(usize, char)> = match val_rest.chars().next() {
+                        Some('"') => Some((1, '"')),
+                        Some('\'') => Some((1, '\'')),
+                        Some('“') => Some(('“'.len_utf8(), '”')),
+                        Some('‘') => Some(('‘'.len_utf8(), '’')),
+                        Some('「') => Some(('「'.len_utf8(), '」')),
+                        Some('『') => Some(('『'.len_utf8(), '』')),
+                        _ => None,
+                    };
+                    if let Some((open_len, close_ch)) = quote_pair {
+                        let inner_start = val_start + open_len;
+                        let inner_rest = &input[inner_start..];
+                        let mut escaped = false;
+                        let inner_len = inner_rest
+                            .char_indices()
+                            .find_map(|(idx, ch)| {
+                                if matches!(ch, '\r' | '\n') || (!escaped && ch == close_ch) {
+                                    Some(idx)
+                                } else {
+                                    escaped = !escaped && ch == '\\';
+                                    None
+                                }
+                            })
+                            .unwrap_or(inner_rest.len());
+                        if inner_len > 0 {
+                            out.push_str(&input[i..inner_start]);
+                            out.push_str("[REDACTED]");
+                            i = inner_start + inner_len;
+                            matched_cn = true;
+                            break;
+                        }
+                    } else {
+                        let val_len = val_rest
+                            .find(|c: char| {
+                                c.is_whitespace()
+                                    || matches!(c, '，' | '。' | '；' | '、' | ',' | ';')
+                            })
+                            .unwrap_or(val_rest.len());
+                        if val_len > 0 {
+                            out.push_str(&input[i..val_start]);
+                            out.push_str("[REDACTED]");
+                            i = val_start + val_len;
+                            matched_cn = true;
+                            break;
+                        }
                     }
                 }
             }
@@ -380,9 +429,11 @@ impl AuxLlmExecutor for RuntimeAuxLlmExecutor {
                 return Err(AuxLlmError::cancelled());
             }
 
+            // Defense-in-depth redaction on final assembled prompt before dispatching to any provider.
+            let sanitized_user_prompt = redact_sensitive_text(req.user_prompt);
             let ctx = normalize_context(&Context {
                 system_prompt: Some(req.system_prompt.to_owned()),
-                messages: vec![Message::User(UserMessage::new(req.user_prompt.to_owned()))],
+                messages: vec![Message::User(UserMessage::new(sanitized_user_prompt))],
                 tools: None,
             });
             let options = SimpleStreamOptions {
@@ -451,6 +502,18 @@ mod tests {
         let masked_cn = redact_sensitive_text(cn);
         assert!(masked_cn.contains("开机密码：[REDACTED]"));
         assert!(!masked_cn.contains("MySecret123"));
+
+        let cn_quoted = "登录密码：「my multi word secret」请帮我看下";
+        let masked_cn_q = redact_sensitive_text(cn_quoted);
+        assert!(masked_cn_q.contains("登录密码：「[REDACTED]」"));
+        assert!(!masked_cn_q.contains("multi"));
+        assert!(!masked_cn_q.contains("secret"));
+
+        let fw_en = "appToken：live_tok_987654，API_KEY：「super secret val」";
+        let masked_fw = redact_sensitive_text(fw_en);
+        assert!(!masked_fw.contains("live_tok_987654"));
+        assert!(!masked_fw.contains("super"));
+        assert!(!masked_fw.contains("secret"));
     }
 
     #[test]

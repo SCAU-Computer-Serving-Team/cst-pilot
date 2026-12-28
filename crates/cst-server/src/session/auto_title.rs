@@ -79,15 +79,30 @@ pub struct TitleGenerationOutput {
 pub enum TitleGenerationError {
     NoContent,
     EmptyOutput,
-    Llm(AuxLlmError),
+    ConfigurationUnavailable(String),
+    Llm {
+        error: AuxLlmError,
+        provider_label: Option<String>,
+    },
 }
 
 impl TitleGenerationError {
+    pub fn llm(error: AuxLlmError, provider_label: Option<String>) -> Self {
+        Self::Llm {
+            error,
+            provider_label,
+        }
+    }
+
     pub fn user_facing_reason(&self) -> String {
         match self {
             Self::NoContent => "当前会话暂无可用对话内容，无法生成标题。".to_owned(),
             Self::EmptyOutput => "模型未返回有效标题，请稍后重试。".to_owned(),
-            Self::Llm(err) => err.user_facing_reason(),
+            Self::ConfigurationUnavailable(msg) => msg.clone(),
+            Self::Llm {
+                error,
+                provider_label,
+            } => error.user_facing_reason_with_provider(provider_label.as_deref()),
         }
     }
 
@@ -95,7 +110,8 @@ impl TitleGenerationError {
         match self {
             Self::NoContent => "no_dialog_content",
             Self::EmptyOutput => "empty_title_output",
-            Self::Llm(err) => match err.kind {
+            Self::ConfigurationUnavailable(_) => "configuration_unavailable",
+            Self::Llm { error, .. } => match error.kind {
                 crate::aux_llm::AuxLlmErrorKind::Auth => "credentials_required",
                 crate::aux_llm::AuxLlmErrorKind::RateLimited => "rate_limited",
                 crate::aux_llm::AuxLlmErrorKind::Timeout => "timeout",
@@ -110,7 +126,8 @@ impl TitleGenerationError {
         match self {
             Self::NoContent => http::StatusCode::CONFLICT,
             Self::EmptyOutput => http::StatusCode::BAD_GATEWAY,
-            Self::Llm(err) => match err.kind {
+            Self::ConfigurationUnavailable(_) => http::StatusCode::SERVICE_UNAVAILABLE,
+            Self::Llm { error, .. } => match error.kind {
                 crate::aux_llm::AuxLlmErrorKind::Auth
                 | crate::aux_llm::AuxLlmErrorKind::ModelUnavailable => http::StatusCode::CONFLICT,
                 crate::aux_llm::AuxLlmErrorKind::RateLimited => http::StatusCode::TOO_MANY_REQUESTS,
@@ -119,6 +136,13 @@ impl TitleGenerationError {
                 crate::aux_llm::AuxLlmErrorKind::Provider => http::StatusCode::BAD_GATEWAY,
             },
         }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        matches!(
+            self,
+            Self::Llm { error, .. } if error.kind == crate::aux_llm::AuxLlmErrorKind::Cancelled
+        )
     }
 }
 
@@ -257,9 +281,7 @@ fn strip_matching_wrapper(s: &str) -> Option<&str> {
         ("(", ")"),
     ];
     for &(open, close) in PAIRS {
-        if let Some(inner) = s.strip_prefix(open).and_then(|r| r.strip_suffix(close))
-            && !inner.is_empty()
-        {
+        if let Some(inner) = s.strip_prefix(open).and_then(|r| r.strip_suffix(close)) {
             return Some(inner);
         }
     }
@@ -406,16 +428,21 @@ fn contains_cjk(s: &str) -> bool {
     })
 }
 
-/// Returns `true` if the active branch already has at least one normally completed (`Stop`)
-/// assistant turn.
-pub fn branch_has_completed_turn(branch: &[SessionEntry]) -> bool {
-    branch.iter().any(|entry| {
+/// Returns `true` if the given entries (active branch or full session history) already contain
+/// at least one normally completed (`Stop`) assistant turn.
+pub fn branch_has_completed_turn(entries: &[SessionEntry]) -> bool {
+    entries.iter().any(|entry| {
         matches!(
             entry,
             SessionEntry::Message(m)
                 if matches!(&m.message, AgentMessage::Assistant(a) if a.stop_reason == StopReason::Stop)
         )
     })
+}
+
+/// Alias emphasizing full-session history check across branch switches and reloads.
+pub fn session_has_completed_turn(entries: &[SessionEntry]) -> bool {
+    branch_has_completed_turn(entries)
 }
 
 #[derive(Debug, Default)]
@@ -701,6 +728,8 @@ pub async fn generate_title_with_executor(
     };
     let system_prompt = select_system_prompt(conversation_context);
 
+    let provider_label = Some(model.provider.clone());
+
     // Attempt 1
     let prompt_1 = build_initial_user_prompt(conversation_context);
     let raw_1 = executor
@@ -717,7 +746,7 @@ pub async fn generate_title_with_executor(
             },
         )
         .await
-        .map_err(TitleGenerationError::Llm)?;
+        .map_err(|err| TitleGenerationError::llm(err, provider_label.clone()))?;
 
     let cleaned_1 = clean_raw_title(&raw_1);
     let weight_1 = title_weight(&cleaned_1);
@@ -746,7 +775,7 @@ pub async fn generate_title_with_executor(
             },
         )
         .await
-        .map_err(TitleGenerationError::Llm)?;
+        .map_err(|err| TitleGenerationError::llm(err, provider_label))?;
 
     let cleaned_2 = clean_raw_title(&raw_2);
     if cleaned_2.is_empty() {
@@ -796,26 +825,41 @@ impl AutoTitleService {
         settings_mgr: &pi_runtime::SettingsManager,
         invalid_auth: &BTreeSet<String>,
     ) -> Result<Model, TitleGenerationError> {
-        let cfg = self.settings.read().await.map_err(|e| {
-            TitleGenerationError::Llm(AuxLlmError::model_unavailable(e.message().to_owned()))
+        let cfg = self.settings.read().await.map_err(|e| match e {
+            crate::settings::SettingsError::ConfigurationUnavailable(msg) => {
+                TitleGenerationError::ConfigurationUnavailable(msg)
+            }
+            other => TitleGenerationError::llm(
+                AuxLlmError::model_unavailable(other.message().to_owned()),
+                None,
+            ),
         })?;
         let unavailable = collect_unavailable_providers(&self.host, invalid_auth).await;
         let runtime = self.host.auth().runtime();
         let (default_provider, default_model_id) = default_model_reference(settings_mgr);
-        let target = match cfg.model.as_ref() {
-            Some(explicit) => AuxModelTarget::Explicit {
-                provider: &explicit.provider,
-                model_id: &explicit.model_id,
-            },
-            None => AuxModelTarget::FollowDefault {
-                provider: &default_provider,
-                model_id: &default_model_id,
-            },
+        let (target, label_provider) = match cfg.model.as_ref() {
+            Some(explicit) => (
+                AuxModelTarget::Explicit {
+                    provider: &explicit.provider,
+                    model_id: &explicit.model_id,
+                },
+                explicit.provider.clone(),
+            ),
+            None => (
+                AuxModelTarget::FollowDefault {
+                    provider: &default_provider,
+                    model_id: &default_model_id,
+                },
+                default_provider.clone(),
+            ),
         };
-        resolve_aux_model(runtime, target, &unavailable).map_err(TitleGenerationError::Llm)
+        resolve_aux_model(runtime, target, &unavailable)
+            .map_err(|err| TitleGenerationError::llm(err, Some(label_provider)))
     }
 
-    /// Generates a title for the given branch entries and returns `(TitleGenerationOutput, provider_id)`.
+    /// Generates a title for the given branch entries and always reports the provider that was
+    /// actually invoked (even when a retry fails or outputs empty), so callers can still refresh
+    /// CSTOA quota after any billable request.
     pub async fn generate_for_branch(
         &self,
         branch: &[SessionEntry],
@@ -823,20 +867,28 @@ impl AutoTitleService {
         settings_mgr: &pi_runtime::SettingsManager,
         invalid_auth: &BTreeSet<String>,
         cancel: CancellationToken,
-    ) -> Result<(TitleGenerationOutput, String), TitleGenerationError> {
-        let context = extract_title_context(branch, mode).ok_or(TitleGenerationError::NoContent)?;
-        let model = self.resolve_model(settings_mgr, invalid_auth).await?;
+    ) -> (
+        Result<TitleGenerationOutput, TitleGenerationError>,
+        Option<String>,
+    ) {
+        let Some(context) = extract_title_context(branch, mode) else {
+            return (Err(TitleGenerationError::NoContent), None);
+        };
+        let model = match self.resolve_model(settings_mgr, invalid_auth).await {
+            Ok(model) => model,
+            Err(err) => return (Err(err), None),
+        };
         let provider = model.provider.clone();
         let deadline = Instant::now() + AUTO_TITLE_TIMEOUT;
-        let output = generate_title_with_executor(
+        let result = generate_title_with_executor(
             self.executor.as_ref(),
             &model,
             &context,
             deadline,
             cancel,
         )
-        .await?;
-        Ok((output, provider))
+        .await;
+        (result, Some(provider))
     }
 }
 
@@ -964,6 +1016,9 @@ mod tests {
             clean_raw_title("《BitLocker   解锁排查》；"),
             "BitLocker 解锁排查"
         );
+        assert_eq!(clean_raw_title("「」"), "");
+        assert_eq!(clean_raw_title("\"\""), "");
+        assert_eq!(clean_raw_title("标题：《》"), "");
     }
 
     #[test]
