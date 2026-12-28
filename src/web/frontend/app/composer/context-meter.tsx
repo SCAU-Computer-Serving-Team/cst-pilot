@@ -1,36 +1,32 @@
-import { ChevronRight, Info } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router";
+import type { SessionTotalsSummary } from "../data/insights-api";
+import { fmtCostInline } from "../insights/format";
 import { usePanelDismiss } from "../shell/panel-dismiss";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
 import { formatContextCapacityText } from "./context-spring";
-import { formatQuotaBalance, quotaProviders } from "./quota-format";
 import { useAnimatedContextMetrics } from "./use-animated-context";
-import { useProviderQuota } from "./use-quota";
 import type { SessionContextUsage } from "./use-session-usage";
 
 type ContextUsage = SessionContextUsage | null;
-const windowNames = { rolling: "5 小时", weekly: "本周", monthly: "本月" } as const;
 const RING_CIRCUMFERENCE = 2 * Math.PI * 5.5;
-
-function quotaSourceLabel(provider: string) {
-	if (provider === "cstoa") return "CSTOA 托管";
-	if (provider === "deepseek") return "DeepSeek 账户";
-	if (provider === "opencode-go") return "OpenCode Go";
-	return provider;
-}
 
 export function ContextMeter({
 	sessionId,
 	usage,
 	cacheHitRate,
+	sessionTotals,
 	provider,
+	modelLabel,
 	onOpen,
 }: {
 	sessionId?: string;
 	usage: ContextUsage;
 	cacheHitRate: number | null;
+	sessionTotals?: SessionTotalsSummary | null;
 	provider: string;
+	modelLabel?: string;
 	onOpen?: () => void;
 }) {
 	const rawPercent = Math.max(0, Math.min(100, usage?.percent ?? 0));
@@ -78,9 +74,38 @@ export function ContextMeter({
 		wrap,
 		trigger,
 	);
-	const { quota: current, loading, retry } = useProviderQuota(provider, open);
-	const showQuota = quotaProviders.has(provider);
-	const balance = formatQuotaBalance(current);
+	const breakdown = usage?.breakdown;
+	const catTools = (breakdown?.toolResults ?? 0) + (breakdown?.toolCalls ?? 0);
+	const catDialog = (breakdown?.messages ?? 0) + (breakdown?.thinking ?? 0);
+	const catSysDef = (breakdown?.system ?? 0) + (breakdown?.toolDefinitions ?? 0);
+	const catSkillsInject =
+		(breakdown?.skills ?? 0) +
+		(breakdown?.hooks ?? 0) +
+		(breakdown?.compactionSummary ?? 0) +
+		(breakdown?.branchSummary ?? 0);
+	const catSum = catTools + catDialog + catSysDef + catSkillsInject;
+	const pctOf = (v: number) => (catSum > 0 ? Math.round((v / catSum) * 100) : 0);
+	const catSegments = [
+		{ key: "tools", label: "工具", value: catTools, pct: pctOf(catTools), color: "var(--context-cat-tools)" },
+		{ key: "dialog", label: "对话", value: catDialog, pct: pctOf(catDialog), color: "var(--context-cat-dialog)" },
+		{ key: "sys", label: "系统与定义", value: catSysDef, pct: pctOf(catSysDef), color: "var(--context-cat-sys)" },
+		{
+			key: "inject",
+			label: "技能与注入",
+			value: catSkillsInject,
+			pct: pctOf(catSkillsInject),
+			color: "var(--context-cat-inject)",
+		},
+	];
+	const fillPercent = Math.max(0, Math.min(100, animated.percent ?? rawPercent));
+	const showCstoaPoints = sessionTotals?.cstoaUsed === true;
+	const cacheHitDisplay =
+		sessionTotals == null
+			? "—"
+			: sessionTotals.cacheHitRate == null
+				? "暂无缓存数据"
+				: `${(sessionTotals.cacheHitRate * 100).toFixed(1)}%`;
+	const insightsTarget = sessionId ? `/insights?tab=session&sessionId=${encodeURIComponent(sessionId)}` : "/insights";
 	// biome-ignore lint/correctness/useExhaustiveDependencies: 提供商变化会移动触发按钮，打开面板时重新计算视口边界。
 	useLayoutEffect(() => {
 		if (!open) return;
@@ -203,91 +228,82 @@ export function ContextMeter({
 						{formatContextCapacityText(animated.tokens, usage?.contextWindow ?? 0, animated.percent, estimated)}
 					</span>
 				</span>
-				<span className="context-progress" aria-hidden="true">
-					<span data-warn={barWarn || undefined} style={{ transform: `scaleX(${animated.barRatio})` }} />
-				</span>
+				{catSum > 0 ? (
+					<>
+						<span className="context-stacked-bar" aria-hidden="true">
+							<span className="context-stacked-fill" style={{ width: `${fillPercent.toFixed(2)}%` }}>
+								{catSegments
+									.filter((seg) => seg.value > 0)
+									.map((seg) => (
+										<span
+											key={seg.key}
+											style={{
+												flex: seg.value,
+												background: seg.color,
+											}}
+										/>
+									))}
+							</span>
+						</span>
+						<span className="context-cats">
+							{catSegments.map((seg) => (
+								<span key={seg.key} className="context-cat-item">
+									<i className="context-cat-dot" style={{ background: seg.color }} />
+									<span>
+										{seg.label} {seg.pct}%
+									</span>
+								</span>
+							))}
+						</span>
+					</>
+				) : (
+					<span className="context-progress" aria-hidden="true">
+						<span data-warn={barWarn || undefined} style={{ transform: `scaleX(${animated.barRatio})` }} />
+					</span>
+				)}
+				<span className="context-divider" aria-hidden="true" />
 				<span className="context-row context-row--sub">
 					<span className="context-label">平均缓存命中率</span>
+					<span className="context-value context-value--strong">{cacheHitDisplay}</span>
+				</span>
+				<span className="context-row context-row--sub">
+					<span className="context-label">API计费</span>
 					<span className="context-value context-value--strong">
-						{animated.cacheHitRate == null ? "暂无缓存数据" : `${(animated.cacheHitRate * 100).toFixed(1)}%`}
+						{sessionTotals ? fmtCostInline(sessionTotals.apiCost) : "—"}
 					</span>
 				</span>
-				{showQuota && (
-					<>
-						<span className="context-divider" aria-hidden="true" />
-						<span className="context-title-row">
-							<span className="context-title">剩余额度</span>
-							<span
-								className="context-info"
-								title={
-									provider === "opencode-go"
-										? "额度按 5 小时、每周、每月三个窗口计算"
-										: provider === "cstoa"
-											? "CSTOA 账号额度；10,000 额度点 = ¥1"
-											: "DeepSeek 账户可用余额"
-								}
-							>
-								<Info size={14} aria-hidden="true" />
-							</span>
-							{provider === "cstoa" ? (
-								<Link className="context-more" to="/account" viewTransition>
-									账号信息
-									<ChevronRight size={12} aria-hidden="true" />
-								</Link>
-							) : (
-								<a
-									className="context-more"
-									href={
-										provider === "deepseek" ? "https://platform.deepseek.com/" : "https://opencode.ai/auth"
-									}
-									target="_blank"
-									rel="noreferrer"
-								>
-									更多
-									<ChevronRight size={12} aria-hidden="true" />
-								</a>
-							)}
+				{showCstoaPoints && (
+					<span className="context-row context-row--sub">
+						<span className="context-label">CSTOA 积分</span>
+						<span className="context-value context-value--strong">
+							{(sessionTotals?.cstoaPoints ?? 0).toLocaleString("en-US")} 积分
 						</span>
-						{balance !== null ? (
-							<span className="context-balance-row">
-								<span className="context-source">{quotaSourceLabel(provider)}</span>
-								<span className="context-balance" data-unit={current?.unit}>
-									{balance}
-								</span>
-							</span>
-						) : null}
-						{provider === "opencode-go" && current?.supported && current.windows
-							? (Object.keys(windowNames) as (keyof typeof windowNames)[])
-									.filter((key) => current.windows?.[key])
-									.map((key) => {
-										const window = current.windows?.[key];
-										return (
-											<span className="context-row context-row--sub" key={key}>
-												<span className="context-label">{windowNames[key]}</span>
-												<span
-													className="context-value"
-													title={
-														window?.resetsAt
-															? `重置时间 ${new Date(window.resetsAt).toLocaleString("zh-CN")}`
-															: undefined
-													}
-												>{`剩余 ${window?.status === "rate-limited" ? 0 : Math.max(0, Math.round(100 - (window?.percent ?? 0)))}%`}</span>
-											</span>
-										);
-									})
-							: null}
-						{!current?.supported && (
-							<div className="context-quota-notice" aria-live="polite">
-								<span>{loading ? "正在查询额度…" : (current?.reason ?? "暂无额度数据")}</span>
-								{current && !current.requiresLogin ? (
-									<button type="button" className="context-more" disabled={loading} onClick={retry}>
-										重试
-									</button>
-								) : null}
-							</div>
-						)}
-					</>
+					</span>
 				)}
+				<Link
+					className="context-insights-link"
+					to={insightsTarget}
+					viewTransition
+					onClick={() => {
+						setPinned(false);
+						setHovered(false);
+						setFocused(false);
+					}}
+				>
+					<span>查看此会话上下文洞察</span>
+					<span
+						style={{
+							display: "inline-flex",
+							alignItems: "center",
+							gap: "4px",
+							color: "var(--text-muted)",
+							fontWeight: 400,
+						}}
+					>
+						{modelLabel ? <span>{modelLabel}</span> : null}
+						<ChevronRight size={12} aria-hidden="true" />
+					</span>
+				</Link>
 			</section>
 		</fieldset>
 	);

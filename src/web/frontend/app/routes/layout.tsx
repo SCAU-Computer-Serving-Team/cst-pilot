@@ -518,6 +518,9 @@ function WorkspaceShell({
 				case "new_session":
 					navigate("/", { viewTransition: true });
 					return;
+				case "open_insights":
+					navigate("/insights", { viewTransition: true });
+					return;
 				case "all_sessions":
 					navigate("/sessions", { viewTransition: true });
 					return;

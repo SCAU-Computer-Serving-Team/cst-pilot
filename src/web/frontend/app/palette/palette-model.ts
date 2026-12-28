@@ -14,6 +14,7 @@ export type PaletteIcon =
 	| "minimize-2"
 	| "git-fork"
 	| "square-pen"
+	| "layout-dashboard"
 	| "history"
 	| "panel-left"
 	| "settings"
@@ -27,6 +28,7 @@ export type PaletteTarget =
 	| { kind: "slash_compact" }
 	| { kind: "slash_fork" }
 	| { kind: "new_session" }
+	| { kind: "open_insights" }
 	| { kind: "all_sessions" }
 	| { kind: "toggle_sidebar" }
 	| { kind: "open_settings" }
@@ -179,6 +181,13 @@ export function buildCommandEntries(hasActiveSession: boolean): PaletteEntry[] {
 			keywords: ["new", "新建", "对话", "主页", "home", "alt+n"],
 			icon: "square-pen",
 			target: { kind: "new_session" },
+		},
+		{
+			id: "nav-insights",
+			title: "打开上下文洞察",
+			keywords: ["insights", "context", "上下文洞察", "用量", "token", "统计"],
+			icon: "layout-dashboard",
+			target: { kind: "open_insights" },
 		},
 		{
 			id: "nav-sessions",
@@ -367,6 +376,8 @@ export function willPaletteTargetChangeRoute(
 			return currentPathname !== "/";
 		case "all_sessions":
 			return currentPathname !== "/sessions";
+		case "open_insights":
+			return currentPathname !== "/insights";
 		case "open_settings":
 			return currentPathname !== "/settings";
 		case "open_session":

@@ -5,6 +5,7 @@ export default [
 	route("_export", "routes/export-render.tsx"),
 	layout("routes/layout.tsx", [
 		index("routes/home.tsx"),
+		route("insights", "routes/insights.tsx"),
 		route("sessions", "routes/sessions.tsx"),
 		route("s/:sessionId", "routes/chat.tsx"),
 		route("s/:sessionId/tree", "routes/tree.tsx"),

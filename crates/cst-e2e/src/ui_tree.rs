@@ -78,6 +78,7 @@ pub const WEB_ROUTES: &[&str] = &[
     "/",
     "/_export",
     "/account",
+    "/insights",
     "/login",
     "/s/:sessionId",
     "/s/:sessionId/export",

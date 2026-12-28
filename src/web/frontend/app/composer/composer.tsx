@@ -1366,7 +1366,9 @@ export function Composer({
 							sessionId={sessionId}
 							usage={usage}
 							cacheHitRate={cacheHitRate}
+							sessionTotals={sessionUsage?.sessionTotals ?? null}
 							provider={selected?.provider ?? ""}
+							modelLabel={selected ? `${selected.id}${thinking ? ` · ${thinking}` : ""}` : ""}
 							onOpen={sessionId && onSend ? refreshUsage : undefined}
 						/>
 						<ModelPicker

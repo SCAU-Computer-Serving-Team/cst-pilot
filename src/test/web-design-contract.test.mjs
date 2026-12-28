@@ -180,3 +180,24 @@ test("设置分区四类子页齐全，自定义提供商与模型偏好互不�
     assert.notEqual(node.content?.includes("▾"), true, "下拉指示不使用文本符号");
   }
 });
+
+test("M4-P2-04：上下文洞察手动深色与跟随系统深色 26 项 --insight-* 局部色板完全一致", () => {
+  const css = readFileSync(new URL("../web/frontend/app/insights/insights.css", import.meta.url), "utf8");
+  const extractVars = (block) => {
+    const vars = {};
+    for (const match of block.matchAll(/(--insight-[a-z0-9-]+)\s*:\s*([^;]+);/gi)) {
+      vars[match[1]] = match[2].trim().toUpperCase();
+    }
+    return vars;
+  };
+  const manualMatch = css.match(/:root\[data-theme="dark"\]\s+\.ci-page\s*\{([\s\S]*?)\}/);
+  const systemMatch = css.match(
+    /@media\s*\(prefers-color-scheme:\s*dark\)\s*\{\s*:root\[data-theme="system"\]\s+\.ci-page\s*\{([\s\S]*?)\}\s*\}/,
+  );
+  assert.ok(manualMatch, "缺少 :root[data-theme=\"dark\"] .ci-page 规则块");
+  assert.ok(systemMatch, "缺少 @media (prefers-color-scheme: dark) :root[data-theme=\"system\"] .ci-page 规则块");
+  const manualVars = extractVars(manualMatch[1]);
+  const systemVars = extractVars(systemMatch[1]);
+  assert.equal(Object.keys(manualVars).length, 26, "深色模式应定义全部 26 项 --insight-* 变量");
+  assert.deepEqual(systemVars, manualVars, "跟随系统深色与手动深色的 --insight-* 变量必须逐项一致");
+});
