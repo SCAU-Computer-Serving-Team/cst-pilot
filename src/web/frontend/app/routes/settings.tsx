@@ -451,8 +451,11 @@ export default function Settings() {
 					updateVoicePackage(event.package);
 					return;
 				}
-				if (type === "models_changed") paths = ["/api/models", "/api/settings/web-search"];
+				if (type === "models_changed")
+					paths = ["/api/models", "/api/settings/web-search", "/api/settings/auto-naming"];
 				else if (type === "settings_changed" && event.scope === "voice") paths = ["/api/settings/voice"];
+				else if (type === "settings_changed" && event.scope === "auto_naming")
+					paths = ["/api/settings/auto-naming"];
 				else if (type !== "auth_changed" && type !== "settings_changed") return;
 			} catch {
 				return;

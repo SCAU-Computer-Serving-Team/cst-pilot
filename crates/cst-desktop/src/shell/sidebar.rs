@@ -62,7 +62,6 @@ pub struct SidebarCallbacks {
     pub on_expand_search_contents: SidebarActionFn,
     pub on_open_session_menu: SidebarSessionMenuFn,
     pub on_toggle_select_all: SidebarActionFn,
-    pub on_batch_delete: SidebarActionFn,
     pub on_toggle_session_checked: SidebarSessionFn,
     pub on_toggle_account_menu: SidebarActionFn,
     pub on_open_settings: SidebarActionFn,
@@ -537,7 +536,6 @@ pub fn render_sidebar(
     let on_all = Rc::clone(&cb.on_open_all_sessions);
     let on_dash = Rc::clone(&cb.on_open_dashboard);
     let on_sel_all = Rc::clone(&cb.on_toggle_select_all);
-    let on_del = Rc::clone(&cb.on_batch_delete);
     let on_acc = Rc::clone(&cb.on_toggle_account_menu);
     let on_settings = Rc::clone(&cb.on_open_settings);
     let search_focus_ent = search_input.clone();
@@ -655,7 +653,8 @@ pub fn render_sidebar(
         None
     };
 
-    let has_checked_items = !selected_ids.is_empty();
+    let all_recent_selected =
+        !recent.is_empty() && recent.iter().all(|s| selected_ids.contains(&s.id));
     let account_btn_label = SharedString::from(format!("账号菜单：{account_label}"));
 
     div()
@@ -926,6 +925,11 @@ pub fn render_sidebar(
                                                     .child(cjk_inline_label("最近")),
                                             )
                                             .when_some(batch_mode.then_some(()), |hdr, ()| {
+                                                let select_all_label = if all_recent_selected {
+                                                    "取消全选"
+                                                } else {
+                                                    "全选"
+                                                };
                                                 hdr.child(
                                                     div()
                                                         .flex()
@@ -937,7 +941,7 @@ pub fn render_sidebar(
                                                                 .test_support()
                                                                 .a11y_button(
                                                                     "sidebar-batch-select-all-btn",
-                                                                    "全选会话",
+                                                                    select_all_label,
                                                                 )
                                                                 .text_color(palette.text_secondary)
                                                                 .hover(|s| {
@@ -948,30 +952,9 @@ pub fn render_sidebar(
                                                                 .on_click(move |_, w, cx| {
                                                                     (on_sel_all)(w, cx)
                                                                 })
-                                                                .child(cjk_inline_label("全选")),
-                                                        )
-                                                        .when_some(
-                                                            has_checked_items.then_some(()),
-                                                            |d, ()| {
-                                                                d.child(
-                                                                    apply_scale(div(), scale::BODY)
-                                                                        .id("sidebar-batch-delete-btn")
-                                                                        .test_support()
-                                                                        .a11y_button(
-                                                                            "sidebar-batch-delete-btn",
-                                                                            "批量删除所选会话",
-                                                                        )
-                                                                        .text_color(
-                                                                            palette.status_danger,
-                                                                        )
-                                                                        .on_click(move |_, w, cx| {
-                                                                            (on_del)(w, cx)
-                                                                        })
-                                                                        .child(cjk_inline_label(
-                                                                            "删除",
-                                                                        )),
-                                                                )
-                                                            },
+                                                                .child(cjk_inline_label(
+                                                                    select_all_label,
+                                                                )),
                                                         ),
                                                 )
                                             }),

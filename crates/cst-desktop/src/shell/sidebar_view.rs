@@ -39,7 +39,6 @@ impl AppShell {
             let s5_exp_content = entity.clone();
             let s5_menu = entity.clone();
             let s7 = entity.clone();
-            let s8 = entity.clone();
             let s9 = entity.clone();
             let s10 = entity.clone();
             let s11 = entity.clone();
@@ -166,22 +165,6 @@ impl AppShell {
                             } else {
                                 this.sidebar_selected_ids = recent_ids.into_iter().collect();
                             }
-                            cx.notify();
-                        });
-                    }),
-                    on_batch_delete: Rc::new(move |window, cx| {
-                        s8.update(cx, |this, cx| {
-                            if !this.sidebar_batch_mode || this.sidebar_selected_ids.is_empty() {
-                                return;
-                            }
-                            let targets = std::mem::take(&mut this.sidebar_selected_ids)
-                                .into_iter()
-                                .collect();
-                            this.sidebar_batch_mode = false;
-                            this.sidebar_collapse_focus.focus(window, cx);
-                            this.all_sessions_view.update(cx, |view, cx| {
-                                view.delete_sessions_optimistic(targets, cx)
-                            });
                             cx.notify();
                         });
                     }),

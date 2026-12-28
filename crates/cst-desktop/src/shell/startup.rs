@@ -195,6 +195,7 @@ impl AppShell {
         let tooltip_overlay = motion::DesktopTooltips::install(window, cx);
 
         let initial_capture_rev = initial_snapshot.capture_revision;
+        let initial_title_failure_seq = initial_snapshot.title_failure_revision;
         let completed_unread = CompletedUnreadTracker::from_sessions(&initial_snapshot.sessions);
         let mut shell = Self {
             client,
@@ -227,6 +228,7 @@ impl AppShell {
             recent_exports_task: None,
             missing_key_modal: None,
             missing_voice_pack_modal: None,
+            title_failure_modal: None,
             pending_return_session_id: None,
             startup_missing_key_checked: false,
             update_dialog: UpdateDialogState::default(),
@@ -280,6 +282,9 @@ impl AppShell {
             missing_key_cancel_focus: cx.focus_handle().tab_stop(true),
             missing_voice_pack_trap_focus: cx.focus_handle(),
             missing_voice_pack_cancel_focus: cx.focus_handle().tab_stop(true),
+            title_failure_trap_focus: cx.focus_handle(),
+            title_failure_ok_focus: cx.focus_handle().tab_stop(true),
+            last_title_failure_seq: initial_title_failure_seq,
             voice_settings: cst_client::VoiceSettingsDto::default(),
             observed_voice_settings_rev: None,
             loading_voice_settings_rev: None,
@@ -349,6 +354,7 @@ impl AppShell {
             last_rename_title: None,
             last_missing_key: None,
             last_missing_voice_pack: None,
+            last_title_failure: None,
             last_update_dialog: None,
             last_exit_dialog: None,
             banner_presence: TransitionState::default(),
@@ -609,6 +615,9 @@ impl AppShell {
                         || prev_snap.desktop_settings_corrupt
                             != latest_snap.desktop_settings_corrupt
                         || prev_snap.voice_settings_revision != latest_snap.voice_settings_revision
+                        || prev_snap.auto_naming_settings_revision
+                            != latest_snap.auto_naming_settings_revision
+                        || prev_snap.title_failure_revision != latest_snap.title_failure_revision
                         || !opt_arc_ptr_eq(
                             &prev_snap.voice_package_status,
                             &latest_snap.voice_package_status,
@@ -638,6 +647,21 @@ impl AppShell {
                         for (_, ev) in pending_events {
                             this.handle_capture_sse_event(&ev, window, cx);
                         }
+                    }
+
+                    let pending_title_failures = consume_pending_title_failures(
+                        latest_snap.channel_mode,
+                        &mut this.last_title_failure_seq,
+                        latest_snap.title_failure_revision,
+                        &latest_snap.title_generation_failures,
+                    );
+                    if !pending_title_failures.is_empty()
+                        && let Some(modal) = TitleFailureModalState::from_automatic_events(
+                            &pending_title_failures,
+                            window.focused(cx),
+                        )
+                    {
+                        this.show_title_failure_modal(modal, window, cx);
                     }
 
                     let prev_mode = prev_snap.channel_mode;
@@ -745,6 +769,7 @@ impl AppShell {
                     }
                     if prev_mode != this.snapshot.channel_mode {
                         if this.snapshot.channel_mode == ChannelModeDto::WebActive {
+                            this.last_title_failure_seq = this.snapshot.title_failure_revision;
                             this.client
                                 .with_workspace_mut(|ws| ws.invalidate_activation_intent());
                             this.clear_workspace_secrets(cx);

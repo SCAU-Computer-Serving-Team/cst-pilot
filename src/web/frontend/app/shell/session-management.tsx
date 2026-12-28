@@ -122,34 +122,20 @@ export function useSessionManagement(
 export function SessionManagementToolbar({
 	allSelected,
 	hasItems = true,
-	selectedCount,
 	busy,
 	active,
 	onToggleAll,
-	onDelete,
-	onFinish,
 }: {
 	allSelected: boolean;
 	hasItems?: boolean;
-	selectedCount?: number;
 	busy: boolean;
 	active: boolean;
 	onToggleAll: () => void;
-	onDelete?: () => void;
-	onFinish: () => void;
 }) {
 	return (
 		<fieldset className="session-management-toolbar" aria-label="会话管理" inert={!active} aria-hidden={!active}>
 			<button type="button" disabled={busy || !hasItems} onClick={onToggleAll}>
 				{allSelected ? "取消全选" : "全选"}
-			</button>
-			{onDelete && (selectedCount ?? 0) > 0 && (
-				<button type="button" className="session-management-delete" disabled={busy} onClick={onDelete}>
-					删除
-				</button>
-			)}
-			<button type="button" disabled={busy} onClick={onFinish}>
-				完成
 			</button>
 		</fieldset>
 	);

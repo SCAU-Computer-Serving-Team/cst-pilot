@@ -5,7 +5,7 @@ import { AccountProvider } from "../account/use-account";
 import { type CaptureNoticeAction, FloatingCaptureProvider } from "../capture/floating-capture-context";
 import { apiJson, sessionPath } from "../data/api";
 import { MessageOutboxRecovery } from "../data/use-message-outbox";
-import type { SessionDetail } from "../data/web-state";
+import { type SessionDetail, useGlobalEvents } from "../data/web-state";
 import { CommandPalette } from "../palette/command-palette";
 import {
 	extractActiveSessionId,
@@ -15,12 +15,14 @@ import {
 	type RecentExportSummary,
 	willPaletteTargetChangeRoute,
 } from "../palette/palette-model";
+import { TitleGenerationFailureDialog, type TitleGenerationFailureItem } from "../shell/app-dialogs";
 import { BlueHour } from "../shell/blue-hour";
 import { ConnectionStatus } from "../shell/connection-status";
 import { focusableElements, resolveDialogTabTarget } from "../shell/dialog-focus";
 import { captureFirstTurnHandoff, subscribeFirstTurnExit } from "../shell/first-turn-transition";
 import { hasActiveBlockingModal, hasActiveBlockingPopover, resolveGlobalShellShortcut } from "../shell/input-shortcuts";
 import { Notification, NotificationRegion } from "../shell/notification";
+import { type AiRenameTarget, aiRenameSessions, MAX_AI_RENAME_CONCURRENCY } from "../shell/session-ai-rename";
 import { SessionsProvider, useWorkspaceSessions } from "../shell/sessions-context";
 import { BrandArcs, Sidebar } from "../shell/shell";
 import { useSidebarMotion } from "../shell/sidebar-motion";
@@ -325,6 +327,9 @@ function WorkspaceShell({
 }) {
 	const navigate = useNavigate();
 	const sessionsState = useWorkspaceSessions();
+	const sessionsRef = useRef(sessionsState.sessions);
+	sessionsRef.current = sessionsState.sessions;
+	const refreshSessions = sessionsState.refresh;
 	const appActive = !preview && sessionsState.stage === "app_active";
 	const activeChannel = !preview && !appActive;
 	const appActiveRef = useRef(appActive);
@@ -359,10 +364,6 @@ function WorkspaceShell({
 		},
 		[changeCollapsed],
 	);
-	const shellContext = useMemo(
-		() => ({ collapsed, overlay, appActive, lastWorkspacePath, expandSidebar, expandButtonRef }),
-		[collapsed, overlay, appActive, lastWorkspacePath, expandSidebar],
-	);
 
 	// 全局双快捷面板（Ctrl+P / Ctrl+O）与全局快捷键状态。
 	const [paletteMode, setPaletteMode] = useState<PaletteMode | null>(null);
@@ -375,9 +376,11 @@ function WorkspaceShell({
 	});
 	const [recentExports, setRecentExports] = useState<RecentExportSummary[]>([]);
 	const [shellToast, setShellToast] = useState<ShellToast | null>(null);
+	const [titleFailures, setTitleFailures] = useState<TitleGenerationFailureItem[]>([]);
 	const compactBusyRef = useRef(false);
 	const forkBusyRef = useRef(false);
 	const exportOpenBusyRef = useRef(false);
+	const aiRenameInFlightRef = useRef(new Set<string>());
 	const mountedRef = useRef(true);
 	useEffect(() => {
 		mountedRef.current = true;
@@ -392,9 +395,78 @@ function WorkspaceShell({
 		[],
 	);
 
+	const reportTitleGenerationFailures = useCallback((items: readonly TitleGenerationFailureItem[]) => {
+		if (!items.length || appActiveRef.current) return;
+		setTitleFailures((current) => {
+			const next = [...current];
+			for (const item of items) {
+				const dedupKey = `${item.sessionId}\0${item.reason}`;
+				if (!next.some((existing) => `${existing.sessionId}\0${existing.reason}` === dedupKey)) {
+					next.push(item);
+				}
+			}
+			return next;
+		});
+	}, []);
+
+	const runAiRename = useCallback(
+		(targets: readonly AiRenameTarget[]) => {
+			if (preview || appActiveRef.current || !targets.length) return;
+			const eligible: AiRenameTarget[] = [];
+			const seen = new Set<string>();
+			for (const target of targets) {
+				if (!target.id || seen.has(target.id) || aiRenameInFlightRef.current.has(target.id)) continue;
+				seen.add(target.id);
+				eligible.push(target);
+			}
+			if (!eligible.length) {
+				showShellToast("warning", "正在生成会话标题，请稍候", 2400);
+				return;
+			}
+			for (const item of eligible) aiRenameInFlightRef.current.add(item.id);
+			const originEpoch = channelEpochRef.current;
+			void (async () => {
+				try {
+					const result = await aiRenameSessions(eligible, {
+						concurrency: MAX_AI_RENAME_CONCURRENCY,
+						onItemSuccess: () => {
+							if (mountedRef.current && !appActiveRef.current) {
+								void refreshSessions();
+							}
+						},
+					});
+					if (
+						result.failed.length > 0 &&
+						mountedRef.current &&
+						!appActiveRef.current &&
+						channelEpochRef.current === originEpoch
+					) {
+						reportTitleGenerationFailures(
+							result.failed.map((item) => ({
+								sessionId: item.id,
+								title: item.title,
+								reason: item.reason,
+								automatic: false,
+							})),
+						);
+					}
+				} finally {
+					for (const item of eligible) aiRenameInFlightRef.current.delete(item.id);
+				}
+			})();
+		},
+		[preview, refreshSessions, reportTitleGenerationFailures, showShellToast],
+	);
+
+	const shellContext = useMemo(
+		() => ({ collapsed, overlay, appActive, lastWorkspacePath, expandSidebar, expandButtonRef, runAiRename }),
+		[collapsed, overlay, appActive, lastWorkspacePath, expandSidebar, runAiRename],
+	);
+
 	useEffect(() => {
 		if (appActive) {
 			setPaletteMode(null);
+			setTitleFailures([]);
 			return;
 		}
 		if (pendingStandbyForkRef.current) {
@@ -403,6 +475,33 @@ function WorkspaceShell({
 			showShellToast("success", "已创建分支会话", 5000, { label: "打开分支会话", to: dest });
 		}
 	}, [appActive, showShellToast]);
+
+	useGlobalEvents((name, event) => {
+		if (name !== "state" || appActiveRef.current) return;
+		try {
+			const payload = JSON.parse(event?.data ?? "null");
+			if (payload?.type !== "title_generation_failed") return;
+			const sessionId = typeof payload.sessionId === "string" ? payload.sessionId : "";
+			const title =
+				typeof payload.title === "string" && payload.title.trim()
+					? payload.title.trim()
+					: sessionsRef.current.find((row) => row.id === sessionId)?.title?.trim() || "新对话";
+			const reason =
+				typeof payload.reason === "string" && payload.reason.trim()
+					? payload.reason.trim()
+					: "自动命名失败，请稍后重试。";
+			reportTitleGenerationFailures([
+				{
+					sessionId,
+					title,
+					reason,
+					automatic: Boolean(payload.automatic),
+				},
+			]);
+		} catch {
+			/* 忽略与标题生成无关的事件负载。 */
+		}
+	}, activeChannel);
 
 	// 快捷面板实际由开转关时由外壳统一归还打开前焦点，避免开发模式 StrictMode 重复清理丢失原触发元素。
 	useEffect(() => {
@@ -630,6 +729,12 @@ function WorkspaceShell({
 					})();
 					return;
 				}
+				case "ai_rename": {
+					if (!activeSessionId) return;
+					const title = sessionsRef.current.find((row) => row.id === activeSessionId)?.title?.trim() || "新对话";
+					runAiRename([{ id: activeSessionId, title }]);
+					return;
+				}
 				case "open_export": {
 					if (exportOpenBusyRef.current) return;
 					const originEpoch = channelEpochRef.current;
@@ -654,7 +759,17 @@ function WorkspaceShell({
 				}
 			}
 		},
-		[activeSessionId, collapsed, changeCollapsed, closeSidebar, navigate, overlay, pathname, showShellToast],
+		[
+			activeSessionId,
+			collapsed,
+			changeCollapsed,
+			closeSidebar,
+			navigate,
+			overlay,
+			pathname,
+			runAiRename,
+			showShellToast,
+		],
 	);
 
 	// 窄屏浮层抽屉展开时将焦点移入收起钮并限制 Tab 在抽屉内循环；Esc 收起后归还至展开钮。
@@ -911,6 +1026,9 @@ function WorkspaceShell({
 								onExecute={executePaletteTarget}
 								onDismiss={() => setPaletteMode(null)}
 							/>
+						)}
+						{titleFailures.length > 0 && !appActive && (
+							<TitleGenerationFailureDialog failures={titleFailures} onClose={() => setTitleFailures([])} />
 						)}
 						{standbyPresence.mounted && (
 							<ChannelStandbyOverlay

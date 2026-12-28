@@ -10,10 +10,12 @@ pub mod voice_tab;
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use cst_client::{
-    ClientHandle, DefaultViewDto, DesktopSettingsPatchDto, KeyboardFocusStyleDto, ThemeModeDto,
-    UpdateChannelDto, UpdatePhaseDto,
+    AutoNamingEffectiveModelDto, AutoNamingModelRefDto, AutoNamingSettingsDto, ClientHandle,
+    ClientSnapshot, DefaultViewDto, DesktopSettingsPatchDto, KeyboardFocusStyleDto, ModelChoiceDto,
+    ThemeModeDto, UpdateChannelDto, UpdatePhaseDto,
 };
 use gpui::{FocusHandle, KeyDownEvent, MouseMoveEvent, Pixels, Point, ScrollHandle, point};
 use gpui_kit::assets::IconName;
@@ -28,8 +30,9 @@ use gpui_kit::{
 use crate::accessibility::A11yElementExt as _;
 use crate::settings::capture_tab::{CaptureTabEvent, CaptureTabView};
 use crate::settings::general_tab::{
-    GeneralControlRow, GeneralTabKbdProps, general_focusable_rows, general_row_track_key,
-    is_update_channel_actionable, is_update_row_actionable, render_general_tab,
+    AutoNamingControlProps, GeneralControlRow, GeneralTabKbdProps, general_focusable_rows,
+    general_row_track_key, is_update_channel_actionable, is_update_row_actionable,
+    render_general_tab,
 };
 use crate::settings::preferences_tab::{PreferencesTabEvent, PreferencesTabView};
 use crate::settings::providers_tab::{ProvidersTabEvent, ProvidersTabView};
@@ -331,6 +334,20 @@ pub struct SettingsView {
     optimistic_default_view: Option<DefaultViewDto>,
     default_view_saving: bool,
     pending_default_view: Option<DefaultViewDto>,
+    auto_naming_settings: AutoNamingSettingsDto,
+    auto_naming_loaded_rev: Option<u64>,
+    auto_naming_models_ptr: usize,
+    auto_naming_loading: bool,
+    auto_naming_saving: bool,
+    optimistic_auto_naming: Option<Option<AutoNamingModelRefDto>>,
+    pending_auto_naming: Option<Option<AutoNamingModelRefDto>>,
+    auto_naming_dropdown_open: bool,
+    auto_naming_menu_idx: usize,
+    auto_naming_menu_kbd_active: bool,
+    auto_naming_menu_last_pointer: Option<Point<Pixels>>,
+    auto_naming_menu_tracker: KbdDynamicBoundsTracker,
+    auto_naming_menu_scroll: ScrollHandle,
+    auto_naming_menu_smooth_scroll: SmoothWheelController,
     optimistic_update_channel: Option<UpdateChannelDto>,
     update_channel_saving: bool,
     pending_update_channel: Option<UpdateChannelDto>,
@@ -471,8 +488,16 @@ impl SettingsView {
             cx.notify();
         }));
         subs.push(cx.on_blur(&general_focus, window, |this, _, cx| {
+            let mut changed = false;
             if this.general_kbd_active {
                 this.general_kbd_active = false;
+                changed = true;
+            }
+            if this.auto_naming_menu_kbd_active {
+                this.auto_naming_menu_kbd_active = false;
+                changed = true;
+            }
+            if changed {
                 cx.notify();
             }
         }));
@@ -500,6 +525,12 @@ impl SettingsView {
                 cx.notify();
             }
         }));
+
+        let initial_models_ptr = client
+            .snapshot()
+            .models
+            .as_ref()
+            .map_or(0, |a| Arc::as_ptr(a) as usize);
 
         Self {
             client,
@@ -538,6 +569,20 @@ impl SettingsView {
             optimistic_default_view: None,
             default_view_saving: false,
             pending_default_view: None,
+            auto_naming_settings: AutoNamingSettingsDto::default(),
+            auto_naming_loaded_rev: None,
+            auto_naming_models_ptr: initial_models_ptr,
+            auto_naming_loading: false,
+            auto_naming_saving: false,
+            optimistic_auto_naming: None,
+            pending_auto_naming: None,
+            auto_naming_dropdown_open: false,
+            auto_naming_menu_idx: 0,
+            auto_naming_menu_kbd_active: false,
+            auto_naming_menu_last_pointer: None,
+            auto_naming_menu_tracker: KbdDynamicBoundsTracker::new(),
+            auto_naming_menu_scroll: ScrollHandle::new(),
+            auto_naming_menu_smooth_scroll: SmoothWheelController::new(),
             optimistic_update_channel: None,
             update_channel_saving: false,
             pending_update_channel: None,
@@ -622,9 +667,12 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn refresh_entered_category(&self, cx: &mut Context<Self>) {
+    fn refresh_entered_category(&mut self, cx: &mut Context<Self>) {
         match self.category {
-            SettingsCategory::General => self.sync_update_status(cx),
+            SettingsCategory::General => {
+                self.sync_update_status(cx);
+                self.load_auto_naming_settings(true, cx);
+            }
             SettingsCategory::Tools => {
                 self.tools_tab.update(cx, |tab, cx| tab.reload_settings(cx));
             }
@@ -652,7 +700,187 @@ impl SettingsView {
         .detach();
     }
 
+    fn available_auto_naming_models(&self, snap: &ClientSnapshot) -> Vec<ModelChoiceDto> {
+        snap.models
+            .as_ref()
+            .map(|m| {
+                m.models
+                    .iter()
+                    .filter(|item| item.credential_ready && item.catalog_present)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn effective_auto_naming_settings(&self, snap: &ClientSnapshot) -> AutoNamingSettingsDto {
+        let Some(ref pending) = self.optimistic_auto_naming else {
+            return self.auto_naming_settings.clone();
+        };
+        let available = self.available_auto_naming_models(snap);
+        match pending {
+            None => {
+                let def = snap.models.as_ref().and_then(|m| m.default_model.as_ref());
+                let effective_model = match def {
+                    Some(m) => AutoNamingEffectiveModelDto {
+                        provider: m.provider.clone(),
+                        model_id: m.id.clone(),
+                        name: if m.name.trim().is_empty() {
+                            m.id.clone()
+                        } else {
+                            m.name.clone()
+                        },
+                        provider_name: m
+                            .provider_name
+                            .clone()
+                            .unwrap_or_else(|| m.provider.clone()),
+                        available: m.credential_ready && m.catalog_present,
+                    },
+                    None => self.auto_naming_settings.effective_model.clone(),
+                };
+                AutoNamingSettingsDto {
+                    model: None,
+                    following_default: true,
+                    effective_model,
+                }
+            }
+            Some(model_ref) => {
+                let found = available
+                    .iter()
+                    .find(|m| m.provider == model_ref.provider && m.id == model_ref.model_id);
+                let effective_model = match found {
+                    Some(m) => AutoNamingEffectiveModelDto {
+                        provider: m.provider.clone(),
+                        model_id: m.id.clone(),
+                        name: if m.name.trim().is_empty() {
+                            m.id.clone()
+                        } else {
+                            m.name.clone()
+                        },
+                        provider_name: m
+                            .provider_name
+                            .clone()
+                            .unwrap_or_else(|| m.provider.clone()),
+                        available: true,
+                    },
+                    None => AutoNamingEffectiveModelDto {
+                        provider: model_ref.provider.clone(),
+                        model_id: model_ref.model_id.clone(),
+                        name: model_ref.model_id.clone(),
+                        provider_name: model_ref.provider.clone(),
+                        available: false,
+                    },
+                };
+                AutoNamingSettingsDto {
+                    model: Some(model_ref.clone()),
+                    following_default: false,
+                    effective_model,
+                }
+            }
+        }
+    }
+
+    fn current_auto_naming_menu_index(
+        &self,
+        settings: &AutoNamingSettingsDto,
+        models: &[ModelChoiceDto],
+    ) -> usize {
+        match &settings.model {
+            None => 0,
+            Some(model_ref) => models
+                .iter()
+                .position(|m| m.provider == model_ref.provider && m.id == model_ref.model_id)
+                .map_or(0, |i| i + 1),
+        }
+    }
+
+    fn load_auto_naming_settings(&mut self, force: bool, cx: &mut Context<Self>) {
+        let snap = self.client.snapshot();
+        let rev = snap.auto_naming_settings_revision;
+        if self.auto_naming_loading || (!force && self.auto_naming_loaded_rev == Some(rev)) {
+            return;
+        }
+        self.auto_naming_loading = true;
+        let client = self.client.clone();
+        cx.spawn(async move |weak, cx| {
+            let result = client.get_auto_naming_settings().await;
+            let _ = weak.update(cx, |this, cx| {
+                this.auto_naming_loading = false;
+                if let Ok(dto) = result {
+                    this.auto_naming_loaded_rev = Some(rev);
+                    this.auto_naming_settings = dto;
+                    if !this.auto_naming_saving
+                        && this.optimistic_auto_naming.as_ref()
+                            == Some(&this.auto_naming_settings.model)
+                    {
+                        this.optimistic_auto_naming = None;
+                    }
+                    cx.notify();
+                }
+                let latest_rev = this.client.snapshot().auto_naming_settings_revision;
+                if latest_rev != rev {
+                    this.load_auto_naming_settings(false, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn save_auto_naming_model(
+        &mut self,
+        model: Option<AutoNamingModelRefDto>,
+        cx: &mut Context<Self>,
+    ) {
+        self.auto_naming_dropdown_open = false;
+        self.auto_naming_menu_kbd_active = false;
+        self.optimistic_auto_naming = Some(model.clone());
+        self.emit_desktop_setting_changed("autoNamingModel");
+        cx.notify();
+        if self.auto_naming_saving {
+            self.pending_auto_naming = Some(model);
+            return;
+        }
+        self.auto_naming_saving = true;
+        let client = self.client.clone();
+        cx.spawn(async move |weak, cx| {
+            let result = client.patch_auto_naming_settings(model.clone()).await;
+            let _ = weak.update(cx, |this, cx| {
+                this.auto_naming_saving = false;
+                if let Some(next) = this.pending_auto_naming.take() {
+                    this.save_auto_naming_model(next, cx);
+                } else {
+                    match result {
+                        Ok(dto) => {
+                            this.auto_naming_settings = dto;
+                            this.auto_naming_loaded_rev =
+                                Some(this.client.snapshot().auto_naming_settings_revision);
+                            if this.optimistic_auto_naming.as_ref() == Some(&model) {
+                                this.optimistic_auto_naming = None;
+                            }
+                        }
+                        Err(err) => {
+                            this.optimistic_auto_naming = None;
+                            cx.emit(SettingsViewEvent::ErrorMessage(err.to_string()));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn sync_from_snapshot(&mut self, cx: &mut Context<Self>) {
+        let snap = self.client.snapshot();
+        let models_ptr = snap.models.as_ref().map_or(0, |a| Arc::as_ptr(a) as usize);
+        let models_changed = models_ptr != self.auto_naming_models_ptr;
+        if models_changed {
+            self.auto_naming_models_ptr = models_ptr;
+        }
+        if self.auto_naming_loaded_rev != Some(snap.auto_naming_settings_revision) || models_changed
+        {
+            self.load_auto_naming_settings(models_changed, cx);
+        }
         self.preferences_tab.update(cx, |tab, cx| {
             tab.sync_from_snapshot();
             cx.notify();
@@ -924,6 +1152,8 @@ impl SettingsView {
         self.page_slide = motion::PageSlide::default();
         self.suppress_focus_kbd_for = None;
         self.recording_hotkey = None;
+        self.auto_naming_dropdown_open = false;
+        self.auto_naming_menu_kbd_active = false;
         self.general_tracker.cancel_pending_scroll();
         self.close_tab_surfaces(cx);
     }
@@ -941,6 +1171,13 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let mut closed = false;
+        if self.auto_naming_dropdown_open {
+            self.auto_naming_dropdown_open = false;
+            self.auto_naming_menu_kbd_active = false;
+            closed = true;
+            cx.notify();
+        }
         let a = self
             .preferences_tab
             .update(cx, |pt, cx| pt.dismiss_dropdowns_on_scroll(window, cx));
@@ -956,11 +1193,12 @@ impl SettingsView {
         let e = self
             .voice_tab
             .update(cx, |vt, cx| vt.dismiss_dropdowns_on_scroll(window, cx));
-        a || b || c || d || e
+        closed || a || b || c || d || e
     }
 
     pub fn has_dropdown(&self, cx: &gpui::App) -> bool {
         match self.category {
+            SettingsCategory::General => self.auto_naming_dropdown_open,
             SettingsCategory::Preferences => self.preferences_tab.read(cx).has_dropdown(),
             SettingsCategory::Providers => self.providers_tab.read(cx).has_dropdown(),
             SettingsCategory::Tools => self.tools_tab.read(cx).has_dropdown(),
@@ -972,6 +1210,18 @@ impl SettingsView {
 
     pub fn dismiss_topmost_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match self.category {
+            SettingsCategory::General if self.auto_naming_dropdown_open => {
+                let was_kbd = self.auto_naming_menu_kbd_active;
+                self.auto_naming_dropdown_open = false;
+                self.auto_naming_menu_kbd_active = false;
+                if was_kbd {
+                    self.general_kbd_active = true;
+                    self.general_last_pointer = Some(window.mouse_position());
+                    self.general_focus.focus(window, cx);
+                }
+                cx.notify();
+                true
+            }
             SettingsCategory::Preferences => self
                 .preferences_tab
                 .update(cx, |pt, cx| pt.dismiss_topmost(window, cx)),
@@ -1366,9 +1616,6 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.keystroke.modifiers != gpui::Modifiers::default() {
-            return;
-        }
         let snap = self.client.snapshot();
         let phase = snap
             .update_state
@@ -1385,6 +1632,89 @@ impl SettingsView {
         let max_row = rows.len().saturating_sub(1);
         self.general_row_idx = self.general_row_idx.min(max_row);
         let current_row = rows[self.general_row_idx];
+
+        let alt_down = !event.is_held
+            && event.keystroke.key.as_str() == "down"
+            && event.keystroke.modifiers.alt
+            && !event.keystroke.modifiers.control
+            && !event.keystroke.modifiers.shift
+            && !event.keystroke.modifiers.platform;
+        if alt_down && current_row == GeneralControlRow::AutoNamingModel {
+            let models = self.available_auto_naming_models(&snap);
+            let effective = self.effective_auto_naming_settings(&snap);
+            self.auto_naming_dropdown_open = true;
+            self.auto_naming_menu_idx = self.current_auto_naming_menu_index(&effective, &models);
+            self.auto_naming_menu_kbd_active = true;
+            self.auto_naming_menu_last_pointer = Some(window.mouse_position());
+            self.auto_naming_menu_scroll
+                .scroll_to_item(if self.auto_naming_menu_idx == 0 {
+                    0
+                } else {
+                    self.auto_naming_menu_idx + 1
+                });
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
+        if event.keystroke.modifiers != gpui::Modifiers::default() {
+            return;
+        }
+
+        if self.auto_naming_dropdown_open {
+            let models = self.available_auto_naming_models(&snap);
+            let count = 1 + models.len();
+            match event.keystroke.key.as_str() {
+                "escape" if !event.is_held => {
+                    self.auto_naming_dropdown_open = false;
+                    self.auto_naming_menu_kbd_active = false;
+                    self.general_kbd_active = true;
+                    self.general_last_pointer = Some(window.mouse_position());
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                "up" | "down" | "home" | "end" => {
+                    if move_picker_cursor(
+                        event,
+                        &mut self.auto_naming_menu_idx,
+                        count,
+                        &self.auto_naming_menu_scroll,
+                    ) {
+                        self.auto_naming_menu_scroll.scroll_to_item(
+                            if self.auto_naming_menu_idx == 0 {
+                                0
+                            } else {
+                                self.auto_naming_menu_idx + 1
+                            },
+                        );
+                        self.auto_naming_menu_kbd_active = true;
+                        self.auto_naming_menu_last_pointer = Some(window.mouse_position());
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
+                }
+                "enter" | "space" if !event.is_held => {
+                    let idx = self.auto_naming_menu_idx.min(count.saturating_sub(1));
+                    let chosen = if idx == 0 {
+                        None
+                    } else {
+                        models.get(idx - 1).map(|m| AutoNamingModelRefDto {
+                            provider: m.provider.clone(),
+                            model_id: m.id.clone(),
+                        })
+                    };
+                    self.general_kbd_active = true;
+                    self.general_last_pointer = Some(window.mouse_position());
+                    self.save_auto_naming_model(chosen, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                _ => return,
+            }
+        }
+
         let themes = [
             ThemeModeDto::System,
             ThemeModeDto::Light,
@@ -1487,7 +1817,8 @@ impl SettingsView {
                             self.save_update_channel(next, cx);
                         }
                     }
-                    GeneralControlRow::RuntimeLogs
+                    GeneralControlRow::AutoNamingModel
+                    | GeneralControlRow::RuntimeLogs
                     | GeneralControlRow::CopyLogsPath
                     | GeneralControlRow::SoftwareUpdate => {}
                 }
@@ -1527,6 +1858,17 @@ impl SettingsView {
                             DefaultViewDto::Tui => DefaultViewDto::Gui,
                         };
                         self.save_default_view(next, cx);
+                    }
+                    GeneralControlRow::AutoNamingModel => {
+                        let models = self.available_auto_naming_models(&snap);
+                        let effective = self.effective_auto_naming_settings(&snap);
+                        self.auto_naming_dropdown_open = true;
+                        self.auto_naming_menu_idx =
+                            self.current_auto_naming_menu_index(&effective, &models);
+                        self.auto_naming_menu_kbd_active = true;
+                        self.auto_naming_menu_last_pointer = Some(window.mouse_position());
+                        self.auto_naming_menu_scroll
+                            .scroll_to_item(self.auto_naming_menu_idx);
                     }
                     GeneralControlRow::RuntimeLogs => {
                         self.open_logs_folder(cx);
@@ -1594,6 +1936,12 @@ impl SettingsView {
 
     pub fn dismiss_click_outside_dropdowns(&mut self, cx: &mut Context<Self>) -> bool {
         let mut closed = false;
+        if self.auto_naming_dropdown_open {
+            self.auto_naming_dropdown_open = false;
+            self.auto_naming_menu_kbd_active = false;
+            closed = true;
+            cx.notify();
+        }
         closed |= self
             .preferences_tab
             .update(cx, |pt, cx| pt.dismiss_dropdowns_on_outside_click(cx));
@@ -1837,87 +2185,158 @@ impl Render for SettingsView {
         };
 
         let content_el = match self.category {
-            SettingsCategory::General => render_general_tab(
-                &effective_desktop_settings,
-                &snap.version,
-                snap.update_state.as_deref(),
-                self.logs_fallback_path.as_deref(),
-                mono_family,
-                &palette,
-                GeneralTabKbdProps {
-                    focus_handle: self.general_focus.clone(),
-                    kbd_active: self.general_kbd_active && self.general_focus.is_focused(window),
-                    row_idx: clamped_general_row,
-                    tracker: self.general_tracker.clone(),
-                    on_key_down: Rc::new(move |ev, w, cx| {
-                        e_gen_key.update(cx, |this, cx| this.handle_general_key(ev, w, cx));
-                    }),
-                    on_mouse_move: Rc::new(move |ev, _w, cx| {
-                        e_gen_move.update(cx, |this, cx| {
-                            if this.general_kbd_active
-                                && pointer_moved_past_threshold(
-                                    &mut this.general_last_pointer,
-                                    ev.position,
-                                )
-                            {
+            SettingsCategory::General => {
+                let auto_naming_models = self.available_auto_naming_models(&snap);
+                let effective_auto_naming = self.effective_auto_naming_settings(&snap);
+                let fallback_default_name = snap
+                    .models
+                    .as_ref()
+                    .and_then(|m| m.default_model.as_ref())
+                    .map(|m| {
+                        if m.name.trim().is_empty() {
+                            m.id.clone()
+                        } else {
+                            m.name.clone()
+                        }
+                    })
+                    .unwrap_or_default();
+                let e_an_toggle = entity.clone();
+                let e_an_select = entity.clone();
+                let e_an_move = entity.clone();
+                render_general_tab(
+                    &effective_desktop_settings,
+                    &snap.version,
+                    snap.update_state.as_deref(),
+                    self.logs_fallback_path.as_deref(),
+                    AutoNamingControlProps {
+                        settings: &effective_auto_naming,
+                        available_models: &auto_naming_models,
+                        fallback_default_name: SharedString::from(fallback_default_name),
+                        dropdown_open: self.auto_naming_dropdown_open,
+                        menu_idx: self.auto_naming_menu_idx,
+                        menu_kbd_active: self.auto_naming_menu_kbd_active,
+                        menu_tracker: self.auto_naming_menu_tracker.clone(),
+                        menu_scroll: self.auto_naming_menu_scroll.clone(),
+                        menu_smooth_scroll: self.auto_naming_menu_smooth_scroll.clone(),
+                        on_toggle_dropdown: Rc::new(move |from_kbd, w, cx| {
+                            e_an_toggle.update(cx, |this, cx| {
                                 this.general_kbd_active = false;
+                                this.auto_naming_dropdown_open = !this.auto_naming_dropdown_open;
+                                this.auto_naming_menu_kbd_active =
+                                    from_kbd && this.auto_naming_dropdown_open;
+                                this.auto_naming_menu_last_pointer = Some(w.mouse_position());
+                                if this.auto_naming_dropdown_open {
+                                    let snap = this.client.snapshot();
+                                    let models = this.available_auto_naming_models(&snap);
+                                    let eff = this.effective_auto_naming_settings(&snap);
+                                    this.auto_naming_menu_idx =
+                                        this.current_auto_naming_menu_index(&eff, &models);
+                                    this.auto_naming_menu_scroll
+                                        .scroll_to_item(this.auto_naming_menu_idx);
+                                    this.suppress_focus_kbd_for = Some(this.general_focus.clone());
+                                    this.general_focus.focus(w, cx);
+                                }
                                 cx.notify();
-                            }
+                            });
+                        }),
+                        on_select_model: Rc::new(move |model, _, cx| {
+                            e_an_select.update(cx, |this, cx| {
+                                this.general_kbd_active = false;
+                                this.save_auto_naming_model(model, cx);
+                            });
+                        }),
+                        on_menu_mouse_move: Rc::new(move |ev, _, cx| {
+                            e_an_move.update(cx, |this, cx| {
+                                if this.auto_naming_menu_kbd_active
+                                    && pointer_moved_past_threshold(
+                                        &mut this.auto_naming_menu_last_pointer,
+                                        ev.position,
+                                    )
+                                {
+                                    this.auto_naming_menu_kbd_active = false;
+                                    cx.notify();
+                                }
+                            });
+                        }),
+                    },
+                    mono_family,
+                    &palette,
+                    GeneralTabKbdProps {
+                        focus_handle: self.general_focus.clone(),
+                        kbd_active: self.general_kbd_active
+                            && self.general_focus.is_focused(window),
+                        row_idx: clamped_general_row,
+                        tracker: self.general_tracker.clone(),
+                        on_key_down: Rc::new(move |ev, w, cx| {
+                            e_gen_key.update(cx, |this, cx| this.handle_general_key(ev, w, cx));
+                        }),
+                        on_mouse_move: Rc::new(move |ev, _w, cx| {
+                            e_gen_move.update(cx, |this, cx| {
+                                if this.general_kbd_active
+                                    && pointer_moved_past_threshold(
+                                        &mut this.general_last_pointer,
+                                        ev.position,
+                                    )
+                                {
+                                    this.general_kbd_active = false;
+                                    cx.notify();
+                                }
+                            });
+                        }),
+                    },
+                    window,
+                    cx,
+                    Rc::new(move |theme: ThemeModeDto, _, cx| {
+                        e_theme.update(cx, |this, cx| {
+                            this.general_kbd_active = false;
+                            this.select_theme(theme, cx);
                         });
                     }),
-                },
-                window,
-                cx,
-                Rc::new(move |theme: ThemeModeDto, _, cx| {
-                    e_theme.update(cx, |this, cx| {
-                        this.general_kbd_active = false;
-                        this.select_theme(theme, cx);
-                    });
-                }),
-                Rc::new(move |style: KeyboardFocusStyleDto, _, cx| {
-                    e_kbd_style.update(cx, |this, cx| {
-                        this.general_kbd_active = false;
-                        this.save_keyboard_style(style, cx);
-                    });
-                }),
-                Rc::new(move |view: DefaultViewDto, _, cx| {
-                    e_default_view.update(cx, |this, cx| {
-                        this.general_kbd_active = false;
-                        this.save_default_view(view, cx);
-                    });
-                }),
-                Rc::new(move |channel: UpdateChannelDto, _, cx| {
-                    e_update_channel.update(cx, |this, cx| {
-                        this.general_kbd_active = false;
-                        this.save_update_channel(channel, cx);
-                    });
-                }),
-                Rc::new(move |_, cx| {
-                    e_open_logs.update(cx, |this, cx| {
-                        this.general_kbd_active = false;
-                        this.open_logs_folder(cx);
-                    });
-                }),
-                Rc::new(move |_, cx| {
-                    e_copy_logs.update(cx, |this, cx| {
-                        this.general_kbd_active = false;
-                        this.copy_logs_fallback_path(cx);
-                    });
-                }),
-                Rc::new(move |_, cx| {
-                    e_check.update(cx, |this, cx| {
-                        this.general_kbd_active = false;
-                        this.trigger_update_check_or_open(cx);
-                    });
-                }),
-                Rc::new(move |_, cx| {
-                    e_cancel.update(cx, |this, cx| {
-                        this.general_kbd_active = false;
-                        cx.emit(SettingsViewEvent::CancelUpdate);
-                    });
-                }),
-            )
-            .into_any_element(),
+                    Rc::new(move |style: KeyboardFocusStyleDto, _, cx| {
+                        e_kbd_style.update(cx, |this, cx| {
+                            this.general_kbd_active = false;
+                            this.save_keyboard_style(style, cx);
+                        });
+                    }),
+                    Rc::new(move |view: DefaultViewDto, _, cx| {
+                        e_default_view.update(cx, |this, cx| {
+                            this.general_kbd_active = false;
+                            this.save_default_view(view, cx);
+                        });
+                    }),
+                    Rc::new(move |channel: UpdateChannelDto, _, cx| {
+                        e_update_channel.update(cx, |this, cx| {
+                            this.general_kbd_active = false;
+                            this.save_update_channel(channel, cx);
+                        });
+                    }),
+                    Rc::new(move |_, cx| {
+                        e_open_logs.update(cx, |this, cx| {
+                            this.general_kbd_active = false;
+                            this.open_logs_folder(cx);
+                        });
+                    }),
+                    Rc::new(move |_, cx| {
+                        e_copy_logs.update(cx, |this, cx| {
+                            this.general_kbd_active = false;
+                            this.copy_logs_fallback_path(cx);
+                        });
+                    }),
+                    Rc::new(move |_, cx| {
+                        e_check.update(cx, |this, cx| {
+                            this.general_kbd_active = false;
+                            this.trigger_update_check_or_open(cx);
+                        });
+                    }),
+                    Rc::new(move |_, cx| {
+                        e_cancel.update(cx, |this, cx| {
+                            this.general_kbd_active = false;
+                            cx.emit(SettingsViewEvent::CancelUpdate);
+                        });
+                    }),
+                )
+                .into_any_element()
+            }
             SettingsCategory::Providers => self.providers_tab.clone().into_any_element(),
             SettingsCategory::Preferences => self.preferences_tab.clone().into_any_element(),
             SettingsCategory::Tools => self.tools_tab.clone().into_any_element(),

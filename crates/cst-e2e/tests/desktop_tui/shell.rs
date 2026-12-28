@@ -214,7 +214,7 @@ async fn session_sidebar_rename_tree_and_batch_selection(cx: &mut TestAppContext
         app.wait_for_element(cx, "all-sessions-view", UI).await;
         app.wait_for_element(cx, &format!("all-sessions-row-{id}"), UI)
             .await;
-        app.click(cx, "all-sessions-enter-batch-btn");
+        app.click(cx, "all-sessions-manage-btn");
         app.wait_for_element(cx, "all-sessions-select-all-btn", UI)
             .await;
         app.click(cx, "all-sessions-select-all-btn");
@@ -392,7 +392,7 @@ async fn batch_deletes_new_sessions_without_model_requests(cx: &mut TestAppConte
             .await;
         app.wait_for_element(cx, &format!("all-sessions-row-{second}"), UI)
             .await;
-        app.click(cx, "all-sessions-enter-batch-btn");
+        app.click(cx, "all-sessions-manage-btn");
         app.wait_for_element(cx, "all-sessions-select-all-btn", UI)
             .await;
         app.click(cx, "all-sessions-select-all-btn");
@@ -420,6 +420,137 @@ async fn batch_deletes_new_sessions_without_model_requests(cx: &mut TestAppConte
         app.wait_for(cx, UI, |_, _| client.snapshot().sessions.is_empty())
             .await;
         assert_eq!(app.mock_llm().request_count(), 0);
+    })
+    .await;
+}
+
+#[gpui_kit::test]
+async fn auto_naming_and_manage_mode_alignment(cx: &mut TestAppContext) {
+    use cst_server::aux_llm::{AuxLlmError, AuxLlmExecutor, AuxLlmRequest};
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    struct ScriptedTitleExecutor(Mutex<VecDeque<Result<String, AuxLlmError>>>);
+
+    impl AuxLlmExecutor for ScriptedTitleExecutor {
+        fn complete<'a>(
+            &'a self,
+            _model: &'a pi_ai::Model,
+            _req: AuxLlmRequest<'a>,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<String, AuxLlmError>> + Send + 'a>,
+        > {
+            let next = self
+                .0
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| Ok("兜底标题".to_owned()));
+            Box::pin(async move { next })
+        }
+    }
+
+    let executor = Arc::new(ScriptedTitleExecutor(Mutex::new(VecDeque::from([
+        Ok("排查系统盘空间".to_owned()),
+        Ok("重命名系统盘排查".to_owned()),
+        Err(AuxLlmError::provider("simulated failure")),
+    ]))));
+    let mut app = DesktopHarness::launch_with_options(
+        cx,
+        "desktop_auto_naming",
+        ServerHarnessOptions {
+            auto_title_executor: Some(executor),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    app.run(cx, async |app, cx| {
+        app.wait_connected(cx, UI).await;
+        let client = app.client.clone();
+
+        // 1. First normal turn triggers automatic naming
+        app.enqueue_llm_turn(MockTurn::text("已检查 C 盘空间，临时文件占用了 18GB。"));
+        app.send_prompt(cx, "帮我看下 C 盘怎么快满了").await;
+        let sid = app
+            .wait_for_assistant_text(cx, "已检查 C 盘空间，临时文件占用了 18GB。", UI)
+            .await;
+        app.wait_for(cx, UI, |_, _| {
+            client
+                .snapshot()
+                .sessions
+                .iter()
+                .any(|s| s.id == sid && s.title == "排查系统盘空间")
+        })
+        .await;
+
+        // 2. Ctrl+P inside session -> AI 重命名 updates title
+        app.press(cx, "ctrl-p");
+        app.wait_for_element(cx, "command-palette-modal-i70mz", UI)
+            .await;
+        app.click(cx, "command-palette-item-4");
+        app.wait_for(cx, UI, |_, _| {
+            client
+                .snapshot()
+                .sessions
+                .iter()
+                .any(|s| s.id == sid && s.title == "重命名系统盘排查")
+        })
+        .await;
+
+        // 3. Second manual AI 重命名 fails -> centered frosted-glass failure modal appears and dismisses
+        app.press(cx, "ctrl-p");
+        app.wait_for_element(cx, "command-palette-modal-i70mz", UI)
+            .await;
+        app.click(cx, "command-palette-item-4");
+        app.wait_for_element(cx, "title-failure-dialog-k3x72", UI)
+            .await;
+        app.click(cx, "title-failure-ok-btn");
+        app.wait_for(cx, UI, |win, _| {
+            win.try_find("title-failure-dialog-k3x72").is_none()
+        })
+        .await;
+
+        // 4. All Sessions manage mode keeps 0px vertical shift and puts 完成 right of 删除
+        app.click(cx, "sidebar-all-sessions-btn");
+        app.wait_for_element(cx, "all-sessions-view", UI).await;
+        let row_id = gpui::SharedString::from(format!("all-sessions-row-{sid}"));
+        app.wait_for_element(cx, &format!("all-sessions-row-{sid}"), UI)
+            .await;
+        let mut before_y = 0.0f32;
+        app.frame(cx, |win, _| {
+            before_y = f32::from(win.find(row_id.clone()).bounds().origin.y);
+        });
+        app.click(cx, "all-sessions-manage-btn");
+        app.wait_for_element(cx, "all-sessions-done-btn", UI).await;
+        app.frame(cx, |win, _| {
+            let after_y = f32::from(win.find(row_id.clone()).bounds().origin.y);
+            assert!(
+                (after_y - before_y).abs() < 0.5,
+                "All Sessions manage mode must keep 0px vertical shift: before={before_y}, after={after_y}"
+            );
+            let del_x = f32::from(win.find("all-sessions-batch-delete-btn").bounds().origin.x);
+            let done_x = f32::from(win.find("all-sessions-done-btn").bounds().origin.x);
+            assert!(
+                done_x > del_x,
+                "完成 must be to the right of 删除: del_x={del_x}, done_x={done_x}"
+            );
+        });
+        app.click(cx, "all-sessions-done-btn");
+        app.wait_for_element(cx, "all-sessions-manage-btn", UI)
+            .await;
+
+        // 5. Settings -> 常规 shows 自动命名模型 row and opens popover
+        app.click(cx, "sidebar-settings-btn");
+        app.wait_for_element(cx, "account-menu-settings-btn", UI)
+            .await;
+        app.click(cx, "account-menu-settings-btn");
+        app.wait_for_element(cx, "settings-auto-naming-row-jsadc", UI)
+            .await;
+        app.click(cx, "settings-auto-naming-model-trigger");
+        app.wait_for_element(cx, "settings-auto-naming-popover", UI)
+            .await;
+        app.press(cx, "escape");
     })
     .await;
 }

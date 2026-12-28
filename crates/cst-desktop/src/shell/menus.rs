@@ -1,3 +1,6 @@
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
 use cst_client::ThemeModeDto;
 
 use gpui_kit::assets::IconName;
@@ -11,6 +14,7 @@ use gpui_kit::{
 };
 
 use crate::accessibility::A11yElementExt as _;
+use crate::sessions::resolve_batch_context_targets;
 use crate::theme::kbd_focus::{
     KbdDynamicSpec, KbdTone, pointer_moved_past_threshold, render_gliding_dynamic_indicator,
 };
@@ -18,10 +22,110 @@ use crate::theme::{
     DesktopPalette, apply_scale, cjk_inline_label, height, layout, motion, radius, scale, space,
 };
 
-use super::sidebar::{MAX_RECENT_SIDEBAR_SESSIONS, ShellRoute};
+use super::sidebar::{MAX_RECENT_SIDEBAR_SESSIONS, ShellRoute, filter_recent_sidebar_sessions};
+use super::title_failure_modal::{
+    AI_RENAME_BATCH_CONCURRENCY, TitleFailureItem, TitleFailureModalState,
+};
 use super::{AppShell, RenameSessionModalState};
 
 impl AppShell {
+    fn sidebar_batch_menu_targets(&self, clicked_sid: &str, cx: &App) -> Vec<String> {
+        let recent_ids: Vec<String> =
+            filter_recent_sidebar_sessions(&self.all_sessions_view.read(cx).visible_sessions(), "")
+                .into_iter()
+                .map(|s| s.id)
+                .collect();
+        resolve_batch_context_targets(clicked_sid, &self.sidebar_selected_ids, &recent_ids)
+    }
+
+    pub(super) fn trigger_ai_rename_sessions(
+        &mut self,
+        session_ids: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut seen = BTreeSet::new();
+        let visible = self.all_sessions_view.read(cx).visible_sessions();
+        let mut targets: Vec<(String, String)> = Vec::new();
+        for sid in session_ids {
+            if !sid.is_empty() && seen.insert(sid.clone()) {
+                let title = visible
+                    .iter()
+                    .find(|s| s.id == sid)
+                    .or_else(|| self.snapshot.sessions.iter().find(|s| s.id == sid))
+                    .map(|s| s.title.clone())
+                    .unwrap_or_default();
+                targets.push((sid, title));
+            }
+        }
+        if targets.is_empty() {
+            return;
+        }
+
+        let client = self.client.clone();
+        if targets.len() == 1 {
+            let (sid, title) = targets.remove(0);
+            cx.spawn_in(window, async move |weak, cx| {
+                let res = client.reset_session_title(sid).await;
+                let _ = client.refresh_globals().await;
+                if let Err(err) = res {
+                    let _ = weak.update_in(cx, |this, window, cx| {
+                        let prior = window.focused(cx);
+                        this.show_title_failure_modal(
+                            TitleFailureModalState::manual_single(title, err.to_string(), prior),
+                            window,
+                            cx,
+                        );
+                    });
+                }
+            })
+            .detach();
+            return;
+        }
+
+        let total = targets.len();
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(AI_RENAME_BATCH_CONCURRENCY));
+        let mut tasks = Vec::with_capacity(total);
+        for (idx, (sid, title)) in targets.into_iter().enumerate() {
+            let sem = Arc::clone(&semaphore);
+            let client = client.clone();
+            tasks.push(cx.background_executor().spawn(async move {
+                let _permit = sem.acquire_owned().await.ok();
+                let res = client.reset_session_title(sid).await;
+                (idx, title, res)
+            }));
+        }
+
+        cx.spawn_in(window, async move |weak, cx| {
+            let mut results = Vec::with_capacity(tasks.len());
+            for task in tasks {
+                results.push(task.await);
+            }
+            results.sort_by_key(|(idx, _, _)| *idx);
+            let failures: Vec<TitleFailureItem> = results
+                .into_iter()
+                .filter_map(|(_, title, res)| {
+                    res.err().map(|err| TitleFailureItem {
+                        title,
+                        reason: err.to_string(),
+                    })
+                })
+                .collect();
+            let _ = client.refresh_globals().await;
+            if !failures.is_empty() {
+                let _ = weak.update_in(cx, |this, window, cx| {
+                    let prior = window.focused(cx);
+                    this.show_title_failure_modal(
+                        TitleFailureModalState::manual_batch(total, failures, prior),
+                        window,
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn activate_sidebar_menu_item(
         &mut self,
         idx: usize,
@@ -32,11 +136,30 @@ impl AppShell {
             return;
         };
         if self.sidebar_batch_mode {
-            if idx == 0 {
-                self.dismiss_sidebar_menu(window, cx);
-                self.all_sessions_view.update(cx, |view, cx| {
-                    view.delete_sessions_optimistic(vec![sid], cx)
-                });
+            let targets = self.sidebar_batch_menu_targets(&sid, cx);
+            let clicked_in_selection = self.sidebar_selected_ids.contains(&sid);
+            match idx {
+                0 => {
+                    self.dismiss_sidebar_menu(window, cx);
+                    if clicked_in_selection {
+                        self.sidebar_selected_ids.clear();
+                        self.sidebar_batch_mode = false;
+                        cx.notify();
+                    }
+                    self.trigger_ai_rename_sessions(targets, window, cx);
+                }
+                1 => {
+                    self.dismiss_sidebar_menu(window, cx);
+                    if clicked_in_selection {
+                        self.sidebar_selected_ids.clear();
+                        self.sidebar_batch_mode = false;
+                        self.sidebar_collapse_focus.focus(window, cx);
+                        cx.notify();
+                    }
+                    self.all_sessions_view
+                        .update(cx, |view, cx| view.delete_sessions_optimistic(targets, cx));
+                }
+                _ => {}
             }
             return;
         }
@@ -74,11 +197,15 @@ impl AppShell {
             }
             1 => {
                 self.dismiss_sidebar_menu(window, cx);
+                self.trigger_ai_rename_sessions(vec![sid], window, cx);
+            }
+            2 => {
+                self.dismiss_sidebar_menu(window, cx);
                 self.sidebar_batch_mode = true;
                 self.sidebar_selected_ids.clear();
                 cx.notify();
             }
-            2 => {
+            3 => {
                 self.dismiss_sidebar_menu(window, cx);
                 self.all_sessions_view.update(cx, |view, cx| {
                     view.delete_sessions_optimistic(vec![sid], cx)
@@ -160,13 +287,13 @@ impl AppShell {
         }
     }
 
-    /// Context menu `UWt8w` (`200px` wide, `4px` padding, `8px` radius, `H2p2z` frosted glass).
+    /// Context menu `UWt8w` (single: `200px` wide, `4px` padding) and `fNUa6` (batch: `164px` wide, `6px` padding).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_sidebar_context_menu(
         &self,
         interactive: bool,
         progress: f32,
-        sid: &str,
+        _sid: &str,
         anchor_pos: Point<Pixels>,
         viewport_size: gpui_kit::Size<Pixels>,
         palette: &DesktopPalette,
@@ -176,9 +303,9 @@ impl AppShell {
         window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
-        let sid_rename = sid.to_owned();
-        let sid_del = sid.to_owned();
+        let batch_mode = self.sidebar_batch_mode;
         let ent_rename = entity.clone();
+        let ent_ai_rename = entity.clone();
         let ent_manage = entity.clone();
         let ent_del = entity.clone();
         let ent_backdrop = entity.clone();
@@ -187,9 +314,11 @@ impl AppShell {
         let kbd_style = self.snapshot.desktop_settings.keyboard_focus_style;
         self.sidebar_menu_tracker.clear();
         let tr_rename = self.sidebar_menu_tracker.clone();
+        let tr_ai_rename = self.sidebar_menu_tracker.clone();
         let tr_manage = self.sidebar_menu_tracker.clone();
         let tr_delete = self.sidebar_menu_tracker.clone();
-        let del_slot = if self.sidebar_batch_mode { 0 } else { 2 };
+        let ai_rename_slot = if batch_mode { 0 } else { 1 };
+        let del_slot = if batch_mode { 1 } else { 3 };
         let active_spec = kbd_active.then(|| {
             let idx = self.sidebar_menu_idx.min(del_slot);
             let tone = if idx == del_slot {
@@ -200,10 +329,11 @@ impl AppShell {
             KbdDynamicSpec::row(format!("ctx-{idx}")).with_tone(tone)
         });
 
-        let est_h = if self.sidebar_batch_mode { 40.0 } else { 116.0 };
+        let menu_w = if batch_mode { 164.0 } else { 200.0 };
+        let est_h = if batch_mode { 84.0 } else { 152.0 };
         let raw_x = f32::from(anchor_pos.x);
         let raw_y = f32::from(anchor_pos.y);
-        let max_x = (f32::from(viewport_size.width) - 208.0).max(8.0);
+        let max_x = (f32::from(viewport_size.width) - (menu_w + 8.0)).max(8.0);
         let max_y = (f32::from(viewport_size.height) - est_h - 8.0).max(8.0);
         let menu_x = if raw_x <= 0.5 && raw_y <= 0.5 {
             84.0
@@ -232,8 +362,8 @@ impl AppShell {
                 palette.flat_popover_shadows(),
                 progress * progress,
             ))
-            .w(px(200.0))
-            .p(space::XS)
+            .w(px(menu_w))
+            .p(if batch_mode { px(6.0) } else { space::XS })
             .rounded(radius::ROW)
             .bg(palette.bg_glass)
             .border_1()
@@ -242,169 +372,79 @@ impl AppShell {
             .flex_col()
             .gap(space::MICRO);
 
-        // In batch mode, right-click menu converges to single `"删除"`!
-        if !self.sidebar_batch_mode {
-            menu_box = menu_box
-                .child(
-                    apply_scale(div(), scale::UI)
-                        .id(if interactive {
-                            "sidebar-ctx-rename"
-                        } else {
-                            "sidebar-ctx-rename-exit"
-                        })
-                        .relative()
-                        .h(height::CONTROL)
-                        .px(space::SM)
-                        .rounded(radius::CONTROL)
-                        .text_color(palette.text_primary)
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .child(
-                            Icon::new(IconName::Pencil)
-                                .size(px(16.0))
-                                .text_color(palette.text_secondary),
-                        )
-                        .child(cjk_inline_label("重命名"))
-                        .map(|el| {
-                            if interactive {
-                                let el = el
-                                    .test_support()
-                                    .a11y_menuitem("sidebar-ctx-rename", "重命名")
-                                    .when(!kbd_active, |el| {
-                                        el.hover(|s| s.bg(palette.bg_item_active))
-                                    })
-                                    .on_prepaint(move |bounds, _, _| tr_rename.set("ctx-0", bounds))
-                                    .on_click(move |_, window, cx| {
-                                        let target = sid_rename.clone();
-                                        ent_rename.update(cx, |this, cx| {
-                                            let prior =
-                                                this.sidebar_menu_prior_focus.take().or_else(
-                                                    || Some(this.sidebar_collapse_focus.clone()),
-                                                );
-                                            this.sidebar_context_menu = None;
-                                            this.sidebar_menu_kbd_active = false;
-                                            let Some(session) = this
-                                                .all_sessions_view
-                                                .read(cx)
-                                                .visible_sessions()
-                                                .into_iter()
-                                                .find(|session| session.id == target)
-                                            else {
-                                                this.restore_surface_focus(prior, window, cx);
-                                                cx.notify();
-                                                return;
-                                            };
-                                            let input = cx.new(|cx| {
-                                                let mut st = InputState::new(window, cx)
-                                                    .placeholder("输入新会话标题…");
-                                                st.set_value(session.title, window, cx);
-                                                st.focus(window, cx);
-                                                st
-                                            });
-                                            this.rename_modal = Some(RenameSessionModalState {
-                                                session_id: target,
-                                                input,
-                                                prior_focus: prior,
-                                            });
-                                            cx.notify();
-                                        });
+        if !batch_mode {
+            menu_box = menu_box.child(
+                apply_scale(div(), scale::UI)
+                    .id(if interactive {
+                        "sidebar-ctx-rename"
+                    } else {
+                        "sidebar-ctx-rename-exit"
+                    })
+                    .relative()
+                    .h(height::CONTROL)
+                    .px(space::SM)
+                    .rounded(radius::CONTROL)
+                    .text_color(palette.text_primary)
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(
+                        Icon::new(IconName::Pencil)
+                            .size(px(16.0))
+                            .text_color(palette.text_secondary),
+                    )
+                    .child(cjk_inline_label("重命名"))
+                    .map(|el| {
+                        if interactive {
+                            el.test_support()
+                                .a11y_menuitem("sidebar-ctx-rename", "重命名")
+                                .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
+                                .on_prepaint(move |bounds, _, _| tr_rename.set("ctx-0", bounds))
+                                .on_click(move |_, window, cx| {
+                                    ent_rename.update(cx, |this, cx| {
+                                        this.activate_sidebar_menu_item(0, window, cx);
                                     });
-                                el.into_any_element()
-                            } else {
-                                el.into_any_element()
-                            }
-                        }),
-                )
-                .child(
-                    apply_scale(div(), scale::UI)
-                        .id(if interactive {
-                            "sidebar-ctx-manage"
+                                })
+                                .into_any_element()
                         } else {
-                            "sidebar-ctx-manage-exit"
-                        })
-                        .relative()
-                        .h(height::CONTROL)
-                        .px(space::SM)
-                        .rounded(radius::CONTROL)
-                        .text_color(palette.text_primary)
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .child(
-                            Icon::new(IconName::ListChecks)
-                                .size(px(16.0))
-                                .text_color(palette.text_secondary),
-                        )
-                        .child(cjk_inline_label("管理"))
-                        .map(|el| {
-                            if interactive {
-                                el.test_support()
-                                    .a11y_menuitem("sidebar-ctx-manage", "管理")
-                                    .when(!kbd_active, |el| {
-                                        el.hover(|s| s.bg(palette.bg_item_active))
-                                    })
-                                    .on_prepaint(move |bounds, _, _| tr_manage.set("ctx-1", bounds))
-                                    .on_click(move |_, window, cx| {
-                                        ent_manage.update(cx, |this, cx| {
-                                            this.dismiss_sidebar_menu(window, cx);
-                                            this.sidebar_batch_mode = true;
-                                            this.sidebar_selected_ids.clear();
-                                            cx.notify();
-                                        });
-                                    })
-                                    .into_any_element()
-                            } else {
-                                el.into_any_element()
-                            }
-                        }),
-                )
-                .child(
-                    div()
-                        .relative()
-                        .px(space::XS)
-                        .py(space::MICRO)
-                        .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
-                );
+                            el.into_any_element()
+                        }
+                    }),
+            );
         }
 
         menu_box = menu_box.child(
             apply_scale(div(), scale::UI)
                 .id(if interactive {
-                    "sidebar-ctx-delete"
+                    "sidebar-ctx-ai-rename"
                 } else {
-                    "sidebar-ctx-delete-exit"
+                    "sidebar-ctx-ai-rename-exit"
                 })
                 .relative()
                 .h(height::CONTROL)
                 .px(space::SM)
                 .rounded(radius::CONTROL)
-                .text_color(palette.status_danger)
+                .text_color(palette.text_primary)
                 .flex()
                 .items_center()
                 .gap(space::SM)
                 .child(
-                    Icon::new(IconName::Trash)
+                    Icon::new(IconName::Sparkles)
                         .size(px(16.0))
-                        .text_color(palette.status_danger),
+                        .text_color(palette.text_secondary),
                 )
-                .child(cjk_inline_label("删除"))
+                .child(cjk_inline_label("AI 重命名"))
                 .map(|el| {
                     if interactive {
                         el.test_support()
-                            .a11y_menuitem("sidebar-ctx-delete", "删除")
-                            .when(!kbd_active, |el| {
-                                el.hover(|s| s.bg(palette.status_danger_subtle))
-                            })
+                            .a11y_menuitem("sidebar-ctx-ai-rename", "AI 重命名")
+                            .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
                             .on_prepaint(move |bounds, _, _| {
-                                tr_delete.set(format!("ctx-{del_slot}"), bounds);
+                                tr_ai_rename.set(format!("ctx-{ai_rename_slot}"), bounds);
                             })
                             .on_click(move |_, window, cx| {
-                                ent_del.update(cx, |this, cx| {
-                                    this.dismiss_sidebar_menu(window, cx);
-                                    this.all_sessions_view.update(cx, |view, cx| {
-                                        view.delete_sessions_optimistic(vec![sid_del.clone()], cx)
-                                    });
+                                ent_ai_rename.update(cx, |this, cx| {
+                                    this.activate_sidebar_menu_item(ai_rename_slot, window, cx);
                                 });
                             })
                             .into_any_element()
@@ -413,6 +453,98 @@ impl AppShell {
                     }
                 }),
         );
+
+        if !batch_mode {
+            menu_box = menu_box.child(
+                apply_scale(div(), scale::UI)
+                    .id(if interactive {
+                        "sidebar-ctx-manage"
+                    } else {
+                        "sidebar-ctx-manage-exit"
+                    })
+                    .relative()
+                    .h(height::CONTROL)
+                    .px(space::SM)
+                    .rounded(radius::CONTROL)
+                    .text_color(palette.text_primary)
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(
+                        Icon::new(IconName::ListChecks)
+                            .size(px(16.0))
+                            .text_color(palette.text_secondary),
+                    )
+                    .child(cjk_inline_label("管理"))
+                    .map(|el| {
+                        if interactive {
+                            el.test_support()
+                                .a11y_menuitem("sidebar-ctx-manage", "管理")
+                                .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
+                                .on_prepaint(move |bounds, _, _| tr_manage.set("ctx-2", bounds))
+                                .on_click(move |_, window, cx| {
+                                    ent_manage.update(cx, |this, cx| {
+                                        this.activate_sidebar_menu_item(2, window, cx);
+                                    });
+                                })
+                                .into_any_element()
+                        } else {
+                            el.into_any_element()
+                        }
+                    }),
+            );
+        }
+
+        menu_box = menu_box
+            .child(
+                div()
+                    .relative()
+                    .px(if batch_mode { space::SM } else { space::XS })
+                    .py(space::MICRO)
+                    .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
+            )
+            .child(
+                apply_scale(div(), scale::UI)
+                    .id(if interactive {
+                        "sidebar-ctx-delete"
+                    } else {
+                        "sidebar-ctx-delete-exit"
+                    })
+                    .relative()
+                    .h(height::CONTROL)
+                    .px(space::SM)
+                    .rounded(radius::CONTROL)
+                    .text_color(palette.status_danger)
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(
+                        Icon::new(IconName::Trash)
+                            .size(px(16.0))
+                            .text_color(palette.status_danger),
+                    )
+                    .child(cjk_inline_label("删除"))
+                    .map(|el| {
+                        if interactive {
+                            el.test_support()
+                                .a11y_menuitem("sidebar-ctx-delete", "删除")
+                                .when(!kbd_active, |el| {
+                                    el.hover(|s| s.bg(palette.status_danger_subtle))
+                                })
+                                .on_prepaint(move |bounds, _, _| {
+                                    tr_delete.set(format!("ctx-{del_slot}"), bounds);
+                                })
+                                .on_click(move |_, window, cx| {
+                                    ent_del.update(cx, |this, cx| {
+                                        this.activate_sidebar_menu_item(del_slot, window, cx);
+                                    });
+                                })
+                                .into_any_element()
+                        } else {
+                            el.into_any_element()
+                        }
+                    }),
+            );
         if interactive {
             menu_box = menu_box
                 .on_mouse_move(move |ev: &MouseMoveEvent, _, cx| {

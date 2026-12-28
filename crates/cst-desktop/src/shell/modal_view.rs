@@ -32,6 +32,50 @@ impl AppShell {
             transparency_enabled,
             scale_factor,
         } = chrome;
+        // `384px` Title Generation / AI Rename Failure Dialog (`K3x72`)
+        if let Some(ref tf_state) = self.title_failure_modal {
+            self.last_title_failure = Some(tf_state.clone());
+        }
+        let title_failure_p = motion::surface_presence(
+            "title-failure-scrim-p",
+            self.title_failure_modal.is_some(),
+            motion::MODAL_OPEN,
+            window,
+            cx,
+        );
+        if let Some(ref tf_state) = self.title_failure_modal {
+            let ent_dismiss = entity.clone();
+            root = root.child(render_title_failure_dialog(
+                tf_state,
+                title_failure_p,
+                kbd_style,
+                &palette,
+                transparency_enabled,
+                scale_factor,
+                &self.title_failure_trap_focus,
+                &self.title_failure_ok_focus,
+                move |w, cx| {
+                    ent_dismiss.update(cx, |this, cx| {
+                        let _ = this.dismiss_topmost_surface(w, cx);
+                    });
+                },
+                window,
+                cx,
+            ));
+        } else if title_failure_p > 0.001 {
+            if let Some(ref tf_state) = self.last_title_failure {
+                root = root.child(render_title_failure_dialog_inert(
+                    tf_state,
+                    title_failure_p,
+                    &palette,
+                    transparency_enabled,
+                    scale_factor,
+                ));
+            }
+        } else {
+            self.last_title_failure = None;
+        }
+
         // `384px` Missing Key Dialog (`e7fEty`)
         if let Some(ref mk_state) = self.missing_key_modal {
             self.last_missing_key = Some(mk_state.clone());

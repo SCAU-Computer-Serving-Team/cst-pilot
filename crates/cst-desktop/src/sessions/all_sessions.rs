@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -19,6 +20,7 @@ use gpui_kit::{
 
 use crate::accessibility::A11yElementExt as _;
 use crate::background::{FrostedGlassSpec, render_frosted_scrim, render_frosted_surface};
+use crate::sessions::resolve_batch_context_targets;
 use crate::theme::kbd_focus::{
     DialogActionNav, KbdRowTarget, KbdTone, pointer_moved_past_threshold,
     render_gliding_row_indicator, use_dialog_action_nav,
@@ -113,6 +115,8 @@ pub fn group_sessions_by_natural_day(
 struct ContextMenuTarget {
     session_id: String,
     current_title: String,
+    batch: bool,
+    anchor_x: Option<f32>,
 }
 
 #[derive(Debug, Clone)]
@@ -120,6 +124,7 @@ pub enum AllSessionsEvent {
     NavigateBack,
     OpenSession(String),
     SessionDeleted(String),
+    AiRenameSessions(Vec<String>),
     Notice(String),
     ErrorMessage(String),
 }
@@ -136,6 +141,8 @@ pub struct AllSessionsView {
     optimistic_titles: BTreeMap<String, String>,
     context_menu: Option<ContextMenuTarget>,
     last_context_menu: Option<(ContextMenuTarget, Pixels)>,
+    content_col_left: Rc<Cell<f32>>,
+    content_col_width: Rc<Cell<f32>>,
     renaming_session_id: Option<String>,
     rename_input: Option<Entity<InputState>>,
     last_rename_title: Option<String>,
@@ -165,6 +172,8 @@ impl AllSessionsView {
             optimistic_titles: BTreeMap::new(),
             context_menu: None,
             last_context_menu: None,
+            content_col_left: Rc::new(Cell::new(0.0)),
+            content_col_width: Rc::new(Cell::new(0.0)),
             renaming_session_id: None,
             rename_input: None,
             last_rename_title: None,
@@ -579,7 +588,7 @@ impl AllSessionsView {
         true
     }
 
-    fn menu_top(&self, session_id: &str) -> Option<Pixels> {
+    fn menu_top(&self, session_id: &str, batch: bool) -> Option<Pixels> {
         let idx = self.cached_rows.iter().position(
             |row| matches!(row, VirtualSessionRow::Session(session) if session.id == session_id),
         )?;
@@ -587,7 +596,18 @@ impl AllSessionsView {
         let row_top = self.cached_sizes[..idx]
             .iter()
             .fold(scroll.offset().y, |top, size| top + size.height);
-        menu_top_in_viewport(row_top, scroll.bounds().size.height).map(|y| space::GROUP + y)
+        menu_top_in_viewport(row_top, scroll.bounds().size.height, batch)
+            .map(|y| space::GROUP + height::CONTROL + space::SM + y)
+    }
+
+    fn resolved_menu_anchor_x(&self, pointer_x: Pixels, batch: bool) -> Option<f32> {
+        let col_w = self.content_col_width.get();
+        if col_w <= 1.0 {
+            return None;
+        }
+        let menu_w = if batch { 164.0 } else { 200.0 };
+        let rel_x = f32::from(pointer_x) - self.content_col_left.get();
+        Some(rel_x.clamp(0.0, (col_w - menu_w).max(0.0)))
     }
 
     fn render_virtual_range(
@@ -766,6 +786,8 @@ impl AllSessionsView {
                                             this.context_menu = Some(ContextMenuTarget {
                                                 session_id: s_id,
                                                 current_title: t_cur,
+                                                batch: false,
+                                                anchor_x: None,
                                             });
                                         }
                                         cx.notify();
@@ -822,18 +844,21 @@ impl AllSessionsView {
                                 crate::shell::keep_popover_open_on_mouse_down(event, window, cx);
                             }
                         })
-                        .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                        .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
                             cx.stop_propagation();
                             let s_id = sid_rclick.clone();
                             let t_cur = title_rclick.clone();
+                            let pos_x = ev.position.x;
                             ent_rclick.update(cx, |this, cx| {
-                                if !this.batch_mode {
-                                    this.context_menu = Some(ContextMenuTarget {
-                                        session_id: s_id,
-                                        current_title: t_cur,
-                                    });
-                                    cx.notify();
-                                }
+                                let batch = this.batch_mode;
+                                let anchor_x = this.resolved_menu_anchor_x(pos_x, batch);
+                                this.context_menu = Some(ContextMenuTarget {
+                                    session_id: s_id,
+                                    current_title: t_cur,
+                                    batch,
+                                    anchor_x,
+                                });
+                                cx.notify();
                             });
                         })
                         .on_click(move |_, window, cx| {
@@ -877,12 +902,14 @@ impl AllSessionsView {
         scale_factor: f32,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
+        let batch = menu.batch;
         let sid_rename = menu.session_id.clone();
         let title_rename = menu.current_title.clone();
+        let sid_ai_rename = menu.session_id.clone();
         let sid_manage = menu.session_id.clone();
         let sid_delete = menu.session_id.clone();
 
-        let rename_row = {
+        let ai_rename_row = {
             let row = apply_scale(div(), scale::UI)
                 .relative()
                 .h(height::CONTROL)
@@ -893,51 +920,35 @@ impl AllSessionsView {
                 .items_center()
                 .gap(space::SM)
                 .child(
-                    Icon::new(IconName::Pencil)
+                    Icon::new(IconName::Sparkles)
                         .size(px(16.0))
                         .text_color(palette.text_secondary),
                 )
-                .child(cjk_inline_label("重命名"));
+                .child(cjk_inline_label("AI 重命名"));
             if interactive {
-                row.id("all-sessions-ctx-rename")
+                row.id("all-sessions-ctx-ai-rename")
                     .test_support()
-                    .a11y_menuitem("all-sessions-ctx-rename", "重命名")
-                    .hover(|s| s.bg(palette.bg_item_active))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        this.open_rename_modal(sid_rename.clone(), title_rename.clone(), w, cx);
-                    }))
-                    .into_any_element()
-            } else {
-                row.into_any_element()
-            }
-        };
-
-        let manage_row = {
-            let row = apply_scale(div(), scale::UI)
-                .relative()
-                .h(height::CONTROL)
-                .px(space::SM)
-                .rounded(radius::CONTROL)
-                .text_color(palette.text_primary)
-                .flex()
-                .items_center()
-                .gap(space::SM)
-                .child(
-                    Icon::new(IconName::ListChecks)
-                        .size(px(16.0))
-                        .text_color(palette.text_secondary),
-                )
-                .child(cjk_inline_label("管理"));
-            if interactive {
-                row.id("all-sessions-ctx-manage")
-                    .test_support()
-                    .a11y_menuitem("all-sessions-ctx-manage", "管理")
+                    .a11y_menuitem("all-sessions-ctx-ai-rename", "AI 重命名")
                     .hover(|s| s.bg(palette.bg_item_active))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.context_menu = None;
-                        this.batch_mode = true;
-                        this.selected_ids.clear();
-                        this.selected_ids.insert(sid_manage.clone());
+                        let targets = if batch {
+                            let ordered_ids: Vec<String> =
+                                this.visible_sessions().into_iter().map(|s| s.id).collect();
+                            let resolved = resolve_batch_context_targets(
+                                &sid_ai_rename,
+                                &this.selected_ids,
+                                &ordered_ids,
+                            );
+                            if this.selected_ids.contains(&sid_ai_rename) {
+                                this.selected_ids.clear();
+                                this.batch_mode = false;
+                            }
+                            resolved
+                        } else {
+                            vec![sid_ai_rename.clone()]
+                        };
+                        cx.emit(AllSessionsEvent::AiRenameSessions(targets));
                         cx.notify();
                     }))
                     .into_any_element()
@@ -968,7 +979,28 @@ impl AllSessionsView {
                     .a11y_menuitem("all-sessions-ctx-delete", "删除")
                     .hover(|s| s.bg(palette.status_danger_subtle))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.delete_sessions_optimistic(vec![sid_delete.clone()], cx);
+                        this.context_menu = None;
+                        let targets = if batch {
+                            let ordered_ids: Vec<String> =
+                                this.visible_sessions().into_iter().map(|s| s.id).collect();
+                            let resolved = resolve_batch_context_targets(
+                                &sid_delete,
+                                &this.selected_ids,
+                                &ordered_ids,
+                            );
+                            if this.selected_ids.contains(&sid_delete) {
+                                this.selected_ids.clear();
+                                this.batch_mode = false;
+                            }
+                            resolved
+                        } else {
+                            vec![sid_delete.clone()]
+                        };
+                        let count = targets.len();
+                        this.delete_sessions_optimistic(targets, cx);
+                        if batch && count > 1 {
+                            cx.emit(AllSessionsEvent::Notice(format!("已删除 {count} 个会话")));
+                        }
                     }))
                     .into_any_element()
             } else {
@@ -976,27 +1008,105 @@ impl AllSessionsView {
             }
         };
 
-        let menu_box = div()
+        let mut menu_box = div()
             .id(if interactive {
-                "all-sessions-context-menu-uwt8w"
+                if batch {
+                    "all-sessions-context-menu-bwktm"
+                } else {
+                    "all-sessions-context-menu-uwt8w"
+                }
+            } else if batch {
+                "all-sessions-context-menu-bwktm-exit"
             } else {
                 "all-sessions-context-menu-uwt8w-exit"
             })
-            .w(px(200.0))
-            .p(space::XS)
+            .w(if batch { px(164.0) } else { px(200.0) })
+            .p(if batch { px(6.0) } else { space::XS })
             .rounded(radius::ROW)
             .bg(palette.bg_glass)
             .border_1()
             .border_color(palette.border_subtle)
             .flex()
             .flex_col()
-            .gap(space::MICRO)
-            .child(rename_row)
-            .child(manage_row)
+            .gap(space::MICRO);
+
+        if !batch {
+            let rename_row = {
+                let row = apply_scale(div(), scale::UI)
+                    .relative()
+                    .h(height::CONTROL)
+                    .px(space::SM)
+                    .rounded(radius::CONTROL)
+                    .text_color(palette.text_primary)
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(
+                        Icon::new(IconName::Pencil)
+                            .size(px(16.0))
+                            .text_color(palette.text_secondary),
+                    )
+                    .child(cjk_inline_label("重命名"));
+                if interactive {
+                    row.id("all-sessions-ctx-rename")
+                        .test_support()
+                        .a11y_menuitem("all-sessions-ctx-rename", "重命名")
+                        .hover(|s| s.bg(palette.bg_item_active))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.open_rename_modal(sid_rename.clone(), title_rename.clone(), w, cx);
+                        }))
+                        .into_any_element()
+                } else {
+                    row.into_any_element()
+                }
+            };
+            menu_box = menu_box.child(rename_row);
+        }
+
+        menu_box = menu_box.child(ai_rename_row);
+
+        if !batch {
+            let manage_row = {
+                let row = apply_scale(div(), scale::UI)
+                    .relative()
+                    .h(height::CONTROL)
+                    .px(space::SM)
+                    .rounded(radius::CONTROL)
+                    .text_color(palette.text_primary)
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(
+                        Icon::new(IconName::ListChecks)
+                            .size(px(16.0))
+                            .text_color(palette.text_secondary),
+                    )
+                    .child(cjk_inline_label("管理"));
+                if interactive {
+                    row.id("all-sessions-ctx-manage")
+                        .test_support()
+                        .a11y_menuitem("all-sessions-ctx-manage", "管理")
+                        .hover(|s| s.bg(palette.bg_item_active))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.batch_mode = true;
+                            this.selected_ids.clear();
+                            this.selected_ids.insert(sid_manage.clone());
+                            cx.notify();
+                        }))
+                        .into_any_element()
+                } else {
+                    row.into_any_element()
+                }
+            };
+            menu_box = menu_box.child(manage_row);
+        }
+
+        menu_box = menu_box
             .child(
                 div()
                     .relative()
-                    .px(space::XS)
+                    .px(if batch { space::SM } else { space::XS })
                     .py(space::MICRO)
                     .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
             )
@@ -1007,7 +1117,11 @@ impl AllSessionsView {
                 .test_support()
                 .role(gpui_kit::Role::Menu)
                 .accessibility_id("all-sessions-context-menu")
-                .aria_label("会话操作菜单")
+                .aria_label(if batch {
+                    "批量会话操作菜单"
+                } else {
+                    "会话操作菜单"
+                })
                 .occlude()
                 .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -1017,6 +1131,13 @@ impl AllSessionsView {
         } else {
             menu_box.into_any_element()
         };
+
+        let mut positioned = div().absolute().top(top);
+        if let Some(left_px) = menu.anchor_x {
+            positioned = positioned.left(px(left_px));
+        } else {
+            positioned = positioned.right(space::SM);
+        }
 
         let backdrop = div()
             .absolute()
@@ -1033,15 +1154,13 @@ impl AllSessionsView {
                     .w_full()
                     .max_w(layout::CENTER_COLUMN_MAX_WIDTH)
                     .h_full()
-                    .child(div().absolute().top(top).right(space::SM).child(
-                        motion::apply_popover_motion(
-                            div().rounded(radius::ROW).child(menu_box),
-                            progress,
-                            -6.0,
-                            scale_factor,
-                            Vec::new(),
-                        ),
-                    )),
+                    .child(positioned.child(motion::apply_popover_motion(
+                        div().rounded(radius::ROW).child(menu_box),
+                        progress,
+                        -6.0,
+                        scale_factor,
+                        palette.flat_popover_shadows(),
+                    ))),
             );
 
         if interactive {
@@ -1050,6 +1169,13 @@ impl AllSessionsView {
                 .test_support()
                 .on_mouse_down(
                     MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.context_menu = None;
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
                     cx.listener(|this, _, _, cx| {
                         this.context_menu = None;
                         cx.notify();
@@ -1411,13 +1537,17 @@ impl AllSessionsView {
     }
 }
 
-fn menu_top_in_viewport(row_top: Pixels, viewport_height: Pixels) -> Option<Pixels> {
+fn menu_top_in_viewport(row_top: Pixels, viewport_height: Pixels, batch: bool) -> Option<Pixels> {
     let row_bottom = row_top + height::HEADER;
     if row_top >= viewport_height || row_bottom <= px(0.0) {
         return None;
     }
-    // Three controls, one divider, four gaps, padding and border.
-    let menu_height = height::CONTROL * 3.0 + space::MICRO * 6.0 + space::XS * 2.0 + px(3.0);
+    // Single mode: 4 controls + 1 divider; Batch mode: 2 controls + 1 divider.
+    let menu_height = if batch {
+        height::CONTROL * 2.0 + space::MICRO * 5.0 + px(12.0) + px(3.0)
+    } else {
+        height::CONTROL * 4.0 + space::MICRO * 7.0 + space::XS * 2.0 + px(3.0)
+    };
     let top = if row_bottom + menu_height <= viewport_height {
         row_bottom
     } else {
@@ -1435,6 +1565,10 @@ impl Render for AllSessionsView {
 
         let visible = self.visible_sessions();
         self.prune_selection(&visible);
+        if visible.is_empty() && self.batch_mode {
+            self.batch_mode = false;
+            self.context_menu = None;
+        }
         if self
             .context_menu
             .as_ref()
@@ -1470,126 +1604,151 @@ impl Render for AllSessionsView {
             !visible.is_empty() && visible.iter().all(|s| self.selected_ids.contains(&s.id));
         let selected_count = self.selected_ids.len();
 
-        let header_trailing = if self.batch_mode {
-            apply_scale(div(), scale::UI_MEDIUM)
-                .id("all-sessions-exit-batch-btn")
-                .test_support()
-                .a11y_button("all-sessions-exit-batch-btn", "完成批量管理")
-                .h(height::CONTROL)
-                .px(space::MD)
-                .rounded(radius::CONTROL)
-                .bg(palette.bg_item_active)
-                .text_color(palette.text_primary)
-                .flex()
-                .items_center()
-                .hover(|s| s.bg(palette.bg_item_active))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.batch_mode = false;
-                    this.selected_ids.clear();
-                    cx.notify();
-                }))
-                .child(cjk_inline_label("完成"))
-                .into_any_element()
-        } else {
-            let can_manage = !visible.is_empty();
-            apply_scale(div(), scale::UI_MEDIUM)
-                .id("all-sessions-enter-batch-btn")
-                .test_support()
-                .a11y_button("all-sessions-manage-btn", "管理会话")
-                .h(height::CONTROL)
-                .px(space::MD)
-                .rounded(radius::CONTROL)
-                .text_color(if can_manage {
-                    palette.text_secondary
-                } else {
-                    palette.text_muted
-                })
-                .flex()
-                .items_center()
-                .when(!can_manage, |el| el.opacity(0.45).cursor_default())
-                .when(can_manage, |el| {
-                    el.hover(|s| s.bg(palette.bg_item_hover).text_color(palette.text_primary))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.context_menu = None;
-                            this.batch_mode = true;
-                            this.selected_ids.clear();
-                            cx.notify();
-                        }))
-                })
-                .child(cjk_inline_label("管理"))
-                .into_any_element()
-        };
-
-        let batch_bar_opt = self.batch_mode.then(|| {
-            div()
-                .id("all-sessions-batch-bar")
-                .test_support()
-                .w_full()
-                .h(height::CONTROL)
-                .px(space::MD)
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    apply_scale(div(), scale::UI)
-                        .text_color(palette.text_secondary)
-                        .child(cjk_inline_label(format!("已选择 {selected_count} 个"))),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .child(
-                            apply_scale(div(), scale::UI_MEDIUM)
-                                .id("all-sessions-select-all-btn")
-                                .test_support()
-                                .a11y_button(
-                                    "all-sessions-select-all-btn",
-                                    if all_selected {
+        // Permanent 32px action bar at the top of the 816px column (`T8gyY` / `Of74P`)
+        // so entering/exiting batch mode causes 0px vertical displacement of the list.
+        let action_bar_opt = (!visible.is_empty()).then(|| {
+            if self.batch_mode {
+                div()
+                    .id("all-sessions-batch-bar")
+                    .test_support()
+                    .w_full()
+                    .h(height::CONTROL)
+                    .flex_shrink_0()
+                    .px(space::MD)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        apply_scale(div(), scale::UI)
+                            .text_color(palette.text_secondary)
+                            .child(cjk_inline_label(format!("已选择 {selected_count} 个"))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::SM)
+                            .child(
+                                apply_scale(div(), scale::UI_MEDIUM)
+                                    .id("all-sessions-select-all-btn")
+                                    .test_support()
+                                    .a11y_button(
+                                        "all-sessions-select-all-btn",
+                                        if all_selected {
+                                            "取消全选"
+                                        } else {
+                                            "全选"
+                                        },
+                                    )
+                                    .h(height::CONTROL)
+                                    .px(space::SM)
+                                    .rounded(radius::CONTROL)
+                                    .text_color(palette.text_primary)
+                                    .flex()
+                                    .items_center()
+                                    .hover(|s| s.bg(palette.bg_item_hover))
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.toggle_select_all(cx)),
+                                    )
+                                    .child(cjk_inline_label(if all_selected {
                                         "取消全选"
                                     } else {
                                         "全选"
-                                    },
-                                )
-                                .h(height::CONTROL)
-                                .px(space::SM)
-                                .rounded(radius::CONTROL)
-                                .text_color(palette.text_secondary)
-                                .flex()
-                                .items_center()
-                                .hover(|s| {
-                                    s.bg(palette.bg_item_hover).text_color(palette.text_primary)
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_select_all(cx)))
-                                .child(cjk_inline_label(if all_selected {
-                                    "取消全选"
-                                } else {
-                                    "全选"
-                                })),
-                        )
-                        .child(
-                            apply_scale(div(), scale::UI_MEDIUM)
-                                .id("all-sessions-batch-delete-btn")
-                                .test_support()
-                                .a11y_button("all-sessions-batch-delete-btn", "批量删除所选会话")
-                                .h(height::CONTROL)
-                                .px(space::SM)
-                                .rounded(radius::CONTROL)
-                                .text_color(if selected_count == 0 {
-                                    palette.text_muted
-                                } else {
-                                    palette.status_danger
-                                })
-                                .flex()
-                                .items_center()
-                                .hover(|s| s.bg(palette.bg_item_hover))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.request_batch_delete_confirm(window, cx)
-                                }))
-                                .child(cjk_inline_label("删除")),
-                        ),
-                )
+                                    })),
+                            )
+                            .child(
+                                apply_scale(div(), scale::UI_MEDIUM)
+                                    .id("all-sessions-batch-delete-btn")
+                                    .test_support()
+                                    .a11y_button(
+                                        "all-sessions-batch-delete-btn",
+                                        "批量删除所选会话",
+                                    )
+                                    .h(height::CONTROL)
+                                    .px(space::SM)
+                                    .rounded(radius::CONTROL)
+                                    .text_color(if selected_count == 0 {
+                                        palette.text_muted
+                                    } else {
+                                        palette.status_danger
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .gap(space::SM)
+                                    .when(selected_count > 0, |el| {
+                                        el.hover(|s| s.bg(palette.status_danger_subtle))
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.request_batch_delete_confirm(window, cx)
+                                    }))
+                                    .child(Icon::new(IconName::Trash).size(px(16.0)).text_color(
+                                        if selected_count == 0 {
+                                            palette.text_muted
+                                        } else {
+                                            palette.status_danger
+                                        },
+                                    ))
+                                    .child(cjk_inline_label("删除")),
+                            )
+                            .child(
+                                apply_scale(div(), scale::UI_MEDIUM)
+                                    .id("all-sessions-done-btn")
+                                    .test_support()
+                                    .a11y_button("all-sessions-done-btn", "完成批量管理")
+                                    .h(height::CONTROL)
+                                    .px(space::SM)
+                                    .rounded(radius::CONTROL)
+                                    .text_color(palette.text_primary)
+                                    .flex()
+                                    .items_center()
+                                    .hover(|s| s.bg(palette.bg_item_hover))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.context_menu = None;
+                                        this.batch_mode = false;
+                                        this.selected_ids.clear();
+                                        cx.notify();
+                                    }))
+                                    .child(cjk_inline_label("完成")),
+                            ),
+                    )
+            } else {
+                div()
+                    .id("all-sessions-action-bar")
+                    .test_support()
+                    .w_full()
+                    .h(height::CONTROL)
+                    .flex_shrink_0()
+                    .px(space::MD)
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .child(
+                        apply_scale(div(), scale::UI)
+                            .id("all-sessions-manage-btn")
+                            .test_support()
+                            .a11y_button("all-sessions-manage-btn", "管理会话")
+                            .h(height::CONTROL)
+                            .px(space::SM)
+                            .rounded(radius::CONTROL)
+                            .text_color(palette.text_secondary)
+                            .flex()
+                            .items_center()
+                            .gap(space::SM)
+                            .hover(|s| s.bg(palette.bg_item_hover).text_color(palette.text_primary))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.context_menu = None;
+                                this.batch_mode = true;
+                                this.selected_ids.clear();
+                                cx.notify();
+                            }))
+                            .child(
+                                Icon::new(IconName::ListChecks)
+                                    .size(px(16.0))
+                                    .text_color(palette.text_secondary),
+                            )
+                            .child(cjk_inline_label("管理")),
+                    )
+            }
         });
 
         let kbd_style = self.client.snapshot().desktop_settings.keyboard_focus_style;
@@ -1649,7 +1808,7 @@ impl Render for AllSessionsView {
         };
 
         let active_menu = self.context_menu.as_ref().and_then(|menu| {
-            let top = self.menu_top(&menu.session_id)?;
+            let top = self.menu_top(&menu.session_id, menu.batch)?;
             Some((menu.clone(), top))
         });
         let menu_open = active_menu.is_some();
@@ -1888,7 +2047,7 @@ impl Render for AllSessionsView {
                 "all-sessions-subpage-header",
                 IconName::RotateCcwClock,
                 "全部会话",
-                Some(header_trailing),
+                None,
                 Some(std::rc::Rc::new({
                     let e_back = cx.entity();
                     move |_, cx| {
@@ -1910,7 +2069,9 @@ impl Render for AllSessionsView {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .child(
+                    .child({
+                        let col_left = Rc::clone(&self.content_col_left);
+                        let col_width = Rc::clone(&self.content_col_width);
                         div()
                             .w_full()
                             .max_w(layout::CENTER_COLUMN_MAX_WIDTH)
@@ -1920,9 +2081,13 @@ impl Render for AllSessionsView {
                             .flex()
                             .flex_col()
                             .gap(space::SM)
-                            .children(batch_bar_opt)
-                            .child(body_el),
-                    )
+                            .on_prepaint(move |bounds, _, _| {
+                                col_left.set(f32::from(bounds.origin.x));
+                                col_width.set(f32::from(bounds.size.width));
+                            })
+                            .children(action_bar_opt)
+                            .child(body_el)
+                    })
                     .children(menu_overlay),
             )
             .children(rename_overlay)
@@ -1937,13 +2102,19 @@ mod menu_tests {
     #[test]
     fn menu_follows_scrolled_row_and_flips_near_bottom() {
         let unscrolled = px(600.0);
-        assert_eq!(menu_top_in_viewport(unscrolled, px(350.0)), None);
+        assert_eq!(menu_top_in_viewport(unscrolled, px(350.0), false), None);
         assert_eq!(
-            menu_top_in_viewport(unscrolled - px(520.0), px(350.0)),
+            menu_top_in_viewport(unscrolled - px(520.0), px(350.0), false),
             Some(px(124.0))
         );
-        let flipped = menu_top_in_viewport(unscrolled - px(290.0), px(350.0)).unwrap();
+        let flipped = menu_top_in_viewport(unscrolled - px(290.0), px(350.0), false).unwrap();
         assert!(flipped < px(310.0));
-        assert_eq!(menu_top_in_viewport(px(20.0), px(80.0)), Some(px(0.0)));
+        assert_eq!(
+            menu_top_in_viewport(px(20.0), px(80.0), false),
+            Some(px(0.0))
+        );
+
+        let batch_top = menu_top_in_viewport(px(100.0), px(350.0), true).unwrap();
+        assert_eq!(batch_top, px(144.0));
     }
 }

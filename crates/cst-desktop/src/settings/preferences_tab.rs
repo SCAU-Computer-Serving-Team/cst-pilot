@@ -1066,7 +1066,7 @@ impl Render for PreferencesTabView {
             .map(|m| m.provider.clone())
             .unwrap_or_default();
 
-        // 1. Frameless 48px hairline row for 新会话默认模型 (`lTWwV` / `psK3f`)
+        // 1. Frameless 48px hairline row for 默认模型 (`lTWwV` / `p9DO9t`)
         let choices: Vec<_> = enabled_ready_models
             .iter()
             .map(|m| (m.provider.clone(), m.id.clone()))
@@ -1376,7 +1376,7 @@ impl Render for PreferencesTabView {
             .child(
                 apply_scale(div(), scale::BODY)
                     .text_color(palette.text_primary)
-                    .child("新会话默认模型"),
+                    .child("默认模型"),
             )
             .child(
                 div()
@@ -1384,7 +1384,7 @@ impl Render for PreferencesTabView {
                     .test_support()
                     .a11y_toggle_button(
                         "pref-default-model-trigger",
-                        format!("新会话默认模型：{default_label}"),
+                        format!("默认模型：{default_label}"),
                         self.default_dropdown_open,
                     )
                     .track_focus(&self.default_trigger_focus)

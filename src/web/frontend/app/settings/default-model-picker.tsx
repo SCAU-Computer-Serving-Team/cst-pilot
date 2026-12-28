@@ -104,7 +104,7 @@ export function DefaultModelPicker({
 	return (
 		<div className="settings-default-model">
 			<div className="settings-default-row">
-				<span className="settings-default-label">新会话默认模型</span>
+				<span className="settings-default-label">默认模型</span>
 				<Popover
 					isOpen={open}
 					onOpenChange={(next) => {
@@ -115,7 +115,7 @@ export function DefaultModelPicker({
 					<Button
 						ref={triggerRef}
 						className="settings-default-trigger"
-						aria-label="选择新会话默认模型"
+						aria-label="选择默认模型"
 						isDisabled={busy}
 					>
 						<span className="settings-default-trigger-main">
@@ -130,7 +130,7 @@ export function DefaultModelPicker({
 						offset={6}
 						data-kbd-active={kbdActive && focusedId ? "true" : undefined}
 					>
-						<Popover.Dialog aria-label="选择新会话默认模型">
+						<Popover.Dialog aria-label="选择默认模型">
 							<SettingsSearch
 								label="搜索默认模型"
 								value={query}

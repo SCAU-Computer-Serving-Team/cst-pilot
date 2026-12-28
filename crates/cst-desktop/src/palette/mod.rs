@@ -55,6 +55,7 @@ pub enum PaletteCommandTarget {
     SlashTree,
     SlashCompact,
     SlashFork,
+    AiRenameSession,
     OpenSession(String),
     OpenExport(String),
     NewSession,
@@ -202,148 +203,7 @@ impl CommandPaletteModal {
     }
 
     fn build_command_entries(&self) -> Vec<PaletteEntry> {
-        let slash_disabled = !self.has_active_session;
-        let mut all = Vec::with_capacity(9);
-
-        struct CommandSpec<'a> {
-            cmd: &'a str,
-            desc: &'a str,
-            kws: &'a [&'a str],
-            icon: IconName,
-            target: PaletteCommandTarget,
-        }
-
-        let cmd_specs = [
-            CommandSpec {
-                cmd: "export",
-                desc: "导出当前诊断报告",
-                kws: &["/export", "export", "导出", "png", "html"],
-                icon: IconName::Download,
-                target: PaletteCommandTarget::SlashExport,
-            },
-            CommandSpec {
-                cmd: "tree",
-                desc: "查看会话分支树与节点总结",
-                kws: &["/tree", "tree", "分支树", "分支", "导航"],
-                icon: IconName::GitBranch,
-                target: PaletteCommandTarget::SlashTree,
-            },
-            CommandSpec {
-                cmd: "compact",
-                desc: "压缩早期上下文并保留关键结论",
-                kws: &["/compact", "compact", "压缩", "上下文"],
-                icon: IconName::Minimize2,
-                target: PaletteCommandTarget::SlashCompact,
-            },
-            CommandSpec {
-                cmd: "fork",
-                desc: "从当前对话派生新会话",
-                kws: &["/fork", "fork", "派生", "分支会话"],
-                icon: IconName::GitFork,
-                target: PaletteCommandTarget::SlashFork,
-            },
-        ];
-
-        for spec in cmd_specs {
-            let hay = format!("{} {} {}", spec.cmd, spec.desc, spec.kws.join(" ")).to_lowercase();
-            all.push(PaletteEntry {
-                group: "当前会话命令",
-                title: SharedString::from(spec.cmd),
-                title_is_cjk: false,
-                command_col_width: Some(72.0),
-                subtitle: Some(SharedString::from(spec.desc)),
-                subtitle_is_cjk: true,
-                trailing_kbd: None,
-                trailing_meta: None,
-                icon: spec.icon,
-                disabled: slash_disabled,
-                target: spec.target,
-                search_haystack: hay,
-            });
-        }
-
-        struct NavSpec<'a> {
-            title: &'a str,
-            kbd: Option<&'a str>,
-            kws: &'a [&'a str],
-            icon: IconName,
-            target: PaletteCommandTarget,
-        }
-
-        let nav_specs = [
-            NavSpec {
-                title: "新建对话",
-                kbd: Some("Ctrl+N"),
-                kws: &["new", "新建", "对话", "主页", "home", "ctrl+n"],
-                icon: IconName::SquarePen,
-                target: PaletteCommandTarget::NewSession,
-            },
-            NavSpec {
-                title: "打开上下文洞察",
-                kbd: None,
-                kws: &["insights", "context", "上下文洞察", "用量", "token", "统计"],
-                icon: IconName::LayoutDashboard,
-                target: PaletteCommandTarget::OpenInsights,
-            },
-            NavSpec {
-                title: "打开全部会话",
-                kbd: None,
-                kws: &["sessions", "all", "全部会话", "会话列表", "历史"],
-                icon: IconName::RotateCcwClock,
-                target: PaletteCommandTarget::OpenAllSessions,
-            },
-            NavSpec {
-                title: "切换侧边栏显示",
-                kbd: Some("Ctrl+B"),
-                kws: &["sidebar", "侧边栏", "导航栏", "折叠", "展开", "ctrl+b"],
-                icon: IconName::PanelLeft,
-                target: PaletteCommandTarget::ToggleSidebar,
-            },
-            NavSpec {
-                title: "打开设置",
-                kbd: Some("Ctrl+,"),
-                kws: &[
-                    "settings",
-                    "设置",
-                    "常规",
-                    "模型",
-                    "更新",
-                    "提供商",
-                    "密钥",
-                    "ctrl+,",
-                ],
-                icon: IconName::Settings,
-                target: PaletteCommandTarget::OpenSettings,
-            },
-            NavSpec {
-                title: "打开网页端",
-                kbd: None,
-                kws: &["web", "网页端", "浏览器", "切换"],
-                icon: IconName::Globe,
-                target: PaletteCommandTarget::OpenWeb,
-            },
-        ];
-
-        for spec in nav_specs {
-            let kbd_str = spec.kbd.unwrap_or("");
-            let hay = format!("{} {kbd_str} {}", spec.title, spec.kws.join(" ")).to_lowercase();
-            all.push(PaletteEntry {
-                group: "常见导航",
-                title: SharedString::from(spec.title),
-                title_is_cjk: true,
-                command_col_width: None,
-                subtitle: None,
-                subtitle_is_cjk: false,
-                trailing_kbd: spec.kbd,
-                trailing_meta: None,
-                icon: spec.icon,
-                disabled: false,
-                target: spec.target,
-                search_haystack: hay,
-            });
-        }
-
-        all
+        build_command_palette_entries(self.has_active_session)
     }
 
     fn build_quick_open_entries(&self) -> Vec<PaletteEntry> {
@@ -580,6 +440,172 @@ impl CommandPaletteModal {
             },
         ]
     }
+}
+
+fn build_command_palette_entries(has_active_session: bool) -> Vec<PaletteEntry> {
+    let slash_disabled = !has_active_session;
+    let mut all = Vec::with_capacity(11);
+
+    struct CommandSpec<'a> {
+        cmd: &'a str,
+        title_is_cjk: bool,
+        desc: &'a str,
+        kws: &'a [&'a str],
+        icon: IconName,
+        target: PaletteCommandTarget,
+    }
+
+    let cmd_specs = [
+        CommandSpec {
+            cmd: "export",
+            title_is_cjk: false,
+            desc: "导出当前诊断报告",
+            kws: &["/export", "export", "导出", "png", "html"],
+            icon: IconName::Download,
+            target: PaletteCommandTarget::SlashExport,
+        },
+        CommandSpec {
+            cmd: "tree",
+            title_is_cjk: false,
+            desc: "查看会话分支树与节点总结",
+            kws: &["/tree", "tree", "分支树", "分支", "导航"],
+            icon: IconName::GitBranch,
+            target: PaletteCommandTarget::SlashTree,
+        },
+        CommandSpec {
+            cmd: "compact",
+            title_is_cjk: false,
+            desc: "压缩早期上下文并保留关键结论",
+            kws: &["/compact", "compact", "压缩", "上下文"],
+            icon: IconName::Minimize2,
+            target: PaletteCommandTarget::SlashCompact,
+        },
+        CommandSpec {
+            cmd: "fork",
+            title_is_cjk: false,
+            desc: "从当前对话派生新会话",
+            kws: &["/fork", "fork", "派生", "分支会话"],
+            icon: IconName::GitFork,
+            target: PaletteCommandTarget::SlashFork,
+        },
+        CommandSpec {
+            cmd: "AI 重命名",
+            title_is_cjk: true,
+            desc: "根据当前对话重新生成会话标题",
+            kws: &[
+                "ai",
+                "rename",
+                "title",
+                "reset-title",
+                "重命名",
+                "自动命名",
+                "生成标题",
+            ],
+            icon: IconName::Sparkles,
+            target: PaletteCommandTarget::AiRenameSession,
+        },
+    ];
+
+    for spec in cmd_specs {
+        let hay = format!("{} {} {}", spec.cmd, spec.desc, spec.kws.join(" ")).to_lowercase();
+        all.push(PaletteEntry {
+            group: "当前会话命令",
+            title: SharedString::from(spec.cmd),
+            title_is_cjk: spec.title_is_cjk,
+            command_col_width: Some(72.0),
+            subtitle: Some(SharedString::from(spec.desc)),
+            subtitle_is_cjk: true,
+            trailing_kbd: None,
+            trailing_meta: None,
+            icon: spec.icon,
+            disabled: slash_disabled,
+            target: spec.target,
+            search_haystack: hay,
+        });
+    }
+
+    struct NavSpec<'a> {
+        title: &'a str,
+        kbd: Option<&'a str>,
+        kws: &'a [&'a str],
+        icon: IconName,
+        target: PaletteCommandTarget,
+    }
+
+    let nav_specs = [
+        NavSpec {
+            title: "新建对话",
+            kbd: Some("Ctrl+N"),
+            kws: &["new", "新建", "对话", "主页", "home", "ctrl+n"],
+            icon: IconName::SquarePen,
+            target: PaletteCommandTarget::NewSession,
+        },
+        NavSpec {
+            title: "打开上下文洞察",
+            kbd: None,
+            kws: &["insights", "context", "上下文洞察", "用量", "token", "统计"],
+            icon: IconName::LayoutDashboard,
+            target: PaletteCommandTarget::OpenInsights,
+        },
+        NavSpec {
+            title: "打开全部会话",
+            kbd: None,
+            kws: &["sessions", "all", "全部会话", "会话列表", "历史"],
+            icon: IconName::RotateCcwClock,
+            target: PaletteCommandTarget::OpenAllSessions,
+        },
+        NavSpec {
+            title: "切换侧边栏显示",
+            kbd: Some("Ctrl+B"),
+            kws: &["sidebar", "侧边栏", "导航栏", "折叠", "展开", "ctrl+b"],
+            icon: IconName::PanelLeft,
+            target: PaletteCommandTarget::ToggleSidebar,
+        },
+        NavSpec {
+            title: "打开设置",
+            kbd: Some("Ctrl+,"),
+            kws: &[
+                "settings",
+                "设置",
+                "常规",
+                "模型",
+                "更新",
+                "提供商",
+                "密钥",
+                "ctrl+,",
+            ],
+            icon: IconName::Settings,
+            target: PaletteCommandTarget::OpenSettings,
+        },
+        NavSpec {
+            title: "打开网页端",
+            kbd: None,
+            kws: &["web", "网页端", "浏览器", "切换"],
+            icon: IconName::Globe,
+            target: PaletteCommandTarget::OpenWeb,
+        },
+    ];
+
+    for spec in nav_specs {
+        let kbd_str = spec.kbd.unwrap_or("");
+        let hay = format!("{} {kbd_str} {}", spec.title, spec.kws.join(" ")).to_lowercase();
+        all.push(PaletteEntry {
+            group: "常见导航",
+            title: SharedString::from(spec.title),
+            title_is_cjk: true,
+            command_col_width: None,
+            subtitle: None,
+            subtitle_is_cjk: false,
+            trailing_kbd: spec.kbd,
+            trailing_meta: None,
+            icon: spec.icon,
+            disabled: false,
+            target: spec.target,
+            search_haystack: hay,
+        });
+    }
+
+    all
 }
 
 fn filter_palette_entries(
@@ -1065,5 +1091,42 @@ mod tests {
             filter_palette_entries(PaletteMode::QuickOpen, None, items.clone(), "hh").is_empty()
         );
         assert!(filter_palette_entries(PaletteMode::QuickOpen, None, items, "session").is_empty());
+    }
+
+    #[test]
+    fn command_palette_ai_rename_follows_fork_and_tracks_active_session_state() {
+        let in_session = build_command_palette_entries(true);
+        let fork_pos = in_session
+            .iter()
+            .position(|e| e.target == PaletteCommandTarget::SlashFork)
+            .unwrap();
+        let ai_entry = &in_session[fork_pos + 1];
+        assert_eq!(ai_entry.group, "当前会话命令");
+        assert_eq!(ai_entry.title.as_ref(), "AI 重命名");
+        assert!(ai_entry.title_is_cjk);
+        assert_eq!(ai_entry.command_col_width, Some(72.0));
+        assert_eq!(
+            ai_entry.subtitle.as_deref(),
+            Some("根据当前对话重新生成会话标题")
+        );
+        assert_eq!(ai_entry.target, PaletteCommandTarget::AiRenameSession);
+        assert!(!ai_entry.disabled);
+
+        let outside_session = build_command_palette_entries(false);
+        let disabled_ai = outside_session
+            .iter()
+            .find(|e| e.target == PaletteCommandTarget::AiRenameSession)
+            .unwrap();
+        assert!(disabled_ai.disabled);
+
+        let hits =
+            filter_palette_entries(PaletteMode::Commands, None, in_session.clone(), "重命名");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].target, PaletteCommandTarget::AiRenameSession);
+
+        let ascii_hits =
+            filter_palette_entries(PaletteMode::Commands, None, in_session, "ai rename");
+        assert_eq!(ascii_hits.len(), 1);
+        assert_eq!(ascii_hits[0].target, PaletteCommandTarget::AiRenameSession);
     }
 }

@@ -94,6 +94,7 @@ impl AppShell {
             || self.update_dialog.open
             || self.missing_key_modal.is_some()
             || self.missing_voice_pack_modal.is_some()
+            || self.title_failure_modal.is_some()
             || self.web_switch_confirm.is_some()
             || self.snapshot.channel_mode == ChannelModeDto::WebActive
         {
@@ -183,6 +184,13 @@ impl AppShell {
                     }
                 } else {
                     self.show_top_notice("请先进入一个会话后再分支新会话。", cx);
+                }
+            }
+            PaletteCommandTarget::AiRenameSession => {
+                if let Some(sid) = active_sid {
+                    self.trigger_ai_rename_sessions(vec![sid], window, cx);
+                } else {
+                    self.show_top_notice("请先进入一个会话后再执行 AI 重命名。", cx);
                 }
             }
             PaletteCommandTarget::OpenSession(sid) => {

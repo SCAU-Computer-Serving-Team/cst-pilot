@@ -48,6 +48,7 @@ impl Render for AppShell {
             || self.web_switch_confirm.is_some()
             || self.missing_key_modal.is_some()
             || self.missing_voice_pack_modal.is_some()
+            || self.title_failure_modal.is_some()
             || self.rename_modal.is_some()
             || self.update_dialog.open
             || self.update_dialog.handoff_locked
@@ -318,6 +319,7 @@ impl Render for AppShell {
                 || self.update_dialog.open
                 || self.missing_key_modal.is_some()
                 || self.missing_voice_pack_modal.is_some()
+                || self.title_failure_modal.is_some()
                 || self.web_switch_confirm.is_some()
                 || self.command_palette.is_some()
                 || self.account_menu_open

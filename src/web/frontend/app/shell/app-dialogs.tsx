@@ -13,6 +13,15 @@ const RENAME_DIALOG_ACTIONS: readonly DialogActionItem[] = [
 	{ id: "submit", tone: "accent" },
 ];
 
+const TITLE_FAILURE_DIALOG_ACTIONS: readonly DialogActionItem[] = [{ id: "ok", tone: "accent" }];
+
+export type TitleGenerationFailureItem = {
+	sessionId: string;
+	title: string;
+	reason: string;
+	automatic?: boolean;
+};
+
 /** 软件端通道接管（appActive）时立即同步关闭原生顶层 <dialog> 并卸载，避免盖在待机遮罩之上。 */
 export function useStandbyDialogClose(dialogRef: RefObject<HTMLDialogElement | null>, onDismiss: () => void): void {
 	const shell = useWorkspaceShell();
@@ -395,6 +404,109 @@ export function SessionRenameDialog({
 					/>
 				</div>
 			</form>
+		</dialog>,
+		document.body,
+	);
+}
+
+export function TitleGenerationFailureDialog({
+	failures,
+	onClose,
+}: {
+	failures: readonly TitleGenerationFailureItem[];
+	onClose: () => void;
+}) {
+	const dialog = useRef<HTMLDialogElement>(null);
+	const okRef = useRef<HTMLButtonElement>(null);
+	const titleId = useId();
+	const descId = useId();
+	const { requestClose, closing } = useAnimatedDialogClose(dialog);
+	const actionNav = useDialogActionNav(TITLE_FAILURE_DIALOG_ACTIONS, { initialId: "ok", disabled: closing });
+	useDialogFocusTrap(dialog, okRef);
+	useStandbyDialogClose(dialog, onClose);
+	useEffect(() => {
+		const previous = document.activeElement;
+		const element = dialog.current;
+		element?.showModal();
+		okRef.current?.focus();
+		return () => restorePreviousFocus(element, previous);
+	}, []);
+
+	if (!failures.length) return null;
+	const single = failures.length === 1 ? failures[0]! : null;
+	const allAutomatic = failures.every((item) => item.automatic);
+	const heading = single
+		? single.automatic
+			? "自动命名失败"
+			: "AI 重命名失败"
+		: allAutomatic
+			? `${failures.length} 个会话自动命名失败`
+			: `${failures.length} 个会话 AI 重命名失败`;
+
+	return createPortal(
+		<dialog
+			ref={dialog}
+			className="tier-3-dialog exit-dialog title-failure-dialog"
+			aria-labelledby={titleId}
+			aria-describedby={descId}
+			onKeyDown={actionNav.onDialogKeyDown}
+			onCancel={(event) => {
+				event.preventDefault();
+				if (!closing) requestClose(onClose);
+			}}
+		>
+			<div className="dialog-title-row dialog-title-row--warning">
+				<TriangleAlert size={16} aria-hidden="true" />
+				<h2 id={titleId}>{heading}</h2>
+			</div>
+			{single ? (
+				<>
+					{single.title.trim() && <p className="title-failure-session">{single.title.trim()}</p>}
+					<p id={descId} className="exit-description">
+						{single.reason}
+					</p>
+				</>
+			) : (
+				<>
+					<p id={descId} className="exit-description">
+						以下会话未能生成标题，已保留原标题：
+					</p>
+					<ul className="title-failure-list">
+						{failures.map((item) => (
+							<li key={`${item.sessionId}:${item.reason}`}>
+								<strong>{item.title.trim() || "新对话"}</strong>
+								<span>{item.reason}</span>
+							</li>
+						))}
+					</ul>
+				</>
+			)}
+			<div
+				ref={actionNav.containerRef}
+				className="exit-actions kbd-focus-scope kbd-dialog-actions"
+				data-kbd-active={actionNav.kbdActive ? "true" : "false"}
+			>
+				<button
+					type="button"
+					ref={actionNav.registerButton("ok", okRef)}
+					className="tier-1-btn-primary dialog-primary"
+					disabled={closing}
+					onPointerDown={actionNav.onButtonPointerDown}
+					onFocus={() => actionNav.onButtonFocus("ok")}
+					onClick={() => requestClose(onClose)}
+				>
+					知道了
+				</button>
+				<KbdFocusOverlay
+					containerRef={actionNav.containerRef}
+					itemRefs={actionNav.itemRefs}
+					targetId={actionNav.targetId}
+					style={actionNav.kbdStyle}
+					tone={actionNav.activeTone}
+					railPlacement="bottom"
+					bracketOutset={3}
+				/>
+			</div>
 		</dialog>,
 		document.body,
 	);

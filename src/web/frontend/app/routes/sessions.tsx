@@ -7,7 +7,6 @@ import { sampleSessions } from "../shell/sample-sessions";
 import { SessionActionsOverlay, useSessionActions } from "../shell/session-actions";
 import { SessionEntry } from "../shell/session-entry";
 import { groupSessions } from "../shell/session-list";
-import { SessionManagementToolbar } from "../shell/session-management";
 import { useWorkspaceSessions } from "../shell/sessions-context";
 import { useSmoothWheel } from "../shell/smooth-wheel";
 import { SidebarHeaderToggle, useWorkspaceShell } from "../shell/workspace-shell-context";
@@ -122,19 +121,6 @@ export default function Sessions() {
 				<SidebarHeaderToggle />
 				<MessagesSquare size={16} aria-hidden="true" />
 				<h1>全部会话</h1>
-				<button
-					type="button"
-					className="btn-ghost session-list-manage"
-					disabled={!sessions.length || management.busy || preview}
-					aria-pressed={management.managing}
-					onClick={() => {
-						if (management.managing) management.finish();
-						else management.start();
-					}}
-				>
-					<ListChecks size={16} aria-hidden="true" />
-					管理
-				</button>
 			</header>
 			<section
 				className="session-list-content kbd-focus-scope"
@@ -146,28 +132,56 @@ export default function Sessions() {
 					if (event.target === event.currentTarget && !overlayBlocked) clearKeyboard();
 				}}
 			>
-				{management.managing && (
-					<div className="session-list-toolbar">
-						<span aria-live="polite">已选择 {management.count} 个</span>
-						<SessionManagementToolbar
-							active
-							allSelected={management.allSelected}
-							busy={management.busy}
-							onToggleAll={management.toggleAll}
-							onFinish={() => {
-								management.finish();
-								focusSession();
-							}}
-						/>
-						<button
-							type="button"
-							className="btn-ghost session-list-delete"
-							disabled={!management.count || management.busy}
-							onClick={() => management.requestDelete()}
-						>
-							<Trash2 size={16} aria-hidden="true" />
-							删除
-						</button>
+				{sessions.length > 0 && (
+					<div className="session-list-toolbar" data-managing={management.managing || undefined}>
+						{management.managing ? (
+							<>
+								<span className="session-list-count" aria-live="polite">
+									已选择 {management.count} 个
+								</span>
+								<div className="session-list-toolbar-actions">
+									<button
+										type="button"
+										className="btn-ghost session-list-toolbar-action"
+										disabled={management.busy}
+										onClick={management.toggleAll}
+									>
+										{management.allSelected ? "取消全选" : "全选"}
+									</button>
+									<button
+										type="button"
+										className="btn-ghost session-list-delete"
+										disabled={!management.count || management.busy}
+										onClick={() => management.requestDelete()}
+									>
+										<Trash2 size={16} aria-hidden="true" />
+										删除
+									</button>
+									<button
+										type="button"
+										className="btn-ghost session-list-toolbar-action"
+										disabled={management.busy}
+										onClick={() => {
+											setMenu(null);
+											management.finish();
+											focusSession();
+										}}
+									>
+										完成
+									</button>
+								</div>
+							</>
+						) : (
+							<button
+								type="button"
+								className="btn-ghost session-list-manage"
+								disabled={management.busy || preview}
+								onClick={() => management.start()}
+							>
+								<ListChecks size={16} aria-hidden="true" />
+								管理
+							</button>
+						)}
 					</div>
 				)}
 				{state.error && !preview && (

@@ -111,9 +111,9 @@
 .settings-model-filters .settings-search { flex: 1; min-width: 0; }
 .settings-model-filters .settings-search .search-field__group { border-bottom: 0; height: 39px; min-height: 39px; }
 
-/* 新会话默认模型：48px 无框细线行 + 内联无框下拉触发器 */
+/* 默认模型：48px 无框细线行 + 内联无框下拉触发器 */
 .settings-default-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-section); min-height: 48px; border-bottom: 1px solid var(--border-subtle); }
-.settings-default-label { color: var(--text-primary); font-size: var(--font-body); line-height: var(--line-body); }
+.settings-default-label { color: var(--text-primary); font-size: var(--font-body); font-weight: 600; line-height: var(--line-body); }
 .settings-default-trigger { display: inline-flex; align-items: center; gap: 6px; height: var(--h-compact); max-width: 100%; padding: 0 var(--space-inline); border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-primary); box-shadow: none; cursor: default; transition: background-color var(--fast) var(--ease-out); }
 .settings-default-trigger:is(:hover, [data-hovered="true"]):not(:disabled) { background: var(--bg-hover); }
 .settings-default-trigger:is(:active, [data-pressed="true"]):not(:disabled) { transform: none; }
@@ -143,6 +143,29 @@
 .settings-default-status { display: flex; align-items: center; justify-content: space-between; gap: var(--space-component); padding: var(--space-inline) 0; border-bottom: 1px solid var(--border-subtle); }
 .settings-default-status > span { display: flex; align-items: center; gap: var(--space-inline); color: var(--status-warning); font-size: var(--font-ui); line-height: var(--line-ui); }
 .settings-default-hint { margin: 0; padding: 0 var(--space-tight); color: var(--text-secondary); font-size: var(--font-caption); line-height: var(--line-caption); }
+
+/* 常规页 · 自动命名模型无框下拉触发器与毛玻璃弹出菜单（对齐 q8TgB > lFQiH > Zazlp） */
+.settings-autonaming-dropdown { position: relative; flex: none; max-width: min(440px, 100%); }
+.settings-autonaming-trigger { display: inline-flex; align-items: center; gap: var(--space-inline); height: var(--h-compact); max-width: 100%; padding: 0 var(--space-inline); border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-primary); cursor: default; transition: background-color var(--fast) var(--ease-out), transform var(--duration-press) var(--ease-out); }
+.settings-autonaming-trigger:hover:not(:disabled) { background: var(--bg-hover); }
+.settings-autonaming-trigger:active:not(:disabled) { background: var(--bg-active-press); transform: scale(var(--scale-press)); }
+.settings-autonaming-trigger:focus-visible { outline: none; box-shadow: var(--focus-shadow); }
+.settings-autonaming-trigger:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
+.settings-autonaming-trigger-main { display: inline-flex; align-items: center; gap: var(--space-detail); min-width: 0; overflow: hidden; }
+.settings-autonaming-primary { color: var(--text-primary); font-size: var(--font-ui); font-weight: 500; line-height: var(--line-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.settings-autonaming-meta { color: var(--text-muted); font-size: var(--font-ui); font-weight: 400; line-height: var(--line-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.settings-autonaming-trigger > svg { flex: none; width: 14px; height: 14px; color: var(--text-muted); transition: transform var(--normal) var(--ease-out); }
+.settings-autonaming-trigger[aria-expanded="true"] > svg { transform: rotate(180deg); }
+.settings-autonaming-menu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; width: min(340px, calc(100vw - 32px)); max-height: 280px; overflow-y: auto; transform-origin: top right; opacity: 0; transform: translateY(-4px) scale(var(--scale-press)); transition: opacity var(--fast) var(--ease-out), transform var(--fast) var(--ease-out); }
+.settings-autonaming-menu[data-state="open"] { opacity: 1; transform: translateY(0) scale(1); transition: opacity var(--duration-open) var(--ease-out), transform var(--duration-open) var(--ease-out); }
+.settings-autonaming-menu[data-state="exiting"] { opacity: 0; transform: translateY(-4px) scale(var(--scale-press)); pointer-events: none; }
+.settings-autonaming-option { justify-content: space-between; gap: var(--space-inline); }
+.settings-autonaming-option[aria-selected="true"] .settings-autonaming-option-name { font-weight: 500; }
+.settings-autonaming-option-copy { display: inline-flex; align-items: baseline; gap: var(--space-detail); min-width: 0; flex: 1; overflow: hidden; }
+.settings-autonaming-option-name { color: var(--text-primary); font-size: var(--font-ui); line-height: var(--line-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.settings-autonaming-option-meta { color: var(--text-muted); font-size: var(--font-caption); line-height: var(--line-caption); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 1; }
+.settings-autonaming-menu[data-kbd-active="true"] .settings-autonaming-option:is(:hover, :focus-visible) { background: transparent; outline: none; box-shadow: none; }
+.settings-autonaming-empty { margin: 0; padding: var(--space-inline); color: var(--text-muted); font-size: var(--font-caption); line-height: var(--line-caption); }
 
 /* 内联提供商筛选触发器 */
 .settings-provider-select { flex: 0 0 auto; width: max-content; max-width: 220px; }
@@ -485,7 +508,7 @@ button.settings-key-kbd:disabled { opacity: 0.45; cursor: not-allowed; }
   .settings-page-heading { gap: var(--space-component); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .settings-advanced-trigger svg, .settings-nav-link, .settings-back, .settings-inline-action, .settings-chip, .settings-chip-pill, .settings-service-row, .settings-model, .settings-models-toggle, .settings-switch, .settings-switch-thumb, .settings-format-trigger, .settings-format-trigger > svg, .settings-voice-polish-trigger .settings-voice-check-slot > svg, .settings-format-menu, .settings-format-option, .settings-key-kbd { transition: none; }
+  .settings-advanced-trigger svg, .settings-nav-link, .settings-back, .settings-inline-action, .settings-chip, .settings-chip-pill, .settings-service-row, .settings-model, .settings-models-toggle, .settings-switch, .settings-switch-thumb, .settings-format-trigger, .settings-format-trigger > svg, .settings-voice-polish-trigger .settings-voice-check-slot > svg, .settings-format-menu, .settings-format-option, .settings-autonaming-trigger, .settings-autonaming-trigger > svg, .settings-autonaming-menu, .settings-key-kbd { transition: none; }
   .settings-subpage-enter, .settings-model-card[data-expanded="true"] .settings-model:nth-child(n+7), .settings-service-card[data-expanded="true"] .settings-service-row:nth-child(n+7), ::view-transition-old(settings-page), ::view-transition-new(settings-page) { animation: none; }
   .app-layout[data-view-transitions="false"] .settings-workspace[data-settings-slide] .settings-route { animation: none; }
 }

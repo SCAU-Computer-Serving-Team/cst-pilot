@@ -1,0 +1,192 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+	aiRenameSessions,
+	MAX_AI_RENAME_CONCURRENCY,
+	type ResetTitleResponse,
+	resetSessionTitle,
+	resolveBatchMenuTargets,
+} from "./session-ai-rename.ts";
+
+function deferred<T>() {
+	let resolve!: (value: T) => void;
+	let reject!: (reason?: unknown) => void;
+	const promise = new Promise<T>((res, rej) => {
+		resolve = res;
+		reject = rej;
+	});
+	return { promise, resolve, reject };
+}
+
+test("aiRenameSessions 严格限制并发上限为 3 并在单条完成后即时回调刷新", async () => {
+	const targets = Array.from({ length: 7 }, (_, i) => ({ id: `s-${i + 1}`, title: `会话 ${i + 1}` }));
+	const gates = new Map(targets.map((t) => [t.id, deferred<ResetTitleResponse>()]));
+	let inFlight = 0;
+	let peakConcurrency = 0;
+	const refreshed: string[] = [];
+
+	const pending = aiRenameSessions(targets, {
+		concurrency: 10,
+		rename: async (id) => {
+			inFlight++;
+			peakConcurrency = Math.max(peakConcurrency, inFlight);
+			try {
+				return await gates.get(id)!.promise;
+			} finally {
+				inFlight--;
+			}
+		},
+		onItemSuccess: (item) => {
+			refreshed.push(item.id);
+		},
+	});
+
+	// 初始仅启动 3 个并发工作协程
+	await Promise.resolve();
+	assert.equal(inFlight, MAX_AI_RENAME_CONCURRENCY);
+	assert.equal(peakConcurrency, MAX_AI_RENAME_CONCURRENCY);
+
+	// 第 2 条先完成后应立即触发刷新回调，不必等待全部结束
+	gates.get("s-2")!.resolve({ id: "s-2", name: "磁盘空间清理", retried: false, truncated: false });
+	await Promise.resolve();
+	await Promise.resolve();
+	assert.deepEqual(refreshed, ["s-2"]);
+
+	// 依次放行其余任务
+	for (const id of ["s-1", "s-3", "s-4", "s-5", "s-6", "s-7"]) {
+		gates.get(id)!.resolve({ id, name: `新标题-${id}`, retried: false, truncated: false });
+		await Promise.resolve();
+	}
+
+	const result = await pending;
+	assert.equal(peakConcurrency, MAX_AI_RENAME_CONCURRENCY);
+	assert.equal(result.succeeded.length, 7);
+	assert.equal(result.failed.length, 0);
+	assert.equal(refreshed.length, 7);
+	assert.deepEqual(
+		result.succeeded.map((item) => item.id),
+		targets.map((item) => item.id),
+	);
+});
+
+test("aiRenameSessions 汇总部分与全部失败，不中断其余会话且空标题回退为新对话", async () => {
+	const refreshed: string[] = [];
+	const result = await aiRenameSessions(
+		[
+			{ id: "ok-1", title: "正常会话" },
+			{ id: "fail-1", title: "   " },
+			{ id: "fail-2", title: "网络排查" },
+			{ id: "ok-2", title: "启动项优化" },
+		],
+		{
+			rename: async (id) => {
+				if (id === "fail-1") throw new Error("OpenAI 凭据无效或已过期，请在「设置 · 提供商」更新后重试。");
+				if (id === "fail-2") throw new Error("OpenAI 请求过于频繁，请稍后重试或切换其他模型。");
+				return { id, name: `已命名-${id}`, retried: id === "ok-2", truncated: false };
+			},
+			onItemSuccess: (item) => {
+				refreshed.push(item.id);
+			},
+		},
+	);
+
+	assert.deepEqual(
+		result.succeeded.map((item) => [item.id, item.name, item.retried]),
+		[
+			["ok-1", "已命名-ok-1", false],
+			["ok-2", "已命名-ok-2", true],
+		],
+	);
+	assert.deepEqual(result.failed, [
+		{ id: "fail-1", title: "新对话", reason: "OpenAI 凭据无效或已过期，请在「设置 · 提供商」更新后重试。" },
+		{ id: "fail-2", title: "网络排查", reason: "OpenAI 请求过于频繁，请稍后重试或切换其他模型。" },
+	]);
+	assert.deepEqual(refreshed.sort(), ["ok-1", "ok-2"]);
+});
+
+test("aiRenameSessions 空列表直接返回且按会话 ID 去重", async () => {
+	const calls: string[] = [];
+	assert.deepEqual(
+		await aiRenameSessions([], {
+			rename: async (id) => {
+				calls.push(id);
+				return { id, name: "标题", retried: false, truncated: false };
+			},
+		}),
+		{ succeeded: [], failed: [] },
+	);
+	assert.equal(calls.length, 0);
+
+	const dupCalls: string[] = [];
+	const result = await aiRenameSessions(
+		[
+			{ id: "dup", title: "重复一" },
+			{ id: "dup", title: "重复二" },
+		],
+		{
+			rename: async (id) => {
+				dupCalls.push(id);
+				return { id, name: "去重结果", retried: false, truncated: false };
+			},
+		},
+	);
+	assert.deepEqual(dupCalls, ["dup"]);
+	assert.equal(result.succeeded.length, 1);
+	assert.equal(result.succeeded[0]?.name, "去重结果");
+});
+
+test("resetSessionTitle 发送 POST 空 JSON 对象并携带 Idempotency-Key 头", async (context) => {
+	const seen: { url: string; method?: string; body?: string; hasKey: boolean }[] = [];
+	context.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+		const headers = (init?.headers ?? {}) as Record<string, string>;
+		seen.push({
+			url: input,
+			method: init?.method,
+			body: typeof init?.body === "string" ? init.body : undefined,
+			hasKey: Boolean(headers["Idempotency-Key"]),
+		});
+		if (input.includes("fail")) {
+			return new Response(JSON.stringify({ error: { code: "auth_error", message: "服务凭据无效" } }), {
+				status: 401,
+				headers: { "Content-Type": "application/json" },
+			});
+		}
+		return new Response(JSON.stringify({ id: "a/b", name: "硬盘空间分析", retried: false, truncated: false }), {
+			status: 200,
+			headers: { "Content-Type": "application/json" },
+		});
+	});
+
+	const ok = await resetSessionTitle("a/b");
+	assert.deepEqual(ok, { id: "a/b", name: "硬盘空间分析", retried: false, truncated: false });
+	assert.deepEqual(seen[0], {
+		url: "/api/sessions/a%2Fb/reset-title",
+		method: "POST",
+		body: "{}",
+		hasKey: true,
+	});
+
+	await assert.rejects(() => resetSessionTitle("fail-id"), /服务凭据无效/);
+});
+
+test("resolveBatchMenuTargets：右键行在已选集合内作用于全部已选，否则仅作用于右键行", () => {
+	const sessions = [
+		{ id: "s1", title: "会话一" },
+		{ id: "s2", title: "会话二" },
+		{ id: "s3", title: "会话三" },
+	];
+	const selected = new Set(["s1", "s3"]);
+
+	assert.deepEqual(
+		resolveBatchMenuTargets(sessions, selected, sessions[2]!).map((s) => s.id),
+		["s1", "s3"],
+	);
+	assert.deepEqual(
+		resolveBatchMenuTargets(sessions, selected, sessions[1]!).map((s) => s.id),
+		["s2"],
+	);
+	assert.deepEqual(
+		resolveBatchMenuTargets(sessions, new Set(), sessions[0]!).map((s) => s.id),
+		["s1"],
+	);
+});
