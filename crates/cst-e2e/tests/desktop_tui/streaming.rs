@@ -357,6 +357,34 @@ async fn insights_sidebar_and_popover_flow_with_esc_date_dismiss(cx: &mut TestAp
                 && win.try_find("insights-cstoa-col").is_none()
         })
         .await;
+
+        // 5. Return to the active session, open Ctrl+P command palette, and open Insights ->
+        // must land directly on that session's detail tab rather than Overview.
+        app.click(cx, "ci-open-chat-btn");
+        app.wait_for(cx, UI, |win, _| win.try_find("insights-view").is_none())
+            .await;
+        app.press(cx, "ctrl-p");
+        app.wait_for_element(cx, "command-palette-modal-i70mz", UI)
+            .await;
+        app.click(cx, "command-palette-item-5");
+        app.wait_for_element(cx, "ci-session-detail-loaded", UI)
+            .await;
+
+        // 6. Navigate to Home (outside any session), open Ctrl+P -> Insights must land on Overview.
+        app.press(cx, "escape");
+        app.wait_for(cx, UI, |win, _| win.try_find("insights-view").is_none())
+            .await;
+        app.press(cx, "ctrl-n");
+        app.press(cx, "ctrl-p");
+        app.wait_for_element(cx, "command-palette-modal-i70mz", UI)
+            .await;
+        app.click(cx, "command-palette-item-5");
+        app.wait_for_element(cx, "insights-view", UI).await;
+        app.wait_for(cx, UI, |win, _| {
+            win.try_find("insights-view").is_some_and(|n| n.visible())
+                && win.try_find("ci-session-detail-loaded").is_none()
+        })
+        .await;
     })
     .await;
 }

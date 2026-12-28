@@ -78,6 +78,11 @@ export function paletteEmptyLabel(mode: PaletteMode): string {
 	return mode === "commands" ? "未找到匹配的命令或导航操作" : "未找到匹配的会话或近期导出";
 }
 
+/** 命令面板打开上下文洞察的目标路径：位于特定会话路由时直达该会话明细，其余页面进入总览。 */
+export function insightsHrefForSession(activeSessionId: string | undefined): string {
+	return activeSessionId ? `/insights?tab=session&sessionId=${encodeURIComponent(activeSessionId)}` : "/insights";
+}
+
 /** 从路由路径 `/s/:sessionId/...` 提取当前会话 ID。 */
 export function extractActiveSessionId(pathname: string): string | undefined {
 	const match = /^\/s\/([^/]+)/.exec(pathname);

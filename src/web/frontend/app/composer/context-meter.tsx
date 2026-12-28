@@ -18,7 +18,6 @@ export function ContextMeter({
 	cacheHitRate,
 	sessionTotals,
 	provider,
-	modelLabel,
 	onOpen,
 }: {
 	sessionId?: string;
@@ -26,7 +25,6 @@ export function ContextMeter({
 	cacheHitRate: number | null;
 	sessionTotals?: SessionTotalsSummary | null;
 	provider: string;
-	modelLabel?: string;
 	onOpen?: () => void;
 }) {
 	const rawPercent = Math.max(0, Math.min(100, usage?.percent ?? 0));
@@ -263,10 +261,6 @@ export function ContextMeter({
 				)}
 				<span className="context-divider" aria-hidden="true" />
 				<span className="context-row context-row--sub">
-					<span className="context-label">平均缓存命中率</span>
-					<span className="context-value context-value--strong">{cacheHitDisplay}</span>
-				</span>
-				<span className="context-row context-row--sub">
 					<span className="context-label">API计费</span>
 					<span className="context-value context-value--strong">
 						{sessionTotals ? fmtCostInline(sessionTotals.apiCost) : "—"}
@@ -275,35 +269,37 @@ export function ContextMeter({
 				{showCstoaPoints && (
 					<span className="context-row context-row--sub">
 						<span className="context-label">CSTOA 积分</span>
-						<span className="context-value context-value--strong">
-							{(sessionTotals?.cstoaPoints ?? 0).toLocaleString("en-US")} 积分
+						<span className="context-value context-value--accent">
+							{(sessionTotals?.cstoaPoints ?? 0).toLocaleString("en-US")}
 						</span>
 					</span>
 				)}
-				<Link
-					className="context-insights-link"
-					to={insightsTarget}
-					viewTransition
-					onClick={() => {
-						setPinned(false);
-						setHovered(false);
-						setFocused(false);
-					}}
-				>
-					<span>查看此会话上下文洞察</span>
+				<span className="context-row context-row--sub">
+					<span className="context-label">平均缓存命中率</span>
 					<span
-						style={{
-							display: "inline-flex",
-							alignItems: "center",
-							gap: "4px",
-							color: "var(--text-muted)",
-							fontWeight: 400,
+						className={`context-value ${
+							sessionTotals?.cacheHitRate != null ? "context-value--success" : "context-value--muted"
+						}`}
+					>
+						{cacheHitDisplay}
+					</span>
+				</span>
+				<span className="context-divider" aria-hidden="true" />
+				<span className="context-insights-row">
+					<Link
+						className="context-insights-link"
+						to={insightsTarget}
+						viewTransition
+						onClick={() => {
+							setPinned(false);
+							setHovered(false);
+							setFocused(false);
 						}}
 					>
-						{modelLabel ? <span>{modelLabel}</span> : null}
+						<span>更多</span>
 						<ChevronRight size={12} aria-hidden="true" />
-					</span>
-				</Link>
+					</Link>
+				</span>
 			</section>
 		</fieldset>
 	);

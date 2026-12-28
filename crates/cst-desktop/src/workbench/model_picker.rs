@@ -240,7 +240,6 @@ pub fn render_context_quota_popover(
     interactive: bool,
     metric_scope: &str,
     progress: f32,
-    model_badge: &str,
     context_usage: Option<&Value>,
     usage_stats: Option<&Value>,
     _mono_family: SharedString,
@@ -353,9 +352,9 @@ pub fn render_context_quota_popover(
     let hex = |c: u32| -> Hsla { rgba((c << 8) | 0xFF).into() };
     let (c_tools, c_dialog, c_sys, c_inject) = if palette.mode == crate::theme::ResolvedTheme::Dark
     {
-        (hex(0x3B6BF5), hex(0x77B4FF), hex(0xAAB3B7), hex(0x3CB264))
+        (hex(0x3B6BF5), hex(0x77B4FF), hex(0x9776E5), hex(0xE4A247))
     } else {
-        (hex(0x1A4BE0), hex(0x688FF8), hex(0x5F676C), hex(0x20A655))
+        (hex(0x1A4BE0), hex(0x688FF8), hex(0x9776E5), hex(0xDF9520))
     };
     let cat_segments = [
         ("工具", cat_tools, pct_of(cat_tools), c_tools),
@@ -420,14 +419,14 @@ pub fn render_context_quota_popover(
             progress.powi(3),
         ))
         .w(px(336.0))
-        .p(space::LG)
+        .p(px(14.0))
         .rounded(radius::ROW)
         .bg(palette.bg_glass)
         .border_1()
         .border_color(palette.border_subtle)
         .flex()
         .flex_col()
-        .gap(space::SM)
+        .gap(px(10.0))
         .child(
             div()
                 .relative()
@@ -436,12 +435,12 @@ pub fn render_context_quota_popover(
                 .justify_between()
                 .gap(space::SM)
                 .child(
-                    apply_scale(div(), scale::CAPTION_MEDIUM)
+                    apply_scale(div(), scale::UI)
                         .text_color(palette.text_secondary)
                         .child("上下文容量"),
                 )
                 .child(
-                    apply_scale(div(), scale::CAPTION)
+                    apply_scale(div(), scale::UI)
                         .font_features(tabular.clone())
                         .whitespace_nowrap()
                         .text_color(palette.text_primary)
@@ -457,7 +456,7 @@ pub fn render_context_quota_popover(
             .overflow_hidden()
             .flex()
             .items_center()
-            .gap(px(1.5));
+            .gap(px(1.0));
         for &(_, val, _, color) in &cat_segments {
             if val > 0 {
                 let ratio = (val as f32 / cat_sum as f32).clamp(0.0, 1.0);
@@ -467,40 +466,64 @@ pub fn render_context_quota_popover(
         let stacked_bar = div()
             .relative()
             .w_full()
-            .h(px(6.0))
+            .h(px(7.0))
             .rounded(radius::FULL)
             .bg(palette.bg_surface)
             .overflow_hidden()
             .child(stacked_fill);
-        let mut cats_row = div()
+        let render_cat_item = |&(label, _, pct, color): &(&str, u64, u64, Hsla)| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .flex_shrink_0()
+                        .rounded(px(2.0))
+                        .bg(color),
+                )
+                .child(
+                    apply_scale(div(), scale::UI)
+                        .font_features(tabular.clone())
+                        .text_color(palette.text_muted)
+                        .child(SharedString::from(format!("{label} {pct}%"))),
+                )
+        };
+        let cats_row = div()
             .relative()
+            .w_full()
             .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x(space::MD)
-            .gap_y(space::MICRO);
-        for &(label, _, pct, color) in &cat_segments {
-            cats_row = cats_row.child(
+            .flex_col()
+            .gap(px(6.0))
+            .child(
                 div()
+                    .w_full()
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
-                    .child(div().w(px(6.0)).h(px(6.0)).rounded(radius::FULL).bg(color))
-                    .child(
-                        apply_scale(div(), scale::CAPTION)
-                            .font_features(tabular.clone())
-                            .text_color(palette.text_secondary)
-                            .child(SharedString::from(format!("{label} {pct}%"))),
-                    ),
+                    .gap(px(16.0))
+                    .child(render_cat_item(&cat_segments[0]))
+                    .child(render_cat_item(&cat_segments[1])),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(16.0))
+                    .child(render_cat_item(&cat_segments[2]))
+                    .child(render_cat_item(&cat_segments[3])),
             );
-        }
         card = card.child(stacked_bar).child(cats_row);
     } else {
         card = card.child(
             div()
                 .relative()
                 .w_full()
-                .h(px(6.0))
+                .h(px(7.0))
                 .rounded(radius::FULL)
                 .bg(palette.bg_surface)
                 .overflow_hidden()
@@ -529,31 +552,12 @@ pub fn render_context_quota_popover(
                 .items_center()
                 .justify_between()
                 .child(
-                    apply_scale(div(), scale::CAPTION)
-                        .text_color(palette.text_secondary)
-                        .child("平均缓存命中率"),
-                )
-                .child(
-                    apply_scale(div(), scale::CAPTION)
-                        .font_features(tabular.clone())
-                        .whitespace_nowrap()
-                        .text_color(palette.text_primary)
-                        .child(SharedString::from(cache_str)),
-                ),
-        )
-        .child(
-            div()
-                .relative()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    apply_scale(div(), scale::CAPTION)
+                    apply_scale(div(), scale::UI)
                         .text_color(palette.text_secondary)
                         .child("API计费"),
                 )
                 .child(
-                    apply_scale(div(), scale::CAPTION)
+                    apply_scale(div(), scale::UI)
                         .font_features(tabular.clone())
                         .whitespace_nowrap()
                         .text_color(palette.text_primary)
@@ -569,24 +573,45 @@ pub fn render_context_quota_popover(
                 .items_center()
                 .justify_between()
                 .child(
-                    apply_scale(div(), scale::CAPTION)
+                    apply_scale(div(), scale::UI)
                         .text_color(palette.text_secondary)
                         .child("CSTOA 积分"),
                 )
                 .child(
-                    apply_scale(div(), scale::CAPTION)
+                    apply_scale(div(), scale::UI)
                         .font_features(tabular.clone())
                         .whitespace_nowrap()
-                        .text_color(palette.text_primary)
-                        .child(SharedString::from(format!(
-                            "{} 积分",
-                            format_thousands_u64(cstoa_points)
-                        ))),
+                        .text_color(palette.accent_ink)
+                        .child(SharedString::from(format_thousands_u64(cstoa_points))),
                 ),
         );
     }
 
-    let badge_owned = model_badge.to_owned();
+    let cache_color = if cache_hit_opt.is_some() {
+        palette.status_success
+    } else {
+        palette.text_muted
+    };
+    card = card.child(
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                apply_scale(div(), scale::UI)
+                    .text_color(palette.text_secondary)
+                    .child("平均缓存命中率"),
+            )
+            .child(
+                apply_scale(div(), scale::UI)
+                    .font_features(tabular.clone())
+                    .whitespace_nowrap()
+                    .text_color(cache_color)
+                    .child(SharedString::from(cache_str)),
+            ),
+    );
+
     let open_btn = div()
         .id(if interactive {
             "context-popover-open-insights-btn"
@@ -594,46 +619,27 @@ pub fn render_context_quota_popover(
             "context-popover-open-insights-btn-exit"
         })
         .relative()
-        .w_full()
-        .pt(space::XS)
-        .px(space::XS)
-        .py(space::XS)
         .rounded(radius::CONTROL)
         .flex()
         .items_center()
-        .justify_between()
-        .gap(space::SM)
+        .gap(px(4.0))
         .child(
-            apply_scale(div(), scale::CAPTION_MEDIUM)
+            apply_scale(div(), scale::UI_MEDIUM)
                 .text_color(palette.accent_ink)
-                .child(cjk_inline_label("查看此会话上下文洞察")),
+                .child(cjk_inline_label("更多")),
         )
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(4.0))
-                .min_w_0()
-                .child(
-                    apply_scale(div(), scale::CAPTION)
-                        .max_w(px(120.0))
-                        .truncate()
-                        .text_color(palette.text_muted)
-                        .child(SharedString::from(badge_owned)),
-                )
-                .child(
-                    Icon::new(IconName::ChevronRight)
-                        .size(px(13.0))
-                        .text_color(palette.accent_ink),
-                ),
+            Icon::new(IconName::ChevronRight)
+                .size(px(12.0))
+                .text_color(palette.accent_ink),
         );
     let open_btn = if interactive {
         let on_open_key = Rc::clone(&on_open_insights);
         open_btn
             .track_focus(open_insights_focus)
             .test_support()
-            .a11y_button("context-popover-open-insights-btn", "查看此会话上下文洞察")
-            .hover(|s| s.bg(palette.bg_item_hover))
+            .a11y_button("context-popover-open-insights-btn", "更多")
+            .hover(|s| s.opacity(0.8))
             .on_click(move |_, w, cx| (on_open_insights)(w, cx))
             .on_key_down(move |ev, w, cx| {
                 if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
@@ -654,7 +660,15 @@ pub fn render_context_quota_popover(
                 .h(px(1.0))
                 .bg(palette.border_subtle),
         )
-        .child(open_btn);
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_end()
+                .child(open_btn),
+        );
 
     if interactive {
         card.test_support()

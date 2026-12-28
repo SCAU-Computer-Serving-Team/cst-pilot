@@ -189,8 +189,10 @@ export default function InsightsRoute() {
 		return () => controller.abort();
 	}, [preview, rangeKey, rangeFrom, rangeTo, rangeDate]);
 
-	const activeOverview = overviewState?.key === rangeKey ? overviewState.data : null;
 	const activeOverviewError = overviewErrorState?.key === rangeKey ? overviewErrorState.message : null;
+	const isOverviewReady = !overviewLoading && !activeOverviewError && overviewState?.key === rangeKey;
+	const activeOverview = isOverviewReady ? overviewState.data : null;
+	const showOverviewSkeleton = !preview && !activeOverviewError && !activeOverview;
 
 	// 区分外部 URL 直达会话与页面内普通选择：外部直达独立于日期区间，普通选择在主动改日期后清空并随新列表重选（R4-P1-01）。
 	const pinnedDeepLinkRef = useRef<string | null>(urlSessionId);
@@ -249,6 +251,7 @@ export default function InsightsRoute() {
 			? sessionSeqError.message
 			: null;
 	const activeSessionDetail =
+		!sessionLoading &&
 		!activeSessionError &&
 		sessionSeqState?.key === sessionKey &&
 		sessionSeqState.data.sessionId === effectiveSessionId
@@ -326,7 +329,7 @@ export default function InsightsRoute() {
 								</span>
 							)}
 						</div>
-						<DateRangePicker value={dateRange} onChange={handleDateRangeChange} loading={overviewLoading} />
+						<DateRangePicker value={dateRange} onChange={handleDateRangeChange} loading={showOverviewSkeleton} />
 					</div>
 					<div className="ci-tabs-bar" role="tablist" aria-label="上下文洞察专题">
 						{TABS.map((t) => (
@@ -369,7 +372,7 @@ export default function InsightsRoute() {
 							{activeOverviewError}
 						</div>
 					)}
-					{overviewLoading && !activeOverview && activeTab !== "session" && <InsightsSkeleton topic={activeTab} />}
+					{showOverviewSkeleton && activeTab !== "session" && <InsightsSkeleton topic={activeTab} />}
 
 					{activeOverview && activeTab === "overview" && (
 						<OverviewTab

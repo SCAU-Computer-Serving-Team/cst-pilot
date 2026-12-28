@@ -5111,11 +5111,6 @@ impl Render for ComposerView {
                 DraftKey::Session(sid) if !sid.is_empty() => Some(sid.clone()),
                 _ => None,
             };
-            let model_badge = format!(
-                "{} · {}",
-                cur_model_label,
-                thinking_level_label(&cur_thinking)
-            );
             let ctx_metric_scope = format!("{session_scope}:{}", self.context_popover_open_epoch);
             gpui::deferred(
                 div()
@@ -5127,7 +5122,6 @@ impl Render for ComposerView {
                         ctx_open,
                         &ctx_metric_scope,
                         ctx_progress,
-                        &model_badge,
                         context_usage,
                         usage_stats,
                         mono_family.clone(),

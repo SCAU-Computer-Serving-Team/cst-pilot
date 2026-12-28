@@ -9,6 +9,7 @@ import {
 	findLastEnabledIndex,
 	formatExportBytes,
 	formatPaletteTime,
+	insightsHrefForSession,
 	resolveActiveIndex,
 	stepEnabledIndex,
 	willPaletteTargetChangeRoute,
@@ -48,6 +49,10 @@ test("buildCommandEntries disables slash commands outside an active session and 
 	);
 	assert.equal(willPaletteTargetChangeRoute({ kind: "open_insights" }, "/", undefined), true);
 	assert.equal(willPaletteTargetChangeRoute({ kind: "open_insights" }, "/insights", undefined), false);
+	assert.equal(willPaletteTargetChangeRoute({ kind: "open_insights" }, "/s/abc-123", "abc-123"), true);
+	assert.equal(insightsHrefForSession("abc-123"), "/insights?tab=session&sessionId=abc-123");
+	assert.equal(insightsHrefForSession("session 1"), "/insights?tab=session&sessionId=session%201");
+	assert.equal(insightsHrefForSession(undefined), "/insights");
 	const active = buildCommandEntries(true);
 	assert.equal(
 		active.every((e) => !e.disabled),

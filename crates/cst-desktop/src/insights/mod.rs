@@ -637,13 +637,14 @@ impl InsightsView {
         self.sync_preset_bounds_for_today(Local::now().date_naive());
         let range_key = self.current_range_key();
         let range_changed = self.loaded_overview_range_key.as_deref() != Some(range_key.as_str());
+        // 刷新未完成前始终清空旧概览并保持加载态，避免先显旧数据再闪回入场动效。
+        self.clear_hover_states(cx);
+        self.overview = None;
+        self.loaded_overview_range_key = None;
+        self.overview_version = self.overview_version.wrapping_add(1);
+        self.overview_item_focus.borrow_mut().clear();
+        self.overview_enter_at = None;
         if range_changed {
-            self.clear_hover_states(cx);
-            self.overview = None;
-            self.loaded_overview_range_key = None;
-            self.overview_version = self.overview_version.wrapping_add(1);
-            self.overview_item_focus.borrow_mut().clear();
-            self.overview_enter_at = None;
             self.expand_all_models_list = false;
             self.expand_all_sessions_list = false;
             self.expand_all_tools_list = false;
@@ -1108,16 +1109,16 @@ impl Render for InsightsView {
         let scale_factor = window.scale_factor();
 
         let current_rk = self.current_range_key();
-        let matched_overview = self
-            .overview
-            .as_ref()
-            .filter(|_| self.loaded_overview_range_key.as_deref() == Some(current_rk.as_str()))
-            .cloned();
+        let matched_overview = if self.overview_loading {
+            None
+        } else {
+            self.overview
+                .as_ref()
+                .filter(|_| self.loaded_overview_range_key.as_deref() == Some(current_rk.as_str()))
+                .cloned()
+        };
 
-        let session_count = matched_overview
-            .as_ref()
-            .map(|o| o.range.session_count)
-            .unwrap_or(0);
+        let session_count = matched_overview.as_ref().map(|o| o.range.session_count);
 
         let (date_pre, date_rng) = self.range_trigger_parts();
         let date_menu_open = self.date_menu_open;
@@ -1716,7 +1717,7 @@ impl Render for InsightsView {
                     .text_color(palette.text_primary)
                     .child("上下文洞察"),
             )
-            .children(show_head_stat.then(|| {
+            .children(show_head_stat.then_some(session_count).flatten().map(|n| {
                 div()
                     .flex()
                     .items_center()
@@ -1732,7 +1733,7 @@ impl Render for InsightsView {
                     .child(
                         apply_scale(div(), scale::UI)
                             .text_color(palette.text_muted)
-                            .child(SharedString::from(format!("{session_count} 个会话"))),
+                            .child(SharedString::from(format!("{n} 个会话"))),
                     )
             }));
 
@@ -1914,8 +1915,7 @@ impl Render for InsightsView {
                         .child(err.clone()),
                 );
             } else if !self.direct_session_pin
-                && self.overview_loading
-                && matched_overview.is_none()
+                && (self.overview_loading || matched_overview.is_none())
             {
                 page_body = page_body.child(render_insights_skeleton(
                     InsightsTopic::Session,
@@ -1945,7 +1945,7 @@ impl Render for InsightsView {
                     .text_color(palette.status_danger)
                     .child(err.clone()),
             );
-        } else if self.overview_loading && matched_overview.is_none() {
+        } else if self.overview_loading || matched_overview.is_none() {
             page_body = page_body.child(render_insights_skeleton(
                 self.topic,
                 self.overview_load_started_at,

@@ -1,5 +1,5 @@
 import { Button } from "@heroui/react";
-import { ArrowDown, Check, Copy, GitBranch, GitFork, RotateCcw, X } from "lucide-react";
+import { ArrowDown, Check, Copy, GitFork, LoaderCircle, RotateCcw, X } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { matchToolResults } from "../cards/match-results";
 import { collectDeprecatedRunbooks } from "../cards/special-tool-data";
@@ -739,17 +739,25 @@ export function Conversation({
 				</div>
 				{summarizing && (
 					<output className="summary-pending">
-						<GitBranch size={18} aria-hidden="true" />
-						<span>正在总结所选分支…</span>
-						<Button
-							variant="ghost"
-							isIconOnly
-							className="btn-icon xs-24 summary-cancel"
-							aria-label="取消分支总结"
-							onPress={() => void onCancelSummary()}
-						>
-							<X size={14} aria-hidden="true" />
-						</Button>
+						<LoaderCircle
+							size={16}
+							className="tool-status-icon tool-status-icon--running summary-pending-spin"
+							aria-hidden="true"
+						/>
+						<span className="t-shimmer" data-text="正在总结所选分支…">
+							正在总结所选分支…
+						</span>
+						<ActionTooltip label="取消总结">
+							<Button
+								variant="ghost"
+								isIconOnly
+								className="btn-icon sm-28 summary-cancel"
+								aria-label="取消分支总结"
+								onPress={() => void onCancelSummary()}
+							>
+								<X size={14} aria-hidden="true" />
+							</Button>
+						</ActionTooltip>
 					</output>
 				)}
 				{error && (

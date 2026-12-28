@@ -87,6 +87,20 @@ impl AppShell {
                     .update(cx, |iv, cx| iv.open_for_session(sid_clone, cx));
                 cx.notify();
             }
+            WorkbenchEvent::CancelBranchSummary(sid) => {
+                self.branch_summarizing_sessions.remove(sid);
+                let summarizing = self.branch_summarizing_sessions.clone();
+                self.workbench.update(cx, |wb, cx| {
+                    wb.set_branch_summarizing_sessions(&summarizing, cx)
+                });
+                let c = self.client.clone();
+                let s = sid.clone();
+                cx.spawn(async move |_, _| {
+                    let _ = c.abort_session(s).await;
+                })
+                .detach();
+                cx.notify();
+            }
             WorkbenchEvent::VoicePackNotInstalled => {
                 if self.missing_voice_pack_modal.is_none() {
                     self.missing_voice_pack_modal = Some(MissingVoicePackModalState {
@@ -262,10 +276,18 @@ impl AppShell {
             }
             BranchTreeEvent::SummarizingStarted { session_id } => {
                 self.branch_summarizing_sessions.insert(session_id.clone());
+                let summarizing = self.branch_summarizing_sessions.clone();
+                self.workbench.update(cx, |wb, cx| {
+                    wb.set_branch_summarizing_sessions(&summarizing, cx)
+                });
                 self.return_to_chat(window, cx);
             }
             BranchTreeEvent::SummarizingFinished { session_id } => {
                 self.branch_summarizing_sessions.remove(session_id);
+                let summarizing = self.branch_summarizing_sessions.clone();
+                self.workbench.update(cx, |wb, cx| {
+                    wb.set_branch_summarizing_sessions(&summarizing, cx)
+                });
                 cx.notify();
             }
             BranchTreeEvent::Notice(msg) => {

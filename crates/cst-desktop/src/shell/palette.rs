@@ -229,9 +229,17 @@ impl AppShell {
             PaletteCommandTarget::OpenInsights => {
                 self.sidebar_batch_mode = false;
                 self.sidebar_selected_ids.clear();
+                let session_target = (self.route == ShellRoute::Session)
+                    .then_some(active_sid)
+                    .flatten();
                 self.set_route(ShellRoute::Insights, cx);
-                self.insights_view
-                    .update(cx, |view, cx| view.open_overview(cx));
+                if let Some(sid) = session_target {
+                    self.insights_view
+                        .update(cx, |view, cx| view.open_for_session(Some(sid), cx));
+                } else {
+                    self.insights_view
+                        .update(cx, |view, cx| view.open_overview(cx));
+                }
             }
             PaletteCommandTarget::OpenAllSessions => {
                 self.sidebar_batch_mode = false;
