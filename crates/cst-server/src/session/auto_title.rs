@@ -42,14 +42,24 @@ const MAX_ASSISTANT_TURN_CHARS: usize = 600;
 const SHORT_ASSISTANT_TOOL_FALLBACK_THRESHOLD: usize = 10;
 
 pub const AUTO_TITLE_SYSTEM_PROMPT: &str = "\
-你是电脑排障与日常助手 CST Pilot 的会话标题生成器。请根据对话内容提炼一个简短、准确、自然的会话标题。
+你是电脑排障与日常助手 CST Pilot 的会话标题生成器。请根据对话内容提炼一个简短、准确、自然的中文会话标题。
 
 硬性要求：
 1. 仅输出标题本身一行纯文本，不要输出引号、书名号、方括号、前缀（如「标题：」）、编号、解释或结尾句号。
-2. 严格控制显示宽度在 20 个单位以内（1 个中文或全角字符算 2 单位，1 个英文字母/数字/空格算 1 单位）：纯中文最多 10 个字，纯英文最多 20 个字符，中英混排按比例折算（例如「排查 C 盘空间不足」为 17 单位）。
-3. 直接概括核心问题、对象或任务（如故障现象、系统功能、报错码、软件名或核心诉求），去掉客套话（如「你好」「请问」「帮我看看」）。
-4. 与用户主要语言保持一致；常见技术词、缩写与错误码保留规范写法（如 Wi-Fi、DNS、BitLocker、PowerShell、0x80070005）。
+2. 严格控制长度在 5–8 个汉字以内（绝对不超过 10 个汉字）；中英混排时每 2 个英文/数字/空格折合 1 个汉字，总宽绝不超过 10 个汉字。
+3. 只概括最核心的问题、对象或任务，去掉客套话（如「你好」「请问」「帮我看看」）和冗余尾词（如「方法」「问题」「排查修复」「怎么修」）。
+4. 遇到很长的英文报错名或多个并列故障时，直接用简短概括词替代，不要逐项堆砌；常见缩写与短错误码保留规范写法（如 Wi-Fi、DNS、BitLocker），不要把 PowerShell 简写为易混淆的 PS。
 5. 若对话仅包含寒暄或无明确任务，输出极简短语（如「日常打招呼」）。";
+
+pub const AUTO_TITLE_SYSTEM_PROMPT_EN: &str = "\
+You are the session title generator for CST Pilot, a PC troubleshooting and assistant app. Summarize the conversation into one short, natural title.
+
+Hard rules:
+1. Output ONLY the plain-text title on a single line. No quotes, brackets, prefixes (like \"Title:\"), numbering, explanations, or trailing periods.
+2. Strict length limit: 2–4 words, 10–18 characters total (never exceed 20 characters including spaces).
+3. Match the exact language of the conversation (output English for English conversations; never translate to Chinese).
+4. Capture only the core issue or task. Drop greetings, filler words, and OS build numbers when a short error code or key symptom already identifies the issue.
+5. For pure greetings with no task, output a minimal phrase such as \"Quick Greeting\".";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TitleGenerationMode {
@@ -318,23 +328,12 @@ pub fn clean_raw_title(raw: &str) -> String {
     trimmed_end.trim().to_owned()
 }
 
-/// Truncates a cleaned title at a valid UTF-8 char boundary so that `body + "..."` has total
-/// display-width weight `<= MAX_TITLE_WEIGHT` (`24`).
-pub fn truncate_title_with_ellipsis(cleaned: &str) -> String {
-    if title_weight(cleaned) <= MAX_TITLE_WEIGHT {
-        return cleaned.to_owned();
-    }
-    let mut body = String::new();
-    let mut weight = 0usize;
-    for ch in cleaned.chars() {
-        let w = char_width_weight(ch);
-        if weight + w > TRUNCATED_BODY_MAX_WEIGHT {
-            break;
-        }
-        body.push(ch);
-        weight += w;
-    }
-    let trimmed = body.trim_end_matches(|c: char| {
+fn is_ascii_word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-')
+}
+
+fn trim_truncated_tail(s: &str) -> &str {
+    s.trim_end_matches(|c: char| {
         c.is_whitespace()
             || matches!(
                 c,
@@ -353,8 +352,58 @@ pub fn truncate_title_with_ellipsis(cleaned: &str) -> String {
                     | '“'
                     | '"'
             )
-    });
+    })
+}
+
+/// Truncates a cleaned title at a valid UTF-8 char boundary so that `body + "..."` has total
+/// display-width weight `<= MAX_TITLE_WEIGHT` (`24`). Avoids cutting mid-ASCII-word when a clean
+/// prefix of at least 10 width units remains.
+pub fn truncate_title_with_ellipsis(cleaned: &str) -> String {
+    if title_weight(cleaned) <= MAX_TITLE_WEIGHT {
+        return cleaned.to_owned();
+    }
+    let mut body = String::new();
+    let mut weight = 0usize;
+    let mut next_char = None;
+    for ch in cleaned.chars() {
+        let w = char_width_weight(ch);
+        if weight + w > TRUNCATED_BODY_MAX_WEIGHT {
+            next_char = Some(ch);
+            break;
+        }
+        body.push(ch);
+        weight += w;
+    }
+
+    // If truncation split inside an ASCII word/identifier (e.g. `VIDEO_TD` from `VIDEO_TDR_FAILURE`),
+    // snap back to before that partial token when the remaining prefix is still meaningful (>= 10 units).
+    let mut slice: &str = &body;
+    if let (Some(prev), Some(next)) = (slice.chars().next_back(), next_char)
+        && is_ascii_word_char(prev)
+        && is_ascii_word_char(next)
+    {
+        let snapped = trim_truncated_tail(slice.trim_end_matches(is_ascii_word_char));
+        if title_weight(snapped) >= 10 {
+            slice = snapped;
+        }
+    }
+
+    let trimmed = trim_truncated_tail(slice);
     format!("{trimmed}...")
+}
+
+fn contains_cjk(s: &str) -> bool {
+    s.chars().any(|c| {
+        matches!(
+            c as u32,
+            0x3400..=0x4DBF
+                | 0x4E00..=0x9FFF
+                | 0xF900..=0xFAFF
+                | 0x20000..=0x2FFFF
+                | 0x3040..=0x30FF
+                | 0xAC00..=0xD7AF
+        )
+    })
 }
 
 /// Returns `true` if the active branch already has at least one normally completed (`Stop`)
@@ -505,8 +554,16 @@ pub fn extract_title_context(branch: &[SessionEntry], mode: TitleGenerationMode)
         }
     };
 
-    let mut formatted_turns: Vec<String> = Vec::new();
-    for (idx, turn) in selected.iter().enumerate() {
+    struct SanitizedTurn<'a> {
+        user_clean: String,
+        assistant_clean: String,
+        has_images: bool,
+        include_tools_fallback: bool,
+        tool_names: &'a [String],
+    }
+
+    let mut prepared: Vec<SanitizedTurn<'_>> = Vec::new();
+    for turn in &selected {
         let raw_user = turn.user_parts.join("\n");
         let raw_assistant = turn.assistant_parts.join("\n");
         let user_clean = sanitize_dialog_fragment(&raw_user, MAX_USER_TURN_CHARS);
@@ -519,35 +576,86 @@ pub fn extract_title_context(branch: &[SessionEntry], mode: TitleGenerationMode)
         if user_clean.is_empty() && assistant_clean.is_empty() && !include_tools_fallback {
             continue;
         }
+        prepared.push(SanitizedTurn {
+            user_clean,
+            assistant_clean,
+            has_images: turn.has_images,
+            include_tools_fallback,
+            tool_names: &turn.tool_names,
+        });
+    }
 
+    if prepared.is_empty() {
+        return None;
+    }
+
+    let has_any_text = prepared
+        .iter()
+        .any(|t| !t.user_clean.is_empty() || !t.assistant_clean.is_empty());
+    let has_any_cjk = prepared
+        .iter()
+        .any(|t| contains_cjk(&t.user_clean) || contains_cjk(&t.assistant_clean));
+    let use_english_labels = has_any_text && !has_any_cjk;
+
+    let mut formatted_turns: Vec<String> = Vec::new();
+    for (idx, turn) in prepared.iter().enumerate() {
         let mut lines = Vec::new();
-        if selected.len() > 1 {
-            lines.push(format!("[第 {} 轮]", idx + 1));
+        if prepared.len() > 1 {
+            if use_english_labels {
+                lines.push(format!("[Turn {}]", idx + 1));
+            } else {
+                lines.push(format!("[第 {} 轮]", idx + 1));
+            }
         }
-        if !user_clean.is_empty() {
-            lines.push(format!("用户：{user_clean}"));
+        if !turn.user_clean.is_empty() {
+            if use_english_labels {
+                lines.push(format!("User: {}", turn.user_clean));
+            } else {
+                lines.push(format!("用户：{}", turn.user_clean));
+            }
         } else if turn.has_images {
-            lines.push("用户：[截图]".to_owned());
+            if use_english_labels {
+                lines.push("User: [Screenshot]".to_owned());
+            } else {
+                lines.push("用户：[截图]".to_owned());
+            }
         }
-        if !assistant_clean.is_empty() {
-            lines.push(format!("助手：{assistant_clean}"));
+        if !turn.assistant_clean.is_empty() {
+            if use_english_labels {
+                lines.push(format!("Assistant: {}", turn.assistant_clean));
+            } else {
+                lines.push(format!("助手：{}", turn.assistant_clean));
+            }
         }
-        if include_tools_fallback {
-            lines.push(format!("调用工具：{}", turn.tool_names.join("、")));
+        if turn.include_tools_fallback {
+            if use_english_labels {
+                lines.push(format!("Tools: {}", turn.tool_names.join(", ")));
+            } else {
+                lines.push(format!("调用工具：{}", turn.tool_names.join("、")));
+            }
         }
         formatted_turns.push(lines.join("\n"));
     }
 
-    if formatted_turns.is_empty() {
-        None
+    Some(formatted_turns.join("\n\n"))
+}
+
+pub fn select_system_prompt(conversation_context: &str) -> &'static str {
+    if contains_cjk(conversation_context) {
+        AUTO_TITLE_SYSTEM_PROMPT
     } else {
-        Some(formatted_turns.join("\n\n"))
+        AUTO_TITLE_SYSTEM_PROMPT_EN
     }
 }
 
 pub fn build_initial_user_prompt(conversation_context: &str) -> String {
+    if !contains_cjk(conversation_context) {
+        return format!(
+            "Summarize this conversation into one short English title (2–4 words, max 18 chars; single plain-text line, no quotes or period):\n\n<conversation>\n{conversation_context}\n</conversation>"
+        );
+    }
     format!(
-        "请根据以下对话内容提炼一个简短的会话标题（纯中文最多 10 字，纯英文最多 20 字符，中英混排总宽度不超过 20 单位，仅输出一行纯文本标题）：\n\n<conversation>\n{conversation_context}\n</conversation>"
+        "请用 5–8 个汉字（含英文按每 2 字符折 1 汉字，绝不超过 10 汉字宽）概括以下对话，仅输出一行纯文本中文标题，不要引号、前缀或冗余尾词：\n\n<conversation>\n{conversation_context}\n</conversation>"
     )
 }
 
@@ -556,13 +664,24 @@ pub fn build_retry_user_prompt(
     previous_candidate: &str,
     previous_weight: usize,
 ) -> String {
+    if !contains_cjk(conversation_context) {
+        if previous_candidate.is_empty() {
+            return format!(
+                "Previous output was empty. Output one concise plain-text title in the same language (2–4 words, <= 18 chars, no quotes or explanation):\n\n<conversation>\n{conversation_context}\n</conversation>"
+            );
+        }
+        return format!(
+            "Previous title \"{previous_candidate}\" is too long ({previous_weight} chars, limit 24). Drop secondary details or version numbers and rewrite in 2–3 words (<= 16 chars), plain text only:\n\n<conversation>\n{conversation_context}\n</conversation>"
+        );
+    }
     if previous_candidate.is_empty() {
         format!(
-            "上次输出为空。请根据下方对话重新仅输出一行纯文本会话标题，纯中文最多 10 字（或等宽 20 个西文字符），不要引号、前缀或解释：\n\n<conversation>\n{conversation_context}\n</conversation>"
+            "上次输出为空。请用 5–8 个汉字重新概括下方对话，仅输出一行纯文本标题，不要引号、前缀或解释：\n\n<conversation>\n{conversation_context}\n</conversation>"
         )
     } else {
+        let approx_cn = previous_weight.div_ceil(2);
         format!(
-            "上次生成的标题「{previous_candidate}」过长（{previous_weight} 单位，超过 24 单位上限）。请大幅精简后重写：纯中文严格控制在 6–10 个字以内，总宽度不超过 20 单位（1 中文=2，1 英文/数字/空格=1），仅输出一行纯文本标题，不要引号或解释：\n\n<conversation>\n{conversation_context}\n</conversation>"
+            "上次标题「{previous_candidate}」过长（约 {approx_cn} 汉字宽，超出 12 汉字上限）。请删去次要细节或长报错名，压缩到 5–8 个汉字以内重写，仅输出一行纯文本标题：\n\n<conversation>\n{conversation_context}\n</conversation>"
         )
     }
 }
@@ -580,6 +699,7 @@ pub async fn generate_title_with_executor(
     } else {
         Some(64)
     };
+    let system_prompt = select_system_prompt(conversation_context);
 
     // Attempt 1
     let prompt_1 = build_initial_user_prompt(conversation_context);
@@ -588,7 +708,7 @@ pub async fn generate_title_with_executor(
             model,
             AuxLlmRequest {
                 kind: "auto_title",
-                system_prompt: AUTO_TITLE_SYSTEM_PROMPT,
+                system_prompt,
                 user_prompt: &prompt_1,
                 temperature: 0.2,
                 max_tokens,
@@ -617,7 +737,7 @@ pub async fn generate_title_with_executor(
             model,
             AuxLlmRequest {
                 kind: "auto_title_retry",
-                system_prompt: AUTO_TITLE_SYSTEM_PROMPT,
+                system_prompt,
                 user_prompt: &prompt_2,
                 temperature: 0.1,
                 max_tokens,
@@ -859,6 +979,42 @@ mod tests {
         let truncated_en = truncate_title_with_ellipsis(long_en);
         assert!(truncated_en.ends_with("..."));
         assert!(title_weight(&truncated_en) <= MAX_TITLE_WEIGHT);
+        assert_eq!(truncated_en, "Troubleshooting...");
+
+        let mixed_code = "显卡驱动蓝屏 VIDEO_TDR_FAILURE";
+        let truncated_mixed = truncate_title_with_ellipsis(mixed_code);
+        assert_eq!(truncated_mixed, "显卡驱动蓝屏...");
+        assert!(title_weight(&truncated_mixed) <= MAX_TITLE_WEIGHT);
+    }
+
+    #[test]
+    fn english_dialog_uses_english_labels_and_prompts() {
+        let branch = vec![
+            msg_entry(
+                "u1",
+                AgentMessage::User(UserMessage::new(
+                    "My Windows 11 laptop crashes with WHEA_UNCORRECTABLE_ERROR.",
+                )),
+            ),
+            msg_entry(
+                "a1",
+                assistant_msg(
+                    vec![ContentBlock::Text(TextContent::new(
+                        "Check Event Viewer and disable PCIe ASPM.",
+                    ))],
+                    StopReason::Stop,
+                ),
+            ),
+        ];
+        let ctx = extract_title_context(&branch, TitleGenerationMode::Automatic).unwrap();
+        assert!(ctx.contains("User: My Windows 11 laptop"));
+        assert!(ctx.contains("Assistant: Check Event Viewer"));
+        assert!(!ctx.contains("用户："));
+        assert_eq!(select_system_prompt(&ctx), AUTO_TITLE_SYSTEM_PROMPT_EN);
+        let p1 = build_initial_user_prompt(&ctx);
+        assert!(p1.contains("Summarize this conversation into one short English title"));
+        let p2 = build_retry_user_prompt(&ctx, "Too Long English Title Here Exceeding Limit", 43);
+        assert!(p2.contains("rewrite in 2–3 words"));
     }
 
     #[test]
@@ -1034,7 +1190,7 @@ mod tests {
         assert!(res.title.ends_with("..."));
         assert!(title_weight(&res.title) <= MAX_TITLE_WEIGHT);
         assert_eq!(exec.prompts.lock().unwrap().len(), 2);
-        assert!(exec.prompts.lock().unwrap()[1].contains("超过 24 单位上限"));
+        assert!(exec.prompts.lock().unwrap()[1].contains("超出 12 汉字上限"));
     }
 
     #[tokio::test]
