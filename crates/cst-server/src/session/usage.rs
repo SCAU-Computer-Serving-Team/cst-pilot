@@ -1,17 +1,19 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use cst_os::Storage;
 use pi_agent::AgentMessage;
 use pi_ai::StopReason;
 use pi_session::{
-    AgentSession, ContextBreakdown, ContextUsageSource, FileEntry, LiveContextUsage, SessionEntry,
-    SessionManager, find_latest_response, is_virtual_model, live_context_usage_for_branch,
-    parse_session_entry_line,
+    ContextBreakdown, ContextUsageSource, FileEntry, LiveContextUsage, SessionEntry,
+    SessionManager, find_latest_response, is_virtual_model,
+    live_context_usage_for_branch_with_options, parse_session_entry_line,
 };
 use serde::Serialize;
 
+use super::insights::{SessionTotalsSummary, compute_session_totals_summary};
 use super::{SessionPool, SessionPoolError, default_model_reference, explicit_model};
 use crate::locks::StorageError;
 
@@ -56,6 +58,8 @@ pub struct SessionUsagePayload {
     pub leaf_id: Option<String>,
     pub context_usage: Option<LiveContextUsage>,
     pub usage: SessionUsageSummary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_totals: Option<SessionTotalsSummary>,
 }
 
 /// 沿当前活跃分支逆序计算缓存命中率与用量：
@@ -123,19 +127,6 @@ pub fn compute_branch_usage(branch: &[SessionEntry]) -> SessionUsageSummary {
     }
 }
 
-pub fn build_session_usage_payload(
-    session_id: &str,
-    session: &AgentSession,
-) -> SessionUsagePayload {
-    session.with_live_context_branch(0, |leaf_id, branch, context_usage| SessionUsagePayload {
-        revision: 0,
-        session_id: session_id.to_owned(),
-        leaf_id: leaf_id.map(str::to_owned),
-        context_usage,
-        usage: compute_branch_usage(&branch),
-    })
-}
-
 fn session_not_found() -> SessionPoolError {
     SessionPoolError::NotFound("会话不存在或 ID 不唯一".to_owned())
 }
@@ -150,31 +141,53 @@ fn parse_line(line: &[u8]) -> Option<FileEntry> {
         .and_then(parse_session_entry_line)
 }
 
-fn has_session_id(file: &mut File, id: &str) -> bool {
+/// 有界读取首个非空头部并提取会话 ID，确保概览枚举与单会话读取对前导空白和重名 ID 判定完全一致（R3-P0-02）。
+fn read_session_header_id_bounded(file: &mut File) -> Option<String> {
     const HEADER_LIMIT: u64 = 1024 * 1024;
     let mut header = BufReader::new(file.take(HEADER_LIMIT + 1));
     let mut line = Vec::new();
-    let mut scanned = 0;
+    let mut scanned = 0u64;
     loop {
         line.clear();
         let Ok(n) = header.read_until(b'\n', &mut line) else {
-            return false;
+            return None;
         };
         scanned += n as u64;
         if n == 0 || scanned > HEADER_LIMIT {
-            return false;
+            return None;
         }
         if !line.iter().all(u8::is_ascii_whitespace) {
-            return matches!(parse_line(&line), Some(FileEntry::Session(h)) if h.id == id);
+            return match parse_line(&line) {
+                Some(FileEntry::Session(h)) if !h.id.is_empty() => Some(h.id),
+                _ => None,
+            };
         }
     }
 }
 
-fn read_saved_manager(
+fn has_session_id(file: &mut File, id: &str) -> bool {
+    read_session_header_id_bounded(file).as_deref() == Some(id)
+}
+
+pub(super) fn read_saved_manager(
     root: &Path,
     data: &Path,
     id: &str,
 ) -> Result<Option<SessionManager>, SessionPoolError> {
+    let cancel = tokio_util::sync::CancellationToken::new();
+    read_saved_manager_with_cancel(root, data, id, &cancel)
+}
+
+/// 支持取消检查的受限目录单会话读取，保证断开连接时目录扫描与行读取都能及时中止（R3-P1-04）。
+pub(super) fn read_saved_manager_with_cancel(
+    root: &Path,
+    data: &Path,
+    id: &str,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<Option<SessionManager>, SessionPoolError> {
+    if cancel.is_cancelled() {
+        return Err(SessionPoolError::Conflict("请求已取消".to_owned()));
+    }
     if !data.join("sessions").exists() {
         return Ok(None);
     }
@@ -199,6 +212,9 @@ fn read_saved_manager(
     }
     let mut matched = None;
     for dir in dirs {
+        if cancel.is_cancelled() {
+            return Err(SessionPoolError::Conflict("请求已取消".to_owned()));
+        }
         let Ok(_pin) = storage.pin_directory(&dir, false) else {
             continue;
         };
@@ -206,6 +222,9 @@ fn read_saved_manager(
             continue;
         };
         for entry in entries.filter_map(Result::ok) {
+            if cancel.is_cancelled() {
+                return Err(SessionPoolError::Conflict("请求已取消".to_owned()));
+            }
             let path = entry.path();
             if path.extension().and_then(|s| s.to_str()) != Some("jsonl") {
                 continue;
@@ -225,7 +244,12 @@ fn read_saved_manager(
     let mut reader = BufReader::new(file);
     let mut entries = Vec::new();
     let mut line = Vec::new();
+    let mut lines_read = 0usize;
     while reader.read_until(b'\n', &mut line).map_err(usage_io)? != 0 {
+        if lines_read & 63 == 0 && cancel.is_cancelled() {
+            return Err(SessionPoolError::Conflict("请求已取消".to_owned()));
+        }
+        lines_read += 1;
         if let Some(entry) = parse_line(&line) {
             entries.push(entry);
         }
@@ -244,52 +268,300 @@ fn read_saved_manager(
         .map_err(|err| SessionPoolError::Conflict(err.to_string()))
 }
 
+/// 核对指定会话 ID 在受限磁盘目录中是否存在两份及以上有效 JSONL，供已加载活动槽复核重名（R3-P0-02）。
+/// 0 份（未落盘内存会话）或 1 份返回 `Ok(false)`；>= 2 份返回 `Ok(true)`。
+pub(super) fn is_duplicate_saved_session_id_safe(
+    root: &Path,
+    data: &Path,
+    id: &str,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<bool, SessionPoolError> {
+    if cancel.is_cancelled() {
+        return Err(SessionPoolError::Conflict("请求已取消".to_owned()));
+    }
+    if !data.join("sessions").exists() {
+        return Ok(false);
+    }
+    let (anchor, rel) = data
+        .strip_prefix(root)
+        .map_or((data, Path::new("")), |rel| (root, rel));
+    let storage = Storage::new(anchor).map_err(SessionPoolError::Conflict)?;
+    let relative = rel.join("sessions");
+    let _root_pin = storage
+        .pin_directory(&relative, false)
+        .map_err(SessionPoolError::Conflict)?;
+    let sessions_dir = storage.root.join(&relative);
+    let mut dirs = vec![relative];
+    for entry in fs::read_dir(&sessions_dir)
+        .map_err(usage_io)?
+        .filter_map(Result::ok)
+    {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            dirs.push(dirs[0].join(entry.file_name()));
+        }
+    }
+    let mut hits = 0usize;
+    for dir in dirs {
+        if cancel.is_cancelled() {
+            return Err(SessionPoolError::Conflict("请求已取消".to_owned()));
+        }
+        let Ok(_pin) = storage.pin_directory(&dir, false) else {
+            continue;
+        };
+        let Ok(entries) = fs::read_dir(storage.root.join(&dir)) else {
+            continue;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            if cancel.is_cancelled() {
+                return Err(SessionPoolError::Conflict("请求已取消".to_owned()));
+            }
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let Ok(Some(mut file)) = storage.open_read(&path) else {
+                continue;
+            };
+            if has_session_id(&mut file, id) {
+                hits += 1;
+                if hits >= 2 {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// 复用与 `read_saved_manager` 一致的目录固定、防符号链接逃逸、有界首个非空头部与重名拒绝规则，
+/// 返回 `(唯一合法会话路径表, 磁盘重名 ID 集合)`，供概览同时拦截冷会话与已加载活动槽的重名（R3-P0-02 / R3-P1-04）。
+pub(super) fn scan_saved_session_paths_safe(
+    root: &Path,
+    data: &Path,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<(BTreeMap<String, PathBuf>, BTreeSet<String>), SessionPoolError> {
+    if !data.join("sessions").exists() {
+        return Ok((BTreeMap::new(), BTreeSet::new()));
+    }
+    let (anchor, rel) = data
+        .strip_prefix(root)
+        .map_or((data, Path::new("")), |rel| (root, rel));
+    let storage = Storage::new(anchor).map_err(SessionPoolError::Conflict)?;
+    let relative = rel.join("sessions");
+    let _root_pin = storage
+        .pin_directory(&relative, false)
+        .map_err(SessionPoolError::Conflict)?;
+    let sessions_dir = storage.root.join(&relative);
+    let mut dirs = vec![relative];
+    for entry in fs::read_dir(&sessions_dir)
+        .map_err(usage_io)?
+        .filter_map(Result::ok)
+    {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            dirs.push(dirs[0].join(entry.file_name()));
+        }
+    }
+
+    let mut seen_paths: BTreeMap<String, Option<PathBuf>> = BTreeMap::new();
+    let mut duplicate_ids: BTreeSet<String> = BTreeSet::new();
+    for dir in dirs {
+        if cancel.is_cancelled() {
+            return Err(SessionPoolError::Conflict("请求已取消".to_owned()));
+        }
+        let Ok(_pin) = storage.pin_directory(&dir, false) else {
+            continue;
+        };
+        let Ok(entries) = fs::read_dir(storage.root.join(&dir)) else {
+            continue;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            if cancel.is_cancelled() {
+                return Err(SessionPoolError::Conflict("请求已取消".to_owned()));
+            }
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let Ok(Some(mut file)) = storage.open_read(&path) else {
+                continue;
+            };
+            let Some(header_id) = read_session_header_id_bounded(&mut file) else {
+                continue;
+            };
+            if !super::attachments::is_valid_session_id_key(&header_id) {
+                continue;
+            }
+            seen_paths
+                .entry(header_id.clone())
+                .and_modify(|slot| {
+                    *slot = None;
+                    duplicate_ids.insert(header_id.clone());
+                })
+                .or_insert(Some(path));
+        }
+    }
+
+    let unique = seen_paths
+        .into_iter()
+        .filter_map(|(id, path_opt)| path_opt.map(|p| (id, p)))
+        .collect();
+    Ok((unique, duplicate_ids))
+}
+
+/// 按安全固定目录单文件流式解析已保存会话，支持行级取消检查，供概览逐文件聚合后立即释放内存（R3-P1-04）。
+pub(super) fn load_saved_manager_from_path_safe(
+    root: &Path,
+    data: &Path,
+    expected_id: &str,
+    path: &Path,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<Option<SessionManager>, SessionPoolError> {
+    if cancel.is_cancelled() {
+        return Err(SessionPoolError::Conflict("请求已取消".to_owned()));
+    }
+    let (anchor, rel) = data
+        .strip_prefix(root)
+        .map_or((data, Path::new("")), |rel| (root, rel));
+    let storage = Storage::new(anchor).map_err(SessionPoolError::Conflict)?;
+    let relative = rel.join("sessions");
+    let _root_pin = storage
+        .pin_directory(&relative, false)
+        .map_err(SessionPoolError::Conflict)?;
+    if let Ok(rel_file) = path.strip_prefix(&storage.root)
+        && let Some(parent) = rel_file.parent()
+    {
+        let _parent_pin = storage
+            .pin_directory(parent, false)
+            .map_err(SessionPoolError::Conflict)?;
+    }
+    let Ok(Some(file)) = storage.open_read(path) else {
+        return Ok(None);
+    };
+    let mut reader = BufReader::new(file);
+    let mut entries = Vec::new();
+    let mut line = Vec::new();
+    let mut lines_read = 0usize;
+    loop {
+        if lines_read & 63 == 0 && cancel.is_cancelled() {
+            return Err(SessionPoolError::Conflict("请求已取消".to_owned()));
+        }
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) => break,
+            Ok(_) => {
+                lines_read += 1;
+                if let Some(entry) = parse_line(&line) {
+                    entries.push(entry);
+                }
+                line.clear();
+            }
+            Err(_) => return Ok(None),
+        }
+    }
+    let Some(FileEntry::Session(header)) = entries.first() else {
+        return Ok(None);
+    };
+    if header.id != expected_id {
+        return Ok(None);
+    }
+    Ok(SessionManager::in_memory(header.cwd.clone(), None, Some(entries)).ok())
+}
+
 impl SessionPool {
     /// Read a loaded session or project a saved transcript without opening a writer or inbox.
     pub async fn read_session_usage(
         &self,
         id: &str,
     ) -> Result<SessionUsagePayload, SessionPoolError> {
-        let _loading = self.load_locks.lock(id).await;
+        let loading = self.load_locks.lock(id).await;
         if self.is_deleted_sync(id)? {
             return Err(session_not_found());
         }
         let loaded = self.slots.lock().await.get(id).cloned();
         if let Some(slot) = loaded {
-            return Ok(slot.context_monitor.current_payload(slot.session()));
+            // 一次加锁原子取得 leafId、branch、contextUsage、usage 与 revision，避免切分支后错配（R3-P1-10）。
+            let (leaf_id, branch, context_usage, usage, revision) =
+                slot.context_monitor.snapshot_fields(slot.session());
+            drop(loading);
+            let kit = self.host.kit();
+            let kit_root = kit.root().to_owned();
+            let data_dir = kit.data_dir().to_owned();
+            let runtime = self.host.auth().runtime().clone();
+            let sid = id.to_owned();
+            let totals = tokio::task::spawn_blocking(move || -> Result<_, SessionPoolError> {
+                let cancel = tokio_util::sync::CancellationToken::new();
+                // 即使会话已加载在内存槽中，若磁盘出现重名文件也一律拒绝（R3-P0-02）。
+                if is_duplicate_saved_session_id_safe(&kit_root, &data_dir, &sid, &cancel)? {
+                    return Err(session_not_found());
+                }
+                Ok(compute_session_totals_summary(
+                    &kit_root, &data_dir, &runtime, &sid, &branch,
+                ))
+            })
+            .await
+            .map_err(|_| SessionPoolError::Conflict("计算会话累计任务异常退出".to_owned()))??;
+            return Ok(SessionUsagePayload {
+                revision,
+                session_id: id.to_owned(),
+                leaf_id,
+                context_usage,
+                usage,
+                session_totals: Some(totals),
+            });
         }
+        drop(loading);
 
         let kit = self.host.kit();
         let root = kit.root().to_owned();
         let data = kit.data_dir().to_owned();
         let saved_id = id.to_owned();
-        let saved =
-            tokio::task::spawn_blocking(move || read_saved_manager(&root, &data, &saved_id))
-                .await
-                .map_err(|_| SessionPoolError::Conflict("读取会话用量任务异常退出".to_owned()))??;
-        let runtime = self.host.auth().runtime();
-        let default_model = || default_model_reference(&self.settings_manager());
-        let (leaf_id, usage, context_usage) = if let Some(manager) = saved {
+        let runtime_clone = self.host.auth().runtime().clone();
+        let default_ref = default_model_reference(&self.settings_manager());
+        let saved_result = tokio::task::spawn_blocking(move || -> Result<_, SessionPoolError> {
+            let Some(manager) = read_saved_manager(&root, &data, &saved_id)? else {
+                return Ok(None);
+            };
             let branch = manager.get_branch(None);
-            let projection = manager.build_session_projection();
+            let mut projection = manager.build_session_projection();
+            cst_kit::image_context::expand_image_env_contexts(&branch, &mut projection.messages);
             let (provider, model_id) = projection
                 .model
                 .as_ref()
                 .map(|model| (model.provider.clone(), model.model_id.clone()))
-                .unwrap_or_else(default_model);
-            let model = explicit_model(runtime, &provider, &model_id);
+                .unwrap_or(default_ref);
+            let model = explicit_model(&runtime_clone, &provider, &model_id);
             let window = if is_virtual_model(&model) {
                 find_latest_response(&projection.messages)
-                    .and_then(|reply| runtime.get_model(&reply.provider, &reply.model))
+                    .and_then(|reply| runtime_clone.get_model(&reply.provider, &reply.model))
                     .map_or(model.context_window, |physical| physical.context_window)
             } else {
                 model.context_window
             };
-            (
+            let totals =
+                compute_session_totals_summary(&root, &data, &runtime_clone, &saved_id, &branch);
+            let empty_hooks = HashMap::new();
+            let skills_root = root.join("app").join("skills");
+            let session_cwd = Path::new(manager.get_cwd());
+            Ok(Some((
                 manager.get_leaf_id().map(str::to_owned),
                 compute_branch_usage(&branch),
-                live_context_usage_for_branch(&projection, &branch, window, 0),
-            )
+                live_context_usage_for_branch_with_options(
+                    &projection,
+                    &branch,
+                    window,
+                    0,
+                    Some(&empty_hooks),
+                    Some(&skills_root),
+                    Some(session_cwd),
+                ),
+                Some(totals),
+            )))
+        })
+        .await
+        .map_err(|_| SessionPoolError::Conflict("读取会话用量任务异常退出".to_owned()))??;
+        let runtime = self.host.auth().runtime();
+        let default_model = || default_model_reference(&self.settings_manager());
+        let (leaf_id, usage, context_usage, session_totals) = if let Some(computed) = saved_result {
+            computed
         } else {
             let unflushed = self.read_unflushed_sync(id);
             if unflushed.is_none()
@@ -313,7 +585,12 @@ impl SessionPool {
                 streaming_delta_tokens: 0,
                 breakdown: ContextBreakdown::default(),
             });
-            (None, compute_branch_usage(&[]), context)
+            (
+                None,
+                compute_branch_usage(&[]),
+                context,
+                Some(SessionTotalsSummary::default()),
+            )
         };
         Ok(SessionUsagePayload {
             revision: 0,
@@ -321,6 +598,7 @@ impl SessionPool {
             leaf_id,
             context_usage,
             usage,
+            session_totals,
         })
     }
 }
@@ -399,6 +677,9 @@ mod tests {
             first_kept_entry_id: id.to_owned(),
             first_kept_entry_index: None,
             tokens_before: 20_000,
+            tokens_after: None,
+            duration_ms: None,
+            trigger: None,
             details: None,
             from_hook: None,
             system_message: None,

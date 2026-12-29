@@ -9,6 +9,7 @@
 pub const DESKTOP_SHELL_ROUTES: &[&str] = &[
     "Home",
     "Session",
+    "Insights",
     "AllSessions",
     "Settings",
     "Login",
@@ -78,6 +79,7 @@ pub const WEB_ROUTES: &[&str] = &[
     "/",
     "/_export",
     "/account",
+    "/insights",
     "/login",
     "/s/:sessionId",
     "/s/:sessionId/export",
@@ -101,6 +103,7 @@ pub fn desktop_route_key(route: cst_desktop::shell::sidebar::ShellRoute) -> &'st
     match route {
         ShellRoute::Home => "Home",
         ShellRoute::Session => "Session",
+        ShellRoute::Insights => "Insights",
         ShellRoute::AllSessions => "AllSessions",
         ShellRoute::Settings => "Settings",
         ShellRoute::Login => "Login",

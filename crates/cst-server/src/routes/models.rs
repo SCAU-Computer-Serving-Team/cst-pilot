@@ -141,7 +141,7 @@ pub async fn handle_models_route(
 
         let usage = slot
             .as_ref()
-            .map(|s| crate::session::usage::build_session_usage_payload(&s.id, s.session()));
+            .map(|s| s.context_monitor.current_payload(s.session()));
         let (def_prov, def_mid) = default_model_reference(&settings);
         let default_model = explicit_model(runtime, &def_prov, &def_mid);
         let selected_model = slot

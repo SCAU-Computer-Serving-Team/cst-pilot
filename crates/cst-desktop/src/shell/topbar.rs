@@ -572,7 +572,7 @@ pub fn render_topbar(
                             .opacity(0.01 + 0.99 * p_dash)
                             .child(topbar_icon_btn(
                                 "topbar-dashboard-btn",
-                                "仪表盘",
+                                "上下文洞察",
                                 IconName::LayoutDashboard,
                                 palette.text_secondary,
                                 palette,

@@ -93,6 +93,8 @@ pub struct Collector {
     thinking: String,
     saw_response: bool,
     billing_attempt: Option<usize>,
+    last_request_meta: Option<(String, Option<String>, u64)>,
+    turn_billing_attempts: Vec<usize>,
     pending: BTreeMap<String, PendingTool>,
 }
 impl Collector {
@@ -124,6 +126,8 @@ impl Collector {
             thinking: String::new(),
             saw_response: false,
             billing_attempt: None,
+            last_request_meta: None,
+            turn_billing_attempts: Vec::new(),
             pending: BTreeMap::new(),
         }
     }
@@ -138,14 +142,34 @@ impl Collector {
     }
     pub fn turn_start(&mut self, at: u64) {
         self.turn_start = Some(at);
+        self.last_request_meta = None;
+        self.turn_billing_attempts.clear();
         self.activity(at);
     }
     /// Invoked for every HTTP attempt via before_provider_headers, including internal retries.
     pub fn before_request(&mut self, provider: &str, thinking: &str, at: u64) {
+        self.before_request_with_model(provider, None, thinking, at);
+    }
+    pub fn before_request_with_model(
+        &mut self,
+        provider: &str,
+        model: Option<&str>,
+        thinking: &str,
+        at: u64,
+    ) {
         self.thinking = thinking.into();
         self.saw_response = false;
+        let model_owned = model
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(str::to_owned);
+        self.last_request_meta = Some((provider.to_owned(), model_owned.clone(), at));
         self.billing_attempt = if provider == "cstoa" {
-            Some(self.billing.start())
+            let idx = self
+                .billing
+                .start_with_meta(model_owned.as_deref(), Some(at));
+            self.turn_billing_attempts.push(idx);
+            Some(idx)
         } else {
             None
         };
@@ -162,12 +186,27 @@ impl Collector {
                 1,
             );
         }
+        let id = headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("x-oneapi-request-id"))
+            .map(|(_, value)| value.as_str());
         if let Some(attempt) = self.billing_attempt.take() {
-            let id = headers
-                .iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case("x-oneapi-request-id"))
-                .map(|(_, value)| value.as_str());
             self.billing.finish(attempt, id);
+        } else if let Some((ref provider, ref model, send_at)) = self.last_request_meta
+            && provider == "cstoa"
+        {
+            // 协议内部重试/线程回退产生二次响应时，沿用发送前时间且标为非权威响应时间，避免跨午夜移账（R2-P1-02 / R2-P1-03）。
+            let model_auth = model
+                .as_deref()
+                .is_some_and(|m| !m.is_empty() && !m.eq_ignore_ascii_case("cstoa"));
+            let idx = self.billing.start_with_provenance(
+                model.as_deref(),
+                model_auth,
+                Some(send_at),
+                false,
+            );
+            self.turn_billing_attempts.push(idx);
+            self.billing.finish(idx, id);
         }
         self.activity(at);
     }
@@ -182,7 +221,14 @@ impl Collector {
         }
         add(&mut self.metrics.turns, 1);
         self.activity(at);
+        let attempts = std::mem::take(&mut self.turn_billing_attempts);
         if let Some(message) = message {
+            if message.provider == "cstoa" {
+                for attempt in attempts {
+                    self.billing
+                        .set_model_if_missing_or_virtual(attempt, Some(message.model.as_str()));
+                }
+            }
             let thinking = self.thinking.clone();
             let key = (
                 message.provider.clone(),
@@ -248,6 +294,8 @@ impl Collector {
         }
         self.thinking.clear();
         self.billing_attempt = None;
+        self.last_request_meta = None;
+        self.turn_billing_attempts.clear();
     }
     pub fn compact(&mut self, tokens: u64, overflow: bool) {
         add(&mut self.metrics.compactions, 1);

@@ -84,7 +84,7 @@ test("Web 画布顶层按 00A–00F/00H 母版与 01–07 业务区收纳且分�
   assert.deepEqual(
     sections.map((section) => section.children.slice(1).map((group) => group.name)),
     [
-      ["主页", "对话", "对话中的工具", "状态提示与通道状态", "输入与快捷面板", "仪表盘"],
+      ["主页", "对话", "对话中的工具", "状态提示与通道状态", "输入与快捷面板"],
       ["全部会话", "分支树", "会话导出", "侧栏搜索"],
       ["常规", "提供商", "模型偏好", "快捷键", "工具配置", "截图设置"],
       ["登录", "CSTOA 登录", "账号"],
@@ -93,6 +93,12 @@ test("Web 画布顶层按 00A–00F/00H 母版与 01–07 业务区收纳且分�
       ["普通工具", "整机概览", "BitLocker", "命令清单", "联网检索", "脚本沙箱"],
     ],
   );
+  const insightsSection = roots.find((node) => node.name === "09 · 上下文洞察");
+  assert.ok(insightsSection, "缺少 Web 端 09 · 上下文洞察 分区");
+  assert.equal(insightsSection.children[0].name, "主区标题栏", "09 · 上下文洞察 缺少主区标题栏");
+  for (const other of roots.filter((node) => /^0[1-8] ·/.test(node.name ?? ""))) {
+    assert.equal(overlapsRect(insightsSection, other), false, `09 · 上下文洞察 与 ${other.name} 重叠`);
+  }
   for (const section of sections) {
     assert.equal(section.children[0].name, "主区标题栏", `${section.name} 缺少主区标题栏`);
     for (const other of sections.filter((node) => node !== section)) {
@@ -173,4 +179,25 @@ test("设置分区四类子页齐全，自定义提供商与模型偏好互不�
     assert.notEqual(node.content?.includes("□"), true, "能力项不使用文本勾选框");
     assert.notEqual(node.content?.includes("▾"), true, "下拉指示不使用文本符号");
   }
+});
+
+test("M4-P2-04：上下文洞察手动深色与跟随系统深色 26 项 --insight-* 局部色板完全一致", () => {
+  const css = readFileSync(new URL("../web/frontend/app/insights/insights.css", import.meta.url), "utf8");
+  const extractVars = (block) => {
+    const vars = {};
+    for (const match of block.matchAll(/(--insight-[a-z0-9-]+)\s*:\s*([^;]+);/gi)) {
+      vars[match[1]] = match[2].trim().toUpperCase();
+    }
+    return vars;
+  };
+  const manualMatch = css.match(/:root\[data-theme="dark"\]\s+\.ci-page\s*\{([\s\S]*?)\}/);
+  const systemMatch = css.match(
+    /@media\s*\(prefers-color-scheme:\s*dark\)\s*\{\s*:root\[data-theme="system"\]\s+\.ci-page\s*\{([\s\S]*?)\}\s*\}/,
+  );
+  assert.ok(manualMatch, "缺少 :root[data-theme=\"dark\"] .ci-page 规则块");
+  assert.ok(systemMatch, "缺少 @media (prefers-color-scheme: dark) :root[data-theme=\"system\"] .ci-page 规则块");
+  const manualVars = extractVars(manualMatch[1]);
+  const systemVars = extractVars(systemMatch[1]);
+  assert.equal(Object.keys(manualVars).length, 26, "深色模式应定义全部 26 项 --insight-* 变量");
+  assert.deepEqual(systemVars, manualVars, "跟随系统深色与手动深色的 --insight-* 变量必须逐项一致");
 });

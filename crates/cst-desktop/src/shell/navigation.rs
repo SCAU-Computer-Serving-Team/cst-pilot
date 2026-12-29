@@ -183,7 +183,10 @@ impl AppShell {
                         | (
                             ShellRoute::Session,
                             SessionSubView::Chat,
-                            ShellRoute::Settings | ShellRoute::AllSessions | ShellRoute::Account,
+                            ShellRoute::Settings
+                            | ShellRoute::Insights
+                            | ShellRoute::AllSessions
+                            | ShellRoute::Account,
                             _,
                         )
                         | (ShellRoute::Settings, _, ShellRoute::Account, _) => {
@@ -368,6 +371,10 @@ impl AppShell {
         } else if dest_route == ShellRoute::Settings {
             self.settings_view
                 .update(cx, |sv, cx| sv.focus_on_return(true, window, cx));
+        } else if dest_route == ShellRoute::Insights {
+            self.insights_view
+                .update(cx, |iv, cx| iv.refresh_on_return(cx));
+            self.root_focus.focus(window, cx);
         } else if (dest_route == ShellRoute::Home
             || (dest_route == ShellRoute::Session && dest_subview == SessionSubView::Chat))
             && (self.return_to_view.take() == Some(WorkspaceView::Tui)

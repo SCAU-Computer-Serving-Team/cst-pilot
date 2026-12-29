@@ -50,6 +50,8 @@ pub enum WorkbenchEvent {
         from_keyboard: bool,
     },
     OpenAccountPage,
+    OpenSessionInsights(Option<String>),
+    CancelBranchSummary(String),
     VoicePackNotInstalled,
     LightboxChanged,
     WorkspaceError(String),
@@ -217,6 +219,16 @@ impl WorkbenchView {
     pub fn zeroize_secret_inputs(&mut self, cx: &mut Context<Self>) {
         self.message_list
             .update(cx, MessageListView::zeroize_secret_inputs);
+    }
+
+    pub fn set_branch_summarizing_sessions(
+        &mut self,
+        sessions: &std::collections::BTreeSet<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.message_list.update(cx, |ml, cx| {
+            ml.set_branch_summarizing_sessions(sessions, cx)
+        });
     }
 
     pub fn message_list(&self) -> &Entity<MessageListView> {
@@ -652,6 +664,9 @@ impl WorkbenchView {
             ComposerHostEvent::OpenAccountPage => {
                 cx.emit(WorkbenchEvent::OpenAccountPage);
             }
+            ComposerHostEvent::OpenSessionInsights(sid) => {
+                cx.emit(WorkbenchEvent::OpenSessionInsights(sid.clone()));
+            }
             ComposerHostEvent::VoicePackNotInstalled => {
                 cx.emit(WorkbenchEvent::VoicePackNotInstalled);
             }
@@ -712,6 +727,9 @@ impl WorkbenchView {
             }
             MessageListEvent::TopNotice(msg) => {
                 cx.emit(WorkbenchEvent::TopNotice(msg.clone()));
+            }
+            MessageListEvent::CancelBranchSummary(sid) => {
+                cx.emit(WorkbenchEvent::CancelBranchSummary(sid.clone()));
             }
         }
     }

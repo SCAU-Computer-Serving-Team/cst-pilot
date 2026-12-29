@@ -301,12 +301,43 @@ pub fn collect_branch_image_env_contexts(
     map
 }
 
+/// Computes per-image SHA-256 hex digests for a user message's image blocks (for session-level caching).
+pub fn compute_user_image_shas(user: &pi_ai::UserMessage) -> Vec<Option<String>> {
+    let UserContent::Blocks(blocks) = &user.content else {
+        return Vec::new();
+    };
+    blocks
+        .iter()
+        .filter_map(|b| match b {
+            UserContentBlock::Image(img) => Some(
+                base64::engine::general_purpose::STANDARD
+                    .decode(&img.data)
+                    .ok()
+                    .map(|raw| format!("{:x}", Sha256::digest(&raw))),
+            ),
+            UserContentBlock::Text(_) => None,
+        })
+        .collect()
+}
+
 /// Appends fenced `[附图环境信息]` blocks to matching user messages strictly in-memory for LLM calls.
 ///
 /// Only expands bindings whose image actually exists in the user message (`P1-17`):
 /// matches by `(image_index, image_sha256)` when `image_index` is present, or by `image_sha256`
 /// for legacy entries without an index.
 pub fn expand_image_env_contexts(branch: &[SessionEntry], messages: &mut [AgentMessage]) {
+    let empty_cache = HashMap::new();
+    expand_image_env_contexts_with_sha_cache(branch, messages, &empty_cache);
+}
+
+/// Variant of `expand_image_env_contexts` that reuses caller-precomputed SHA-256 digests keyed by
+/// unambiguous `user.timestamp` (falling back to live hashing when absent), avoiding repeated
+/// base64 decoding & SHA-256 across multi-turn projections (`R3-P1-04`).
+pub fn expand_image_env_contexts_with_sha_cache(
+    branch: &[SessionEntry],
+    messages: &mut [AgentMessage],
+    unique_ts_shas: &HashMap<u64, Vec<Option<String>>>,
+) {
     let bindings_map = collect_branch_image_env_contexts(branch);
     if bindings_map.is_empty() {
         return;
@@ -319,22 +350,18 @@ pub fn expand_image_env_contexts(branch: &[SessionEntry], messages: &mut [AgentM
         let Some(bindings) = bindings_map.get(&user.timestamp) else {
             continue;
         };
-        let UserContent::Blocks(blocks) = &user.content else {
+        if !matches!(&user.content, UserContent::Blocks(_)) {
             continue;
-        };
+        }
 
-        let present_shas: Vec<Option<String>> = blocks
-            .iter()
-            .filter_map(|b| match b {
-                UserContentBlock::Image(img) => Some(
-                    base64::engine::general_purpose::STANDARD
-                        .decode(&img.data)
-                        .ok()
-                        .map(|raw| format!("{:x}", Sha256::digest(&raw))),
-                ),
-                UserContentBlock::Text(_) => None,
-            })
-            .collect();
+        let owned_shas;
+        let present_shas: &[Option<String>] = match unique_ts_shas.get(&user.timestamp) {
+            Some(cached) => cached.as_slice(),
+            None => {
+                owned_shas = compute_user_image_shas(user);
+                owned_shas.as_slice()
+            }
+        };
         if present_shas.is_empty() {
             continue;
         }
@@ -547,5 +574,160 @@ mod tests {
         };
         assert!(t.text.contains("Taskmgr.exe"));
         assert!(!t.text.contains("SPOOFED_TEXT_MUST_BE_IGNORED"));
+    }
+
+    #[test]
+    fn breakdown_hooks_matches_actual_expanded_fence_for_hash_mismatch_duplicate_slot_and_empty_summary()
+     {
+        use pi_session::compute_context_breakdown_with_options;
+
+        let raw_a = b"image-bytes-A";
+        let sha_a = format!("{:x}", Sha256::digest(raw_a));
+        let b64_a = base64::engine::general_purpose::STANDARD.encode(raw_a);
+
+        let raw_b = b"image-bytes-B-different";
+        let b64_b = base64::engine::general_purpose::STANDARD.encode(raw_b);
+
+        let valid_env_ctx = |title: &str, proc_name: &str| {
+            json!({
+                "foregroundWindow": {
+                    "title": title,
+                    "processName": proc_name,
+                    "pid": 1234,
+                    "width": 1200,
+                    "height": 800,
+                    "dpi": 96
+                },
+                "uiTextSummary": [],
+                "systemState": { "monitors": [] }
+            })
+        };
+
+        // Case 1 & 2: Same timestamp / same slot 0, image replaced with raw_b whose hash != sha_a ->
+        // expand_image_env_contexts must NOT inject fence, and breakdown hooks MUST be 0.
+        let branch_mismatch = vec![SessionEntry::Custom(CustomEntry {
+            id: "c-mismatch".to_owned(),
+            parent_id: None,
+            timestamp: "2026-12-13T00:00:00Z".to_owned(),
+            custom_type: IMAGE_ENV_CONTEXT_CUSTOM_TYPE.to_owned(),
+            data: Some(json!({
+                "messageTimestamp": 2001,
+                "images": [{
+                    "imageIndex": 0,
+                    "imageSha256": sha_a,
+                    "envContext": valid_env_ctx("旧图窗口", "OldApp.exe")
+                }]
+            })),
+        })];
+        let mut msgs_mismatch = vec![AgentMessage::User(UserMessage {
+            content: UserContent::Blocks(vec![UserContentBlock::Image(ImageContent {
+                mime_type: "image/png".to_owned(),
+                data: b64_b.clone(),
+            })]),
+            timestamp: 2001,
+        })];
+        expand_image_env_contexts(&branch_mismatch, &mut msgs_mismatch);
+        let empty = HashMap::new();
+        let bd_mismatch = compute_context_breakdown_with_options(
+            &msgs_mismatch,
+            &branch_mismatch,
+            0,
+            Some(&empty),
+            None,
+            None,
+        );
+        assert_eq!(
+            bd_mismatch.hooks, 0,
+            "hash-mismatched image must produce 0 hook tokens"
+        );
+
+        // Case 3: Duplicate slot bindings (same imageIndex 0 twice) -> only first valid binding injects.
+        let branch_dup = vec![SessionEntry::Custom(CustomEntry {
+            id: "c-dup".to_owned(),
+            parent_id: None,
+            timestamp: "2026-12-13T00:00:00Z".to_owned(),
+            custom_type: IMAGE_ENV_CONTEXT_CUSTOM_TYPE.to_owned(),
+            data: Some(json!({
+                "messageTimestamp": 2002,
+                "images": [
+                    {
+                        "imageIndex": 0,
+                        "imageSha256": sha_a,
+                        "envContext": valid_env_ctx("任务管理器", "Taskmgr.exe")
+                    },
+                    {
+                        "imageIndex": 0,
+                        "imageSha256": sha_a,
+                        "envContext": valid_env_ctx("重复槽位", "Dup.exe")
+                    }
+                ]
+            })),
+        })];
+        let mut msgs_dup = vec![AgentMessage::User(UserMessage {
+            content: UserContent::Blocks(vec![UserContentBlock::Image(ImageContent {
+                mime_type: "image/png".to_owned(),
+                data: b64_a.clone(),
+            })]),
+            timestamp: 2002,
+        })];
+        expand_image_env_contexts(&branch_dup, &mut msgs_dup);
+        let actual_fence_len = match &msgs_dup[0] {
+            AgentMessage::User(u) => match &u.content {
+                UserContent::Blocks(blocks) => blocks
+                    .iter()
+                    .filter_map(|b| match b {
+                        UserContentBlock::Text(t) if t.text.starts_with("[附图环境信息]\n") => {
+                            Some(t.text.len())
+                        }
+                        _ => None,
+                    })
+                    .sum::<usize>(),
+                _ => 0,
+            },
+            _ => 0,
+        };
+        assert!(actual_fence_len > 0);
+        let bd_dup = compute_context_breakdown_with_options(
+            &msgs_dup,
+            &branch_dup,
+            0,
+            Some(&empty),
+            None,
+            None,
+        );
+        assert_eq!(bd_dup.hooks, (actual_fence_len as u64).div_ceil(4));
+
+        // Case 4: Empty summaryText -> no fence and 0 hook tokens.
+        let branch_empty = vec![SessionEntry::Custom(CustomEntry {
+            id: "c-empty".to_owned(),
+            parent_id: None,
+            timestamp: "2026-12-13T00:00:00Z".to_owned(),
+            custom_type: IMAGE_ENV_CONTEXT_CUSTOM_TYPE.to_owned(),
+            data: Some(json!({
+                "messageTimestamp": 2003,
+                "images": [{
+                    "imageIndex": 0,
+                    "imageSha256": sha_a,
+                    "envContext": { "summaryText": "   " }
+                }]
+            })),
+        })];
+        let mut msgs_empty = vec![AgentMessage::User(UserMessage {
+            content: UserContent::Blocks(vec![UserContentBlock::Image(ImageContent {
+                mime_type: "image/png".to_owned(),
+                data: b64_a,
+            })]),
+            timestamp: 2003,
+        })];
+        expand_image_env_contexts(&branch_empty, &mut msgs_empty);
+        let bd_empty = compute_context_breakdown_with_options(
+            &msgs_empty,
+            &branch_empty,
+            0,
+            Some(&empty),
+            None,
+            None,
+        );
+        assert_eq!(bd_empty.hooks, 0);
     }
 }

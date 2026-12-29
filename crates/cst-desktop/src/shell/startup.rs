@@ -78,6 +78,7 @@ impl AppShell {
 
         let workbench = cx.new(|cx| WorkbenchView::new(client.clone(), window, cx));
         let tui_view = cx.new(|cx| TuiView::new(client.clone(), window, cx));
+        let insights_view = cx.new(|cx| InsightsView::new(client.clone(), window, cx));
         let all_sessions_view = cx.new(|cx| AllSessionsView::new(client.clone(), cx));
         let branch_tree_view =
             cx.new(|cx| BranchTreeView::new(client.clone(), String::new(), window, cx));
@@ -90,6 +91,7 @@ impl AppShell {
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.subscribe_in(&workbench, window, Self::on_workbench_event));
         subscriptions.push(cx.subscribe_in(&tui_view, window, Self::on_tui_view_event));
+        subscriptions.push(cx.subscribe_in(&insights_view, window, Self::on_insights_view_event));
         subscriptions.push(cx.subscribe_in(
             &all_sessions_view,
             window,
@@ -206,6 +208,7 @@ impl AppShell {
             return_to_view: None,
             workbench,
             tui_view,
+            insights_view,
             all_sessions_view,
             branch_tree_view,
             export_view,

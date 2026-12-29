@@ -120,6 +120,8 @@ pub struct BeforeProviderRequestEvent {
 #[derive(Debug, Clone)]
 pub struct BeforeProviderHeadersEvent {
     pub headers: ProviderHeaders,
+    pub provider: Option<String>,
+    pub model_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]

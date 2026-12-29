@@ -67,6 +67,7 @@ async fn web_route_registry_renders_every_route() {
                 "正在准备预览",
             ),
             ("/account", "", "h1", "账号信息"),
+            ("/insights", "", "[aria-label='上下文洞察']", "上下文洞察"),
             ("/login", "", "main[aria-label='登录']", "登录"),
             ("/s/:sessionId", "", ".chat-loaded", "路由覆盖会话"),
             (

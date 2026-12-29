@@ -932,6 +932,83 @@ impl AppHttpClient {
         .await
     }
 
+    pub async fn get_insights_overview(
+        &self,
+        from: Option<&str>,
+        to: Option<&str>,
+        date: Option<&str>,
+        tz_offset_minutes: Option<i32>,
+    ) -> Result<crate::insights::ContextInsightsOverviewDto, ClientError> {
+        let mut params = Vec::new();
+        if let Some(d) = date.filter(|s| !s.trim().is_empty()) {
+            params.push(format!("date={}", encode_segment(d)));
+        } else {
+            if let Some(f) = from.filter(|s| !s.trim().is_empty()) {
+                params.push(format!("from={}", encode_segment(f)));
+            }
+            if let Some(t) = to.filter(|s| !s.trim().is_empty()) {
+                params.push(format!("to={}", encode_segment(t)));
+            }
+        }
+        if let Some(tz) = tz_offset_minutes {
+            params.push(format!("tzOffsetMinutes={tz}"));
+        }
+        let path = if params.is_empty() {
+            "/api/insights/overview".to_owned()
+        } else {
+            format!("/api/insights/overview?{}", params.join("&"))
+        };
+        let value = self
+            .request_value(
+                Method::GET,
+                &path,
+                None,
+                None,
+                Some(Duration::from_secs(15)),
+            )
+            .await?;
+        serde_json::from_value(value).map_err(|e| ClientError::Server {
+            status: 500,
+            code: "invalid_response".to_owned(),
+            message: format!("解析上下文洞察概览响应失败：{e}"),
+        })
+    }
+
+    pub async fn get_insights_session(
+        &self,
+        session_id: &str,
+        leaf_id: Option<&str>,
+        tz_offset_minutes: Option<i32>,
+    ) -> Result<crate::insights::ContextInsightsSessionDto, ClientError> {
+        let sid = encode_segment(session_id);
+        let mut params = Vec::new();
+        if let Some(lid) = leaf_id.filter(|s| !s.trim().is_empty()) {
+            params.push(format!("leafId={}", encode_segment(lid)));
+        }
+        if let Some(tz) = tz_offset_minutes {
+            params.push(format!("tzOffsetMinutes={tz}"));
+        }
+        let path = if params.is_empty() {
+            format!("/api/insights/sessions/{sid}")
+        } else {
+            format!("/api/insights/sessions/{sid}?{}", params.join("&"))
+        };
+        let value = self
+            .request_value(
+                Method::GET,
+                &path,
+                None,
+                None,
+                Some(Duration::from_secs(15)),
+            )
+            .await?;
+        serde_json::from_value(value).map_err(|e| ClientError::Server {
+            status: 500,
+            code: "invalid_response".to_owned(),
+            message: format!("解析会话上下文洞察响应失败：{e}"),
+        })
+    }
+
     pub async fn navigate_session_tree(
         &self,
         session_id: &str,

@@ -50,6 +50,20 @@ impl LocalFiles {
             .read_limited(path, limit)
             .map_err(|_| "遥测文件无法安全读取。".into())
     }
+    pub(super) fn open_read(&self, path: &Path) -> Result<Option<std::fs::File>, String> {
+        let relative = path
+            .parent()
+            .and_then(|p| p.strip_prefix(&self.base.root).ok())
+            .ok_or("遥测文件路径无效。")?;
+        match std::fs::symlink_metadata(path.parent().ok_or("遥测文件缺少目录。")?) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            _ => (),
+        }
+        let _lease = self.base.pin_directory(relative, false)?;
+        self.base
+            .open_read(path)
+            .map_err(|_| "遥测文件无法安全读取。".into())
+    }
     pub(super) fn write(
         &self,
         path: &Path,

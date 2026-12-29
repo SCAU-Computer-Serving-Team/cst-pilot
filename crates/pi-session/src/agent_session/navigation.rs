@@ -754,6 +754,32 @@ impl AgentSession {
         read(leaf.as_deref(), branch, context_usage)
     }
 
+    /// Read the leaf, branch, projection and effective context window from one session-manager snapshot
+    /// so higher layers can expand verified hooks and compute context breakdown atomically.
+    pub fn with_live_context_projection<R>(
+        &self,
+        read: impl FnOnce(
+            Option<&str>,
+            Vec<SessionEntry>,
+            Option<crate::session_manager::SessionProjection>,
+            u64,
+        ) -> R,
+    ) -> R {
+        let context_window = if self.has_configured_model() {
+            self.limits_model().context_window
+        } else {
+            0
+        };
+        let (leaf, branch, projection) = self.with_session_manager(|sm| {
+            (
+                sm.get_leaf_id().map(str::to_owned),
+                sm.get_branch(None),
+                (context_window > 0).then(|| sm.build_session_projection()),
+            )
+        });
+        read(leaf.as_deref(), branch, projection, context_window)
+    }
+
     /// Read the leaf, branch and live context monitor snapshot (including post-compaction
     /// heuristic estimate and in-flight streaming token delta) from one session-manager snapshot.
     pub fn with_live_context_branch<R>(

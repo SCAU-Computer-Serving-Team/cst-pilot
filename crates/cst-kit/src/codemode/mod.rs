@@ -76,6 +76,10 @@ pub(crate) async fn scope_nested_call<F: std::future::Future>(fut: F) -> F::Outp
     IN_CODEMODE_NESTED_CALL.scope(true, fut).await
 }
 
+fn is_false_bool(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodemodeNestedCallRecord {
@@ -89,6 +93,9 @@ pub struct CodemodeNestedCallRecord {
     pub detail: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub image_indices: Vec<usize>,
+    /// 在 4 KiB 截断前从结构化结果提取的真实降级标记，避免长输出截断 JSON 后丢失降级证据（R3-P1-07）。
+    #[serde(default, skip_serializing_if = "is_false_bool")]
+    pub degraded: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -62,7 +62,7 @@ use crate::workbench::image_viewer::{
     LightboxImageTarget, gpui_image_from_handle, render_env_corner_badge,
 };
 use crate::workbench::model_picker::{
-    ModelPickerPage, is_quota_provider, render_context_quota_popover, render_context_ring_button,
+    ModelPickerPage, render_context_quota_popover, render_context_ring_button,
     render_model_picker_popover, resolve_scoped_models, thinking_level_label,
 };
 use crate::workbench::queue_bar::{
@@ -86,6 +86,7 @@ pub enum ComposerHostEvent {
     },
     NavigateSlashRoute(SlashNavigationTarget),
     OpenAccountPage,
+    OpenSessionInsights(Option<String>),
     OpenLightbox(LightboxImageTarget),
     VoicePackNotInstalled,
     ErrorMessage(String),
@@ -388,10 +389,6 @@ pub struct ComposerView {
     context_popover_open_epoch: u64,
     context_presence: TransitionState<f32>,
     context_prior_focus: Option<FocusHandle>,
-    cached_quota_provider: Option<String>,
-    cached_quota: Option<Value>,
-    quota_task: Option<Task<()>>,
-    quota_loading: bool,
     queue_pending: Option<(String, ParsedQueueSnapshot)>,
     queue_receipt: Option<(String, ParsedQueueSnapshot)>,
     pending_queue_reorder: Option<(String, Vec<String>)>,
@@ -406,6 +403,7 @@ pub struct ComposerView {
     voice_btn_focus: FocusHandle,
     model_btn_focus: FocusHandle,
     context_btn_focus: FocusHandle,
+    context_insights_btn_focus: FocusHandle,
     send_btn_focus: FocusHandle,
     footer_kbd_active: bool,
     footer_last_pointer: Option<Point<Pixels>>,
@@ -492,6 +490,7 @@ impl ComposerView {
         let voice_btn_focus = cx.focus_handle().tab_stop(true);
         let model_btn_focus = cx.focus_handle().tab_stop(true);
         let context_btn_focus = cx.focus_handle().tab_stop(true);
+        let context_insights_btn_focus = cx.focus_handle().tab_stop(true);
         let send_btn_focus = cx.focus_handle().tab_stop(true);
         let queue_focus = cx.focus_handle().tab_stop(true);
 
@@ -573,10 +572,6 @@ impl ComposerView {
             context_popover_open_epoch: 0,
             context_presence: TransitionState::default(),
             context_prior_focus: None,
-            cached_quota_provider: None,
-            cached_quota: None,
-            quota_task: None,
-            quota_loading: false,
             queue_pending: None,
             queue_receipt: None,
             pending_queue_reorder: None,
@@ -591,6 +586,7 @@ impl ComposerView {
             voice_btn_focus,
             model_btn_focus,
             context_btn_focus,
+            context_insights_btn_focus,
             send_btn_focus,
             footer_kbd_active: false,
             footer_last_pointer: None,
@@ -2060,7 +2056,7 @@ impl ComposerView {
 
     fn toggle_context_popover(
         &mut self,
-        provider: String,
+        _provider: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2073,7 +2069,6 @@ impl ComposerView {
             self.context_popover_open_epoch = self.context_popover_open_epoch.wrapping_add(1);
             self.context_prior_focus = window.focused(cx);
             self.context_btn_focus.focus(window, cx);
-            self.refresh_quota_for_provider(provider, false, cx);
             if let DraftKey::Session(ref sid) = self.draft_key {
                 self.client.refresh_session_usage(sid.clone());
             }
@@ -3914,37 +3909,6 @@ impl ComposerView {
         (provider, model_id, model_label, thinking)
     }
 
-    fn refresh_quota_for_provider(
-        &mut self,
-        provider: String,
-        force: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if !is_quota_provider(&provider) {
-            return;
-        }
-        let same_provider = self.cached_quota_provider.as_deref() == Some(provider.as_str());
-        if same_provider && (self.quota_loading || (!force && self.cached_quota.is_some())) {
-            return;
-        }
-        if !same_provider {
-            self.cached_quota = None;
-        }
-        self.cached_quota_provider = Some(provider.clone());
-        self.quota_loading = true;
-        let client = self.client.clone();
-        self.quota_task = Some(cx.spawn(async move |weak, cx| {
-            let res = client.get_provider_quota(provider, force).await;
-            let _ = weak.update(cx, |this, cx| {
-                this.quota_loading = false;
-                if let Ok(val) = res {
-                    this.cached_quota = Some(val);
-                }
-                cx.notify();
-            });
-        }));
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn render_completion_popover(
         &mut self,
@@ -5142,9 +5106,11 @@ impl Render for ComposerView {
             .value
             .clamp(0.0, 1.0);
         let ctx_popover_opt = (ctx_open || ctx_progress > 0.001).then(|| {
-            let ent_retry = entity.clone();
-            let ent_acc = entity.clone();
-            let prov_retry = cur_provider.clone();
+            let ent_insights = entity.clone();
+            let insights_sid = match &self.draft_key {
+                DraftKey::Session(sid) if !sid.is_empty() => Some(sid.clone()),
+                _ => None,
+            };
             let ctx_metric_scope = format!("{session_scope}:{}", self.context_popover_open_epoch);
             gpui::deferred(
                 div()
@@ -5156,29 +5122,19 @@ impl Render for ComposerView {
                         ctx_open,
                         &ctx_metric_scope,
                         ctx_progress,
-                        &cur_provider,
                         context_usage,
                         usage_stats,
-                        self.cached_quota.as_ref().filter(|_| {
-                            self.cached_quota_provider.as_deref() == Some(cur_provider.as_str())
-                        }),
-                        self.quota_loading
-                            && self.cached_quota_provider.as_deref() == Some(cur_provider.as_str()),
                         mono_family.clone(),
                         &palette,
                         transparency_enabled,
                         scale_factor,
+                        &self.context_insights_btn_focus,
                         Rc::new(move |_, cx| {
-                            let p = prov_retry.clone();
-                            ent_retry.update(cx, |this, cx| {
-                                this.refresh_quota_for_provider(p, true, cx);
-                            });
-                        }),
-                        Rc::new(move |_, cx| {
-                            ent_acc.update(cx, |this, cx| {
+                            let sid = insights_sid.clone();
+                            ent_insights.update(cx, |this, cx| {
                                 this.context_popover_open = false;
                                 this.context_prior_focus = None;
-                                cx.emit(ComposerHostEvent::OpenAccountPage);
+                                cx.emit(ComposerHostEvent::OpenSessionInsights(sid));
                                 cx.notify();
                             });
                         }),

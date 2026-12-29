@@ -1456,18 +1456,35 @@ mod tests {
         let pid = child.id();
 
         let port_file = dir.join("DevToolsActivePort");
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        let ws_url = loop {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        let ws_result = loop {
             if let Ok(content) = tokio::fs::read_to_string(&port_file).await
                 && let Some(url) = parse_devtools_active_port(&content)
             {
-                break url;
+                break Ok(url);
             }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "timed out waiting for DevToolsActivePort"
-            );
+            if let Ok(Some(status)) = child.try_wait() {
+                let tail = read_launch_log_tail(&log_file).await.unwrap_or_default();
+                break Err(format!(
+                    "browser exited before DevToolsActivePort ({status}); log tail: {tail}"
+                ));
+            }
+            if tokio::time::Instant::now() >= deadline {
+                let tail = read_launch_log_tail(&log_file).await.unwrap_or_default();
+                break Err(format!(
+                    "timed out waiting for DevToolsActivePort after 30s; log tail: {tail}"
+                ));
+            }
             tokio::time::sleep(Duration::from_millis(25)).await;
+        };
+        let ws_url = match ws_result {
+            Ok(url) => url,
+            Err(msg) => {
+                kill_process_tree(Some(pid)).await;
+                let _ = child.wait();
+                remove_dir_retry(&dir).await;
+                panic!("{msg}");
+            }
         };
 
         let handler_config = HandlerConfig {

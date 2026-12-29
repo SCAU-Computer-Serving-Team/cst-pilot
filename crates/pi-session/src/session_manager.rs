@@ -232,6 +232,12 @@ pub struct CompactionEntry {
     #[serde(default, skip_serializing)]
     pub first_kept_entry_index: Option<usize>,
     pub tokens_before: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_after: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<JsonValue>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1217,11 +1223,15 @@ impl SessionMemoryState {
         }))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn create_compaction_entry(
         &self,
         summary: String,
         first_kept_entry_id: Option<String>,
         tokens_before: u64,
+        tokens_after: Option<u64>,
+        duration_ms: Option<u64>,
+        trigger: Option<String>,
         details: Option<JsonValue>,
         from_hook: Option<bool>,
         usage: Option<Usage>,
@@ -1246,19 +1256,41 @@ impl SessionMemoryState {
         }
         let id = self.next_id();
         let first_kept = first_kept_entry_id.unwrap_or_else(|| id.clone());
-        Ok(SessionEntry::Compaction(CompactionEntry {
-            id,
+        let mut entry = CompactionEntry {
+            id: id.clone(),
             parent_id: self.leaf_id.clone(),
             timestamp,
             summary,
             first_kept_entry_id: first_kept,
             first_kept_entry_index: None,
             tokens_before,
+            tokens_after,
+            duration_ms,
+            trigger,
             details,
             usage,
             from_hook,
             system_message: sys_msg,
-        }))
+        };
+        if entry.tokens_after.is_none() {
+            let mut after_entries = entries;
+            let mut after_by_id = self.by_id.clone();
+            let candidate = SessionEntry::Compaction(entry.clone());
+            after_by_id.insert(id.clone(), candidate.clone());
+            after_entries.push(candidate);
+            let after_proj = build_session_projection(
+                &after_entries,
+                Some(Some(id.as_str())),
+                Some(&after_by_id),
+            );
+            let estimated_after: u64 = after_proj
+                .messages
+                .iter()
+                .map(crate::compaction::estimate_tokens)
+                .sum();
+            entry.tokens_after = Some(estimated_after);
+        }
+        Ok(SessionEntry::Compaction(entry))
     }
 
     fn push_entry_in_memory(&mut self, entry: SessionEntry) {
@@ -2234,10 +2266,39 @@ impl SessionManager {
         from_hook: Option<bool>,
         usage: Option<Usage>,
     ) -> Result<String, SessionStoreError> {
+        self.append_compaction_with_metrics(
+            summary,
+            first_kept_entry_id,
+            tokens_before,
+            None,
+            None,
+            None,
+            details,
+            from_hook,
+            usage,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_compaction_with_metrics(
+        &mut self,
+        summary: impl Into<String>,
+        first_kept_entry_id: Option<String>,
+        tokens_before: u64,
+        tokens_after: Option<u64>,
+        duration_ms: Option<u64>,
+        trigger: Option<String>,
+        details: Option<JsonValue>,
+        from_hook: Option<bool>,
+        usage: Option<Usage>,
+    ) -> Result<String, SessionStoreError> {
         let entry = self.state.create_compaction_entry(
             summary.into(),
             first_kept_entry_id,
             tokens_before,
+            tokens_after,
+            duration_ms,
+            trigger,
             details,
             from_hook,
             usage,
@@ -2423,6 +2484,9 @@ impl SessionManager {
                     summary.clone(),
                     first_kept_entry_id.clone(),
                     tokens_before.unwrap_or(0),
+                    None,
+                    None,
+                    None,
                     details.clone(),
                     *from_hook,
                     usage.clone(),

@@ -198,13 +198,16 @@ impl SessionSubmission {
                 this.billing_running.store(false, Ordering::SeqCst);
                 return;
             };
-            let billing = {
+            let (billing, session_id) = {
                 let state = this.state.lock().expect("submission");
                 if state.closing {
                     this.billing_running.store(false, Ordering::SeqCst);
                     return;
                 }
-                state.collector.billing.clone()
+                (
+                    state.collector.billing.clone(),
+                    state.collector.session_id.clone(),
+                )
             };
             let before = billing.summary();
             billing
@@ -214,7 +217,16 @@ impl SessionSubmission {
                     Duration::from_millis(4500),
                 )
                 .await;
+            let settled_requests = billing.snapshot();
             drop(_gate);
+            if let Ok(backend) = service.backend().await {
+                let drafts = backend.drafts.clone();
+                let sid = session_id.clone();
+                let _ = blocking(CancellationToken::new(), move |token| {
+                    drafts.record_billing_ledger(&sid, &settled_requests, &token)
+                })
+                .await;
+            }
             if before != billing.summary() {
                 let _ = this.submit().await;
             }
@@ -336,18 +348,20 @@ impl SessionSubmission {
             state.final_record = Some(record.clone());
             state.sealed = true;
         }
+        let settled_requests = billing.snapshot();
         let queued = self
             .persist(
                 &service,
                 &backend,
                 Frozen {
-                    record,
-                    requests: billing.snapshot(),
+                    record: record.clone(),
+                    requests: settled_requests.clone(),
                     last_activity,
                     sealed: true,
                 },
             )
             .await?;
+        // 先入队远端定稿再补本地台账：即使本地台账全损拒写也不阻断出站上传（R2-P1-05）。
         backend
             .delivery
             .queue(
@@ -356,11 +370,30 @@ impl SessionSubmission {
                 CancellationToken::new(),
             )
             .await?;
-        let drafts = backend.drafts.clone();
-        blocking(CancellationToken::new(), move |token| {
-            drafts.remove_if(&queued, &token)
-        })
-        .await?;
+        {
+            let drafts = backend.drafts.clone();
+            let q = queued.clone();
+            let _ = blocking(CancellationToken::new(), move |token| {
+                drafts.mark_remote_queued_and_release_owner(&q, &token)
+            })
+            .await;
+        }
+        let ledger_res = {
+            let drafts = backend.drafts.clone();
+            let sid = record.session_id.clone();
+            let reqs = settled_requests;
+            blocking(CancellationToken::new(), move |token| {
+                drafts.record_billing_ledger_with_fallback(&sid, &reqs, Some(last_activity), &token)
+            })
+            .await
+        };
+        if ledger_res.is_ok() {
+            let drafts = backend.drafts.clone();
+            blocking(CancellationToken::new(), move |token| {
+                drafts.remove_if(&queued, &token)
+            })
+            .await?;
+        }
         service.finished(&self.record_id, &backend);
         self.state.lock().expect("submission").closed = true;
         service.kick();

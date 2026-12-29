@@ -252,6 +252,7 @@ pub enum MessageListEvent {
     },
     ErrorMessage(String),
     TopNotice(String),
+    CancelBranchSummary(String),
 }
 
 struct InlineBubbleEdit {
@@ -703,6 +704,7 @@ enum MessageListRowKind {
         started_ms: u64,
     },
     Compacting,
+    BranchSummarizing,
 }
 
 fn next_live_second_delay_ms(started_ms: Option<u64>, now_ms: u64) -> u64 {
@@ -1028,6 +1030,8 @@ pub struct MessageListView {
     segment_expansion_overrides: BTreeMap<ProcessExpansionKey, bool>,
     expanded_thinking: BTreeSet<String>,
     expanded_compactions: BTreeSet<String>,
+    expanded_summaries: BTreeSet<String>,
+    branch_summarizing_sessions: BTreeSet<String>,
     expanded_error_details: BTreeSet<String>,
     tool_card_expansion: BTreeMap<String, bool>,
     expanded_tool_groups: BTreeSet<String>,
@@ -1091,6 +1095,8 @@ impl MessageListView {
             segment_expansion_overrides: BTreeMap::new(),
             expanded_thinking: BTreeSet::new(),
             expanded_compactions: BTreeSet::new(),
+            expanded_summaries: BTreeSet::new(),
+            branch_summarizing_sessions: BTreeSet::new(),
             expanded_error_details: BTreeSet::new(),
             tool_card_expansion: BTreeMap::new(),
             expanded_tool_groups: BTreeSet::new(),
@@ -1219,6 +1225,29 @@ impl MessageListView {
         }
     }
 
+    pub fn set_branch_summarizing_sessions(
+        &mut self,
+        sessions: &BTreeSet<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.branch_summarizing_sessions == *sessions {
+            return;
+        }
+        let active_now = self
+            .session_id
+            .as_deref()
+            .is_some_and(|sid| sessions.contains(sid));
+        let active_before = self
+            .session_id
+            .as_deref()
+            .is_some_and(|sid| self.branch_summarizing_sessions.contains(sid));
+        self.branch_summarizing_sessions = sessions.clone();
+        if active_now && !active_before {
+            self.auto_follow_bottom = true;
+        }
+        cx.notify();
+    }
+
     pub fn set_session_id(&mut self, next_id: Option<String>, cx: &mut Context<Self>) {
         if self.session_id == next_id {
             return;
@@ -1249,6 +1278,7 @@ impl MessageListView {
         self.segment_expansion_overrides.clear();
         self.expanded_thinking.clear();
         self.expanded_compactions.clear();
+        self.expanded_summaries.clear();
         self.expanded_error_details.clear();
         self.tool_card_expansion.clear();
         self.expanded_tool_groups.clear();
@@ -3833,8 +3863,11 @@ impl MessageListView {
             }
 
             if turn.summary.is_some() {
+                let sum_key = format!("summary:{turn_key}");
+                let is_open = self.expanded_summaries.contains(&sum_key);
                 let mut h = DefaultHasher::new();
                 messages_generation.hash(&mut h);
+                is_open.hash(&mut h);
                 rows.push(MessageListRow {
                     key: format!("s:{turn_key}"),
                     height_sig: h.finish(),
@@ -4228,6 +4261,18 @@ impl MessageListView {
             });
         }
 
+        if self.branch_summarizing_sessions.contains(&session.id) {
+            rows.push(MessageListRow {
+                key: format!("branch-summarizing:{}", session.id),
+                height_sig: 1,
+                kind: MessageListRowKind::BranchSummarizing,
+                top_gap: space::GROUP,
+                bottom_pad: px(0.0),
+                turn_idx: None,
+                locate_bar: None,
+            });
+        }
+
         if let Some(last) = rows.last_mut() {
             last.bottom_pad = space::GROUP;
         }
@@ -4313,11 +4358,18 @@ impl MessageListView {
                     return div().into_any_element();
                 };
                 let turn_key = turn_stable_key(&prepared_turn.turn, turn_idx);
+                let turn_locate = rctx
+                    .active_locate
+                    .as_ref()
+                    .filter(|(t_idx, _, _, _)| *t_idx == turn_idx)
+                    .map(|(_, eid, q, alpha)| (eid.as_str(), q.as_str(), *alpha));
                 self.render_turn_summary_row(
                     &prepared_turn.turn,
                     &turn_key,
+                    turn_locate,
                     rctx.mono_family.clone(),
                     palette,
+                    entity,
                     window,
                     cx,
                 )
@@ -4526,6 +4578,84 @@ impl MessageListView {
                         window,
                         cx,
                     ))
+                    .into_any_element()
+            }
+            MessageListRowKind::BranchSummarizing => {
+                let now = cx.background_executor().now();
+                let started_instant = *self
+                    .turn_started_instants
+                    .entry(format!("branch-summarizing:{}", session.id))
+                    .or_insert(now);
+                let sid_cancel = session.id.clone();
+                let ent_cancel = entity.clone();
+                div()
+                    .id("branch-summarizing-row")
+                    .test_support()
+                    .a11y_status("branch-summarizing-row", "正在总结所选分支")
+                    .w_full()
+                    .h(height::COMPACT)
+                    .px(px(0.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(space::SM)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::SM)
+                            .min_w_0()
+                            .child(motion::animated_spinner(
+                                format!("branch-summarizing-spin-{}", session.id),
+                                px(16.0),
+                                palette.accent_ink,
+                                rctx.running_light_allowed,
+                                window,
+                                cx,
+                            ))
+                            .child(render_running_light_label_with_scale(
+                                "正在总结所选分支…",
+                                rctx.running_light_allowed,
+                                started_instant,
+                                palette.text_secondary,
+                                palette.text_primary,
+                                scale::UI,
+                                window,
+                                cx,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("branch-summarizing-cancel-btn")
+                            .test_support()
+                            .a11y_button("branch-summarizing-cancel-btn", "取消总结")
+                            .desktop_tooltip(
+                                SharedString::from(format!(
+                                    "tooltip-branch-summarizing-cancel-{}",
+                                    session.id
+                                )),
+                                "取消总结",
+                            )
+                            .w(height::COMPACT)
+                            .h(height::COMPACT)
+                            .flex_shrink_0()
+                            .rounded(radius::CONTROL)
+                            .text_color(palette.text_secondary)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|s| {
+                                s.bg(palette.bg_item_hover)
+                                    .text_color(palette.status_danger)
+                            })
+                            .on_click(move |_, _, cx| {
+                                let s = sid_cancel.clone();
+                                ent_cancel.update(cx, |_, cx| {
+                                    cx.emit(MessageListEvent::CancelBranchSummary(s));
+                                });
+                            })
+                            .child(Icon::new(IconName::X).size(px(14.0))),
+                    )
                     .into_any_element()
             }
         };
@@ -4847,44 +4977,250 @@ impl MessageListView {
         &mut self,
         turn: &Turn,
         turn_key: &str,
+        locate_highlight: Option<(&str, &str, f32)>,
         mono_family: SharedString,
         palette: &DesktopPalette,
+        entity: &Entity<Self>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
-        // Standalone `branchSummary` turn
+        // Standalone `branchSummary` Assistant reply bubble (`ESzBd`, collapsed by default)
         let Some(ref sum_entry) = turn.summary else {
             return div().into_any_element();
         };
-        let sum_text = extract_message_text(&sum_entry.raw);
-        let blk_id = SharedString::from(format!("branch-summary-{turn_key}"));
-        let copied = self.copy_tracker.is_copied(blk_id.as_ref());
-        div()
+        let summary_raw = extract_message_text(&sum_entry.raw);
+        let summary_text = if summary_raw.trim().is_empty() {
+            "已完成所选分支的上下文总结。".to_owned()
+        } else {
+            summary_raw
+        };
+        let ts_label = (sum_entry.timestamp_ms > 0)
+            .then(|| format_timestamp_hhmm(sum_entry.timestamp_ms))
+            .flatten();
+
+        let sum_key = format!("summary:{turn_key}");
+        let is_open = self.expanded_summaries.contains(&sum_key);
+        let ent_toggle = entity.clone();
+        let toggle_key = sum_key.clone();
+        let hdr_id = SharedString::from(format!("summary-hdr-{turn_key}"));
+        let (hdr_hovered, hdr_hs) =
+            motion::PointerFlag::keyed(format!("hover-summary-hdr-{turn_key}"), window, cx);
+        let hdr_hover_t = motion::animated_state_progress(
+            format!("summary-hdr-{turn_key}"),
+            hdr_hovered,
+            window,
+            cx,
+        );
+        let hdr_fg = motion::lerp_hsla(palette.text_secondary, palette.text_primary, hdr_hover_t);
+
+        let header = apply_scale(div(), scale::UI)
+            .id(hdr_id.clone())
+            .test_support()
+            .a11y_toggle_button(hdr_id, "分支已总结", is_open)
+            .aria_expanded(is_open)
+            .w_full()
+            .h(height::COMPACT)
+            .px(px(0.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(space::SM)
+            .text_color(hdr_fg)
+            .on_hover(move |active, w, cx| {
+                if *active {
+                    motion::PointerFlag::enter(&hdr_hs, w, cx);
+                } else {
+                    motion::PointerFlag::set(&hdr_hs, false, cx);
+                }
+            })
+            .on_click(move |_, _, cx| {
+                let k = toggle_key.clone();
+                ent_toggle.update(cx, |this, cx| {
+                    this.auto_follow_bottom = false;
+                    if !this.expanded_summaries.remove(&k) {
+                        this.expanded_summaries.insert(k);
+                    }
+                    cx.notify();
+                });
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .min_w_0()
+                    .child(
+                        Icon::new(IconName::GitBranch)
+                            .size(px(16.0))
+                            .text_color(palette.accent_ink),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(cjk_inline_label("分支已总结")),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .flex_shrink_0()
+                    .children(ts_label.map(|hhmm| {
+                        apply_scale(div(), scale::CAPTION)
+                            .font_family(mono_family.clone())
+                            .text_color(palette.text_muted)
+                            .child(SharedString::from(hhmm))
+                    }))
+                    .child(motion::animated_chevron(
+                        format!("summary-chev-{turn_key}"),
+                        is_open,
+                        false,
+                        px(16.0),
+                        hdr_fg,
+                        window,
+                        cx,
+                    )),
+            );
+
+        let mut container = div()
             .id(SharedString::from(format!("turn-summary-{turn_key}")))
             .test_support()
             .w_full()
             .flex()
             .flex_col()
-            .gap(space::XS)
-            .child(
-                apply_scale(div(), scale::CAPTION_MEDIUM)
-                    .text_color(palette.text_secondary)
-                    .child("分支总结"),
-            )
-            .child(render_copyable_text_block(
-                blk_id,
-                sum_text,
-                false,
-                mono_family,
-                copied,
-                palette,
-                |this, cid, _, cx| {
-                    this.record_copied(cid, "已复制分支总结", cx);
-                },
-                window,
-                cx,
-            ))
-            .into_any_element()
+            .child(header);
+
+        let copy_id = SharedString::from(format!("branch-summary-{turn_key}"));
+        let is_copied = self.copy_tracker.is_copied(copy_id.as_ref());
+        let copy_text = summary_text.clone();
+        let copy_id_click = copy_id.clone();
+        let ent_copy = entity.clone();
+
+        if let Some(animated_body) = motion::animated_collapse_with_exit(
+            format!("summary-body-{turn_key}"),
+            is_open,
+            window,
+            cx,
+            |interactive, window, cx| {
+                let copy_btn_id = SharedString::from(format!("summary-copy-btn-{turn_key}"));
+                let copy_btn = if interactive {
+                    div()
+                        .id(copy_btn_id.clone())
+                        .test_support()
+                        .a11y_button(copy_btn_id.clone(), "复制分支总结")
+                        .desktop_tooltip(
+                            SharedString::from(format!("tooltip-summary-copy-{turn_key}")),
+                            "复制分支总结",
+                        )
+                        .w(height::COMPACT)
+                        .h(height::COMPACT)
+                        .flex_shrink_0()
+                        .rounded(radius::CONTROL)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .hover(|s| s.bg(palette.bg_item_hover))
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                            ent_copy.update(cx, |this, cx| {
+                                this.record_copied(copy_id_click.clone(), "已复制分支总结", cx);
+                            });
+                        })
+                        .child(motion::animated_copy_icon(
+                            copy_btn_id,
+                            is_copied,
+                            px(14.0),
+                            if is_copied {
+                                palette.status_success
+                            } else {
+                                palette.text_secondary
+                            },
+                            window,
+                            cx,
+                        ))
+                        .into_any_element()
+                } else {
+                    div()
+                        .w(height::COMPACT)
+                        .h(height::COMPACT)
+                        .flex_shrink_0()
+                        .rounded(radius::CONTROL)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Icon::new(IconName::Copy)
+                                .size(px(14.0))
+                                .text_color(palette.text_secondary),
+                        )
+                        .into_any_element()
+                };
+
+                let guide_rail = div()
+                    .w(px(16.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_center()
+                    .pt(px(2.0))
+                    .pb(px(4.0))
+                    .child(
+                        div()
+                            .w(px(2.0))
+                            .h_full()
+                            .rounded(radius::FULL)
+                            .bg(palette.border_subtle),
+                    );
+
+                let right_col = div()
+                    .flex_1()
+                    .min_w_0()
+                    .pt(space::MICRO)
+                    .pb(space::MICRO)
+                    .child(
+                        div()
+                            .w_full()
+                            .p(space::MD)
+                            .rounded(radius::CONTROL)
+                            .bg(palette.bg_surface)
+                            .flex()
+                            .items_start()
+                            .justify_between()
+                            .gap(space::MD)
+                            .child(
+                                apply_scale(div(), scale::CAPTION)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_color(palette.text_secondary)
+                                    .child(if let Some((_, q, alpha)) = locate_highlight {
+                                        render_located_text(
+                                            &summary_text,
+                                            q,
+                                            alpha,
+                                            palette.text_secondary,
+                                            palette,
+                                        )
+                                    } else {
+                                        SharedString::from(summary_text.clone()).into_any_element()
+                                    }),
+                            )
+                            .child(copy_btn),
+                    );
+
+                div()
+                    .w_full()
+                    .flex()
+                    .gap(space::SM)
+                    .child(guide_rail)
+                    .child(right_col)
+                    .into_any_element()
+            },
+        ) {
+            container = container.child(animated_body);
+        }
+
+        container.into_any_element()
     }
 
     fn render_optimistic_working_row(
@@ -6593,6 +6929,10 @@ impl Render for MessageListView {
                 self.expanded_compactions
                     .insert(format!("compaction:{turn_key}"));
             }
+            if matches!(target.row, MessageListRowKind::TurnSummary { .. }) {
+                self.expanded_summaries
+                    .insert(format!("summary:{turn_key}"));
+            }
             if let Some(anchor) = target.segment_anchor {
                 self.segment_expansion_overrides
                     .insert((turn_key, anchor), true);
@@ -6673,8 +7013,12 @@ impl Render for MessageListView {
             .iter()
             .any(|e| e.status == "running");
         let show_optimistic_working = !session.running && optimistic_working_started_ms.is_some();
+        let is_branch_summarizing = self.branch_summarizing_sessions.contains(&session.id);
         self.ensure_live_elapsed_timer(
-            live_turn_idx.is_some() || show_optimistic_working || has_running_runbook,
+            live_turn_idx.is_some()
+                || show_optimistic_working
+                || has_running_runbook
+                || is_branch_summarizing,
             window,
             cx,
         );

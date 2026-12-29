@@ -420,3 +420,248 @@ pub fn diff_system_prompt_sections(
     }
     if patch.is_empty() { None } else { Some(patch) }
 }
+
+/// 系统提示词结构化拆解段落（供上下文洞察 `OICeK` 与 DNA 视图展示）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemPromptSegment {
+    pub key: String,
+    pub label: String,
+    pub tokens: u64,
+    pub chars: usize,
+    pub preview: String,
+}
+
+fn segment_preview(text: &str) -> String {
+    let compact: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    for (idx, ch) in compact.chars().enumerate() {
+        if idx >= 120 {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn segment_label(key: &str) -> String {
+    if key == "skills" {
+        "+ skills".to_owned()
+    } else {
+        key.to_owned()
+    }
+}
+
+/// 将 `SystemMessage` 解析为有序段落（优先使用 `sections`，缺失时按 XML 标签切分 `preamble` / `+ skills` / `cwd` 等）。
+pub fn parse_system_message_segments(sys: &SystemMessage) -> Vec<SystemPromptSegment> {
+    let mut segments = Vec::new();
+    let base_content = match &sys.content {
+        SystemContent::Text(s) => s.clone(),
+        SystemContent::Blocks(blocks) => blocks
+            .iter()
+            .map(|pi_ai::SystemTextBlock::Text(t)| t.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    };
+
+    if let Some(sections) = &sys.sections {
+        let mut non_empty: BTreeMap<String, String> = sections
+            .iter()
+            .filter_map(|(k, v)| {
+                let text = v.as_deref().unwrap_or("").trim();
+                (!text.is_empty()).then(|| (k.clone(), v.clone().unwrap_or_default()))
+            })
+            .collect();
+
+        if !base_content.trim().is_empty() {
+            non_empty
+                .entry("preamble".to_owned())
+                .and_modify(|existing| {
+                    *existing = format!("{base_content}\n\n{existing}");
+                })
+                .or_insert(base_content);
+        }
+
+        for priority in ["preamble", "skills", "cwd"] {
+            if let Some(text) = non_empty.remove(priority) {
+                let chars = text.len();
+                segments.push(SystemPromptSegment {
+                    key: priority.to_owned(),
+                    label: segment_label(priority),
+                    tokens: (chars as u64).div_ceil(4),
+                    chars,
+                    preview: segment_preview(&text),
+                });
+            }
+        }
+        for (key, text) in non_empty {
+            let chars = text.len();
+            segments.push(SystemPromptSegment {
+                label: segment_label(&key),
+                key,
+                tokens: (chars as u64).div_ceil(4),
+                chars,
+                preview: segment_preview(&text),
+            });
+        }
+        return segments;
+    }
+
+    let raw = base_content.trim();
+    if raw.is_empty() {
+        return segments;
+    }
+
+    // 按源文顺序提取顶层平衡命名标签块，支持同类嵌套与重复标签；未闭合标签留在 preamble。
+    const KNOWN_TAGS: [&str; 7] = [
+        "skills",
+        "cwd",
+        "project_context",
+        "addendum",
+        "tools",
+        "rules",
+        "docs",
+    ];
+    let mut preamble_buf = String::new();
+    let mut extracted: Vec<(String, String)> = Vec::new();
+    let mut cursor = 0usize;
+    let bytes = raw.as_bytes();
+    while cursor < raw.len() {
+        let Some(rel_lt) = raw[cursor..].find('<') else {
+            preamble_buf.push_str(&raw[cursor..]);
+            break;
+        };
+        let lt_pos = cursor + rel_lt;
+        let matched_tag = KNOWN_TAGS.iter().copied().find(|tag| {
+            let prefix_len = 1 + tag.len() + 1;
+            lt_pos + prefix_len <= bytes.len()
+                && raw[lt_pos..].starts_with('<')
+                && raw[lt_pos + 1..].starts_with(tag)
+                && bytes[lt_pos + 1 + tag.len()] == b'>'
+        });
+        let Some(tag) = matched_tag else {
+            preamble_buf.push_str(&raw[cursor..=lt_pos]);
+            cursor = lt_pos + 1;
+            continue;
+        };
+        let open = format!("<{tag}>");
+        let close = format!("</{tag}>");
+        let mut scan = lt_pos + open.len();
+        let mut depth = 1usize;
+        let mut end_pos = None;
+        while scan < raw.len() {
+            let next_open = raw[scan..].find(&open).map(|i| scan + i);
+            let next_close = raw[scan..].find(&close).map(|i| scan + i);
+            match (next_open, next_close) {
+                (_, None) => break,
+                (Some(o), Some(c)) if o < c => {
+                    depth += 1;
+                    scan = o + open.len();
+                }
+                (_, Some(c)) => {
+                    depth -= 1;
+                    scan = c + close.len();
+                    if depth == 0 {
+                        end_pos = Some(scan);
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(end) = end_pos {
+            preamble_buf.push_str(&raw[cursor..lt_pos]);
+            extracted.push((tag.to_owned(), raw[lt_pos..end].to_owned()));
+            cursor = end;
+        } else {
+            preamble_buf.push_str(&raw[cursor..lt_pos + open.len()]);
+            cursor = lt_pos + open.len();
+        }
+    }
+
+    let preamble = preamble_buf.trim();
+    if !preamble.is_empty() {
+        let chars = preamble.len();
+        segments.push(SystemPromptSegment {
+            key: "preamble".to_owned(),
+            label: "preamble".to_owned(),
+            tokens: (chars as u64).div_ceil(4),
+            chars,
+            preview: segment_preview(preamble),
+        });
+    }
+    for (key, text) in extracted {
+        let chars = text.len();
+        segments.push(SystemPromptSegment {
+            label: segment_label(&key),
+            key,
+            tokens: (chars as u64).div_ceil(4),
+            chars,
+            preview: segment_preview(&text),
+        });
+    }
+    segments
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_structured_and_plain_system_message_into_three_segments() {
+        let state = build_system_prompt_state(&BuildSystemPromptOptions {
+            custom_prompt: Some("You are CST Pilot.".to_owned()),
+            selected_tools: Some(vec!["read".to_owned()]),
+            cwd: "E:\\Work\\demo".to_owned(),
+            skills: Some(vec![PromptSkill {
+                name: "disk".to_owned(),
+                description: "Inspect disks".to_owned(),
+                file_path: "app/skills/disk/SKILL.md".to_owned(),
+                base_dir: "app/skills/disk".to_owned(),
+                disable_model_invocation: false,
+            }]),
+            ..BuildSystemPromptOptions::default()
+        })
+        .unwrap();
+
+        let sys_msg = state.to_system_message(100);
+        let segs = parse_system_message_segments(&sys_msg);
+        let keys: Vec<&str> = segs.iter().map(|s| s.key.as_str()).collect();
+        assert_eq!(keys, vec!["preamble", "skills", "cwd"]);
+        assert_eq!(segs[1].label, "+ skills");
+        assert!(segs.iter().all(|s| s.tokens > 0));
+
+        // Legacy plain-text system message with XML sections.
+        let plain = SystemMessage {
+            content: SystemContent::Text(
+                "Base prompt\n\n<skills>\n<available_skills></available_skills>\n</skills>\n\n<cwd>\nE:/Work/demo\n</cwd>".to_owned(),
+            ),
+            sections: None,
+            tools_added: None,
+            tools_removed: None,
+            timestamp: 200,
+        };
+        let plain_segs = parse_system_message_segments(&plain);
+        let plain_keys: Vec<&str> = plain_segs.iter().map(|s| s.key.as_str()).collect();
+        assert_eq!(plain_keys, vec!["preamble", "skills", "cwd"]);
+        assert_eq!(plain_segs[1].label, "+ skills");
+
+        // Nested same-name tags, duplicate top-level tags, unclosed tags, and CJK text.
+        let tricky = SystemMessage {
+            content: SystemContent::Text(
+                "前言中文<rules>外层<rules>内层</rules>尾部</rules>中间<rules>第二段</rules><docs>未闭合文档".to_owned(),
+            ),
+            sections: None,
+            tools_added: None,
+            tools_removed: None,
+            timestamp: 300,
+        };
+        let tricky_segs = parse_system_message_segments(&tricky);
+        let tricky_keys: Vec<&str> = tricky_segs.iter().map(|s| s.key.as_str()).collect();
+        assert_eq!(tricky_keys, vec!["preamble", "rules", "rules"]);
+        assert!(tricky_segs[0].preview.contains("前言中文"));
+        assert!(tricky_segs[0].preview.contains("<docs>未闭合文档"));
+        assert!(tricky_segs[1].preview.contains("内层"));
+        assert!(tricky_segs[2].preview.contains("第二段"));
+    }
+}

@@ -9,6 +9,7 @@ import {
 	findLastEnabledIndex,
 	formatExportBytes,
 	formatPaletteTime,
+	insightsHrefForSession,
 	resolveActiveIndex,
 	stepEnabledIndex,
 	willPaletteTargetChangeRoute,
@@ -26,7 +27,7 @@ test("extractActiveSessionId resolves chat, tree, and export session paths", () 
 
 test("buildCommandEntries disables slash commands outside an active session and omits desktop-only OpenWeb", () => {
 	const inactive = buildCommandEntries(false);
-	assert.equal(inactive.length, 8);
+	assert.equal(inactive.length, 9);
 	assert.deepEqual(
 		inactive.slice(0, 4).map((e) => [e.title, e.disabled]),
 		[
@@ -40,11 +41,18 @@ test("buildCommandEntries disables slash commands outside an active session and 
 		inactive.slice(4).map((e) => [e.title, e.trailingKbd ?? null, e.disabled]),
 		[
 			["新建对话", "Alt+N", false],
+			["打开上下文洞察", null, false],
 			["打开全部会话", null, false],
 			["切换侧边栏显示", "Ctrl+B", false],
 			["打开设置", "Ctrl+,", false],
 		],
 	);
+	assert.equal(willPaletteTargetChangeRoute({ kind: "open_insights" }, "/", undefined), true);
+	assert.equal(willPaletteTargetChangeRoute({ kind: "open_insights" }, "/insights", undefined), false);
+	assert.equal(willPaletteTargetChangeRoute({ kind: "open_insights" }, "/s/abc-123", "abc-123"), true);
+	assert.equal(insightsHrefForSession("abc-123"), "/insights?tab=session&sessionId=abc-123");
+	assert.equal(insightsHrefForSession("session 1"), "/insights?tab=session&sessionId=session%201");
+	assert.equal(insightsHrefForSession(undefined), "/insights");
 	const active = buildCommandEntries(true);
 	assert.equal(
 		active.every((e) => !e.disabled),
@@ -123,9 +131,9 @@ test("formatExportBytes and formatPaletteTime handle edge values", () => {
 test("filterPaletteEntries and stepEnabledIndex skip disabled items and wrap around", () => {
 	const entries = buildCommandEntries(false);
 	assert.equal(findFirstEnabledIndex(entries), 4);
-	assert.equal(findLastEnabledIndex(entries), 7);
-	assert.equal(stepEnabledIndex(entries, 7, 1), 4);
-	assert.equal(stepEnabledIndex(entries, 4, -1), 7);
+	assert.equal(findLastEnabledIndex(entries), 8);
+	assert.equal(stepEnabledIndex(entries, 8, 1), 4);
+	assert.equal(stepEnabledIndex(entries, 4, -1), 8);
 	assert.equal(stepEnabledIndex(entries, 4, 1), 5);
 
 	const filtered = filterPaletteEntries(entries, "侧边栏 ctrl+b");

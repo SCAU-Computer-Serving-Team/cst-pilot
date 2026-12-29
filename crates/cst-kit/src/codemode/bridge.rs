@@ -128,6 +128,7 @@ impl NestedCallTracker {
             duration_ms: None,
             detail: None,
             image_indices: Vec::new(),
+            degraded: false,
         });
         drop(guard);
         self.emit_progress();
@@ -142,11 +143,24 @@ impl NestedCallTracker {
         detail: Option<String>,
         image_hash: Option<[u8; 32]>,
     ) {
+        self.record_finish_with_degraded(idx, status, duration_ms, detail, image_hash, false);
+    }
+
+    pub fn record_finish_with_degraded(
+        &self,
+        idx: usize,
+        status: &str,
+        duration_ms: u64,
+        detail: Option<String>,
+        image_hash: Option<[u8; 32]>,
+        degraded: bool,
+    ) {
         let mut guard = self.inner.lock().expect("nested tracker lock");
         if let Some(rec) = guard.calls.get_mut(idx) {
             rec.status = status.to_owned();
             rec.duration_ms = Some(duration_ms);
             rec.detail = detail;
+            rec.degraded = degraded;
         }
         if let Some(hash) = image_hash {
             guard.read_image_hashes.entry(hash).or_default().push(idx);
@@ -508,14 +522,16 @@ pub fn build_sandbox_tools(
                 }
 
                 if let Some(sc) = outcome.result.structured_content {
+                    let degraded = !extract_child_warnings(&name_inner, &sc).is_empty();
                     tracker_inner.record_child_warnings(&name_inner, &sc);
                     let preview = serde_json::to_string(&sc).unwrap_or_default();
-                    tracker_inner.record_finish(
+                    tracker_inner.record_finish_with_degraded(
                         record_idx,
                         "ok",
                         duration_ms,
                         Some(format_nested_detail(&preview)),
                         None,
+                        degraded,
                     );
                     return Ok(Some(sc));
                 }
@@ -555,13 +571,15 @@ pub fn build_sandbox_tools(
                     raw_text
                 };
 
+                let degraded = !extract_child_warnings(&name_inner, &js_value).is_empty();
                 tracker_inner.record_child_warnings(&name_inner, &js_value);
-                tracker_inner.record_finish(
+                tracker_inner.record_finish_with_degraded(
                     record_idx,
                     "ok",
                     duration_ms,
                     Some(format_nested_detail(&detail_text)),
                     None,
+                    degraded,
                 );
                 Ok(Some(js_value))
             }

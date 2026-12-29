@@ -1756,9 +1756,16 @@ impl ExtensionRunner {
         current
     }
 
-    pub async fn emit_before_provider_headers(
+    pub async fn emit_before_provider_headers(&self, headers: ProviderHeaders) -> ProviderHeaders {
+        self.emit_before_provider_headers_with_model(headers, None, None)
+            .await
+    }
+
+    pub async fn emit_before_provider_headers_with_model(
         &self,
         mut headers: ProviderHeaders,
+        provider: Option<&str>,
+        model_id: Option<&str>,
     ) -> ProviderHeaders {
         let snapshot: Vec<(String, Vec<BeforeProviderHeadersHandlerFn>)> = {
             let exts = self.inner.extensions.read().expect("extensions lock");
@@ -1773,6 +1780,8 @@ impl ExtensionRunner {
             for handler in handlers {
                 let mut ev = BeforeProviderHeadersEvent {
                     headers: headers.clone(),
+                    provider: provider.map(str::to_owned),
+                    model_id: model_id.map(str::to_owned),
                 };
                 match isolate_handler(async { handler(&mut ev, ctx.clone()).await }).await {
                     Ok(()) => headers = pi_ai::api::normalize_header_changes(&headers, ev.headers),

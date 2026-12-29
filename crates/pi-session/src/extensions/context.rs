@@ -24,8 +24,18 @@ pub enum ContextUsageSource {
 #[serde(rename_all = "camelCase")]
 pub struct ContextBreakdown {
     pub system: u64,
+    #[serde(default)]
+    pub tool_definitions: u64,
     pub messages: u64,
+    #[serde(default)]
+    pub thinking: u64,
+    #[serde(default)]
+    pub tool_calls: u64,
     pub tool_results: u64,
+    #[serde(default)]
+    pub skills: u64,
+    #[serde(default)]
+    pub hooks: u64,
     pub compaction_summary: u64,
     pub branch_summary: u64,
     pub streaming_delta: u64,

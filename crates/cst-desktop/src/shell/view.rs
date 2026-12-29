@@ -382,6 +382,7 @@ impl Render for AppShell {
                     SessionSubView::Tree => "session:tree",
                     SessionSubView::Export => "session:export",
                 },
+                ShellRoute::Insights => "insights",
                 ShellRoute::AllSessions => "all_sessions",
                 ShellRoute::Settings => "settings",
                 ShellRoute::Account => "account",

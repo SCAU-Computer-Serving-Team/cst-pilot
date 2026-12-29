@@ -1259,6 +1259,40 @@ impl ClientHandle {
             .send(WorkerCommand::RefreshSessionUsage { session_id });
     }
 
+    pub async fn get_insights_overview(
+        &self,
+        from: Option<String>,
+        to: Option<String>,
+        date: Option<String>,
+        tz_offset_minutes: Option<i32>,
+    ) -> Result<crate::insights::ContextInsightsOverviewDto, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move {
+            http.get_insights_overview(
+                from.as_deref(),
+                to.as_deref(),
+                date.as_deref(),
+                tz_offset_minutes,
+            )
+            .await
+        })
+        .await
+    }
+
+    pub async fn get_insights_session(
+        &self,
+        session_id: String,
+        leaf_id: Option<String>,
+        tz_offset_minutes: Option<i32>,
+    ) -> Result<crate::insights::ContextInsightsSessionDto, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move {
+            http.get_insights_session(&session_id, leaf_id.as_deref(), tz_offset_minutes)
+                .await
+        })
+        .await
+    }
+
     pub async fn navigate_session_tree(
         &self,
         session_id: String,
@@ -2951,7 +2985,26 @@ async fn run_state_reducer_loop(
                             );
                             let settles_live_turn = ev_type == Some("agent_settled")
                                 || (ev_type == Some("agent_end") && !will_retry);
-                            if session_store.apply_session_event(&session_id, session_cursor, event, approx_bytes) {
+                            let is_context_usage_event = ev_type == Some("context_usage_updated");
+                            let prev_leaf = session_store.leaf_id(&session_id);
+                            let is_entry_appended_branch_jump = ev_type == Some("entry_appended")
+                                && prev_leaf.as_ref().is_some_and(|prev| {
+                                    let entry_parent = event
+                                        .pointer("/entry/parentId")
+                                        .and_then(Value::as_str)
+                                        .filter(|s| !s.is_empty());
+                                    entry_parent != prev.as_deref()
+                                });
+                            let applied = session_store.apply_session_event(
+                                &session_id,
+                                session_cursor,
+                                event,
+                                approx_bytes,
+                            );
+                            let after_leaf = session_store.leaf_id(&session_id);
+                            let leaf_switched_on_usage =
+                                is_context_usage_event && prev_leaf != after_leaf;
+                            if applied {
                                 if starts_live_turn
                                     && let Some(started_ms) = core
                                         .outbox
@@ -2977,7 +3030,9 @@ async fn run_state_reducer_loop(
                                     || session_store.is_loading(&session_id))
                             {
                                 reload_sessions.insert(session_id);
-                            } else if is_assistant_reply_finished
+                            } else if (is_assistant_reply_finished
+                                || leaf_switched_on_usage
+                                || is_entry_appended_branch_jump)
                                 && (session_store.has_ready(&session_id)
                                     || session_store.is_loading(&session_id))
                             {
@@ -3535,18 +3590,34 @@ async fn run_state_reducer_loop(
                         if let Ok(payload) = result
                             && payload["sessionId"].as_str() == Some(session_id.as_str())
                             && let (Some(context), Some(usage)) = (payload.get("contextUsage"), payload.get("usage"))
-                            && session_store.apply_session_usage_with_revision(
+                        {
+                            let mut merged_usage = (!usage.is_null()).then(|| usage.clone());
+                            if let Some(totals) = payload.get("sessionTotals").filter(|v| !v.is_null())
+                                && let Some(obj) = merged_usage
+                                    .get_or_insert_with(|| json!({}))
+                                    .as_object_mut()
+                            {
+                                obj.insert("sessionTotals".to_owned(), totals.clone());
+                            }
+                            let incoming_leaf = match payload.get("leafId") {
+                                None => None,
+                                Some(Value::Null) => Some(None),
+                                Some(Value::String(s)) => Some((!s.is_empty()).then_some(s.as_str())),
+                                Some(_) => None,
+                            };
+                            if session_store.apply_session_usage_with_revision(
                                 &session_id,
                                 generation,
                                 payload.get("revision").and_then(Value::as_u64).unwrap_or(0),
+                                incoming_leaf,
                                 (!context.is_null()).then(|| context.clone()),
-                                (!usage.is_null()).then(|| usage.clone()),
-                            )
-                        {
-                            let map = Arc::new(session_store.export_ready_map());
-                            publish(&core, &revision_tx, &mut |snap| {
-                                snap.loaded_sessions = Arc::clone(&map);
-                            });
+                                merged_usage,
+                            ) {
+                                let map = Arc::new(session_store.export_ready_map());
+                                publish(&core, &revision_tx, &mut |snap| {
+                                    snap.loaded_sessions = Arc::clone(&map);
+                                });
+                            }
                         }
                     }
                     InternalAsyncCompletion::ReconciledUncertain { result, reply } => {

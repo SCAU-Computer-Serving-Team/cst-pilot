@@ -28,7 +28,7 @@ SECTION GREP ANCHORS:
   - @section:shell-css:start       Storybook shell, canvas stage, shader-fill & material stage CSS
   - @section:components-css:start  47 master component styles, states & transitions
   - @section:agent-spec:start      Canonical JSON specification manifest (single source of truth)
-  - @section:stories:start         38 static .pen stories + 12 interactive motion specs (grep "@story:<id>")
+  - @section:stories:start         38 static .pen stories + 13 interactive motion specs (grep "@story:<id>")
   - @section:runtime:start         Auto-zoom, blueprint/ruler/grid, spec panel, navigation engine
 
 SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
@@ -56,6 +56,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     motion-stream-reveal  | 流式文字动效     | (interactive spec) | motion-stage  | Kubai 030 pace buffer + 3 units + 5 effects
     motion-scroll-physics | 滚动加速与模糊   | (interactive spec) | motion-stage  | wheel accel + omega 22 + velocity-gated blurY
     motion-voice-input    | 语音双层识别过渡 | (interactive spec) | motion-stage  | voiceRailSwap + two-layer polish FSM
+    motion-context-insights | 上下文洞察（实景） | (interactive spec) | motion-stage  | lightSegSelect, dateRangePicker, heatmapCellHover, chartSegmentLink, iconFeedback
   [feedback · 浮层与反馈]
     toast             | 顶部通知         | h1BufF             | auto × 40     | toast
     error-banner      | 顶部报错提示     | X2gAh              | auto × 40     | toast
@@ -6005,6 +6006,680 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     gap: 2px;
     z-index: 30;
   }
+
+  /* --- 上下文洞察真实组件级交互演示 (motion-context-insights · 1:1 复刻 tKT2C) --- */
+  .ci-wrap {
+    /* 专属 26 项色板令牌（仅对 tKT2C / 上下文洞察作用域生效，取自 Idn2E） */
+    --insight-cat-tool-result: #1A4BE0;
+    --insight-cat-tool-call: #3493FB;
+    --insight-cat-tool-def: #7F888C;
+    --insight-cat-sys: #5F676C;
+    --insight-cat-skill: #20A655;
+    --insight-cat-dialog: #688FF8;
+    --insight-cat-thinking: #7785DE;
+    --insight-cat-inject: #9776E5;
+    --insight-cat-summary: #DF9520;
+    --insight-reserve-compact: #F1D8BB;
+    --insight-reserve-output: #E4E4E7;
+    --insight-bar-0: #F4F4F5;
+    --insight-bar-1: #DDECFF;
+    --insight-bar-2: #A9D0FF;
+    --insight-bar-3: #688FF8;
+    --insight-bar-4: #1A4BE0;
+    --insight-signal-danger-soft: #FF8A80;
+    --insight-tint-warning: #FAEEDF;
+    --insight-tint-danger: #FFEAE8;
+    --insight-tint-danger-text: #BF091B;
+    --insight-time-wait: #A9D0FF;
+    --insight-time-think: #3B4EA8;
+    --insight-time-reply: #137BE1;
+    --insight-time-args: #0665BE;
+    --insight-time-exec: #189A4E;
+    --insight-time-other: #C5CED2;
+
+    width: 100%;
+    height: 100%;
+    overflow: auto;
+    background: var(--bg-workspace);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    display: flex;
+    flex-direction: column;
+  }
+  :root[data-theme="dark"] .ci-wrap,
+  html[data-theme="dark"] .ci-wrap {
+    --insight-cat-tool-result: #3B6BF5;
+    --insight-cat-tool-call: #3493FB;
+    --insight-cat-tool-def: #7F888C;
+    --insight-cat-sys: #AAB3B7;
+    --insight-cat-skill: #3CB264;
+    --insight-cat-dialog: #77B4FF;
+    --insight-cat-thinking: #7785DE;
+    --insight-cat-inject: #9776E5;
+    --insight-cat-summary: #E4A247;
+    --insight-reserve-compact: #6F4E1F;
+    --insight-reserve-output: #393948;
+    --insight-bar-0: #21212C;
+    --insight-bar-1: #162434;
+    --insight-bar-2: #1D344F;
+    --insight-bar-3: #2E5787;
+    --insight-bar-4: #3B6BF5;
+    --insight-signal-danger-soft: #8B3531;
+    --insight-tint-warning: #2C2012;
+    --insight-tint-danger: #361917;
+    --insight-tint-danger-text: #FF8A80;
+    --insight-time-wait: #A9D0FF;
+    --insight-time-think: #3B4EA8;
+    --insight-time-reply: #137BE1;
+    --insight-time-args: #1B85F2;
+    --insight-time-exec: #189A4E;
+    --insight-time-other: #4F575B;
+  }
+
+  /* 全宽顶栏 + 通长底线（UHFkp / UVO76 / S03lj） */
+  .ci-topbar-band {
+    width: 100%;
+    padding: 18px 0 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    flex-shrink: 0;
+    position: relative;
+  }
+  .ci-topbar-div {
+    width: 100%;
+    height: 1px;
+    background: var(--border-subtle);
+    flex-shrink: 0;
+  }
+  .ci-spine {
+    width: 864px;
+    max-width: calc(100% - 48px);
+    display: flex;
+    flex-direction: column;
+  }
+  .ci-head-spine { gap: 12px; }
+  .ci-body-band {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    flex: 1;
+  }
+  .ci-body-band[data-page="overview"] { padding: 28px 0 88px; }
+  .ci-body-band[data-page="tools"] { padding: 24px 0 88px; }
+  .ci-body-band[data-page="session"] { padding: 18px 0 88px; }
+  .ci-view { display: flex; flex-direction: column; gap: 40px; width: 100%; }
+  .ci-view[data-page="session"] { gap: 48px; }
+
+  /* 标题栏与状态（lTc0O / K6n0t / E5pbjU） */
+  .ci-page-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .ci-head-left { display: flex; align-items: center; gap: 10px; }
+  .ci-page-title { font-size: 24px; font-weight: 600; line-height: 32px; color: var(--text-primary); }
+  .ci-head-stat { display: inline-flex; align-items: center; gap: 6px; font-size: var(--font-ui); font-weight: 400; line-height: 1.4286; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+  .ci-head-dot { width: 6px; height: 6px; border-radius: 9999px; background: var(--status-success); flex-shrink: 0; }
+  .ci-count-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: var(--radius-full);
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    font-size: var(--font-ui);
+    font-weight: 400;
+    line-height: 1.4286;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* 专题标签栏（O00Vj / D2olRm / Kphvr） */
+  .ci-topic-tabs {
+    position: relative;
+    display: flex;
+    align-items: stretch;
+    height: 36px;
+    gap: 28px;
+  }
+  .ci-topic-tab {
+    border: 0;
+    background: transparent;
+    padding: 0;
+    height: 100%;
+    display: inline-flex;
+    align-items: center;
+    font-size: var(--font-ui);
+    font-weight: 400;
+    line-height: 1.4286;
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    transition: color var(--fast) ease, transform var(--duration-press) var(--ease-out);
+  }
+  .ci-topic-tab[data-active="true"] { color: var(--text-primary); font-weight: 500; }
+  .ci-topic-tab:active { transform: scale(0.97); }
+  .ci-topic-indicator {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    width: 1px;
+    height: 2px;
+    background: var(--accent-solid);
+    pointer-events: none;
+    transform-origin: left center;
+    transition: transform var(--normal) var(--ease-in-out);
+  }
+  .ci-topic-indicator[data-instant="true"] { transition-duration: 0ms; }
+
+  /* 标题层级与通用工具 */
+  .ci-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .ci-sec-head-end { align-items: flex-end; }
+  .ci-sec-title { font-size: var(--font-title); font-weight: 600; line-height: 1.4; color: var(--text-primary); }
+  .ci-sec-sub { font-size: var(--font-body); font-weight: 600; line-height: 1.5; color: var(--text-primary); }
+  .ci-chapter-head { display: flex; flex-direction: column; gap: 8px; }
+  .ci-chapter-line { width: 100%; height: 1px; background: var(--border-strong); }
+  .ci-muted { color: var(--text-muted); }
+  .ci-secondary { color: var(--text-secondary); }
+  .ci-primary { color: var(--text-primary); }
+  .ci-accent { color: var(--accent-ink); }
+  .ci-ok { color: var(--status-success); }
+  .ci-warn { color: var(--status-warning); }
+  .ci-danger { color: var(--status-danger); }
+  .ci-num { font-variant-numeric: tabular-nums; }
+  .ci-mono { font-family: var(--font-mono); }
+  .ci-opt-dot { padding-top: 1px; display: inline-flex; align-items: center; flex-shrink: 0; }
+  .ci-opt-txt { padding-bottom: var(--space-micro); display: inline-flex; align-items: center; }
+  .ci-dot6 { width: 6px; height: 6px; border-radius: 9999px; flex-shrink: 0; display: inline-block; }
+  .ci-dot7 { width: 7px; height: 7px; border-radius: 9999px; flex-shrink: 0; display: inline-block; }
+  .ci-dot5 { width: 5px; height: 5px; border-radius: 9999px; flex-shrink: 0; display: inline-block; }
+  .ci-sq6 { width: 6px; height: 6px; border-radius: 2px; flex-shrink: 0; display: inline-block; }
+  .ci-sq8 { width: 8px; height: 8px; border-radius: 2px; flex-shrink: 0; display: inline-block; }
+  .ci-sw-res { width: 8px; height: 6px; border-radius: 1px; flex-shrink: 0; display: inline-block; }
+
+  /* KPI 行（Xi4Au / GogOB / Z4qddQ） */
+  .ci-kpi-4 { display: flex; align-items: flex-start; width: 100%; }
+  .ci-kpi-4 > .ci-kpi-c { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; padding: 0 18px 0 22px; }
+  .ci-kpi-4 > .ci-kpi-c:first-child { padding: 0 18px 0 0; }
+  .ci-kpi-4 > .ci-kpi-c:last-child { padding: 0 0 0 22px; }
+  .ci-kpi-vdiv-54 { width: 1px; height: 58px; background: var(--border-subtle); flex-shrink: 0; }
+
+  .ci-kpi-5 { display: flex; align-items: flex-start; width: 100%; padding-top: 10px; }
+  .ci-kpi-5 > .ci-kpi-c { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 0 14px 0 18px; }
+  .ci-kpi-5 > .ci-kpi-c:first-child { padding: 0 14px 0 0; }
+  .ci-kpi-5 > .ci-kpi-c:last-child { padding: 0 0 0 18px; }
+  .ci-kpi-vdiv-41 { width: 1px; height: 44px; background: var(--border-subtle); flex-shrink: 0; }
+
+  .ci-kpi-3 { display: flex; align-items: flex-start; width: 100%; }
+  .ci-kpi-3 > .ci-kpi-c { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; padding: 0 16px 0 20px; }
+  .ci-kpi-3 > .ci-kpi-c:first-child { padding: 0 16px 0 0; }
+  .ci-kpi-vdiv-44 { width: 1px; height: 48px; background: var(--border-subtle); flex-shrink: 0; }
+
+  .ci-kpi-lbl { font-size: var(--font-ui); font-weight: 400; line-height: 1.4286; color: var(--text-secondary); }
+  .ci-kpi-lbl-muted { font-size: var(--font-ui); font-weight: 400; line-height: 1.4286; color: var(--text-muted); }
+  .ci-kpi-val { font-size: 28px; font-weight: 600; line-height: 1.15; color: var(--text-primary); font-variant-numeric: tabular-nums; display: flex; align-items: flex-end; gap: 8px; }
+  .ci-kpi-usd { font-size: var(--font-ui); font-weight: 400; line-height: 1.4286; color: var(--text-secondary); padding-bottom: 3px; }
+  .ci-kpi-val-20 { font-size: var(--font-title); font-weight: 600; line-height: 1.2; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+
+  /* 轻块选项切换（FsRN4 / iElXu） */
+  .ci-light-seg { display: inline-flex; align-items: center; gap: 4px; height: 28px; background: transparent; }
+  .ci-light-seg-tight { gap: 2px; }
+  .ci-light-opt {
+    height: 28px; padding: 0 10px; border-radius: var(--radius-control); border: 1px solid transparent; background: transparent;
+    color: var(--text-secondary); font-size: var(--font-ui); font-weight: 400; line-height: 1.4286;
+    font-family: var(--font-sans); font-variant-numeric: tabular-nums;
+    display: inline-flex; align-items: center; justify-content: center; white-space: nowrap;
+    transition: background-color var(--fast) var(--ease-out), border-color var(--fast) var(--ease-out), color var(--fast) var(--ease-out), transform var(--duration-press) var(--ease-out);
+  }
+  .ci-light-seg-tight .ci-light-opt { padding: 0 7px; }
+  .ci-light-opt[data-active="true"] { background: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-primary); font-weight: 500; }
+  .ci-light-opt:active { transform: scale(0.97); }
+
+  /* 日期区间选择器与会话下拉（DS7Rf / HT8vo / nG4eW / uqoMc / WSQFT） */
+  .ci-date-wrap, .ci-dd-wrap { position: relative; display: inline-flex; }
+  .ci-date-btn {
+    display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 10px;
+    border-radius: var(--radius-control); border: 1px solid var(--border-subtle); background: var(--bg-surface);
+    color: var(--text-primary); font-size: var(--font-ui); line-height: 1.4286; font-variant-numeric: tabular-nums;
+    transition: border-color var(--fast) var(--ease-out), background-color var(--fast) ease, transform var(--duration-press) var(--ease-out);
+  }
+  .ci-date-btn:active { transform: scale(0.97); }
+  .ci-date-btn[data-open="true"],
+  .ci-dd-btn[data-open="true"] { background: var(--bg-hover); border-color: var(--border-strong); }
+  .ci-cal-ico { display: inline-flex; color: var(--text-secondary); transition: transform var(--duration-press) var(--ease-out); }
+  .ci-date-btn:active .ci-cal-ico { transform: scale(0.94); }
+  .ci-chev { display: inline-flex; color: var(--text-muted); transition: transform var(--fast) var(--ease-out), color var(--fast) ease; }
+  .ci-date-btn[data-open="true"] .ci-chev,
+  .ci-dd-btn[data-open="true"] .ci-chev { transform: rotate(180deg); color: var(--text-primary); transition: transform var(--normal) var(--ease-out), color var(--fast) ease; }
+  .ci-date-pop {
+    position: absolute; right: 0; top: calc(100% + 6px);
+    width: 312px; padding: 14px; border-radius: var(--radius-row); display: flex; flex-direction: column; gap: 12px;
+    transform-origin: top right; z-index: 40;
+  }
+  .ci-dd-menu {
+    position: absolute; left: 0; top: calc(100% + 6px); min-width: max(100%, 288px); padding: 4px;
+    border-radius: var(--radius-row); display: flex; flex-direction: column; gap: 2px;
+    transform-origin: top left; z-index: 40;
+  }
+  .ci-dd-menu[data-align="right"] { left: auto; right: 0; min-width: 224px; transform-origin: top right; }
+  .ci-dd-opt {
+    width: 100%; min-height: 34px; padding: 6px 10px; border-radius: var(--radius-control); border: 0; background: transparent;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; text-align: left;
+    font-size: var(--font-ui); line-height: 1.4286; color: var(--text-primary); font-variant-numeric: tabular-nums;
+    transition: background-color var(--fast) ease, transform var(--duration-press) var(--ease-out);
+  }
+  .ci-dd-opt[data-selected="true"] { background: var(--bg-item-active); font-weight: 500; }
+  .ci-dd-opt:active { transform: scale(0.985); }
+  .ci-date-presets { display: grid; grid-template-columns: repeat(6, 1fr); gap: 3px; }
+  .ci-preset-btn {
+    height: 24px; border-radius: var(--radius-control); border: 1px solid transparent; background: transparent;
+    color: var(--text-secondary); font-size: 13px;
+    transition: background-color var(--fast) var(--ease-out), border-color var(--fast) var(--ease-out), color var(--fast) ease, transform var(--duration-press) var(--ease-out);
+  }
+  .ci-preset-btn[data-active="true"] { background: var(--accent-tint); border-color: var(--border-subtle); color: var(--accent-ink); font-weight: 500; }
+  .ci-preset-btn:active { transform: scale(0.96); }
+  .ci-cal-head { display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 500; }
+  .ci-month-btn {
+    border: 0; background: transparent; width: 24px; height: 24px; border-radius: var(--radius-control);
+    display: inline-flex; align-items: center; justify-content: center; color: var(--text-secondary);
+    transition: background-color var(--fast) ease, color var(--fast) ease, transform var(--duration-press) var(--ease-out);
+  }
+  .ci-month-btn:active { transform: scale(0.92); }
+  .ci-cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; }
+  .ci-cal-wd { height: 22px; display: flex; align-items: center; justify-content: center; font-size: 13px; color: var(--text-muted); }
+  .ci-cal-day {
+    height: 26px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-primary);
+    font-size: 13px; font-variant-numeric: tabular-nums;
+    transition: background-color calc(100ms * var(--motion-scale)) ease, color calc(100ms * var(--motion-scale)) ease, transform var(--duration-press) var(--ease-out);
+  }
+  .ci-cal-day:active { transform: scale(0.92); }
+  .ci-cal-day[data-in-range="true"] { background: var(--accent-tint); color: var(--accent-ink); border-radius: 2px; }
+  .ci-cal-day[data-edge="true"] { background: var(--accent-solid); color: var(--text-on-accent); font-weight: 500; }
+
+  /* 通用纵向间距（按 .pen 精确 gap） */
+  .ci-block-16 { display: flex; flex-direction: column; gap: 16px; }
+  .ci-block-14 { display: flex; flex-direction: column; gap: 14px; }
+  .ci-block-12 { display: flex; flex-direction: column; gap: 12px; }
+  .ci-block-10 { display: flex; flex-direction: column; gap: 10px; }
+  .ci-block-20 { display: flex; flex-direction: column; gap: 20px; }
+  .ci-block-22 { display: flex; flex-direction: column; gap: 22px; }
+  .ci-sub-pt20 { padding-top: 20px; }
+  .ci-chapter-pt8 { padding-top: 8px; }
+
+  /* 每日趋势图（Mx3Wa / FH8k1 — GPU translateY 零布局抖动 + 连续扫掠无框读数） */
+  .ci-bars-daily-wrap { display: flex; height: 172px; gap: 12px; }
+  .ci-y-daily { display: flex; flex-direction: column; justify-content: space-between; align-items: flex-end; width: 40px; height: 144px; font-size: var(--font-ui); line-height: 1.4286; color: var(--text-muted); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+  .ci-daily-right { flex: 1; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  .ci-bars-daily { display: flex; align-items: flex-end; height: 139px; padding: 0 6px; gap: 12px; position: relative; }
+  .ci-daily-col { flex: 1; height: 100%; position: relative; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; transition: opacity calc(120ms * var(--motion-scale)) ease; }
+  .ci-daily-val { position: absolute; left: 50%; bottom: 0; font-size: var(--font-ui); line-height: 1.4286; color: var(--accent-ink); font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; opacity: 0; transition: transform var(--normal) var(--ease-out), opacity calc(110ms * var(--motion-scale)) var(--ease-out); }
+  .ci-daily-col[data-peak="true"] .ci-daily-val { opacity: 1; }
+  .ci-bars-daily[data-has-hover="true"] .ci-daily-col:not([data-hot="true"]) .ci-daily-val { opacity: 0; transition-duration: 0ms; }
+  .ci-daily-col[data-hot="true"] .ci-daily-val { opacity: 1; }
+  .ci-bars-daily[data-scrub="true"] .ci-daily-val { transition: transform var(--normal) var(--ease-out); }
+  .ci-daily-trk { width: 32px; height: 118px; overflow: hidden; display: block; flex-shrink: 0; }
+  .ci-daily-bar { width: 100%; height: 118px; border-radius: 3px 3px 0 0; transition: transform var(--normal) var(--ease-out), background-color var(--fast) ease; }
+  .ci-axis-x { width: 100%; height: 1px; background: var(--border-subtle); }
+  .ci-x-axis-wrap { position: relative; width: 100%; }
+  .ci-x-daily { display: flex; justify-content: space-between; padding: 0 8px; font-size: var(--font-ui); line-height: 1.4286; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+  .ci-x-daily > span, .ci-x-evo > span { transition: opacity calc(120ms * var(--motion-scale)) ease; }
+  .ci-x-daily[data-dim="true"] > span, .ci-x-evo[data-dim="true"] > span { opacity: 0.42; }
+  .ci-x-daily > span[data-clear="true"], .ci-x-evo > span[data-clear="true"] { opacity: 0; transition-duration: 0ms; }
+  .ci-x-daily-peak { color: var(--text-primary); font-weight: 500; }
+  .ci-x-hover {
+    position: absolute; top: 0; left: 0;
+    font-size: var(--font-ui); line-height: 1.4286; font-weight: 500;
+    color: var(--text-primary); font-variant-numeric: tabular-nums;
+    white-space: nowrap; pointer-events: none; opacity: 0;
+    transition: transform calc(140ms * var(--motion-scale)) var(--ease-out), opacity calc(110ms * var(--motion-scale)) var(--ease-out);
+  }
+  .ci-x-hover::before {
+    content: ""; position: absolute; left: 50%; top: -10px; width: 1px; height: 4px;
+    transform: translateX(-50%); background: currentColor; opacity: 0.72;
+  }
+  .ci-x-hover[data-snap="true"] { transition: opacity calc(110ms * var(--motion-scale)) var(--ease-out); }
+  .ci-x-hover[data-show="true"] { opacity: 1; }
+  .ci-x-hover[data-danger="true"] { color: var(--status-danger); }
+
+  /* 上下文演进 19 步图（rPv6H — clip-path 连续过渡总量 ↔ Delta + 连续扫掠无框读数） */
+  .ci-evo-wrap { display: flex; height: 176px; gap: 10px; }
+  .ci-y-evo { display: flex; flex-direction: column; justify-content: space-between; align-items: flex-end; width: 44px; height: 126px; margin-top: 24px; font-size: var(--font-caption); line-height: 1.3333; color: var(--text-muted); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+  .ci-evo-right { flex: 1; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .ci-evo-bars { position: relative; display: flex; align-items: flex-end; height: 145px; padding: 24px 4px 0; gap: 6px; }
+  .ci-evo-col { flex: 1; height: 121px; display: flex; align-items: flex-end; position: relative; transition: opacity calc(120ms * var(--motion-scale)) ease; }
+  .ci-evo-val { position: absolute; left: 50%; top: 0; font-size: var(--font-ui); line-height: 1.4286; color: var(--accent-ink); font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity calc(110ms * var(--motion-scale)) var(--ease-out); }
+  .ci-evo-val[data-danger="true"] { color: var(--status-danger); }
+  .ci-evo-col[data-hot="true"] .ci-evo-val { opacity: 1; }
+  .ci-evo-bars[data-scrub="true"] .ci-evo-val { transition: none; }
+  .ci-evo-bar { width: 100%; height: 121px; transition: clip-path var(--normal) var(--ease-out), background-color var(--fast) ease; }
+  .ci-zero-line { position: absolute; left: 0; right: 0; top: 84.5px; height: 1px; background: var(--border-strong); pointer-events: none; opacity: 0; transition: opacity var(--fast) var(--ease-out); }
+  .ci-zero-line[data-show="true"] { opacity: 1; }
+  .ci-x-evo { display: flex; justify-content: space-between; padding: 0 4px; font-size: var(--font-ui); line-height: 1.4286; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+  .ci-x-evo-danger { color: var(--status-danger); font-weight: 500; }
+  .ci-evo-right .ci-x-hover::before { top: -8px; }
+
+  .ci-bars-daily[data-has-hover="true"] .ci-daily-col:not([data-hot="true"]),
+  .ci-evo-bars[data-has-hover="true"] .ci-evo-col:not([data-hot="true"]) { opacity: 0.38; }
+
+  /* CSTOA 积分与近半年活跃度（x6593 · 上下各占满 864px 整行） */
+  .ci-oa-heat { display: flex; flex-direction: column; gap: 40px; width: 100%; }
+  .ci-oa-col { width: 100%; display: flex; flex-direction: column; }
+  .ci-heat-col { width: 100%; display: flex; flex-direction: column; gap: 12px; }
+  .ci-oa-row { display: flex; align-items: center; justify-content: space-between; height: 38px; font-size: var(--font-ui); line-height: 1.4286; font-variant-numeric: tabular-nums; transition: opacity var(--fast) ease; }
+  .ci-heat-grid { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+  .ci-heat-hr { display: flex; align-items: center; gap: 6px; height: 26px; }
+  .ci-heat-wl { width: 32px; height: 26px; padding-right: 4px; display: flex; align-items: center; font-size: var(--font-ui); line-height: 1.4286; color: var(--text-muted); flex-shrink: 0; }
+  .ci-hcell {
+    width: 26px; height: 26px; flex-shrink: 0; border: 1.5px solid transparent; border-radius: var(--radius-control); padding: 0;
+    transition: background-color calc(180ms * var(--motion-scale)) var(--ease-out), border-color calc(120ms * var(--motion-scale)) var(--ease-out), transform var(--duration-press) var(--ease-out);
+  }
+  .ci-hcell:active { transform: scale(0.92); }
+  .ci-hcell[data-selected="true"] { border-color: var(--text-primary); }
+  .ci-heat-leg { display: flex; align-items: center; justify-content: space-between; height: 20px; font-size: var(--font-ui); line-height: 1.4286; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+  .ci-heat-sws { display: inline-flex; align-items: center; gap: 4px; }
+  .ci-heat-sw { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+
+  /* 分段占比条与联动 */
+  .ci-seg-strip { display: flex; width: 100%; height: 6px; gap: 2px; border-radius: var(--radius-full); background: var(--bg-surface); overflow: hidden; }
+  .ci-seg-8 { height: 8px; }
+  .ci-seg-10 { height: 10px; }
+  .ci-seg-4 { height: 4px; }
+  .ci-dna-bar { display: flex; width: 100%; height: 8px; gap: 1px; border-radius: var(--radius-control); background: var(--bg-surface); overflow: hidden; }
+  .ci-seg-strip > span, .ci-dna-bar > span { display: block; height: 100%; transition: opacity calc(120ms * var(--motion-scale)) ease; }
+  .ci-dna-bar[data-has-hover="true"] > span:not([data-hot="true"]) { opacity: 0.38; }
+  .ci-link-box[data-hot] [data-link]:not([data-hot="true"]) { opacity: 0.35; }
+  .ci-link-box [data-link] { transition: opacity var(--fast) ease, color var(--fast) ease; }
+  .ci-leg-dot { transition: transform calc(120ms * var(--motion-scale)) var(--ease-out); }
+
+  /* 异常行（VxHXt） */
+  .ci-anom-leg { display: flex; align-items: center; justify-content: space-between; height: 24px; width: 100%; }
+  .ci-anom-item {
+    display: inline-flex; align-items: center; gap: 8px; border: 0; background: transparent; padding: 0;
+    font-family: var(--font-sans); font-variant-numeric: tabular-nums; white-space: nowrap;
+    transition: opacity var(--fast) ease;
+  }
+  .ci-anom-item .ci-al { font-size: var(--font-ui); line-height: 1.4286; color: var(--text-secondary); transition: color var(--fast) ease; }
+  .ci-anom-item .ci-av { font-size: var(--font-ui); line-height: 1.4286; color: var(--text-primary); font-weight: 400; }
+  .ci-anom-item .ci-ap { font-size: var(--font-ui); line-height: 1.4286; color: var(--text-muted); }
+
+  /* 构成与工具双列摘要（nfk91） */
+  .ci-dual-36 { display: grid; grid-template-columns: 1fr 1fr; gap: 36px; align-items: start; width: 100%; }
+  .ci-dual-40 { display: grid; grid-template-columns: 350px 1fr; gap: 40px; align-items: start; width: 100%; }
+  .ci-kv-24 {
+    display: flex; align-items: center; justify-content: space-between; height: 28px;
+    font-size: var(--font-ui); line-height: 1.4286; font-variant-numeric: tabular-nums;
+    transition: opacity var(--fast) ease;
+  }
+  .ci-kv-l8 { display: inline-flex; align-items: center; gap: 8px; color: var(--text-secondary); transition: color var(--fast) ease; }
+  .ci-kv-r12 { display: inline-flex; align-items: center; gap: 12px; }
+  .ci-kv-r16 { display: inline-flex; align-items: center; gap: 16px; }
+  .ci-kv-tot28 { display: flex; align-items: center; justify-content: space-between; height: 32px; font-size: var(--font-ui); font-weight: 500; line-height: 1.4286; font-variant-numeric: tabular-nums; color: var(--text-primary); }
+
+  /* 折叠导轨与分隔线（快关慢开 + 竖向导轨生长 + 严格对齐 div-x6） */
+  .ci-div-full { width: 100%; height: 1px; background: var(--border-subtle); transition: background-color var(--fast) var(--ease-out); }
+  .ci-div-full-strong { width: 100%; height: 1px; background: var(--border-strong); transition: background-color var(--fast) var(--ease-out); }
+  .ci-div-x6 { width: calc(100% - 5.5px); margin-left: 5.5px; height: 1px; background: var(--border-subtle); transition: background-color var(--fast) var(--ease-out); }
+  .ci-acc-item[data-open="true"] > .ci-div-x6 { background: var(--border-strong); }
+  .ci-acc-item { display: flex; flex-direction: column; width: 100%; }
+  .ci-acc-top { display: flex; width: 100%; align-items: stretch; }
+  .ci-rail-col {
+    width: 12px; flex-shrink: 0; display: flex; flex-direction: column; align-items: flex-start;
+  }
+  .ci-rail-sp-11 { height: 15px; flex-shrink: 0; }
+  .ci-rail-sp-14 { height: 14px; flex-shrink: 0; }
+  .ci-rail-sp-15 { height: 15px; flex-shrink: 0; }
+  .ci-rail-ic {
+    width: 12px; height: 12px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
+    color: var(--text-muted);
+    transition: transform var(--fast) var(--ease-out), color var(--fast) ease, scale var(--duration-press) var(--ease-out);
+  }
+  .ci-acc-item[data-open="true"] .ci-rail-ic {
+    transform: rotate(90deg);
+    color: var(--text-primary);
+    transition: transform var(--normal) var(--ease-out), color var(--fast) ease, scale var(--duration-press) var(--ease-out);
+  }
+  .ci-rail-v {
+    width: 1px; margin-left: 5.5px; flex: 1; background: var(--border-strong);
+    transform-origin: top center;
+    transform: scaleY(0);
+    opacity: 0;
+    transition: transform calc(140ms * var(--motion-scale)) var(--ease-out), opacity calc(120ms * var(--motion-scale)) ease;
+  }
+  .ci-acc-item[data-open="true"] .ci-rail-v {
+    transform: scaleY(1);
+    opacity: 1;
+    transition: transform calc(220ms * var(--motion-scale)) var(--ease-out), opacity calc(160ms * var(--motion-scale)) var(--ease-out);
+  }
+  .ci-acc-right { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
+  .ci-acc-right-pt8 { padding-top: 0; }
+  .ci-acc-hit {
+    width: 100%; border: 0; background: transparent; padding: 0; text-align: left;
+    color: var(--text-primary); font-size: var(--font-ui); font-family: var(--font-sans);
+    font-variant-numeric: tabular-nums; display: flex; align-items: center;
+  }
+  .ci-acc-top:has(.ci-acc-hit:active) .ci-rail-ic,
+  .ci-rail-col:active .ci-rail-ic { scale: 0.92; }
+  .ci-row-body {
+    overflow: hidden; display: grid; grid-template-rows: 0fr; opacity: 0;
+    transition: grid-template-rows calc(180ms * var(--motion-scale)) var(--ease-out), opacity calc(120ms * var(--motion-scale)) ease;
+  }
+  .ci-acc-item[data-open="true"] .ci-row-body {
+    grid-template-rows: 1fr; opacity: 1;
+    transition: grid-template-rows var(--normal) var(--ease-out), opacity calc(200ms * var(--motion-scale)) var(--ease-out);
+  }
+  .ci-row-body-clip { overflow: hidden; }
+  .ci-row-body-clip > div:not(.ci-mod-detail) { transform: translateY(-4px); transition: transform var(--fast) var(--ease-out); }
+  .ci-acc-item[data-open="true"] .ci-row-body-clip > div:not(.ci-mod-detail) { transform: translateY(0); transition: transform var(--normal) var(--ease-out); }
+  .ci-mod-shared-vals {
+    position: absolute; left: 412px; top: 7px; width: 440px; height: 28px;
+    display: flex; align-items: center; pointer-events: none;
+    font-size: var(--font-ui); font-variant-numeric: tabular-nums;
+    transform: translateY(0);
+    transition: transform calc(180ms * var(--motion-scale)) var(--ease-out);
+  }
+  .ci-acc-item[data-open="true"] .ci-mod-shared-vals {
+    transform: translateY(41px);
+    transition: transform var(--normal) var(--ease-out);
+  }
+
+  /* 表格列网格（精准 864px） */
+  .ci-th { display: flex; align-items: center; height: 32px; font-size: var(--font-ui); font-weight: 400; line-height: 1.4286; color: var(--text-muted); width: 100%; }
+  .ci-r { display: flex; align-items: center; justify-content: flex-end; }
+  .ci-l { display: flex; align-items: center; }
+
+  /* 模型与思考档位（U4qr7y） */
+  .ci-mod-row-h { height: 42px; width: 100%; display: flex; align-items: center; }
+  .ci-mod-detail { display: flex; flex-direction: column; gap: 10px; padding: 6px 0 14px 8px; width: 100%; }
+  .ci-mod-drow { display: flex; align-items: center; height: 28px; width: 100%; font-size: var(--font-ui); font-variant-numeric: tabular-nums; }
+  .ci-mod-drow-tok { display: flex; align-items: flex-start; padding: 4px 0; width: 100%; font-size: var(--font-ui); font-variant-numeric: tabular-nums; }
+
+  /* 会话列表（bv459） */
+  .ci-sess-row {
+    width: 100%; height: 58px; display: flex; align-items: center; border: 0; border-bottom: 1px solid var(--border-subtle);
+    background: transparent; padding: 0; text-align: left; font-family: var(--font-sans); font-variant-numeric: tabular-nums;
+    transition: border-color var(--fast) var(--ease-out), opacity var(--duration-press) var(--ease-out);
+  }
+  .ci-sess-row:active { opacity: 0.78; }
+  .ci-sess-title { font-size: 14px; font-weight: 400; line-height: 1.4286; color: var(--text-primary); transition: color var(--fast) ease; }
+  .ci-sess-empty { height: 58px; display: flex; align-items: center; justify-content: center; font-size: var(--font-ui); color: var(--text-muted); border-bottom: 1px solid var(--border-subtle); }
+  .ci-ctx-trk { width: 88px; height: 3px; border-radius: var(--radius-full); background: var(--bg-surface); overflow: hidden; display: block; }
+  .ci-ctx-trk > i { display: block; height: 100%; background: var(--insight-cat-tool-result); }
+  .ci-tool-trk-196 { width: 196px; height: 3px; border-radius: 2px; background: var(--bg-surface); overflow: hidden; display: block; }
+  .ci-tool-trk-196 > i { display: block; height: 100%; border-radius: 2px; background: var(--accent-solid); }
+  .ci-tool-trk-204 { width: 204px; height: 3px; border-radius: 2px; background: var(--bg-surface); overflow: hidden; display: block; }
+  .ci-tool-trk-204 > i { display: block; height: 100%; border-radius: 2px; background: var(--accent-solid); }
+
+  /* 搜索框（E1Yz6） */
+  .ci-search-wrap {
+    display: inline-flex; align-items: center; width: 240px; height: 32px; padding: 0 9px; gap: 6px;
+    border-radius: var(--radius-control); border: 1px solid var(--border-subtle); background: var(--bg-surface);
+    transition: border-color var(--fast) var(--ease-out), box-shadow var(--fast) var(--ease-out);
+  }
+  .ci-search-wrap:focus-within { border-color: var(--border-focus); box-shadow: var(--focus-shadow); }
+  .ci-search-ico { color: var(--text-muted); display: inline-flex; transition: color var(--fast) var(--ease-out); }
+  .ci-search-wrap:focus-within .ci-search-ico { color: var(--accent-ink); }
+  .ci-search-input { border: 0; outline: 0; background: transparent; width: 100%; min-width: 0; color: var(--text-primary); font-size: var(--font-ui); font-family: var(--font-sans); }
+  .ci-search-input::placeholder { color: var(--text-muted); }
+  .ci-search-clear {
+    border: 0; background: transparent; color: var(--text-muted); padding: 0; width: 16px; height: 16px; border-radius: 3px;
+    display: inline-flex; align-items: center; justify-content: center; opacity: 0; transform: scale(0.92); pointer-events: none;
+    transition: opacity var(--fast) var(--ease-out), transform var(--fast) var(--ease-out), color var(--fast) ease;
+  }
+  .ci-search-clear[data-visible="true"] { opacity: 1; transform: scale(1); pointer-events: auto; }
+  .ci-search-clear:active { transform: scale(0.9); }
+
+  /* 会话控制行按钮（uqoMc / WSQFT / egp48） */
+  .ci-dd-btn {
+    display: inline-flex; align-items: center; height: 36px; padding: 0 12px; gap: 8px;
+    border-radius: var(--radius-control); border: 1px solid var(--border-subtle); background: var(--bg-surface);
+    color: var(--text-primary); font-family: var(--font-sans);
+    transition: background-color var(--fast) ease, border-color var(--fast) ease, transform var(--duration-press) var(--ease-out);
+  }
+  .ci-dd-btn-outline { background: transparent; padding: 0 10px; gap: 6px; font-size: var(--font-ui); }
+  .ci-dd-btn:active { transform: scale(0.97); }
+  .ci-primary-btn {
+    display: inline-flex; align-items: center; height: 36px; padding: 0 12px; gap: 5px;
+    border-radius: var(--radius-control); border: 0; background: var(--accent-solid); color: var(--text-on-accent);
+    font-size: var(--font-ui); font-weight: 500; line-height: 1.4286; font-family: var(--font-sans);
+    transition: background-color var(--fast) ease, transform var(--duration-press) var(--ease-out);
+  }
+  .ci-primary-btn:active { transform: scale(0.97); }
+  .ci-expand-all {
+    display: inline-flex; align-items: center; gap: 4px; border: 0; background: transparent; padding: 2px 6px; border-radius: var(--radius-control);
+    color: var(--text-secondary); font-size: var(--font-ui); font-weight: 400; line-height: 1.4286; font-family: var(--font-sans);
+    transition: color var(--fast) ease, background-color var(--fast) ease, transform var(--duration-press) var(--ease-out);
+  }
+  .ci-expand-all:active { transform: scale(0.96); }
+  .ci-more-link {
+    display: inline-flex; align-items: center; gap: 4px; border: 0; background: transparent; padding: 0;
+    color: var(--accent-ink); font-size: var(--font-ui); font-weight: 400; line-height: 1.4286; font-family: var(--font-sans);
+    transition: opacity var(--fast) ease, transform var(--duration-press) var(--ease-out);
+  }
+  .ci-more-link:active { transform: scale(0.96); }
+  .ci-more-ico, .ci-ext-ico { display: inline-flex; transition: transform var(--fast) var(--ease-out); }
+  .ci-swap-ico { display: inline-flex; color: var(--text-muted); transition: color var(--fast) ease; }
+  .ci-swap-ico .ci-cud-top { transform-origin: 12px 6.5px; transition: transform var(--normal) var(--ease-spring); }
+  .ci-swap-ico .ci-cud-bot { transform-origin: 12px 17.5px; transition: transform var(--normal) var(--ease-spring); }
+  .ci-swap-ico[data-swapped="true"] .ci-cud-top { transform: translateY(0.5px) scaleY(-1); }
+  .ci-swap-ico[data-swapped="true"] .ci-cud-bot { transform: translateY(-0.5px) scaleY(-1); }
+
+  /* 徽标与标签 */
+  .ci-badge { display: inline-flex; align-items: center; padding: 2px 6px; border-radius: var(--radius-control); font-size: var(--font-ui); font-weight: 400; line-height: 1.4286; }
+  .ci-badge-accent { background: var(--accent-tint); color: var(--accent-ink); font-family: var(--font-mono); }
+  .ci-badge-neutral-mono { background: var(--bg-surface); color: var(--text-secondary); font-family: var(--font-mono); }
+  .ci-badge-neutral { background: var(--bg-surface); color: var(--text-secondary); }
+  .ci-badge-warn { background: var(--insight-tint-warning); color: var(--status-warning); }
+  .ci-badge-danger { background: var(--insight-tint-danger); color: var(--insight-tint-danger-text); }
+
+  .ci-tool-name { color: var(--text-primary); font-family: var(--font-mono); font-size: var(--font-ui); font-weight: 400; line-height: 1.4286; }
+  .ci-float-tip {
+    position: fixed; left: 0; top: 0; pointer-events: none; z-index: 90; padding: 4px 8px; border-radius: var(--radius-control);
+    background: var(--bg-modal); border: 1px solid var(--border-hairline); box-shadow: var(--craft-lift);
+    color: var(--text-primary); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap;
+    transform-origin: bottom center;
+    opacity: 0;
+    transition: opacity calc(110ms * var(--motion-scale)) var(--ease-out), transform calc(125ms * var(--motion-scale)) var(--ease-out);
+  }
+  .ci-float-tip[data-open="true"] { opacity: 1; }
+  .ci-float-tip[data-glide="true"] { transition: transform calc(120ms * var(--motion-scale)) var(--ease-out), opacity calc(110ms * var(--motion-scale)) var(--ease-out); }
+  .ci-float-tip[data-instant="true"] { transition-duration: 0ms; }
+  .ci-ctrl-ro { font-family: var(--font-mono); font-size: 13px; color: var(--text-muted); padding-left: 8px; border-left: 1px solid var(--border-subtle); white-space: nowrap; }
+
+  /* 会话标尺图例（qCiSw / XKhdg · 4 列 × 2 行对齐网格） */
+  .ci-cap-leg { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); row-gap: 8px; column-gap: 16px; width: 100%; font-size: var(--font-ui); line-height: 1.4286; font-variant-numeric: tabular-nums; }
+  .ci-cap-li { display: inline-flex; align-items: center; gap: 5px; color: var(--text-secondary); border: 0; background: transparent; padding: 0; font-family: var(--font-sans); font-size: var(--font-ui); line-height: 1.4286; white-space: nowrap; transition: opacity var(--fast) ease, color var(--fast) ease; }
+  .ci-cap-li-res { color: var(--text-muted); }
+
+  /* DNA 列表态（BKfl5 切到 DNA 顺序时显示） */
+  .ci-dna-seq-list { display: flex; flex-direction: column; }
+  .ci-dna-seq-row { display: flex; align-items: center; justify-content: space-between; height: 32px; font-size: var(--font-ui); line-height: 1.4286; font-variant-numeric: tabular-nums; border-bottom: 1px solid var(--border-subtle); }
+
+  /* 长列表 20 项默认折叠展开行 */
+  .ci-fold-row {
+    width: 100%; height: 36px; border: 0; border-top: 1px solid var(--border-subtle); background: transparent;
+    display: flex; align-items: center; justify-content: center; gap: 6px;
+    font-size: var(--font-ui); font-weight: 400; color: var(--text-secondary); font-family: var(--font-sans);
+    transition: color var(--fast) ease, border-color var(--fast) var(--ease-out), transform var(--duration-press) var(--ease-out);
+  }
+  .ci-fold-row:active { transform: scale(0.99); }
+
+  /* 切日过渡骨架加载态与分块错峰入场（GPU transform/opacity 合成层，无卡片外框） */
+  .ci-date-spin {
+    display: none; width: 12px; height: 12px; flex-shrink: 0; color: var(--accent-ink);
+    animation: ciSpin calc(720ms * var(--motion-scale)) linear infinite;
+  }
+  .ci-date-btn[data-loading="true"] .ci-cal-ico { display: none; }
+  .ci-date-btn[data-loading="true"] .ci-date-spin { display: inline-flex; }
+  @keyframes ciSpin { to { transform: rotate(360deg); } }
+
+  .ci-skel-view {
+    display: flex; flex-direction: column; gap: 40px; width: 100%;
+    animation: ciFadeIn calc(120ms * var(--motion-scale)) var(--ease-out) both;
+  }
+  .ci-skel-block {
+    position: relative; overflow: hidden; border-radius: var(--radius-control); background: var(--bg-surface);
+  }
+  .ci-skel-block::after {
+    content: ""; position: absolute; inset: 0;
+    background: linear-gradient(90deg, transparent 0%, var(--bg-hover) 50%, transparent 100%);
+    transform: translateX(-100%);
+    animation: ciSkelSweep calc(1200ms * var(--motion-scale)) linear infinite;
+  }
+  @keyframes ciSkelSweep { to { transform: translateX(100%); } }
+  @keyframes ciFadeIn { from { opacity: 0.01; } to { opacity: 1; } }
+
+  .ci-enter-band {
+    animation: ciBandReveal calc(240ms * var(--motion-scale)) var(--ease-out) calc(var(--ci-enter-delay, 0ms) * var(--motion-scale)) both;
+  }
+  @keyframes ciBandReveal {
+    from { opacity: 0.01; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  [data-reduced-motion="true"] .ci-skel-block::after { animation: none; opacity: 0; }
+  [data-reduced-motion="true"] .ci-date-spin { animation: none; }
+  [data-reduced-motion="true"] .ci-enter-band { animation: ciFadeIn 160ms ease both; }
+  @media (prefers-reduced-motion: reduce) {
+    .ci-skel-block::after { animation: none; opacity: 0; }
+    .ci-date-spin { animation: none; }
+    .ci-enter-band { animation: ciFadeIn 160ms ease both; }
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .ci-fold-row:hover { color: var(--accent-ink); border-top-color: var(--accent-solid); }
+    .ci-topic-tab:hover { color: var(--text-primary); }
+    .ci-search-clear:hover { color: var(--text-primary); }
+    .ci-light-opt[data-active="false"]:hover { color: var(--text-primary); background: var(--bg-hover); }
+    .ci-date-btn:hover, .ci-dd-btn:hover { background: var(--bg-hover); }
+    .ci-dd-opt:hover { background: var(--bg-hover); }
+    .ci-primary-btn:hover { background: var(--accent-solid-hover); }
+    .ci-preset-btn[data-active="false"]:hover, .ci-month-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+    .ci-cal-day:not([data-edge="true"]):hover { background: var(--bg-hover); }
+    .ci-hcell:hover { border-color: var(--text-secondary); }
+    .ci-sess-row:hover { border-bottom-color: var(--accent-solid); }
+    .ci-sess-row:hover .ci-sess-title { color: var(--accent-ink); }
+    .ci-sess-row:focus-visible:hover { border-bottom-color: var(--border-subtle); }
+    .ci-acc-top:has(.ci-acc-hit:hover) .ci-rail-ic,
+    .ci-rail-col:hover .ci-rail-ic { color: var(--text-primary); }
+    .ci-acc-item[data-open="false"]:hover > .ci-div-x6,
+    .ci-acc-item[data-open="false"]:hover > .ci-div-full,
+    .ci-acc-item[data-open="false"]:hover > .ci-div-full-strong { background: var(--accent-solid); }
+    .ci-acc-item:has(.ci-acc-hit:focus-visible)[data-open="false"]:hover > .ci-div-x6,
+    .ci-acc-item:has(.ci-acc-hit:focus-visible)[data-open="false"]:hover > .ci-div-full,
+    .ci-acc-item:has(.ci-acc-hit:focus-visible)[data-open="false"]:hover > .ci-div-full-strong { background: var(--border-subtle); }
+    .ci-more-link:hover .ci-more-ico { transform: translateX(3px); }
+    .ci-expand-all:hover { color: var(--text-primary); background: var(--bg-hover); }
+    .ci-expand-all:hover .ci-swap-ico { color: var(--text-primary); }
+    .ci-expand-all:hover .ci-swap-ico[data-swapped="false"] .ci-cud-top { transform: translateY(-1.2px) scaleY(1); }
+    .ci-expand-all:hover .ci-swap-ico[data-swapped="false"] .ci-cud-bot { transform: translateY(1.2px) scaleY(1); }
+    .ci-expand-all:hover .ci-swap-ico[data-swapped="true"] .ci-cud-top { transform: translateY(1.7px) scaleY(-1); }
+    .ci-expand-all:hover .ci-swap-ico[data-swapped="true"] .ci-cud-bot { transform: translateY(-1.7px) scaleY(-1); }
+    .ci-primary-btn:hover .ci-ext-ico { transform: translate(2px, -2px); }
+    .ci-link-box[data-hot] [data-link][data-hot="true"] .ci-leg-dot { transform: scale(1.25); }
+    .ci-link-box[data-hot] [data-link][data-hot="true"] .ci-kv-l8,
+    .ci-link-box[data-hot] [data-link][data-hot="true"] .ci-al,
+    .ci-link-box[data-hot] .ci-cap-li[data-hot="true"] { color: var(--text-primary); }
+  }
   /* (@section:components-css:end) */
 </style>
 </head>
@@ -6380,6 +7055,11 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
       "runningLight": { "cycleMs": 2000, "easing": "linear", "props": ["--running-glyph-strength"], "window": "5 glyphs", "pauseOnHidden": true, "digitOnlyRoll": "仅变更十进制位垂直滚动(180ms ease-out ±6px)，静态前缀与未变位保持静止", "reducedMotion": "freeze static" },
       "runbookOrbit": { "cycleMs": 1450, "curve": "Fluent indeterminate dual-phase (cubic-bezier(0.4, 0.0, 0.2, 1.0) head-lead / tail-lag stretch 14%->26% with continuous corner drift)", "trailStyle": "uniform 1.25px perimeter stroke + multi-stop alpha trailing tail + subtle neutral leading-tip glow (no wedge/triangle cutoff)", "activeFps": "vsync 60-240Hz", "blurredFps": "~12 FPS (80ms step, identical visual rendering)", "freezeFps": 0, "freezeTriggers": ["minimized", "hidden", "reduced-motion"] },
       "voiceRailSwap": { "enterMs": 180, "exitMs": 140, "easing": "--ease-out", "micSwapEasing": "--ease-spring", "micSwapMs": 220, "micSwapFrom": "scale(0.68) rotate(-28deg)", "buttonsExitMs": 140, "buttonsExitStaggerMs": [0, 16, 28], "buttonsExitShiftPx": [-10, -6, -2], "buttonsExitScale": [0.82, 0.84, 0.86], "buttonsEnterStaggerMs": [20, 36, 52], "waveClipRevealMs": 220, "waveBarGpuScaleY": true, "sendLockTransitionMs": 150, "directToRecording": true, "explicitStates": ["idle", "recording", "flushing", "polishing"], "transcribingRestoresThreeIconsWithMicLoader": true, "stopIcon": "9x9 solid rounded square (rx=2, $text-secondary)", "recordingRailAction": "stop-square-cutoff-to-polish (■ or Esc keeps recognized text and enters polishing)", "twoLayerTextColor": { "pending": "$text-secondary", "settled": "$text-primary", "settleMs": 200, "easing": "--ease-out" }, "hideCaretPhases": ["recording", "flushing"], "polishingRestoresCaretAndSend": true, "polishingAllowsOutOfSpanEditAndSend": true, "polishingNonInterruptibleByEsc": true, "speculativePauseMs": 600, "markdownListFormatting": true, "noPostPolishUndoShortcut": true, "silentOnFailure": true, "silentFailureLogOnly": true, "nativeTextInputZeroMotion": true, "zeroLayoutShift": true, "replacesLeftToolsOnly": true, "preservesRightModelPicker": true, "noRightTextHints": true, "defaultTriggerMode": "toggle", "dotColor": "$accent-solid", "dotPulseMs": 1800, "dotPulseEasing": "--ease-in-out", "waveBarsWide": 24, "waveBarsNarrow": 10, "narrowBreakpointPx": 520, "barStepMs": 60, "barToneScale": "h<=4px:$border-strong | 5-9px:mix($accent-ink 54%, $border-strong) | >=10px:$accent-ink", "spinnerRing": "14px ($border-strong track + $accent-solid 108deg arc, 850ms linear, in-place inside mic button)", "usage": ["G3s2US", "DY3zB"], "windowBlurFreeze": true, "noBlur": true, "interruptible": true, "reducedMotion": "instant-swap-static-bars" },
+      "lightSegSelect": { "duration": "150ms", "pressMs": 120, "easing": "--ease-out", "props": ["background-color", "border-color", "color", "transform"], "doubleBackground": false, "usage": ["K9dEW8", "LF7XD", "q19nj", "YpF1c", "BKfl5", "sooLI", "B7Rrl"], "interruptible": true, "reducedMotion": "instant" },
+      "dateRangePicker": { "openMs": 220, "closeMs": 150, "monthShiftMs": 150, "easing": "--ease-out", "origin": "top right", "from": "translateY(-6px) scale(0.97)", "iconFeedback": "calendar press scale(0.94), chevron-down rotate(180deg) 240ms", "endpointSelection": "instant", "usage": ["LdhTN", "JxNSq", "aOoFt", "gML5y"], "interruptible": true, "reducedMotion": "0ms" },
+      "heatmapCellHover": { "toneTransitionMs": 180, "borderMs": 120, "easing": "--ease-out", "tooltipRule": "80ms initial dwell / 120ms GPU translate3d glide across cells (container mouseleave, YYYY/MM/DD)", "noCellScale": true, "usage": ["V7OBWW"], "reducedMotion": "instant" },
+      "chartSegmentLink": { "barSwitchMs": 240, "barProp": "transform: translateY / clip-path", "scrubbing": "container pointermove, 0ms bar-top readout, 140ms translate3d axis hover with selective tick clear", "linkBridgeMs": 48, "dimOpacity": 0.35, "barDimOpacity": 0.42, "easing": "--ease-out", "usage": ["Mx3Wa", "j6yVU0", "OegnX", "uEtsL", "XULSA", "NV6cj"], "reducedMotion": "instant" },
+      "insightIconFeedback": { "chevronRotate": "0->90deg (240ms --ease-out, press scale 0.92)", "moreArrowShift": "translateX(3px) (150ms --ease-out)", "externalArrowShift": "translate(2px, -2px) (150ms --ease-out)", "expandAllSwap": "rotate 180deg (--ease-spring 240ms)", "searchFocusTint": "$text-muted -> $accent-ink (150ms --ease-out)", "clearBtnReveal": "scale(0.95)->1 + opacity (150ms --ease-out)", "rowHover": "bottom border $accent-solid 150ms (no gray wash)", "usage": ["U4qr7y", "yYTf7", "o8oLfb", "Vbth8", "a3kn7r", "bv459", "egp48", "fDyIM"], "reducedMotion": "instant" },
       "shaderFreeze": { "activeFps": "vsync 60-240Hz", "freezeFps": 0, "freezeTriggers": ["leave-page", "window-blur", "reduced-motion", "sys(gpu)/sys(sensor) sampling"] }
     },
     "primitiveToStory": {
@@ -6413,6 +7093,11 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
       "runningLight": "motion-rhythm",
       "runbookOrbit": "runbook-card",
       "voiceRailSwap": "motion-voice-input",
+      "lightSegSelect": "motion-context-insights",
+      "dateRangePicker": "motion-context-insights",
+      "heatmapCellHover": "motion-context-insights",
+      "chartSegmentLink": "motion-context-insights",
+      "insightIconFeedback": "motion-context-insights",
       "shaderFreeze": "motion-rhythm"
     },
     "gpuiMapping": {
@@ -6520,6 +7205,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "motion-stream-reveal": { "category": "motion",   "order": 10, "kind": "motion", "zh": "流式文字动效", "en": "Streaming Text (030)", "keywords": "流式 打字 文字 缓冲 blur-in soft-edge decode pixel-trail rise kubai 030" },
     "motion-scroll-physics":{ "category": "motion",   "order": 11, "kind": "motion", "zh": "滚动加速与模糊", "en": "Scroll Physics & Blur", "keywords": "滚动 加速度 惯性 动态模糊 弹簧 输入框 模型列表 滚轮" },
     "motion-voice-input":   { "category": "motion",   "order": 12, "kind": "motion", "zh": "语音双层识别过渡", "en": "Two-Layer Voice Motion", "keywords": "语音 麦克风 采音轨 波形 双层识别 云端整理 状态机 次级色 过渡 流式 输入 IME" },
+    "motion-context-insights": { "category": "motion", "order": 13, "kind": "motion", "zh": "上下文洞察（实景）", "en": "Context Insights Live", "keywords": "上下文洞察 概览 构成与工具 会话明细 日期选择器 热力图 分段条 轻块选项 图标反馈 更多 折叠" },
     "toast":                { "category": "feedback", "order": 1 },
     "error-banner":         { "category": "feedback", "order": 2 },
     "alert-dialog":         { "category": "feedback", "order": 3 },
@@ -6573,6 +7259,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "motion-stream-reveal": ["streamAppend", "runningLight"],
     "motion-scroll-physics":["scrollSpring"],
     "motion-voice-input":   ["voiceRailSwap"],
+    "motion-context-insights": ["lightSegSelect", "dateRangePicker", "heatmapCellHover", "chartSegmentLink", "insightIconFeedback"],
     "sidebar":              ["flip", "sidebarShift", "drawer", "gestureDismiss", "popover", "modal", "kbdNav"],
     "topbar":               ["segPill", "modal"],
     "caption-buttons":      ["hover", "modal"],
@@ -6660,7 +7347,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     ],
     "topbar": [
       ["背景与双态", "通顶外壳底色 $bg-shell；侧栏展开用 GElS8，收起自动切换为全宽 MKlBE"],
-      ["收起态补偿", "侧栏收起后左侧补齐最近会话抽屉、新建对话与仪表盘，右侧补齐头像与设置入口"]
+      ["收起态补偿", "侧栏收起后左侧补齐最近会话抽屉、新建对话与上下文洞察，右侧补齐头像与设置入口"]
     ],
     "caption-buttons": [
       ["图标配置", "最小化 14px、最大化 12px、关闭 14px，三键等宽紧密排列"],
@@ -6823,6 +7510,11 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
       ["麦克风直入录音与 ■ 截停保留", "按下麦克风或右 Alt 直接进入录音态，左三钮按 0/16/28ms 左移微缩淡出（140ms），主题主色脉动圆点、声波与 ■ 停止钮展开；录音与尾音收口期隐藏原生输入光标；点击 ■ 或按 Esc 仅截停继续收音，保留已识别文本并进入整理态"],
       ["双层识别与待整理区段追踪", "流式初稿与待整理锚定区段以 $text-secondary 呈现，与 $text-primary 既有草稿区分；进入 Polishing 后立刻恢复原生光标并解锁发送钮，区段外键入保留锚点并自动替换（含 Markdown 列表格式化），区段内改动或直接发送立即取消云端请求；定稿后 200ms ease-out 转深且无回退快捷键"],
       ["停顿投机与全链路无感降级", "停顿 >= 0.6s 触发后台投机整理并按 diff 复用；本地起算超过 4s 硬截止、无提供商或异常均静默丢弃并保留本地原稿，零 UI 提醒仅留日志"]
+    ],
+    "motion-context-insights": [
+      ["合成层图表与连续悬停扫掠", "每日趋势用裁切轨 translateY（240ms --ease-out），演进柱图用 clip-path 连续变形总量 ↔ Delta；两处柱图按容器级 pointermove 连续扫掠（零柱间缝隙闪烁），0ms 显示柱顶无框读数，轴底日期/步号配 4px 细标沿 GPU translate3d 140ms 滑移并仅避让邻近刻度；模型汇总行沿单节点竖向直滑 41px"],
+      ["浮层方向感、热力图滑移与图例防闪回", "日历与会话/分支下拉按触发器锚点开 220ms / 关 150ms（Esc 归还焦点）；热力图与 DNA 条采用 80ms 轻驻留 GPU translate3d 滑移胶囊（120ms --ease-out，零格间闪烁，显示 YYYY/MM/DD 完整日期）；6 处分段图例内置 48ms 间隙桥接消除移格闪回"],
+      ["桌面光标与全图标反馈", "应用内控件统一系统箭头光标且键盘聚焦关闭悬停蓝线；折叠箭头 0→90°（开 240ms / 关 150ms，按压 scale 0.92）；展开全部双箭标双向对翻（--ease-spring）并带悬停微距；更多 →、打开对话 ↗ 等图标反馈全链路连续"]
     ]
   }
 }
@@ -8072,11 +8764,11 @@ const STORIES = [
                 <button type="button" class="btn-icon xs-24" id="sb00a-search-clear" style="display:none;" aria-label="清空">${icon("x", 14)}</button>
               </div>
 
-              <!-- WKJAy 主功能导航 · 仪表盘 / 全部会话 -->
+              <!-- WKJAy 主功能导航 · 上下文洞察 / 全部会话 -->
               <div style="display:flex;flex-direction:column;gap:6px;">
                 <button type="button" class="sidebar-row-item" id="sb00a-nav-dash" data-selected="false" style="gap:12px;">
                   <span style="color:var(--text-secondary);display:inline-flex;">${icon("layout-dashboard", 18)}</span>
-                  <span style="font-size:16px;color:var(--text-primary);">仪表盘</span>
+                  <span style="font-size:16px;color:var(--text-primary);">上下文洞察</span>
                 </button>
                 <button type="button" class="sidebar-row-item" id="sb00a-nav-all" data-selected="false" style="gap:12px;">
                   <span style="color:var(--text-secondary);display:inline-flex;">${icon("history", 18)}</span>
@@ -8220,7 +8912,7 @@ const STORIES = [
         if (managing) { managing = false; checked.clear(); }
         navActive = "dashboard";
         renderRows();
-        showToast({ text: "切入仪表盘" });
+        showToast({ text: "切入上下文洞察" });
       });
       navAll.addEventListener("click", () => {
         if (managing) { managing = false; checked.clear(); }
@@ -8325,7 +9017,7 @@ const STORIES = [
     },
     contracts: [
       ["后台完成未读", "后台非当前会话由运行中变为完成时，在行右侧 20×20 槽位居中展示 6×6 $accent-solid 蓝点；运行中会话左侧不展示圆点", "切入该会话立即清除；悬停行时 150ms ease-out 淡出蓝点并切换为 ⋯ 菜单钮；进入多选态隐藏"],
-      ["多选移位", "切入 h5AY3 时会话文本右移 24px 露出 16×16 复选框，点击整行翻转勾选而不切路由", "点击新建对话或切往仪表盘/全部会话时自动清空未提交多选"],
+      ["多选移位", "切入 h5AY3 时会话文本右移 24px 露出 16×16 复选框，点击整行翻转勾选而不切路由", "点击新建对话或切往上下文洞察/全部会话时自动清空未提交多选"],
       ["乐观批量删除", "确认后立即平滑移除条目；遇到运行中会话返回 409 时仅回滚冲突行并弹顶部报错条", "不因单条冲突中断其余空闲会话的删除"]
     ]
   },
@@ -8382,7 +9074,7 @@ const STORIES = [
                 </button>
                 <button type="button" class="btn-icon sm-28" title="会话更多操作">${icon("ellipsis-vertical", 16)}</button>
                 <button type="button" class="btn-icon sm-28" title="新对话">${icon("square-pen", 16)}</button>
-                <button type="button" class="btn-icon sm-28" title="仪表盘">${icon("layout-dashboard", 16)}</button>
+                <button type="button" class="btn-icon sm-28" title="上下文洞察">${icon("layout-dashboard", 16)}</button>
               </div>
             ` : ""}
 
@@ -8462,7 +9154,7 @@ const STORIES = [
       web: { note: "浏览器环境不渲染右侧 T1U1Xf 窗口三键与「网页 ↗」跳转钮。", html: `<span class="mono" style="font-size:12px;">省略窗口控制三键与网页自跳入口</span>` }
     },
     contracts: [
-      ["侧栏收起补偿", "侧栏收起后顶栏由 GElS8 切为 MKlBE，左侧补齐会话下拉钮（对话页展示当前 5 字羽化标题，其他页展示最近会话）、会话更多操作钮（对话页展示）、新对话与仪表盘，右侧补齐 T 头像与设置钮", "下拉菜单与会话更多菜单均左对齐触发按钮并从下方贴合展开"],
+      ["侧栏收起补偿", "侧栏收起后顶栏由 GElS8 切为 MKlBE，左侧补齐会话下拉钮（对话页展示当前 5 字羽化标题，其他页展示最近会话）、会话更多操作钮（对话页展示）、新对话与上下文洞察，右侧补齐 T 头像与设置钮", "下拉菜单与会话更多菜单均左对齐触发按钮并从下方贴合展开"],
       ["开启网页锁定", "点击「网页 ↗」前检查未发草稿；开启后桌面覆盖 WebActive 毛玻璃遮罩锁死桌面写操作", "点击遮罩中央退出网页端即刻恢复"]
     ]
   },
@@ -9101,7 +9793,7 @@ const STORIES = [
               <div style="display:flex;align-items:center;gap:8px;position:relative;flex-shrink:0;">
                 <!-- V3qVq 上下文与模型组 · gap 4px -->
                 <div style="display:flex;align-items:center;gap:4px;">
-                  <span class="sb-tip-wrap"><button type="button" class="btn-icon sm-28" id="cmp-quota-btn" aria-label="上下文容量与剩余额度">${ringSvg}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">上下文容量与剩余额度</span></span>
+                  <span class="sb-tip-wrap"><button type="button" class="btn-icon sm-28" id="cmp-quota-btn" aria-label="上下文容量与会话洞察">${ringSvg}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">上下文容量与会话洞察</span></span>
                   <button type="button" class="btn-ghost" id="cmp-model-btn" style="height:28px;padding:0 6px;gap:4px;">
                     <span id="cmp-m-txt" style="font-size:12px;color:var(--text-primary);">DeepSeek V4.1 Flash</span>
                     <span id="cmp-t-txt" style="font-size:12px;color:var(--text-secondary);">Max</span>
@@ -11540,15 +12232,16 @@ Next: 核对开机自启项与后台高负载进程。</div>
     },
     states: [
       { name: "默认折叠", sub: "ln9GA (BuK2W 28px)", html: `<div style="width:280px;height:28px;display:flex;align-items:center;justify-content:space-between;font-size:14px;color:var(--text-secondary);"><span style="display:inline-flex;align-items:center;gap:8px;"><span style="color:var(--status-success);display:inline-flex;">${icon("circle-check",16)}</span><span>上下文已压缩</span></span><span style="display:inline-flex;align-items:center;gap:6px;"><span class="mono" style="font-size:12px;color:var(--text-muted);">14:35</span>${icon("chevron-right",14)}</span></div>` },
-      { name: "展开态", sub: "l6foNm (2px 引导线 + VwO1J)", html: `<div style="width:280px;display:flex;flex-direction:column;"><div style="height:24px;display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--text-secondary);"><span style="display:inline-flex;align-items:center;gap:6px;"><span style="color:var(--status-success);display:inline-flex;">${icon("circle-check",14)}</span><span>上下文已压缩</span></span>${icon("chevron-down",14)}</div><div style="display:flex;gap:8px;"><div style="width:14px;display:flex;justify-content:center;padding:2px 0;"><div style="width:2px;height:100%;border-radius:9999px;background:var(--border-subtle);"></div></div><div style="flex:1;padding:8px 10px;border-radius:4px;background:var(--bg-surface);font-size:12px;line-height:16px;color:var(--text-secondary);display:flex;align-items:flex-start;justify-content:space-between;gap:8px;"><span>Goal: 排查 C 盘空间占用…</span><span style="flex-shrink:0;">${icon("copy",13)}</span></div></div></div>` },
-      { name: "压缩进行中", sub: "RunningLight", html: `<div style="height:28px;display:inline-flex;align-items:center;gap:8px;font-size:14px;color:var(--text-secondary);"><span style="color:var(--accent-ink);display:inline-flex;">${icon("loader-circle",16)}</span><span>正在压缩上下文…</span></div>` }
+      { name: "展开态", sub: "l6foNm (2px 引导线 + VwO1J)", html: `<div style="width:280px;display:flex;flex-direction:column;"><div style="height:24px;display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--text-secondary);"><span style="display:inline-flex;align-items:center;gap:6px;"><span style="color:var(--status-success);display:inline-flex;">${icon("circle-check",14)}</span><span>上下文已压缩</span></span>${icon("chevron-down",14)}</div><div style="display:flex;gap:8px;"><div style="width:14px;flex-shrink:0;display:flex;justify-content:center;padding:2px 0;"><div style="width:2px;height:100%;border-radius:9999px;background:var(--border-subtle);"></div></div><div style="flex:1;padding:8px 10px;border-radius:4px;background:var(--bg-surface);font-size:12px;line-height:16px;color:var(--text-secondary);display:flex;align-items:flex-start;justify-content:space-between;gap:8px;"><span>Goal: 排查 C 盘空间占用…</span><span style="flex-shrink:0;">${icon("copy",13)}</span></div></div></div>` },
+      { name: "压缩进行中", sub: "RunningLight", html: `<div style="height:28px;display:inline-flex;align-items:center;gap:8px;font-size:14px;color:var(--text-secondary);"><span style="color:var(--accent-ink);display:inline-flex;">${icon("loader-circle",16)}</span><span>正在压缩上下文…</span></div>` },
+      { name: "分支总结进行中", sub: "ESzBd / ib3Nw", html: `<div style="width:280px;height:28px;display:flex;align-items:center;justify-content:space-between;font-size:14px;color:var(--text-secondary);"><span style="display:inline-flex;align-items:center;gap:8px;"><span style="color:var(--accent-ink);display:inline-flex;">${icon("loader-circle",16)}</span><span>正在总结所选分支…</span></span><span style="color:var(--text-secondary);display:inline-flex;">${icon("x",14)}</span></div>` }
     ],
     hosts: {
-      gpui: { note: "执行 /compact 后按普通工具外观与交互渲染（28px 无框状态行 + circle-check 状态图标 + 右置时间与折叠箭头 + 2px 垂直引导线 + 缩进 24px 的 VwO1J 原文摘要块与 28×28 复制钮）。", html: `<span class="mono" style="font-size:12px;">ln9GA + l6foNm · 816px</span>` },
-      web: { note: "与桌面端共享 compactionSummary 角色及普通工具引导线样式，支持默认折叠与导出展开。", html: `<span class="mono" style="font-size:12px;">SummaryEntry (compactionSummary)</span>` }
+      gpui: { note: "执行 /compact 与分支总结均在消息流内按 Assistant 折叠块渲染（28px 无框状态行 + 状态图标 + 右置时间与折叠箭头 + 2px 垂直引导线 + 缩进 24px 的 VwO1J 原文摘要块与 28×28 复制钮）；分支总结进行中在消息流末尾显示旋转图标、RunningLight 扫光与右侧取消钮。", html: `<span class="mono" style="font-size:12px;">ln9GA + l6foNm + ESzBd · 816px</span>` },
+      web: { note: "与桌面端共享 compactionSummary / branchSummary 角色及普通工具引导线样式，进行中行与完成折叠块均落在 816px 消息流列内，支持默认折叠与导出展开。", html: `<span class="mono" style="font-size:12px;">SummaryEntry (compaction / branch)</span>` }
     },
     contracts: [
-      ["折叠展开与消息保留", "压缩完成后保留压缩前历史消息并在当前位置插入默认折叠的压缩气泡，展开区不复用正文 Markdown 标题排版", "进行中展示 RunningLight 扫光"]
+      ["折叠展开与消息保留", "压缩与分支总结完成后均在消息流内插入默认折叠的 Assistant 气泡，展开区沿 2px 垂直引导线展示可复制原文摘要", "进行中均落在消息流内并展示 RunningLight 扫光，分支总结右侧附取消按钮"]
     ]
   },
 
@@ -16563,6 +17256,1846 @@ Next: 核对开机自启项与后台高负载进程。</div>
     ]
   },
 
+  /* @story:motion-context-insights | kind:motion | cat:motion */
+  {
+    id: "motion-context-insights",
+    kind: "motion",
+    zh: "上下文洞察（实景）",
+    en: "Context Insights Live",
+    keywords: "上下文洞察 概览 构成与工具 会话明细 日期选择器 热力图 分段条 图标反馈 FLIP 快关慢开",
+    penIds: [],
+    thumb: `<svg width="156" height="68" viewBox="0 0 156 68" fill="none"><rect x="14" y="10" width="128" height="48" rx="6" fill="var(--bg-workspace)" stroke="var(--border-strong)"/><rect x="24" y="18" width="22" height="8" rx="2" fill="var(--text-primary)" opacity="0.82"/><rect x="52" y="18" width="22" height="8" rx="2" fill="var(--text-primary)" opacity="0.4"/><rect x="80" y="18" width="22" height="8" rx="2" fill="var(--text-primary)" opacity="0.4"/><rect x="108" y="18" width="22" height="8" rx="2" fill="var(--accent-tint)"/><rect x="24" y="34" width="10" height="16" rx="2" fill="var(--accent-solid)" opacity="0.4"/><rect x="37" y="30" width="10" height="20" rx="2" fill="var(--accent-solid)" opacity="0.7"/><rect x="50" y="26" width="10" height="24" rx="2" fill="var(--accent-solid)"/><rect x="74" y="34" width="16" height="4" rx="2" fill="var(--status-danger)"/><rect x="92" y="34" width="14" height="4" rx="2" fill="var(--status-warning)"/><rect x="108" y="34" width="10" height="4" rx="2" fill="#7785DE"/><rect x="120" y="34" width="10" height="4" rx="2" fill="#7F888C"/><path d="M74 47h50" stroke="var(--border-subtle)" stroke-width="1"/></svg>`,
+    mount(stageEl, controlsEl) {
+      const calSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>`;
+      const chevUpDownSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="ci-cud-top" d="m7 9 5-5 5 5"/><path class="ci-cud-bot" d="m7 15 5 5 5-5"/></svg>`;
+      const chevLeftSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>`;
+      const chevRightSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>`;
+
+      const PAGES = [
+        { id: "overview", label: "概览" },
+        { id: "tools", label: "构成与工具" },
+        { id: "session", label: "会话明细" }
+      ];
+      const PRESETS = ["今天", "1 天", "7 天", "14 天", "30 天", "全部"];
+      const PRESET_SCALE = {
+        "今天": [0.22,0.28,0.24,0.34,0.30,0.18,0.26,0.28,0.44,0.68,0.38,0.74,0.60,1.0],
+        "1 天": [0.30,0.38,0.32,0.46,0.42,0.26,0.36,0.36,0.56,0.80,0.52,0.88,0.72,1.0],
+        "7 天": [0.46,0.58,0.50,0.68,0.60,0.42,0.54,0.66,0.84,0.95,0.76,1.0,0.88,0.96],
+        "14 天": [0.78,0.88,0.82,0.92,0.88,0.76,0.86,0.90,0.94,0.97,0.92,0.98,0.95,1.0],
+        "30 天": null,
+        "全部": [1.28,1.20,1.24,1.12,1.14,1.32,1.20,1.18,1.08,1.04,1.15,1.0,1.08,0.96]
+      };
+      // P93RpK fFbt8 精确 14 柱高度与分档色
+      const DAILY_TOKEN_H = [18, 30, 24, 44, 38, 14, 26, 24, 46, 82, 38, 100, 62, 118];
+      const DAILY_TOKEN_T = ["var(--insight-bar-1)","var(--insight-bar-1)","var(--insight-bar-1)","var(--insight-bar-1)","var(--insight-bar-1)","var(--insight-bar-1)","var(--insight-bar-1)","var(--insight-bar-2)","var(--insight-bar-2)","var(--insight-bar-2)","var(--insight-bar-2)","var(--insight-bar-2)","var(--insight-bar-2)","var(--insight-bar-4)"];
+      const DAILY_TOKEN_V = ["260k","430k","350k","640k","550k","200k","380k","350k","670k","1.19M","550k","1.45M","900k","1.71M"];
+      const DAILY_HIT_H = [96, 102, 91, 108, 104, 88, 94, 106, 104, 110, 102, 112, 114, 108];
+      const DAILY_HIT_V = ["84%","88%","79%","92%","90%","75%","81%","91%","90%","93%","87%","94%","96%","92%"];
+      const DAILY_POINTS_V = [100, 160, 130, 240, 210, 80, 140, 130, 250, 440, 210, 540, 330, 680];
+      const DAILY_POINTS_H = DAILY_POINTS_V.map((v) => Math.round((v / 750) * 118));
+      const DAILY_POINTS_T = DAILY_POINTS_V.map((v) => v >= 600 ? "var(--insight-bar-4)" : v >= 250 ? "var(--insight-bar-2)" : "var(--insight-bar-1)");
+      const DAILY_LABELS = ["12/08","12/09","12/10","12/11","12/12","12/13","12/14","12/15","12/16","12/17","12/18","12/19","12/20","12/21"];
+
+      // P93RpK c4mLf 精确 7×26 近半年热力矩阵（26 周 · 182 天）
+      const HEAT_TOK = [
+        [0,1,0,0,1,2,1,0,1,2,0,1,2,1,0,1,0,1,0,1,0,2,1,0,3,4],
+        [0,0,1,1,0,1,2,1,0,1,1,0,1,2,1,0,1,0,1,0,2,1,0,2,3,4],
+        [1,0,0,2,1,0,1,2,1,0,2,1,0,1,0,0,2,1,0,2,1,0,3,2,1,3],
+        [0,1,1,0,2,1,0,1,2,1,0,2,1,0,0,1,0,0,1,1,0,2,2,1,4,3],
+        [0,0,1,2,1,0,1,1,0,2,1,1,0,2,1,0,1,0,0,0,2,3,1,4,4,4],
+        [0,0,0,0,1,0,0,1,0,0,1,0,1,0,0,0,0,1,0,1,1,0,2,1,2,2],
+        [0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,1,1,2]
+      ];
+      const HEAT_SESS = [
+        [0,1,0,0,1,1,1,0,1,1,0,1,2,1,0,1,0,1,0,0,0,1,1,0,2,3],
+        [0,0,1,1,0,1,1,0,0,1,1,0,1,1,0,0,1,0,1,0,1,0,0,2,2,3],
+        [1,0,0,1,1,0,1,1,1,0,1,1,0,1,0,0,1,1,0,2,1,0,2,1,1,2],
+        [0,1,1,0,1,1,0,1,1,0,0,1,1,0,0,1,0,0,0,1,0,1,1,1,3,2],
+        [0,0,1,1,1,0,1,1,0,1,1,1,0,1,1,0,1,0,0,0,1,2,1,3,3,4],
+        [0,0,0,0,1,0,0,1,0,0,1,0,1,0,0,0,0,1,0,1,0,0,1,1,1,2],
+        [0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,1,1]
+      ];
+      const HEAT_WD = ["周一","","周三","","周五","","周日"];
+
+      const ANOMALIES = [
+        { id: "fail", label: "工具失败", count: 7, pct: "33.3%", w: 285, color: "var(--status-danger)" },
+        { id: "trunc", label: "输出截断", count: 6, pct: "28.6%", w: 245, color: "var(--status-warning)" },
+        { id: "err", label: "模型报错", count: 4, pct: "19.0%", w: 163, color: "var(--insight-signal-danger-soft)" },
+        { id: "deg", label: "工具降级", count: 3, pct: "14.3%", w: 122, color: "var(--insight-cat-thinking)" },
+        { id: "abort", label: "用户中止", count: 1, pct: "4.8%", w: 41, color: "var(--insight-cat-tool-def)" }
+      ];
+      const SESSIONS = [
+        { id: "s0", ord: 0, tokVal: 1710, ctxVal: 68.4, title: "C 盘空间异常排查与大文件清理", model: "k3-256k", ctx: "68.4k · 26.7%", fillW: 23, tok: "1.71M", cost: "¥1.72", date: "12/21" },
+        { id: "s1", ord: 1, tokVal: 2680, ctxVal: 28.2, title: "蓝牙驱动感叹号与蓝屏日志定位", model: "deepseek-flash", ctx: "28.2k · 11.0%", fillW: 10, tok: "2.68M", cost: "¥0.15", date: "12/19" },
+        { id: "s2", ord: 2, tokVal: 525, ctxVal: 15.1, title: "本机网络环境与代理异常定位", model: "deepseek-v4.1-flash", ctx: "15.1k · 5.9%", fillW: 5, tok: "525k", cost: "$0.02", date: "12/17" },
+        { id: "s3", ord: 3, tokVal: 284, ctxVal: 12.3, title: "硬件状态与磁盘健康检查", model: "gemini-4-hydrogen", ctx: "12.3k · 1.2%", fillW: 2, tok: "284k", cost: "$0.28", date: "12/14" }
+      ];
+      const BRANCHES = [
+        { id: "l42", label: "叶 #42", desc: "当前分支 · 68.4k" },
+        { id: "l38", label: "叶 #38", desc: "压缩前快照 · 182k" }
+      ];
+      const MODELS = [
+        { id: "m0", name: "k3-256k", prov: "cstoa", provCls: "ci-badge-accent", turns: 68, tok: "3.42M", hit: "92.4%", cost: "¥3.61", bars: [387,32,17], legs: [["缓存","3.04M","var(--insight-cat-tool-result)"],["输入","250k","var(--insight-cat-dialog)"],["输出","130k","var(--insight-cat-thinking)"]], ttft: "1.6s", think: "8.4s", tps: "186 tok/s", err: 1, abort: 1 },
+        { id: "m1", name: "deepseek-flash", prov: "cstoa", provCls: "ci-badge-accent", turns: 86, tok: "2.86M", hit: "91.8%", cost: "¥0.20", bars: [384,34,18], legs: [["缓存","2.52M","var(--insight-cat-tool-result)"],["输入","225k","var(--insight-cat-dialog)"],["输出","115k","var(--insight-cat-thinking)"]], ttft: "0.9s", think: "4.2s", tps: "212 tok/s", err: 2, abort: 0 },
+        { id: "m2", name: "deepseek-v4.1-flash", prov: "opencode-go", provCls: "ci-badge-neutral-mono", turns: 44, tok: "1.37M", hit: "84.2%", cost: "$0.06", bars: [356,67,13], legs: [["缓存","1.12M","var(--insight-cat-tool-result)"],["输入","210k","var(--insight-cat-dialog)"],["输出","40k","var(--insight-cat-thinking)"]], ttft: "0.7s", think: "1.8s", tps: "240 tok/s", err: 1, abort: 0 },
+        { id: "m3", name: "gemini-4-hydrogen", prov: "google-vertex", provCls: "ci-badge-neutral-mono", turns: 16, tok: "284k", hit: "59.3%", cost: "$0.28", bars: [258,157,21], legs: [["缓存","168k","var(--insight-cat-tool-result)"],["输入","102k","var(--insight-cat-dialog)"],["输出","14k","var(--insight-cat-thinking)"]], ttft: "1.2s", think: "3.1s", tps: "164 tok/s", err: 0, abort: 0 }
+      ];
+      const TOK_CATS = [
+        { id: "t0", label: "工具定义", v: "2.35M", p: "29.6%", w: 118, color: "var(--insight-cat-tool-def)" },
+        { id: "t1", label: "工具结果", v: "1.98M", p: "25.0%", w: 100, color: "var(--insight-cat-tool-result)" },
+        { id: "t2", label: "工具调用", v: "1.47M", p: "18.5%", w: 74, color: "var(--insight-cat-tool-call)" },
+        { id: "t3", label: "系统提示词", v: "1.11M", p: "14.0%", w: 56, color: "var(--insight-cat-sys)" },
+        { id: "t4", label: "技能注入", v: "428k", p: "5.4%", w: 22, color: "var(--insight-cat-skill)" },
+        { id: "t5", label: "对话消息", v: "349k", p: "4.4%", w: 17, color: "var(--insight-cat-dialog)" },
+        { id: "t6", label: "模型思考", v: "148k", p: "1.9%", w: 8, color: "var(--insight-cat-thinking)" },
+        { id: "t7", label: "注入与摘要", v: "95k", p: "1.2%", w: 5, color: "var(--insight-cat-summary)" }
+      ];
+      // r790N 全局耗时（28m 40s）
+      const TIME_GLOBAL = [
+        { id: "d0", label: "模型等待", cnt: "214 次", v: "7m 10s", p: "25.0%", w: 101, color: "var(--insight-time-wait)" },
+        { id: "d1", label: "模型思考", cnt: "146 次", v: "11m 28s", p: "40.0%", w: 161, color: "var(--insight-time-think)" },
+        { id: "d2", label: "模型回复", cnt: "214 次", v: "3m 51s", p: "13.4%", w: 54, color: "var(--insight-time-reply)" },
+        { id: "d3", label: "工具参数", cnt: "112 次", v: "2m 35s", p: "9.0%", w: 36, color: "var(--insight-time-args)" },
+        { id: "d4", label: "工具执行", cnt: "168 次", v: "3m 26s", p: "12.0%", w: 48, color: "var(--insight-time-exec)" },
+        { id: "d5", label: "其他开销", cnt: "214 次", v: "10.0s", p: "0.6%", w: 4, color: "var(--insight-time-other)" }
+      ];
+      // Du4dO 单会话耗时（6m 12s）
+      const TIME_SESSION = [
+        { id: "s0", label: "模型等待", cnt: "19 次", v: "1m 28s", p: "23.6%", w: 203, color: "var(--insight-time-wait)" },
+        { id: "s1", label: "模型思考", cnt: "12 次", v: "2m 32s", p: "40.9%", w: 349, color: "var(--insight-time-think)" },
+        { id: "s2", label: "模型回复", cnt: "19 次", v: "48.0s", p: "12.9%", w: 110, color: "var(--insight-time-reply)" },
+        { id: "s3", label: "工具参数", cnt: "11 次", v: "26.0s", p: "7.0%", w: 60, color: "var(--insight-time-args)" },
+        { id: "s4", label: "工具执行", cnt: "29 次", v: "56.8s", p: "15.3%", w: 130, color: "var(--insight-time-exec)" },
+        { id: "s5", label: "其他开销", cnt: "19 次", v: "1.2s", p: "0.3%", w: 2, color: "var(--insight-time-other)" }
+      ];
+      const TOOLS = [
+        { id: "codemode", name: "codemode", fillW: 196, cnt: "×54", dur: "1m 54s", bytes: "118 KB", fail: "2", deg: "1", trunc: "—", date: "12/21" },
+        { id: "read", name: "read", fillW: 116, cnt: "×32", dur: "1.6s", bytes: "164 KB", fail: "—", deg: "—", trunc: "3", date: "12/21" },
+        { id: "pwsh", name: "pwsh", fillW: 94, cnt: "×26", dur: "58.4s", bytes: "38 KB", fail: "3", deg: "—", trunc: "—", date: "12/21" },
+        { id: "eventlog", name: "eventlog", fillW: 65, cnt: "×18", dur: "12.8s", bytes: "216 KB", fail: "—", deg: "—", trunc: "2", date: "12/21" },
+        { id: "runbook", name: "runbook", fillW: 51, cnt: "×14", dur: "0.4s", bytes: "9.2 KB", fail: "2", deg: "—", trunc: "—", date: "12/17" },
+        { id: "disk", name: "disk", fillW: 36, cnt: "×10", dur: "5.8s", bytes: "28 KB", fail: "—", deg: "1", trunc: "—", date: "12/21" },
+        { id: "ffgrep", name: "ffgrep", fillW: 33, cnt: "×9", dur: "9.4s", bytes: "12 KB", fail: "—", deg: "1", trunc: "1", date: "12/19" },
+        { id: "fffind", name: "fffind", fillW: 18, cnt: "×5", dur: "3.6s", bytes: "6 KB", fail: "—", deg: "—", trunc: "—", date: "12/14" }
+      ];
+      const SKILLS = [["codemode","×7","12/17"],["pwsh","×3","12/17"],["disk","×3","12/12"],["sys","×3","12/17"],["runbook","×2","12/17"],["driver","×2","12/10"],["files","×1","12/14"]];
+      // Du4dO tc4mO 精确 19 步高度与色值
+      const EVO_H = [10,16,22,32,40,50,58,66,74,82,90,98,110,24,30,36,41,46,52];
+      const EVO_V = [18,29,40,58,72,90,104,118,132,146,160,174,182,34,43,51,58,63,68];
+      const EVO_DELTA = [18,11,11,18,14,18,14,14,14,14,14,14,8,-148,9,8,7,5,5];
+      // Du4dO o6J7Ku DNA 连续条 12 段
+      const DNA_SEGS = [
+        { id: "dna0", label: "系统提示词", tok: "3.2k", w: 40, color: "var(--insight-cat-sys)" },
+        { id: "dna1", label: "工具定义", tok: "6.8k", w: 86, color: "var(--insight-cat-tool-def)" },
+        { id: "dna2", label: "Hooks 注入", tok: "2.6k", w: 34, color: "var(--insight-cat-inject)" },
+        { id: "dna3", label: "压缩摘要", tok: "1.6k", w: 22, color: "var(--insight-cat-summary)" },
+        { id: "dna4", label: "技能注入", tok: "4.2k", w: 31, color: "var(--insight-cat-skill)" },
+        { id: "dna5", label: "对话消息 #1", tok: "4.8k", w: 68, color: "var(--insight-cat-dialog)" },
+        { id: "dna6", label: "工具结果 #1", tok: "7.2k", w: 92, color: "var(--insight-cat-tool-result)" },
+        { id: "dna7", label: "对话消息 #2", tok: "4.4k", w: 54, color: "var(--insight-cat-dialog)" },
+        { id: "dna8", label: "工具结果 #2", tok: "11.4k", w: 146, color: "var(--insight-cat-tool-result)" },
+        { id: "dna9", label: "对话消息 #3", tok: "6.2k", w: 72, color: "var(--insight-cat-dialog)" },
+        { id: "dna10", label: "工具结果 #3", tok: "11.8k", w: 162, color: "var(--insight-cat-tool-result)" },
+        { id: "dna11", label: "对话消息 #4", tok: "4.2k", w: 46, color: "var(--insight-cat-dialog)" }
+      ];
+      // Du4dO UDzF8 上下文构成明细
+      const CTX_ACC = [
+        { id: "sys", name: "系统提示词", sw: "var(--insight-cat-sys)", delta: "", tok: "3.2k", pct: "4.7%", open: true, rows: [
+          { k: "preamble", d: "", v: "0.9k", cls: "" },
+          { k: "+ skills", d: "", v: "+1.8k", cls: "ci-ok" },
+          { k: "cwd", d: "", v: "0.5k", cls: "" }
+        ] },
+        { id: "hooks", name: "Hooks 注入", sw: "var(--insight-cat-inject)", delta: "", tok: "2.6k", pct: "3.8%", open: true, rows: [
+          { k: "cst-env-snapshot", d: "Win11 24H2 · C: 1.8 GB", v: "1.1k", cls: "" },
+          { k: "cst-image-env-context", d: "Taskmgr.exe · explorer.exe", v: "0.6k", cls: "" },
+          { k: "cst-runbook-exec", d: "DISM · Get-ChildItem", v: "0.9k", cls: "" }
+        ] },
+        { id: "tdef", name: "工具定义", sw: "var(--insight-cat-tool-def)", delta: "", tok: "6.8k", pct: "9.9%", open: false, rows: [
+          { k: "codemode / pwsh / runbook", d: "3 项核心工具 JSON Schema", v: "3.4k", cls: "" },
+          { k: "read / disk / eventlog / ffgrep", d: "13 项诊断工具 JSON Schema", v: "3.4k", cls: "" }
+        ] },
+        { id: "sk", name: "技能注入", sw: "var(--insight-cat-skill)", delta: "", tok: "4.2k", pct: "6.1%", open: false, rows: [
+          { k: "codemode/SKILL.md", d: "脚本批量诊断范式", v: "2.4k", cls: "" },
+          { k: "disk/SKILL.md", d: "系统盘清理与空间核查", v: "1.8k", cls: "" }
+        ] },
+        { id: "tres", name: "工具结果", sw: "var(--insight-cat-tool-result)", delta: "+4.2k", tok: "30.4k", pct: "44.5%", open: false, rows: [
+          { k: "eventlog · recent", d: "近 24h 关键事件（截断 1）", v: "14.2k", cls: "" },
+          { k: "codemode · disk + ls", d: "WinSxS 与大文件 Top 20", v: "11.8k", cls: "" },
+          { k: "read / pwsh", d: "DISM 组件存储分析输出", v: "4.4k", cls: "" }
+        ] },
+        { id: "dlg", name: "对话消息", sw: "var(--insight-cat-dialog)", delta: "+0.8k", tok: "19.6k", pct: "28.7%", open: false, rows: [
+          { k: "user × 6", d: "用户提问与确认回复", v: "2.8k", cls: "" },
+          { k: "assistant × 6", d: "诊断结论与清理步骤", v: "16.8k", cls: "" }
+        ] },
+        { id: "cmp", name: "压缩摘要", sw: "var(--insight-cat-summary)", delta: "", tok: "1.6k", pct: "2.3%", open: false, rows: [
+          { k: "compaction #14", d: "182k → 34k · 保留关键路径与结论", v: "1.6k", cls: "" }
+        ] }
+      ];
+      // Du4dO ZzZgU 逐轮步骤记录（24 项以演示默认折叠前 20 条可展开）
+      const STEPS = [
+        { id: "24", num: "#24", cat: "err", title: "第 6 轮 · codemode", badge: "降级 1", bcls: "ci-badge-warn", dur: "18.4s", detail: true },
+        { id: "23", num: "#23", cat: "ok", title: "Runbook · Remove-Item", badge: "成功", bcls: "ci-badge-neutral", dur: "1.5s", kv: [["命令","Remove-Item"],["耗时","1.5s"],["终态","success"]] },
+        { id: "22", num: "#22", cat: "err", title: "Runbook · Remove-Item", badge: "失败", bcls: "ci-badge-danger", dur: "14.1s", kv: [["命令","Remove-Item"],["耗时","14.1s"],["终态","failed"]] },
+        { id: "21", num: "#21", cat: "ok", title: "deepseek-v4.1-flash · 生成两份清理命令清单", badge: "成功", bcls: "ci-badge-neutral", dur: "6.5s", kv: [["TTFT","0.9s"],["输出","620"],["终态","stop"]] },
+        { id: "20", num: "#20", cat: "ok", title: "deepseek-v4.1-flash · runbook, runbook", badge: "工具调用", bcls: "ci-badge-neutral", dur: "13.1s", kv: [["TTFT","1.0s"],["工具执行","0.8s"],["终态","toolUse"]] },
+        { id: "19", num: "#19", cat: "ok", title: "deepseek-v4.1-flash · codemode", badge: "工具调用", bcls: "ci-badge-neutral", dur: "14.9s", kv: [["TTFT","1.1s"],["工具执行","4.2s"],["终态","toolUse"]] },
+        { id: "18", num: "#18", cat: "ok", title: "deepseek-v4.1-flash · 调整虚拟内存并释放临时目录", badge: "成功", bcls: "ci-badge-neutral", dur: "19.2s", kv: [["TTFT","1.2s"],["输出","940"],["终态","stop"]] },
+        { id: "17", num: "#17", cat: "ok", title: "deepseek-v4.1-flash · read, codemode", badge: "工具调用", bcls: "ci-badge-neutral", dur: "10.5s", kv: [["TTFT","0.8s"],["工具执行","2.1s"],["终态","toolUse"]] },
+        { id: "16", num: "#16", cat: "ok", title: "deepseek-v4.1-flash · C 盘容量占用汇总与建议", badge: "成功", bcls: "ci-badge-neutral", dur: "15.3s", kv: [["TTFT","1.1s"],["输出","780"],["终态","stop"]] },
+        { id: "15", num: "#15", cat: "ok", title: "deepseek-v4.1-flash · codemode", badge: "工具调用", bcls: "ci-badge-neutral", dur: "10.1s", kv: [["TTFT","0.9s"],["工具执行","3.8s"],["终态","toolUse"]] },
+        { id: "14", num: "#14", cat: "comp", title: "自动压缩", badge: "压缩", bcls: "ci-badge-danger", meta: "182k → 34k (-148k)", mcls: "ci-danger", dur: "3.1s", kv: [["压缩前","182k"],["压缩后","34k"],["回收","-148k"],["耗时","3.1s"]] },
+        { id: "13", num: "#13", cat: "ok", title: "deepseek-v4.1-flash · codemode, pwsh", badge: "工具调用", bcls: "ci-badge-neutral", dur: "13.1s", kv: [["TTFT","0.9s"],["工具执行","5.4s"],["终态","toolUse"]] },
+        { id: "12", num: "#12", cat: "err", title: "pwsh · Get-Content C:\\Windows\\Logs\\CBS\\CBS.log", badge: "拦截", bcls: "ci-badge-danger", meta: "blocked · rule A2", mcls: "ci-danger", dur: "18ms", kv: [["状态","blocked"],["命中规则","A2（受限系统日志路径）"],["耗时","18ms"]] },
+        { id: "11", num: "#11", cat: "ok", title: "deepseek-v4.1-flash · codemode, pwsh", badge: "工具调用", bcls: "ci-badge-neutral", dur: "8.7s", kv: [["TTFT","0.8s"],["工具执行","2.9s"],["终态","toolUse"]] },
+        { id: "10", num: "#10", cat: "ok", title: "deepseek-v4.1-flash · read, codemode", badge: "工具调用", bcls: "ci-badge-neutral", dur: "4.8s", kv: [["TTFT","0.7s"],["工具执行","1.1s"],["终态","toolUse"]] },
+        { id: "09", num: "#09", cat: "ok", title: "deepseek-v4.1-flash · 扫描 WinSxS 与大目录", badge: "工具调用", bcls: "ci-badge-neutral", dur: "7.2s", kv: [["TTFT","0.9s"],["工具执行","2.4s"],["终态","toolUse"]] },
+        { id: "08", num: "#08", cat: "ev", title: "思考档位切换", badge: "切档位", bcls: "ci-badge-neutral", meta: "medium → high", mcls: "ci-secondary", dur: "—", kv: [["变更前","medium"],["变更后","high"],["来源","会话控制条"]] },
+        { id: "07", num: "#07", cat: "ok", title: "deepseek-v4.1-flash · eventlog", badge: "工具调用", bcls: "ci-badge-neutral", dur: "5.4s", kv: [["TTFT","0.8s"],["工具执行","1.8s"],["终态","toolUse"]] },
+        { id: "06", num: "#06", cat: "ok", title: "deepseek-v4.1-flash · disk, ls", badge: "工具调用", bcls: "ci-badge-neutral", dur: "6.1s", kv: [["TTFT","0.8s"],["工具执行","2.2s"],["终态","toolUse"]] },
+        { id: "05", num: "#05", cat: "ok", title: "deepseek-v4.1-flash · sys", badge: "工具调用", bcls: "ci-badge-neutral", dur: "3.9s", kv: [["TTFT","0.7s"],["工具执行","0.9s"],["终态","toolUse"]] },
+        { id: "04", num: "#04", cat: "ok", title: "deepseek-v4.1-flash · 确认清理范围与安全边界", badge: "成功", bcls: "ci-badge-neutral", dur: "2.5s", kv: [["TTFT","0.6s"],["输出","210"],["终态","stop"]] },
+        { id: "03", num: "#03", cat: "ok", title: "deepseek-v4.1-flash · 初步诊断系统盘空间", badge: "成功", bcls: "ci-badge-neutral", dur: "2.9s", kv: [["TTFT","0.7s"],["输出","312"],["终态","stop"]] },
+        { id: "02", num: "#02", cat: "ev", title: "切换模型 opencode-go/deepseek-v4.1-flash", badge: "切模型", bcls: "ci-badge-neutral", meta: "deepseek-v4.1-flash", mcls: "ci-secondary", dur: "—", kv: [["目标模型","opencode-go/deepseek-v4.1-flash"]] },
+        { id: "01", num: "#01", cat: "ok", title: "第 1 轮 · read / pwsh", badge: "成功", bcls: "ci-badge-neutral", pairs: [["输入","15.5k"],["命中","0%"],["输出","482"]], dur: "11.4s", kv: [["TTFT","1.4s"],["思考","5.8s"],["工具执行","1.2s"],["终态","stop"]] }
+      ];
+
+      const STAGGER_DELAYS = [0, 35, 65, 90, 115, 135];
+      let activePage = "overview";
+      let searchText = "";
+      let activeSort = "recent";
+      let curPreset = "30 天";
+      let datePre = "近 30 天";
+      let dateRng = "2026/11/22 – 12/21";
+      let calMonth = 12, rangeStart = 12, rangeEnd = 21, dateOpen = false;
+      let curMetric = "token", curHeat = "token", selHeatR = 4, selHeatC = 25;
+      let curEvo = "total", curCtxView = "acc", curStepFilter = "all";
+      let stepsExpandedAll = false;
+      let activeSessIdx = 0, activeLeafIdx = 0;
+      let dateLoadTimer = null;
+      let pageCleanups = [];
+      const flushPageCleanups = () => {
+        clearTimeout(dateLoadTimer);
+        dateLoadTimer = null;
+        while (pageCleanups.length) {
+          const fn = pageCleanups.pop();
+          try { fn(); } catch {}
+        }
+      };
+      AppState.cleanups.push(flushPageCleanups);
+
+      const spinSvg = `<svg width="12" height="12" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="none" stroke="var(--border-strong)" stroke-width="1.8"/><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-dasharray="31.4" stroke-dashoffset="22" stroke-linecap="round" transform="rotate(-90 7 7)"/></svg>`;
+
+      controlsEl.innerHTML = `
+        <div class="seg-track" id="ci-page-seg" role="tablist" style="height:28px;">
+          <span class="seg-pill"></span>
+          ${PAGES.map((p, i) => `<button type="button" class="seg-item" data-ci-page="${p.id}" data-active="${i === 0}" style="height:24px;font-size:14px;padding:0 10px;">${p.label}</button>`).join("")}
+        </div>
+        <button type="button" class="btn-ghost" id="ci-sim-date-load" style="height:28px;font-size:13px;padding:0 10px;">模拟切日加载</button>
+        <span class="ci-ctrl-ro" id="ci-ctrl-ro">primitive: ready</span>
+      `;
+
+      stageEl.innerHTML = `
+        <div class="ci-wrap quiet-scroll" id="ci-wrap">
+          <div class="ci-topbar-band">
+            <div class="ci-spine ci-head-spine">
+              <div class="ci-page-head">
+                <div class="ci-head-left">
+                  <span class="ci-page-title">上下文洞察</span>
+                  <span class="ci-head-stat" id="ci-head-stat"><span class="ci-head-dot"></span><span>12 个会话</span></span>
+                </div>
+                <div class="ci-date-wrap">
+                  <button type="button" class="ci-date-btn" id="ci-date-btn" data-open="false" data-loading="false" aria-haspopup="dialog" aria-expanded="false">
+                    <span class="ci-cal-ico">${calSvg}</span>
+                    <span class="ci-date-spin" aria-hidden="true">${spinSvg}</span>
+                    <span id="ci-date-pre" style="font-weight:500;">${datePre}</span>
+                    <span id="ci-date-sep" class="ci-muted">·</span>
+                    <span id="ci-date-rng" class="ci-secondary">${dateRng}</span>
+                    <span class="ci-chev">${icon("chevron-down", 12)}</span>
+                  </button>
+                  <div class="tier-2-glass pop-surface ci-date-pop" id="ci-date-pop" data-dir="down" data-open="false">
+                    <div class="ci-date-presets">
+                      ${PRESETS.map((p) => `<button type="button" class="ci-preset-btn" data-preset="${p}" data-active="${p === "30 天"}">${p}</button>`).join("")}
+                    </div>
+                    <div class="ci-cal-head">
+                      <button type="button" class="ci-month-btn" id="ci-m-prev" aria-label="上月">${chevLeftSvg}</button>
+                      <span id="ci-m-label">2026 年 12 月</span>
+                      <button type="button" class="ci-month-btn" id="ci-m-next" aria-label="下月">${chevRightSvg}</button>
+                    </div>
+                    <div class="ci-cal-grid" id="ci-cal-grid"></div>
+                    <div style="display:flex;align-items:center;justify-content:space-between;padding-top:8px;border-top:1px solid var(--border-subtle);font-size:14px;">
+                      <label style="display:inline-flex;align-items:center;gap:6px;color:var(--text-secondary);">
+                        <input type="checkbox" checked style="accent-color:var(--accent-solid);" />
+                        <span>截至当前</span>
+                      </label>
+                      <div style="display:inline-flex;gap:6px;">
+                        <button type="button" class="btn-ghost" id="ci-date-reset" style="height:24px;font-size:14px;padding:0 8px;">重置</button>
+                        <button type="button" class="tier-1-btn-primary" id="ci-date-apply" style="height:24px;font-size:14px;padding:0 10px;">应用</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="ci-topic-tabs" id="ci-topic-tabs" role="tablist">
+                ${PAGES.map((p, i) => `<button type="button" class="ci-topic-tab" data-ci-page="${p.id}" data-active="${i === 0}">${p.label}</button>`).join("")}
+                <span class="ci-topic-indicator" id="ci-topic-ind" data-instant="true"></span>
+              </div>
+            </div>
+          </div>
+          <div class="ci-topbar-div"></div>
+          <div class="ci-body-band" id="ci-body-band" data-page="overview">
+            <div class="ci-spine" id="ci-page-body"></div>
+          </div>
+        </div>
+      `;
+
+      const ciWrap = stageEl.querySelector("#ci-wrap");
+      const roEl = controlsEl.querySelector("#ci-ctrl-ro");
+      const pageSeg = controlsEl.querySelector("#ci-page-seg");
+      const headStat = stageEl.querySelector("#ci-head-stat");
+      const topicTabs = stageEl.querySelector("#ci-topic-tabs");
+      const topicInd = stageEl.querySelector("#ci-topic-ind");
+      const bodyBand = stageEl.querySelector("#ci-body-band");
+      const pageBody = stageEl.querySelector("#ci-page-body");
+      const logPrim = (msg) => { roEl.textContent = msg; };
+
+      // tooltipGroup GPU 滑移胶囊（零 left/top 回流 + 首格微延 / 相邻 120ms 丝滑横移 / 滚动即收）
+      const tip = document.createElement("div");
+      tip.className = "ci-float-tip";
+      tip.dataset.open = "false";
+      tip.dataset.instant = "true";
+      tip.style.transform = "translate3d(-9999px, -9999px, 0) translate(-50%, -100%) scale(0.96)";
+      document.body.appendChild(tip);
+      AppState.cleanups.push(() => tip.remove());
+      let tipTimer = null, tipCool = 0, tipOn = false, tipX = 0, tipY = 0;
+      const showTip = (el, text, opts = {}) => {
+        const { anchorOffsetY = 0, delay = 400, glide = false } = typeof opts === "number" ? { anchorOffsetY: opts } : opts;
+        clearTimeout(tipTimer);
+        const alreadyOpen = tipOn;
+        const warm = AppState.reducedMotion || alreadyOpen || performance.now() < tipCool;
+        const go = () => {
+          const r = el.getBoundingClientRect();
+          const wr = pageBody.getBoundingClientRect();
+          tip.textContent = text;
+          const halfW = Math.ceil(tip.offsetWidth / 2) || 44;
+          const rawX = r.left + r.width / 2;
+          const minX = Math.max(12, wr.left) + halfW;
+          const maxX = Math.min(window.innerWidth - 12, wr.right) - halfW;
+          tipX = Math.round(Math.max(minX, Math.min(maxX, rawX)));
+          tipY = Math.round(r.top + anchorOffsetY);
+          if (alreadyOpen && glide && !AppState.reducedMotion) {
+            tip.dataset.instant = "false";
+            tip.dataset.glide = "true";
+            tip.style.transform = `translate3d(${tipX}px, ${tipY - 6}px, 0) translate(-50%, -100%) scale(1)`;
+          } else {
+            tip.dataset.glide = "false";
+            tip.dataset.instant = "true";
+            tip.style.transform = `translate3d(${tipX}px, ${tipY}px, 0) translate(-50%, -100%) scale(0.96)`;
+            if (!warm || !alreadyOpen) tip.getBoundingClientRect();
+            tip.dataset.instant = String(AppState.reducedMotion || (warm && !glide));
+            tip.style.transform = `translate3d(${tipX}px, ${tipY - 6}px, 0) translate(-50%, -100%) scale(1)`;
+          }
+          tip.dataset.open = "true";
+          tipOn = true;
+        };
+        if (warm || delay <= 0) go(); else tipTimer = setTimeout(go, delay);
+      };
+      const hideTip = () => {
+        clearTimeout(tipTimer);
+        if (tipOn) {
+          tipCool = performance.now() + 300;
+          tip.dataset.glide = "false";
+          tip.dataset.instant = String(AppState.reducedMotion);
+          tip.style.transform = `translate3d(${tipX}px, ${tipY - 2}px, 0) translate(-50%, -100%) scale(0.97)`;
+        }
+        tipOn = false;
+        tip.dataset.open = "false";
+      };
+      const onWrapScroll = () => { if (tipOn || tipTimer) hideTip(); };
+      ciWrap.addEventListener("scroll", onWrapScroll, { passive: true });
+      AppState.cleanups.push(() => { clearTimeout(tipTimer); ciWrap.removeEventListener("scroll", onWrapScroll); });
+
+      const syncTopicIndicator = (instant = false) => {
+        const active = topicTabs.querySelector('.ci-topic-tab[data-active="true"]');
+        if (!active) return;
+        if (instant) {
+          topicInd.dataset.instant = "true";
+          topicInd.style.transform = `translateX(${active.offsetLeft}px) scaleX(${active.offsetWidth})`;
+          topicInd.getBoundingClientRect();
+          topicInd.dataset.instant = "false";
+        } else {
+          topicInd.dataset.instant = "false";
+          topicInd.style.transform = `translateX(${active.offsetLeft}px) scaleX(${active.offsetWidth})`;
+        }
+      };
+
+      const dailyHeights = () => {
+        const base = curMetric === "token" ? DAILY_TOKEN_H : curMetric === "points" ? DAILY_POINTS_H : DAILY_HIT_H;
+        const sc = PRESET_SCALE[curPreset];
+        if (!sc || curMetric === "hit") return base;
+        return base.map((h, i) => Math.max(8, Math.min(118, Math.round(h * sc[i]))));
+      };
+      const dailyYHtml = () => curMetric === "token"
+        ? "<span>1.8M</span><span>1.2M</span><span>600k</span><span>0</span>"
+        : curMetric === "points"
+          ? "<span>750</span><span>500</span><span>250</span><span>0</span>"
+          : "<span>100%</span><span>75%</span><span>50%</span><span>0</span>";
+      const dailyPeakText = () => curMetric === "token" ? "1.71M" : curMetric === "points" ? "680" : "92%";
+      const dailyBarBg = (i) => curMetric === "token" ? DAILY_TOKEN_T[i] : curMetric === "points" ? DAILY_POINTS_T[i] : "var(--status-success)";
+      const dailyValText = (i) => curMetric === "token" ? DAILY_TOKEN_V[i] : curMetric === "points" ? String(DAILY_POINTS_V[i]) : DAILY_HIT_V[i];
+      const heatDateStr = (r, c) => {
+        const dt = new Date(2026, 5, 22 + c * 7 + r);
+        const pad2 = (n) => String(n).padStart(2, "0");
+        return `${dt.getFullYear()}/${pad2(dt.getMonth() + 1)}/${pad2(dt.getDate())}`;
+      };
+      let syncDailyBars = null;
+
+      // 日期区间选择器（锚点 top right · 方向切月 · 预设联动柱图）
+      const dateBtn = stageEl.querySelector("#ci-date-btn");
+      const datePop = stageEl.querySelector("#ci-date-pop");
+      const calGrid = stageEl.querySelector("#ci-cal-grid");
+      const mLabel = stageEl.querySelector("#ci-m-label");
+      const renderCal = () => {
+        mLabel.textContent = `2026 年 ${calMonth} 月`;
+        const wds = ["一","二","三","四","五","六","日"].map((w) => `<div class="ci-cal-wd">${w}</div>`).join("");
+        const days = Array.from({ length: 28 }, (_, i) => {
+          const d = i + 1, edge = d === rangeStart || d === rangeEnd;
+          const inR = d > Math.min(rangeStart, rangeEnd) && d < Math.max(rangeStart, rangeEnd);
+          return `<button type="button" class="ci-cal-day" data-day="${d}" data-edge="${edge}" data-in-range="${inR}">${d}</button>`;
+        }).join("");
+        calGrid.innerHTML = wds + days;
+        calGrid.querySelectorAll(".ci-cal-day").forEach((b) => b.addEventListener("click", () => {
+          const d = Number(b.dataset.day);
+          if (Math.abs(d - rangeStart) <= Math.abs(d - rangeEnd)) rangeStart = d; else rangeEnd = d;
+          renderCal();
+          logPrim("dateRangePicker · endpoint 0ms");
+        }));
+      };
+      renderCal();
+      const setDateOpen = (open, restore = false) => {
+        if (dateOpen === open) return;
+        dateOpen = open;
+        dateBtn.dataset.open = String(open);
+        dateBtn.setAttribute("aria-expanded", String(open));
+        datePop.dataset.open = String(open);
+        logPrim(open ? "dateRangePicker · open 220ms" : "dateRangePicker · close 150ms");
+        if (open) pushSurface("ci-date-pop", "日期区间选择器", dateBtn, (r) => setDateOpen(false, r));
+        else popSurfaceById("ci-date-pop", restore);
+      };
+      dateBtn.addEventListener("click", (e) => { e.stopPropagation(); setDateOpen(!dateOpen, false); });
+      registerOutsidePopover(datePop, dateBtn, () => dateOpen, () => setDateOpen(false, false));
+      const renderSkeleton = (pageId) => {
+        if (pageId === "tools") {
+          return `
+            <div class="ci-skel-view" aria-busy="true" aria-label="正在加载构成与工具">
+              <div class="ci-dual-36">
+                ${[0,1].map(() => `
+                  <div class="ci-block-12">
+                    <div class="ci-skel-block" style="width:112px;height:22px;"></div>
+                    <div class="ci-skel-block" style="width:100%;height:8px;border-radius:9999px;"></div>
+                    ${[0,1,2,3,4].map(() => `<div style="display:flex;justify-content:space-between;height:28px;align-items:center;"><div class="ci-skel-block" style="width:96px;height:14px;"></div><div class="ci-skel-block" style="width:120px;height:14px;"></div></div>`).join("")}
+                  </div>
+                `).join("")}
+              </div>
+              <div class="ci-block-12">
+                <div class="ci-skel-block" style="width:140px;height:22px;"></div>
+                <div class="ci-div-full"></div>
+                ${[0,1,2,3,4].map(() => `<div style="display:flex;justify-content:space-between;align-items:center;height:38px;"><div class="ci-skel-block" style="width:196px;height:16px;"></div><div class="ci-skel-block" style="width:320px;height:14px;"></div></div>`).join("")}
+              </div>
+            </div>
+          `;
+        }
+        if (pageId === "session") {
+          return `
+            <div class="ci-skel-view" aria-busy="true" aria-label="正在加载会话明细">
+              <div class="ci-block-14">
+                <div style="display:flex;justify-content:space-between;align-items:center;">
+                  <div class="ci-skel-block" style="width:280px;height:36px;"></div>
+                  <div style="display:flex;gap:8px;"><div class="ci-skel-block" style="width:96px;height:36px;"></div><div class="ci-skel-block" style="width:96px;height:36px;"></div></div>
+                </div>
+                <div class="ci-skel-block" style="width:180px;height:32px;"></div>
+                <div class="ci-skel-block" style="width:100%;height:10px;border-radius:9999px;"></div>
+                <div class="ci-kpi-5">
+                  ${[0,1,2,3,4].map((i) => `${i > 0 ? '<div class="ci-kpi-vdiv-41"></div>' : ''}<div class="ci-kpi-c"><div class="ci-skel-block" style="width:64px;height:14px;"></div><div class="ci-skel-block" style="width:76px;height:24px;margin-top:4px;"></div></div>`).join("")}
+                </div>
+              </div>
+              <div class="ci-block-12">
+                <div class="ci-skel-block" style="width:120px;height:22px;"></div>
+                <div style="display:flex;align-items:flex-end;gap:8px;height:124px;padding:8px 0;">
+                  ${[28,44,36,64,52,78,66,92,42,58,72,86].map((h) => `<div class="ci-skel-block" style="flex:1;height:${h}px;border-radius:3px 3px 0 0;"></div>`).join("")}
+                </div>
+              </div>
+            </div>
+          `;
+        }
+        return `
+          <div class="ci-skel-view" aria-busy="true" aria-label="正在加载上下文洞察">
+            <div class="ci-kpi-4">
+              ${[0,1,2,3].map((i) => `${i > 0 ? '<div class="ci-kpi-vdiv-54"></div>' : ''}<div class="ci-kpi-c"><div class="ci-skel-block" style="width:72px;height:14px;"></div><div class="ci-skel-block" style="width:96px;height:30px;margin-top:4px;"></div></div>`).join("")}
+            </div>
+            <div class="ci-block-16">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <div class="ci-skel-block" style="width:92px;height:24px;"></div>
+                <div class="ci-skel-block" style="width:148px;height:28px;"></div>
+              </div>
+              <div style="display:flex;align-items:flex-end;gap:12px;height:139px;padding:0 6px 0 52px;border-bottom:1px solid var(--border-subtle);">
+                ${[24,36,28,50,42,20,34,30,52,82,44,96,64,112].map((h) => `<div class="ci-skel-block" style="flex:1;max-width:32px;height:${h}px;border-radius:3px 3px 0 0;"></div>`).join("")}
+              </div>
+            </div>
+            <div class="ci-block-12">
+              <div class="ci-skel-block" style="width:112px;height:24px;"></div>
+              <div class="ci-div-full"></div>
+              ${[0,1,2,3].map(() => `<div style="display:flex;justify-content:space-between;align-items:center;height:42px;border-bottom:1px solid var(--border-subtle);"><div class="ci-skel-block" style="width:220px;height:16px;"></div><div class="ci-skel-block" style="width:320px;height:14px;"></div></div>`).join("")}
+            </div>
+          </div>
+        `;
+      };
+
+      const applyBandStagger = () => {
+        const viewEl = pageBody.querySelector(".ci-view");
+        if (!viewEl) return;
+        [...viewEl.children].forEach((band, i) => {
+          band.classList.add("ci-enter-band");
+          const d = STAGGER_DELAYS[Math.min(i, STAGGER_DELAYS.length - 1)];
+          band.style.setProperty("--ci-enter-delay", `${d}ms`);
+        });
+      };
+
+      const triggerDateLoad = (label) => {
+        clearTimeout(dateLoadTimer);
+        hideTip();
+        dateBtn.dataset.loading = "true";
+        pageBody.innerHTML = renderSkeleton(activePage);
+        logPrim(`dateLoad · skeleton shimmer → staggered enter (${label})`);
+        const waitMs = AppState.reducedMotion ? 160 : Math.round(420 * (AppState.motionScale || 1));
+        dateLoadTimer = setTimeout(() => {
+          dateLoadTimer = null;
+          dateBtn.dataset.loading = "false";
+          if (activePage === "overview") renderOverview();
+          else if (activePage === "tools") renderTools();
+          else renderSession();
+          applyBandStagger();
+          logPrim(`dateLoad · entered 240ms stagger (${label})`);
+        }, waitMs);
+      };
+
+      datePop.querySelectorAll(".ci-preset-btn").forEach((b) => b.addEventListener("click", () => {
+        datePop.querySelectorAll(".ci-preset-btn").forEach((x) => { x.dataset.active = String(x === b); });
+        const p = b.dataset.preset;
+        curPreset = p;
+        if (p === "全部") {
+          datePre = "全部时间"; dateRng = "";
+          stageEl.querySelector("#ci-date-sep").style.display = "none";
+          stageEl.querySelector("#ci-date-rng").style.display = "none";
+        } else {
+          datePre = `近 ${p}`; dateRng = "2026/11/22 – 12/21";
+          stageEl.querySelector("#ci-date-sep").style.display = "";
+          stageEl.querySelector("#ci-date-rng").style.display = "";
+        }
+        stageEl.querySelector("#ci-date-pre").textContent = datePre;
+        stageEl.querySelector("#ci-date-rng").textContent = dateRng;
+        setDateOpen(false, false);
+        triggerDateLoad(p);
+      }));
+      const shiftM = (dir) => {
+        const nextM = Math.max(10, Math.min(12, calMonth + dir));
+        if (nextM === calMonth) return;
+        calMonth = nextM;
+        renderCal();
+        const dur = ms(160);
+        if (dur > 0) {
+          calGrid.getAnimations().forEach((a) => a.cancel());
+          calGrid.animate(
+            [{ opacity: 0.25, transform: `translateX(${dir > 0 ? 10 : -10}px)` }, { opacity: 1, transform: "translateX(0)" }],
+            { duration: dur, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+          );
+        }
+        logPrim(`dateRangePicker · month ${dir > 0 ? "+10→0" : "-10→0"}px 160ms`);
+      };
+      datePop.querySelector("#ci-m-prev").addEventListener("click", () => shiftM(-1));
+      datePop.querySelector("#ci-m-next").addEventListener("click", () => shiftM(1));
+      datePop.querySelector("#ci-date-reset").addEventListener("click", () => {
+        rangeStart = 12; rangeEnd = 21; curPreset = "30 天";
+        datePop.querySelectorAll(".ci-preset-btn").forEach((x) => { x.dataset.active = String(x.dataset.preset === "30 天"); });
+        datePre = "近 30 天"; dateRng = "2026/11/22 – 12/21";
+        stageEl.querySelector("#ci-date-sep").style.display = "";
+        stageEl.querySelector("#ci-date-rng").style.display = "";
+        stageEl.querySelector("#ci-date-pre").textContent = datePre;
+        stageEl.querySelector("#ci-date-rng").textContent = dateRng;
+        renderCal();
+        setDateOpen(false, true);
+        triggerDateLoad("重置 30 天");
+      });
+      datePop.querySelector("#ci-date-apply").addEventListener("click", () => {
+        const lo = Math.min(rangeStart, rangeEnd), hi = Math.max(rangeStart, rangeEnd);
+        const pad2 = (n) => String(n).padStart(2, "0");
+        datePre = lo === hi ? "单日" : "自定义";
+        dateRng = lo === hi ? `2026/${pad2(calMonth)}/${pad2(lo)}` : `2026/${pad2(calMonth)}/${pad2(lo)} – ${pad2(calMonth)}/${pad2(hi)}`;
+        stageEl.querySelector("#ci-date-sep").style.display = "";
+        stageEl.querySelector("#ci-date-rng").style.display = "";
+        stageEl.querySelector("#ci-date-pre").textContent = datePre;
+        stageEl.querySelector("#ci-date-rng").textContent = dateRng;
+        setDateOpen(false, true);
+        triggerDateLoad(dateRng);
+      });
+      controlsEl.querySelector("#ci-sim-date-load").addEventListener("click", () => triggerDateLoad(dateRng || datePre));
+
+      const wireLinkBox = (box) => {
+        if (!box) return;
+        let leaveT = null;
+        const clearNow = () => {
+          clearTimeout(leaveT);
+          delete box.dataset.hot;
+          box.querySelectorAll("[data-link]").forEach((e) => { delete e.dataset.hot; });
+        };
+        const setHot = (id) => {
+          clearTimeout(leaveT);
+          if (!id) { clearNow(); return; }
+          if (box.dataset.hot === id) return;
+          box.dataset.hot = id;
+          box.querySelectorAll("[data-link]").forEach((e) => { e.dataset.hot = String(e.dataset.link === id); });
+          logPrim("chartSegmentLink · seamless 48ms gap-bridge");
+        };
+        const scheduleClear = () => {
+          clearTimeout(leaveT);
+          leaveT = setTimeout(clearNow, 48);
+        };
+        box.addEventListener("mouseleave", clearNow);
+        box.querySelectorAll("[data-link]").forEach((e) => {
+          e.addEventListener("mouseenter", () => setHot(e.dataset.link));
+          e.addEventListener("mouseleave", scheduleClear);
+          e.addEventListener("focus", () => setHot(e.dataset.link));
+          e.addEventListener("blur", scheduleClear);
+        });
+        pageCleanups.push(() => clearTimeout(leaveT));
+      };
+
+      // 智能轴底刻度避让 + GPU translate3d 平滑滑移读数器（每日趋势与上下文演进共用）
+      const wireBarScrubber = (barsWrap, cols, xAxisEl, xHoverEl, cfg) => {
+        let activeIdx = -1;
+        const xTicks = [...xAxisEl.children];
+        const updateAxis = (idx, wasActive) => {
+          const c = cols[idx];
+          const rawCx = c.offsetLeft + c.offsetWidth / 2;
+          const cx = Math.round(Math.max(cfg.edgePad, Math.min(barsWrap.clientWidth - cfg.edgePad, rawCx)));
+          xHoverEl.textContent = cfg.axisLabel(idx);
+          if (cfg.isDanger) xHoverEl.dataset.danger = String(cfg.isDanger(idx));
+          if (!wasActive || AppState.reducedMotion) {
+            xHoverEl.dataset.snap = "true";
+            xHoverEl.style.transform = `translate3d(${cx}px, 0, 0) translateX(-50%)`;
+            xHoverEl.getBoundingClientRect();
+            delete xHoverEl.dataset.snap;
+          } else {
+            xHoverEl.style.transform = `translate3d(${cx}px, 0, 0) translateX(-50%)`;
+          }
+          xHoverEl.dataset.show = "true";
+          xAxisEl.dataset.dim = "true";
+          xTicks.forEach((tk) => {
+            const tkCx = tk.offsetLeft + tk.offsetWidth / 2;
+            if (Math.abs(tkCx - cx) < cfg.clearRadius) tk.dataset.clear = "true";
+            else delete tk.dataset.clear;
+          });
+        };
+        const setActive = (idx) => {
+          if (idx === activeIdx || idx < 0 || idx >= cols.length) return;
+          const wasActive = activeIdx >= 0;
+          activeIdx = idx;
+          barsWrap.dataset.hasHover = "true";
+          barsWrap.dataset.scrub = String(wasActive);
+          cols.forEach((x, i) => { x.dataset.hot = String(i === idx); });
+          updateAxis(idx, wasActive);
+          logPrim(`barScrub · ${wasActive ? "glide 140ms" : "0ms enter"} (${cfg.axisLabel(idx)} ${cfg.valLabel(idx)})`);
+        };
+        const clearActive = () => {
+          if (activeIdx < 0) return;
+          activeIdx = -1;
+          delete barsWrap.dataset.hasHover;
+          delete barsWrap.dataset.scrub;
+          cols.forEach((x) => { delete x.dataset.hot; });
+          delete xHoverEl.dataset.show;
+          delete xAxisEl.dataset.dim;
+          xTicks.forEach((tk) => { delete tk.dataset.clear; });
+        };
+        const idxFromClientX = (clientX) => {
+          const r = barsWrap.getBoundingClientRect();
+          if (r.width <= 0) return -1;
+          let best = 0, bestDist = Infinity;
+          for (let i = 0; i < cols.length; i++) {
+            const cr = cols[i].getBoundingClientRect();
+            const d = Math.abs(clientX - (cr.left + cr.width / 2));
+            if (d < bestDist) { bestDist = d; best = i; }
+          }
+          return best;
+        };
+        barsWrap.addEventListener("pointermove", (e) => {
+          if (e.pointerType === "touch") return;
+          setActive(idxFromClientX(e.clientX));
+        });
+        barsWrap.addEventListener("mouseleave", clearActive);
+        cols.forEach((c, i) => {
+          c.addEventListener("mouseenter", () => setActive(i));
+          c.addEventListener("focus", () => setActive(i));
+          c.addEventListener("blur", (e) => {
+            if (!barsWrap.contains(e.relatedTarget)) clearActive();
+          });
+        });
+        return { getActive: () => activeIdx, refresh: () => { if (activeIdx >= 0) updateAxis(activeIdx, true); } };
+      };
+
+      const bindLightSeg = (root, sel, attr, cb) => {
+        const btns = [...root.querySelectorAll(`${sel} .ci-light-opt`)];
+        btns.forEach((b) => b.addEventListener("click", () => {
+          btns.forEach((x) => { x.dataset.active = String(x === b); });
+          cb(b.getAttribute(attr), b.textContent);
+        }));
+      };
+
+      const wireAccordion = (item, btn, onToggle) => {
+        const rail = item.querySelector(".ci-rail-col");
+        const toggle = () => onToggle();
+        btn.addEventListener("click", toggle);
+        if (rail) rail.addEventListener("click", toggle);
+      };
+
+      const animateSectionSwap = (el, dy = 4) => {
+        const dur = ms(160);
+        if (!el || dur <= 0) return;
+        el.getAnimations().forEach((a) => a.cancel());
+        el.animate(
+          [{ opacity: 0.01, transform: `translateY(${dy}px)` }, { opacity: 1, transform: "translateY(0)" }],
+          { duration: dur, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+        );
+      };
+
+      const renderModelItem = (m, idx, isLast) => {
+        const open = idx === 0;
+        return `
+          <div class="ci-acc-item" data-mod-item="${idx}" data-open="${open}">
+            <div class="ci-acc-top">
+              <div class="ci-rail-col">
+                <div class="ci-rail-sp-11"></div>
+                <span class="ci-rail-ic">${icon("chevron-right", 12)}</span>
+                <div class="ci-rail-v"></div>
+              </div>
+              <div class="ci-acc-right">
+                <button type="button" class="ci-acc-hit ci-mod-row-h" data-mod-btn="${idx}" aria-expanded="${open}">
+                  <span class="ci-l" style="width:412px;padding-left:8px;gap:8px;flex-shrink:0;">
+                    <span class="ci-mono">${m.name}</span>
+                    <span class="ci-badge ${m.provCls}">${m.prov}</span>
+                  </span>
+                </button>
+                <div class="ci-mod-shared-vals" aria-hidden="false">
+                  <span class="ci-l ci-secondary" style="width:128px;flex-shrink:0;">${m.turns}</span>
+                  <span class="ci-l ci-primary" style="width:124px;flex-shrink:0;">${m.tok}</span>
+                  <span class="ci-l ci-ok" style="width:100px;flex-shrink:0;">${m.hit}</span>
+                  <span class="ci-r ci-primary" style="width:88px;flex-shrink:0;">${m.cost}</span>
+                </div>
+                <div class="ci-row-body">
+                  <div class="ci-row-body-clip">
+                    <div class="ci-mod-detail">
+                      <div class="ci-mod-drow">
+                        <span class="ci-muted" style="width:404px;flex-shrink:0;">基础</span>
+                      </div>
+                      <div class="ci-mod-drow-tok">
+                        <span class="ci-muted" style="width:404px;flex-shrink:0;">Token</span>
+                        <div style="width:440px;display:flex;flex-direction:column;gap:8px;flex-shrink:0;">
+                          <div class="ci-seg-strip ci-seg-4">
+                            ${m.bars.map((bw, bi) => `<span style="width:${bw}px;flex:none;background:${m.legs[bi][2]};"></span>`).join("")}
+                          </div>
+                          <div style="display:grid;grid-template-columns:128px 124px 188px;align-items:center;width:440px;">
+                            ${[0,1,2].map((ci) => `<span class="ci-l" style="gap:6px;white-space:nowrap;"><span class="ci-l" style="gap:5px;"><span class="ci-opt-dot"><i class="ci-dot6" style="background:${m.legs[ci][2]};"></i></span><span class="ci-secondary">${m.legs[ci][0]}</span></span><span class="ci-primary">${m.legs[ci][1]}</span></span>`).join("")}
+                          </div>
+                        </div>
+                      </div>
+                      <div class="ci-mod-drow">
+                        <span class="ci-muted" style="width:404px;flex-shrink:0;">性能</span>
+                        <span class="ci-l" style="width:128px;gap:6px;flex-shrink:0;"><span class="ci-secondary">TTFT</span><span class="ci-primary">${m.ttft}</span></span>
+                        <span class="ci-l" style="width:124px;gap:6px;flex-shrink:0;"><span class="ci-secondary">思考</span><span class="ci-primary">${m.think}</span></span>
+                        <span class="ci-l" style="width:188px;gap:6px;flex-shrink:0;"><span class="ci-secondary">平均输出速率</span><span class="ci-primary">${m.tps}</span></span>
+                      </div>
+                      <div class="ci-mod-drow">
+                        <span class="ci-muted" style="width:404px;flex-shrink:0;">质量</span>
+                        <span class="ci-l" style="width:128px;gap:6px;flex-shrink:0;"><span class="ci-secondary">报错</span><span class="${m.err > 0 ? "ci-danger" : "ci-primary"}">${m.err}</span></span>
+                        <span class="ci-l" style="width:124px;gap:6px;flex-shrink:0;"><span class="ci-secondary">中止</span><span class="ci-primary">${m.abort}</span></span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="${isLast ? "ci-div-full" : "ci-div-x6"}"></div>
+          </div>
+        `;
+      };
+
+      const getFilteredSessions = () => {
+        const list = SESSIONS.filter((s) => {
+          if (searchText && !`${s.title} ${s.model}`.toLowerCase().includes(searchText.toLowerCase())) return false;
+          return true;
+        });
+        if (activeSort === "tok") return [...list].sort((a, b) => b.tokVal - a.tokVal);
+        if (activeSort === "ctx") return [...list].sort((a, b) => b.ctxVal - a.ctxVal);
+        return [...list].sort((a, b) => a.ord - b.ord);
+      };
+
+      const renderOverview = () => {
+        const hs = dailyHeights();
+        const peakH = hs[13];
+        const list = getFilteredSessions();
+
+        pageBody.innerHTML = `
+          <div class="ci-view" data-page="overview">
+            <!-- Xi4Au 四格 KPI -->
+            <div class="ci-kpi-4">
+              <div class="ci-kpi-c"><span class="ci-kpi-lbl">计费 Token</span><span class="ci-kpi-val">7.93M</span></div>
+              <div class="ci-kpi-vdiv-54"></div>
+              <div class="ci-kpi-c"><span class="ci-kpi-lbl">API计费</span><span class="ci-kpi-val"><span>¥3.81</span><span class="ci-kpi-usd">$0.34</span></span></div>
+              <div class="ci-kpi-vdiv-54"></div>
+              <div class="ci-kpi-c"><span class="ci-kpi-lbl">平均缓存命中</span><span class="ci-kpi-val">89.6%</span></div>
+              <div class="ci-kpi-vdiv-54"></div>
+              <div class="ci-kpi-c"><span class="ci-kpi-lbl">工具调用</span><span class="ci-kpi-val">168</span></div>
+            </div>
+
+            <!-- Mx3Wa 每日趋势（GPU translateY） -->
+            <div class="ci-block-16">
+              <div class="ci-sec-head">
+                <span class="ci-sec-title">每日趋势</span>
+                <div class="ci-light-seg" id="ci-ov-metric">
+                  <button type="button" class="ci-light-opt" data-m="token" data-active="${curMetric === "token"}">Token</button>
+                  <button type="button" class="ci-light-opt" data-m="hit" data-active="${curMetric === "hit"}">缓存命中</button>
+                  <button type="button" class="ci-light-opt" data-m="points" data-active="${curMetric === "points"}">积分</button>
+                </div>
+              </div>
+              <div class="ci-bars-daily-wrap">
+                <div class="ci-y-daily" id="ci-ov-y">${dailyYHtml()}</div>
+                <div class="ci-daily-right">
+                  <div>
+                    <div class="ci-bars-daily" id="ci-ov-bars">
+                      ${hs.map((h, i) => `
+                        <div class="ci-daily-col" data-idx="${i}" data-peak="${i === 13}" tabindex="0">
+                          <span class="ci-daily-val" style="transform:translate(-50%, ${-h - 4}px);">${dailyValText(i)}</span>
+                          <span class="ci-daily-trk"><span class="ci-daily-bar" style="display:block;transform:translateY(${118 - h}px);background:${dailyBarBg(i)};"></span></span>
+                        </div>
+                      `).join("")}
+                    </div>
+                    <div class="ci-axis-x"></div>
+                  </div>
+                  <div class="ci-x-axis-wrap">
+                    <div class="ci-x-daily" id="ci-ov-x"><span>12/08</span><span>12/10</span><span>12/12</span><span>12/14</span><span>12/16</span><span>12/18</span><span>12/20</span><span class="ci-x-daily-peak">12/21</span></div>
+                    <span class="ci-x-hover" id="ci-ov-x-hover"></span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- x6593 CSTOA 积分与近半年活跃度（上下各占满 864px） -->
+            <div class="ci-oa-heat">
+              <div class="ci-oa-col ci-link-box" id="ci-ov-oa">
+                <div class="ci-block-12">
+                  <div class="ci-sec-head ci-sec-head-end" style="height:28px;">
+                    <span class="ci-sec-title">CSTOA 积分</span>
+                    <span style="display:inline-flex;align-items:center;gap:6px;font-size:14px;line-height:1.4286;font-variant-numeric:tabular-nums;"><span class="ci-muted">当前余额</span><span class="ci-secondary">12,480</span></span>
+                  </div>
+                  <div style="display:flex;align-items:flex-end;gap:6px;">
+                    <span class="ci-kpi-val">3,640</span>
+                    <span class="ci-muted" style="font-size:14px;line-height:1.4286;padding-bottom:3px;">积分</span>
+                  </div>
+                  <div class="ci-seg-strip"><span data-link="oa0" style="flex:67.6;background:var(--insight-bar-4);"></span><span data-link="oa1" style="flex:32.4;background:var(--insight-cat-dialog);"></span></div>
+                  <div>
+                    <div class="ci-oa-row" data-link="oa0"><span class="ci-l" style="gap:8px;"><i class="ci-sq6 ci-leg-dot" style="background:var(--insight-bar-4);"></i><span class="ci-mono">k3-256k</span></span><span class="ci-l" style="gap:14px;"><span class="ci-primary">2,460</span><span class="ci-muted" style="width:52px;text-align:right;">67.6%</span></span></div>
+                    <div class="ci-oa-row" data-link="oa1"><span class="ci-l" style="gap:8px;"><i class="ci-sq6 ci-leg-dot" style="background:var(--insight-cat-dialog);"></i><span class="ci-mono">deepseek-flash</span></span><span class="ci-l" style="gap:14px;"><span class="ci-primary">1,180</span><span class="ci-muted" style="width:52px;text-align:right;">32.4%</span></span></div>
+                  </div>
+                </div>
+              </div>
+              <div class="ci-heat-col">
+                <div class="ci-sec-head" style="height:28px;">
+                  <span class="ci-sec-title">近半年活跃度</span>
+                  <div class="ci-light-seg ci-light-seg-tight" id="ci-ov-heat-seg">
+                    <button type="button" class="ci-light-opt" data-h="session" data-active="${curHeat === "session"}">会话</button>
+                    <button type="button" class="ci-light-opt" data-h="token" data-active="${curHeat === "token"}">Token</button>
+                  </div>
+                </div>
+                <div class="ci-heat-grid" id="ci-ov-heat"></div>
+                <div class="ci-heat-leg">
+                  <span>06/22 – 12/20</span>
+                  <span class="ci-heat-sws">
+                    <span>少</span>
+                    ${[0,1,2,3,4].map((lv) => `<i class="ci-heat-sw" style="background:var(--insight-bar-${lv});"></i>`).join("")}
+                    <span>多</span>
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <!-- U4qr7y 模型使用 -->
+            <div class="ci-block-10">
+              <div class="ci-sec-head">
+                <span class="ci-sec-title">模型使用</span>
+                <button type="button" class="ci-expand-all" id="ci-mod-exp-all"><span class="ci-swap-ico" id="ci-mod-swap" data-swapped="false">${chevUpDownSvg}</span><span id="ci-mod-txt">展开全部</span></button>
+              </div>
+              <div>
+                <div class="ci-th">
+                  <span style="width:424px;padding-left:20px;flex-shrink:0;">模型 / 提供商</span>
+                  <span class="ci-l" style="width:128px;flex-shrink:0;">轮次</span>
+                  <span class="ci-l" style="width:124px;flex-shrink:0;">Tokens</span>
+                  <span class="ci-l" style="width:100px;flex-shrink:0;">缓存命中</span>
+                  <span class="ci-r" style="width:88px;flex-shrink:0;">API计费</span>
+                </div>
+                <div class="ci-div-x6"></div>
+                ${MODELS.map((m, idx) => renderModelItem(m, idx, idx === MODELS.length - 1)).join("")}
+              </div>
+            </div>
+
+            <!-- uEtsL 异常与质量信号 -->
+            <div class="ci-block-14 ci-link-box" id="ci-ov-anom">
+              <div class="ci-sec-head ci-sec-head-end"><span class="ci-sec-title">异常与质量信号</span></div>
+              <div class="ci-seg-strip">${ANOMALIES.map((a) => `<span data-link="${a.id}" style="flex:${a.w};background:${a.color};"></span>`).join("")}</div>
+              <div class="ci-anom-leg">${ANOMALIES.map((a) => `<button type="button" class="ci-anom-item" data-link="${a.id}"><i class="ci-dot6 ci-leg-dot" style="background:${a.color};"></i><span class="ci-al">${a.label}</span><span class="ci-av">${a.count}</span><span class="ci-ap">${a.pct}</span></button>`).join("")}</div>
+            </div>
+
+            <!-- RO0tn 会话列表 -->
+            <div class="ci-block-10">
+              <div class="ci-sec-head">
+                <div style="display:flex;align-items:center;gap:8px;position:relative;">
+                  <span class="ci-sec-title">会话</span>
+                  <span class="ci-count-pill" id="ci-sess-cnt">${searchText ? `${list.length} / 12` : "12"}</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:10px;">
+                  <div class="ci-search-wrap">
+                    <span class="ci-search-ico">${icon("search", 12)}</span>
+                    <input type="text" class="ci-search-input" id="ci-ov-search" value="${searchText}" placeholder="搜索标题或模型" />
+                    <button type="button" class="ci-search-clear" id="ci-ov-clr" data-visible="${searchText.length > 0}" aria-label="清空">${icon("x", 12)}</button>
+                  </div>
+                  <div class="ci-light-seg" id="ci-ov-sort">
+                    <button type="button" class="ci-light-opt" data-s="recent" data-active="${activeSort === "recent"}">最近更新</button>
+                    <button type="button" class="ci-light-opt" data-s="tok" data-active="${activeSort === "tok"}">Tokens</button>
+                    <button type="button" class="ci-light-opt" data-s="ctx" data-active="${activeSort === "ctx"}">当前 Context</button>
+                  </div>
+                </div>
+              </div>
+              <div>
+                <div class="ci-th">
+                  <span style="flex:1;">标题 / 模型</span>
+                  <span class="ci-r" style="width:172px;flex-shrink:0;">当前 Context</span>
+                  <span class="ci-r" style="width:100px;flex-shrink:0;">Tokens</span>
+                  <span class="ci-r" style="width:92px;flex-shrink:0;">API计费</span>
+                  <span class="ci-r" style="width:84px;flex-shrink:0;">最近更新</span>
+                </div>
+                <div class="ci-div-full"></div>
+                <div id="ci-sess-rows"></div>
+              </div>
+            </div>
+          </div>
+        `;
+
+        // 每日趋势交互（纯 GPU translateY + 连续无断层扫掠 + 轴底滑移刻度避让）
+        const barsWrap = pageBody.querySelector("#ci-ov-bars");
+        const barCols = [...barsWrap.querySelectorAll(".ci-daily-col")];
+        const ovX = pageBody.querySelector("#ci-ov-x");
+        const ovXHover = pageBody.querySelector("#ci-ov-x-hover");
+        syncDailyBars = () => {
+          const nextH = dailyHeights();
+          pageBody.querySelector("#ci-ov-y").innerHTML = dailyYHtml();
+          barCols.forEach((c, i) => {
+            const b = c.querySelector(".ci-daily-bar");
+            const v = c.querySelector(".ci-daily-val");
+            b.style.transform = `translateY(${118 - nextH[i]}px)`;
+            b.style.background = dailyBarBg(i);
+            v.textContent = dailyValText(i);
+            v.style.transform = `translate(-50%, ${-nextH[i] - 4}px)`;
+          });
+        };
+        pageCleanups.push(() => { syncDailyBars = null; });
+        bindLightSeg(pageBody, "#ci-ov-metric", "data-m", (m) => {
+          curMetric = m;
+          syncDailyBars();
+          logPrim(`chartSegmentLink · translateY 240ms (${m})`);
+        });
+        wireBarScrubber(barsWrap, barCols, ovX, ovXHover, {
+          edgePad: 22,
+          clearRadius: 46,
+          axisLabel: (i) => DAILY_LABELS[i],
+          valLabel: (i) => dailyValText(i)
+        });
+
+        // 近半年热力图（26 周 · 连续无断层 GPU 滑移日期胶囊，80ms 轻驻留，仅离开网格收起）
+        const heatEl = pageBody.querySelector("#ci-ov-heat");
+        const paintHeat = () => {
+          const mat = curHeat === "token" ? HEAT_TOK : HEAT_SESS;
+          if (!heatEl.children.length) {
+            heatEl.innerHTML = mat.map((row, r) => `
+              <div class="ci-heat-hr">
+                <div class="ci-heat-wl">${HEAT_WD[r]}</div>
+                ${row.map((lv, c) => `<button type="button" class="ci-hcell" data-r="${r}" data-c="${c}" data-selected="${r === selHeatR && c === selHeatC}" style="background:var(--insight-bar-${lv});" aria-label="${heatDateStr(r, c)}"></button>`).join("")}
+              </div>
+            `).join("");
+            let lastHeatCell = null;
+            const showHeatCell = (cell) => {
+              if (!cell || cell === lastHeatCell) return;
+              lastHeatCell = cell;
+              const r = Number(cell.dataset.r), c = Number(cell.dataset.c);
+              const lv = (curHeat === "token" ? HEAT_TOK : HEAT_SESS)[r][c];
+              const dStr = heatDateStr(r, c);
+              showTip(cell, curHeat === "token" ? `${dStr} · ${(lv * 0.42).toFixed(2)}M` : `${dStr} · ${lv} 会话`, { delay: 80, glide: true });
+              logPrim(`heatmapGlide · ${dStr} 120ms`);
+            };
+            const clearHeatTip = () => { lastHeatCell = null; hideTip(); };
+            heatEl.addEventListener("mouseleave", clearHeatTip);
+            heatEl.querySelectorAll(".ci-hcell").forEach((cell) => {
+              const r = Number(cell.dataset.r), c = Number(cell.dataset.c);
+              cell.addEventListener("mouseenter", () => showHeatCell(cell));
+              cell.addEventListener("focus", () => showHeatCell(cell));
+              cell.addEventListener("blur", (e) => {
+                if (!heatEl.contains(e.relatedTarget)) clearHeatTip();
+              });
+              cell.addEventListener("click", () => {
+                if (selHeatR === r && selHeatC === c) { selHeatR = -1; selHeatC = -1; }
+                else { selHeatR = r; selHeatC = c; }
+                const dStr = selHeatR >= 0 ? heatDateStr(selHeatR, selHeatC) : "2026/11/22 – 12/21";
+                datePre = selHeatR >= 0 ? "单日" : "近 30 天";
+                dateRng = dStr;
+                stageEl.querySelector("#ci-date-sep").style.display = "";
+                stageEl.querySelector("#ci-date-rng").style.display = "";
+                stageEl.querySelector("#ci-date-pre").textContent = datePre;
+                stageEl.querySelector("#ci-date-rng").textContent = dateRng;
+                triggerDateLoad(dStr);
+              });
+            });
+          } else {
+            heatEl.querySelectorAll(".ci-hcell").forEach((cell) => {
+              const r = Number(cell.dataset.r), c = Number(cell.dataset.c);
+              cell.style.background = `var(--insight-bar-${mat[r][c]})`;
+            });
+          }
+        };
+        paintHeat();
+        bindLightSeg(pageBody, "#ci-ov-heat-seg", "data-h", (h) => { curHeat = h; paintHeat(); logPrim("heatmapCellHover · tone 180ms"); });
+
+        // 模型折叠联动（快关慢开 + 竖向 L 型导轨生长 + 摘要行竖向直滑 41px）
+        const modItems = [...pageBody.querySelectorAll("[data-mod-item]")];
+        const setModOpen = (idx, open) => {
+          const item = modItems[idx];
+          const btn = item.querySelector("[data-mod-btn]");
+          item.dataset.open = String(open);
+          btn.setAttribute("aria-expanded", String(open));
+        };
+        const syncModAll = () => {
+          const all = modItems.every((it) => it.dataset.open === "true");
+          pageBody.querySelector("#ci-mod-swap").dataset.swapped = String(all);
+          pageBody.querySelector("#ci-mod-txt").textContent = all ? "收起全部" : "展开全部";
+        };
+        modItems.forEach((it, idx) => {
+          const btn = it.querySelector("[data-mod-btn]");
+          wireAccordion(it, btn, () => {
+            const next = it.dataset.open !== "true";
+            setModOpen(idx, next);
+            syncModAll();
+            logPrim(next ? "accordion · open 240ms + shared-row slide +41px" : "accordion · close 180ms + shared-row slide 0px");
+          });
+        });
+        pageBody.querySelector("#ci-mod-exp-all").addEventListener("click", () => {
+          const all = modItems.every((it) => it.dataset.open === "true");
+          modItems.forEach((_, idx) => setModOpen(idx, !all));
+          syncModAll();
+          logPrim("expandAll · dual-chevron morph spring");
+        });
+
+        wireLinkBox(pageBody.querySelector("#ci-ov-oa"));
+        wireLinkBox(pageBody.querySelector("#ci-ov-anom"));
+
+        // 会话列表局部渲染 + WAAPI FLIP 排序补位
+        const rowsHost = pageBody.querySelector("#ci-sess-rows");
+        const cntPill = pageBody.querySelector("#ci-sess-cnt");
+        const updateSessionList = (useFlip = false) => {
+          const zoom = rowsHost.closest("#sb-zoom-plane") ? (AppState.zoom || 1) : 1;
+          const firstRects = new Map();
+          if (useFlip) {
+            rowsHost.querySelectorAll("[data-sess-id]").forEach((el) => {
+              firstRects.set(el.dataset.sessId, el.getBoundingClientRect());
+            });
+          }
+          const items = getFilteredSessions();
+          cntPill.textContent = searchText ? `${items.length} / 12` : "12";
+          rowsHost.innerHTML = items.length ? items.map((s) => `
+            <button type="button" class="ci-sess-row" data-sess-id="${s.id}" data-open-sess="${s.ord}">
+              <span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;">
+                <span class="ci-sess-title">${s.title}</span>
+                <span class="ci-muted" style="font-size:14px;line-height:1.4286;">${s.model}</span>
+              </span>
+              <span style="width:172px;flex-shrink:0;display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
+                <span class="ci-secondary" style="font-size:14px;line-height:1.4286;">${s.ctx}</span>
+                <span class="ci-ctx-trk"><i style="width:${s.fillW}px;"></i></span>
+              </span>
+              <span class="ci-r ci-primary" style="width:100px;flex-shrink:0;font-size:14px;">${s.tok}</span>
+              <span class="ci-r ci-secondary" style="width:92px;flex-shrink:0;font-size:14px;">${s.cost}</span>
+              <span class="ci-r ci-muted" style="width:84px;flex-shrink:0;font-size:14px;">${s.date}</span>
+            </button>
+          `).join("") : `<div class="ci-sess-empty">无匹配会话</div>`;
+
+          rowsHost.querySelectorAll("[data-open-sess]").forEach((r) => r.addEventListener("click", () => {
+            activeSessIdx = Number(r.dataset.openSess);
+            goPage("session");
+          }));
+
+          const dur = ms(240);
+          if (useFlip && dur > 0) {
+            rowsHost.querySelectorAll("[data-sess-id]").forEach((el) => {
+              const prev = firstRects.get(el.dataset.sessId);
+              if (prev) {
+                const now = el.getBoundingClientRect();
+                const dy = (prev.top - now.top) / zoom;
+                if (Math.abs(dy) > 0.5) {
+                  el.animate(
+                    [{ transform: `translateY(${dy}px)` }, { transform: "translateY(0)" }],
+                    { duration: dur, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+                  );
+                }
+              } else {
+                el.animate(
+                  [{ opacity: 0.01, transform: "translateY(-4px)" }, { opacity: 1, transform: "translateY(0)" }],
+                  { duration: ms(180), easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+                );
+              }
+            });
+          }
+        };
+        updateSessionList(false);
+
+        const sIn = pageBody.querySelector("#ci-ov-search");
+        const sClr = pageBody.querySelector("#ci-ov-clr");
+        sIn.addEventListener("focus", () => logPrim("search · focus tint 150ms"));
+        sIn.addEventListener("input", () => {
+          searchText = sIn.value;
+          sClr.dataset.visible = String(searchText.length > 0);
+          updateSessionList(true);
+        });
+        sClr.addEventListener("click", () => {
+          searchText = ""; sIn.value = ""; sClr.dataset.visible = "false"; sIn.focus();
+          updateSessionList(true);
+          logPrim("search · clear × 150ms");
+        });
+        bindLightSeg(pageBody, "#ci-ov-sort", "data-s", (s) => {
+          activeSort = s;
+          updateSessionList(true);
+          logPrim(`sessionSort · FLIP 240ms (${s})`);
+        });
+      };
+
+      const renderTools = () => {
+        pageBody.innerHTML = `
+          <div class="ci-view" data-page="tools">
+            <!-- nfk91 Token 构成与耗时分布双列 -->
+            <div class="ci-dual-36">
+              <div class="ci-block-12 ci-link-box" id="ci-tok-box">
+                <div class="ci-sec-head" style="height:28px;"><span class="ci-sec-title">Token 构成</span></div>
+                <div class="ci-seg-strip ci-seg-8">${TOK_CATS.map((c) => `<span data-link="${c.id}" style="flex:${c.w};background:${c.color};"></span>`).join("")}</div>
+                <div>
+                  ${TOK_CATS.map((c) => `<div class="ci-kv-24" data-link="${c.id}"><span class="ci-kv-l8"><span class="ci-opt-dot"><i class="ci-dot6 ci-leg-dot" style="background:${c.color};"></i></span><span>${c.label}</span></span><span class="ci-kv-r12"><span class="ci-primary" style="width:60px;text-align:right;">${c.v}</span><span class="ci-muted" style="width:56px;text-align:right;">${c.p}</span></span></div>`).join("")}
+                  <div class="ci-kv-24"><span class="ci-primary" style="font-weight:500;">共计</span><span class="ci-kv-r12"><span class="ci-primary" style="width:60px;text-align:right;font-weight:500;">7.93M</span><span class="ci-muted" style="width:56px;text-align:right;">100.0%</span></span></div>
+                </div>
+              </div>
+              <div class="ci-block-12 ci-link-box" id="ci-time-box">
+                <div class="ci-sec-head ci-sec-head-end" style="height:28px;">
+                  <span class="ci-sec-title">耗时分布</span>
+                  <span class="ci-muted" style="font-size:14px;line-height:1.4286;font-variant-numeric:tabular-nums;">平均输出 181 tok/s</span>
+                </div>
+                <div class="ci-seg-strip ci-seg-8">${TIME_GLOBAL.map((c) => `<span data-link="${c.id}" style="flex:${c.w};background:${c.color};"></span>`).join("")}</div>
+                <div>
+                  ${TIME_GLOBAL.map((c) => `<div class="ci-kv-24" data-link="${c.id}"><span class="ci-kv-l8"><span class="ci-opt-dot"><i class="ci-dot6 ci-leg-dot" style="background:${c.color};"></i></span><span>${c.label}</span></span><span class="ci-kv-r12"><span class="ci-muted" style="width:58px;text-align:right;">${c.cnt}</span><span class="ci-primary" style="width:68px;text-align:right;">${c.v}</span><span class="ci-muted" style="width:56px;text-align:right;">${c.p}</span></span></div>`).join("")}
+                  <div class="ci-kv-24"><span class="ci-primary" style="font-weight:500;">共计</span><span class="ci-kv-r12"><span class="ci-muted" style="width:58px;text-align:right;">—</span><span class="ci-primary" style="width:68px;text-align:right;font-weight:500;">28m 40s</span><span class="ci-muted" style="width:56px;text-align:right;">100.0%</span></span></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- yYTf7 工具调用与耗时（无框平铺表，不拆分 scope，仅保留表头细线） -->
+            <div class="ci-block-10">
+              <div class="ci-sec-head">
+                <span class="ci-sec-title">工具调用与耗时</span>
+              </div>
+              <div>
+                <div class="ci-th">
+                  <span style="width:272px;flex-shrink:0;">工具</span>
+                  <span class="ci-r" style="width:72px;flex-shrink:0;">次数</span>
+                  <span class="ci-r" style="width:104px;flex-shrink:0;">总耗时</span>
+                  <span class="ci-r" style="width:104px;flex-shrink:0;">结果体积</span>
+                  <span class="ci-r" style="width:76px;flex-shrink:0;">失败</span>
+                  <span class="ci-r" style="width:76px;flex-shrink:0;">降级</span>
+                  <span class="ci-r" style="width:76px;flex-shrink:0;">截断</span>
+                  <span class="ci-r" style="width:84px;flex-shrink:0;">最近使用</span>
+                </div>
+                <div class="ci-div-full"></div>
+                ${TOOLS.map((t) => `
+                  <div style="display:flex;align-items:center;height:38px;font-size:14px;font-variant-numeric:tabular-nums;">
+                    <span style="width:272px;display:flex;flex-direction:column;gap:3px;flex-shrink:0;">
+                      <span class="ci-tool-name">${t.name}</span>
+                      <span class="ci-tool-trk-196"><i style="width:${t.fillW}px;"></i></span>
+                    </span>
+                    <span class="ci-r ci-primary" style="width:72px;flex-shrink:0;">${t.cnt}</span>
+                    <span class="ci-r ci-secondary" style="width:104px;flex-shrink:0;">${t.dur}</span>
+                    <span class="ci-r ci-secondary" style="width:104px;flex-shrink:0;">${t.bytes}</span>
+                    <span class="ci-r ${t.fail !== "—" ? "ci-danger" : "ci-muted"}" style="width:76px;flex-shrink:0;">${t.fail}</span>
+                    <span class="ci-r ${t.deg !== "—" ? "ci-warn" : "ci-muted"}" style="width:76px;flex-shrink:0;">${t.deg}</span>
+                    <span class="ci-r ${t.trunc !== "—" ? "ci-warn" : "ci-muted"}" style="width:76px;flex-shrink:0;">${t.trunc}</span>
+                    <span class="ci-r ci-muted" style="width:84px;flex-shrink:0;">${t.date}</span>
+                  </div>
+                `).join("")}
+                <div style="display:flex;align-items:center;height:38px;font-size:14px;font-variant-numeric:tabular-nums;">
+                  <span class="ci-primary" style="width:272px;font-weight:500;flex-shrink:0;">共计 · 8 类工具</span>
+                  <span class="ci-r ci-primary" style="width:72px;font-weight:500;flex-shrink:0;">×168</span>
+                  <span class="ci-r ci-primary" style="width:104px;font-weight:500;flex-shrink:0;">3m 26s</span>
+                  <span class="ci-r ci-secondary" style="width:104px;flex-shrink:0;">591.2 KB</span>
+                  <span class="ci-r ci-danger" style="width:76px;font-weight:500;flex-shrink:0;">7</span>
+                  <span class="ci-r ci-warn" style="width:76px;font-weight:500;flex-shrink:0;">3</span>
+                  <span class="ci-r ci-warn" style="width:76px;font-weight:500;flex-shrink:0;">6</span>
+                  <span class="ci-r ci-muted" style="width:84px;flex-shrink:0;">—</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- DBmzA codemode 嵌套子调用 & Runbook 执行 -->
+            <div class="ci-dual-40">
+              <div class="ci-block-12">
+                <div class="ci-sec-head"><span class="ci-sec-title">codemode 嵌套子调用</span></div>
+                ${[["pwsh","54.2s","×36"],["read","0.8s","×28"],["sys","8.4s","×14"],["ffgrep","4.6s","×12"]].map((r) => `
+                  <div style="display:flex;align-items:center;justify-content:space-between;font-size:14px;line-height:1.4286;font-variant-numeric:tabular-nums;">
+                    <span class="ci-mono" style="color:var(--text-primary);">${r[0]}</span>
+                    <span style="display:inline-flex;align-items:flex-end;gap:10px;"><span class="ci-muted">${r[1]}</span><span class="ci-secondary">${r[2]}</span></span>
+                  </div>
+                `).join("")}
+              </div>
+              <div class="ci-block-12">
+                <div class="ci-sec-head">
+                  <span class="ci-sec-title">Runbook 执行</span>
+                  <button type="button" class="ci-more-link" id="ci-rb-more"><span class="ci-opt-txt">更多</span><span class="ci-more-ico">${icon("arrow-right", 12)}</span></button>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:12px;">
+                  ${[["sfc","×2","42s"],["DISM","×3","18.4s"]].map((rb) => `
+                    <div style="display:flex;align-items:center;height:20px;gap:12px;font-size:14px;line-height:1.4286;font-variant-numeric:tabular-nums;">
+                      <span class="ci-mono ci-primary" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${rb[0]}</span>
+                      <span class="ci-r ci-secondary" style="width:52px;flex-shrink:0;">${rb[1]}</span>
+                      <span class="ci-r ci-muted" style="width:68px;flex-shrink:0;">${rb[2]}</span>
+                    </div>
+                  `).join("")}
+                </div>
+              </div>
+            </div>
+
+            <!-- Ykrsk 技能加载 -->
+            <div class="ci-block-10">
+              <div class="ci-sec-head ci-sec-head-end"><span class="ci-sec-title">技能加载</span></div>
+              <div>
+                <div class="ci-th">
+                  <span style="width:580px;flex-shrink:0;">技能</span>
+                  <span class="ci-r" style="width:140px;flex-shrink:0;">加载次数</span>
+                  <span class="ci-r" style="width:144px;flex-shrink:0;">最近加载</span>
+                </div>
+                <div class="ci-div-full"></div>
+                ${SKILLS.map((sk) => `
+                  <div style="display:flex;align-items:center;height:34px;font-size:14px;font-variant-numeric:tabular-nums;">
+                    <span class="ci-mono ci-primary" style="width:580px;flex-shrink:0;">${sk[0]}</span>
+                    <span class="ci-r ci-primary" style="width:140px;flex-shrink:0;">${sk[1]}</span>
+                    <span class="ci-r ci-muted" style="width:144px;flex-shrink:0;">${sk[2]}</span>
+                  </div>
+                `).join("")}
+                <div style="display:flex;align-items:center;height:34px;font-size:14px;font-variant-numeric:tabular-nums;">
+                  <span class="ci-primary" style="width:580px;font-weight:500;flex-shrink:0;">共计 · 7 个技能</span>
+                  <span class="ci-r ci-primary" style="width:140px;font-weight:500;flex-shrink:0;">×21</span>
+                  <span class="ci-r ci-muted" style="width:144px;flex-shrink:0;">—</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- CWIMF 上下文压缩与分支 -->
+            <div class="ci-block-14">
+              <div class="ci-sec-head"><span class="ci-sec-title">上下文压缩与分支</span></div>
+              <div class="ci-kpi-3">
+                <div class="ci-kpi-c"><span class="ci-kpi-lbl">自动压缩</span><span class="ci-kpi-val-20 ci-accent">4 次</span></div>
+                <div class="ci-kpi-vdiv-44"></div>
+                <div class="ci-kpi-c"><span class="ci-kpi-lbl">上下文编辑</span><span class="ci-kpi-val-20">3 次</span></div>
+                <div class="ci-kpi-vdiv-44"></div>
+                <div class="ci-kpi-c"><span class="ci-kpi-lbl">分支摘要</span><span class="ci-kpi-val-20">2 次</span></div>
+              </div>
+            </div>
+          </div>
+        `;
+
+        wireLinkBox(pageBody.querySelector("#ci-tok-box"));
+        wireLinkBox(pageBody.querySelector("#ci-time-box"));
+        pageBody.querySelector("#ci-rb-more").addEventListener("click", () => logPrim("insightIconFeedback · 更多 → translateX(3px)"));
+      };
+
+      const renderSession = () => {
+        const curSess = SESSIONS[activeSessIdx] || SESSIONS[0];
+        const curLeaf = BRANCHES[activeLeafIdx] || BRANCHES[0];
+        pageBody.innerHTML = `
+          <div class="ci-view" data-page="session">
+            <!-- DBTyn 会话控制与摘要 -->
+            <div class="ci-block-22">
+              <div class="ci-sec-head">
+                <div class="ci-dd-wrap">
+                  <button type="button" class="ci-dd-btn" data-open="false" id="ci-sess-pick" aria-haspopup="listbox" aria-expanded="false">
+                    <span style="display:inline-flex;color:var(--text-secondary);">${icon("message-square", 12)}</span>
+                    <span class="ci-opt-txt" id="ci-sess-pick-title" style="font-size:14px;font-weight:500;line-height:1.4286;">${curSess.title}</span>
+                    <span class="ci-muted" id="ci-sess-pick-idx" style="font-size:14px;">${activeSessIdx + 1} / 12</span>
+                    <span class="ci-chev" style="color:var(--text-secondary);">${icon("chevron-down", 12)}</span>
+                  </button>
+                  <div class="tier-2-glass pop-surface ci-dd-menu" id="ci-sess-menu" data-dir="down" data-open="false" role="listbox">
+                    ${SESSIONS.map((s, i) => `
+                      <button type="button" class="ci-dd-opt" data-pick-sess="${i}" data-selected="${i === activeSessIdx}" role="option">
+                        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${s.title}</span>
+                        <span class="ci-muted ci-mono" style="font-size:13px;flex-shrink:0;">${s.tok}</span>
+                      </button>
+                    `).join("")}
+                  </div>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <div class="ci-dd-wrap">
+                    <button type="button" class="ci-dd-btn ci-dd-btn-outline" data-open="false" id="ci-leaf-pick" aria-haspopup="listbox" aria-expanded="false">
+                      <span style="display:inline-flex;color:var(--text-secondary);">${icon("git-branch", 12)}</span>
+                      <span id="ci-leaf-pick-lbl">${curLeaf.label}</span>
+                      <span class="ci-chev">${icon("chevron-down", 12)}</span>
+                    </button>
+                    <div class="tier-2-glass pop-surface ci-dd-menu" id="ci-leaf-menu" data-dir="down" data-align="right" data-open="false" role="listbox">
+                      ${BRANCHES.map((b, i) => `
+                        <button type="button" class="ci-dd-opt" data-pick-leaf="${i}" data-selected="${i === activeLeafIdx}" role="option">
+                          <span>${b.label}</span>
+                          <span class="ci-muted" style="font-size:13px;">${b.desc}</span>
+                        </button>
+                      `).join("")}
+                    </div>
+                  </div>
+                  <button type="button" class="ci-primary-btn" id="ci-open-chat">
+                    <span class="ci-opt-txt">打开对话</span>
+                    <span class="ci-ext-ico">${icon("arrow-up-right", 12)}</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- KBnom 容量与指标 -->
+              <div class="ci-block-14">
+                <div class="ci-sec-head ci-sec-head-end">
+                  <div style="display:flex;align-items:flex-end;gap:10px;">
+                    <span class="ci-kpi-val">68.4k</span>
+                    <span class="ci-secondary" style="font-size:14px;line-height:1.4286;font-variant-numeric:tabular-nums;">/ 256k · 26.7%</span>
+                  </div>
+                  <span class="ci-mono ci-muted" style="font-size:14px;line-height:1.4286;">k3-256k (high) · cstoa</span>
+                </div>
+                <div class="ci-link-box ci-block-14" id="ci-sess-cap">
+                  <div class="ci-seg-strip ci-seg-10">
+                    <span data-link="tr" style="flex:103;background:var(--insight-cat-tool-result);"></span>
+                    <span data-link="dg" style="flex:66;background:var(--insight-cat-dialog);"></span>
+                    <span data-link="sd" style="flex:34;background:var(--insight-cat-tool-def);"></span>
+                    <span data-link="hk" style="flex:9;background:var(--insight-cat-inject);"></span>
+                    <span data-link="sk" style="flex:14;background:var(--insight-cat-skill);"></span>
+                    <span data-link="cp" style="flex:5;background:var(--insight-cat-summary);"></span>
+                    <span style="flex:346;background:transparent;"></span>
+                    <span data-link="rc" style="flex:54;background:var(--insight-reserve-compact);"></span>
+                    <span data-link="ro" style="flex:214;background:var(--insight-reserve-output);"></span>
+                  </div>
+                  <div class="ci-cap-leg">
+                    <button type="button" class="ci-cap-li" data-link="tr"><i class="ci-dot6 ci-leg-dot" style="background:var(--insight-cat-tool-result);"></i>工具结果 30.4k</button>
+                    <button type="button" class="ci-cap-li" data-link="dg"><i class="ci-dot6 ci-leg-dot" style="background:var(--insight-cat-dialog);"></i>对话 19.6k</button>
+                    <button type="button" class="ci-cap-li" data-link="sd"><i class="ci-dot6 ci-leg-dot" style="background:var(--insight-cat-tool-def);"></i>系统与定义 10.0k</button>
+                    <button type="button" class="ci-cap-li" data-link="hk"><i class="ci-dot6 ci-leg-dot" style="background:var(--insight-cat-inject);"></i>Hooks 注入 2.6k</button>
+                    <button type="button" class="ci-cap-li" data-link="sk"><i class="ci-dot6 ci-leg-dot" style="background:var(--insight-cat-skill);"></i>技能注入 4.2k</button>
+                    <button type="button" class="ci-cap-li" data-link="cp"><i class="ci-dot6 ci-leg-dot" style="background:var(--insight-cat-summary);"></i>压缩摘要 1.6k</button>
+                    <button type="button" class="ci-cap-li ci-cap-li-res" data-link="rc"><i class="ci-sw-res ci-leg-dot" style="background:var(--insight-reserve-compact);"></i>压缩预留 16k</button>
+                    <button type="button" class="ci-cap-li ci-cap-li-res" data-link="ro"><i class="ci-sw-res ci-leg-dot" style="background:var(--insight-reserve-output);"></i>输出预留 64k</button>
+                  </div>
+                </div>
+                <div class="ci-kpi-5">
+                  <div class="ci-kpi-c"><span class="ci-kpi-lbl-muted">累计 Token</span><span class="ci-kpi-val-20">1.71M</span></div>
+                  <div class="ci-kpi-vdiv-41"></div>
+                  <div class="ci-kpi-c"><span class="ci-kpi-lbl-muted">缓存命中</span><span class="ci-kpi-val-20 ci-ok">92.7%</span></div>
+                  <div class="ci-kpi-vdiv-41"></div>
+                  <div class="ci-kpi-c"><span class="ci-kpi-lbl-muted">活跃耗时</span><span class="ci-kpi-val-20">6m 12s</span></div>
+                  <div class="ci-kpi-vdiv-41"></div>
+                  <div class="ci-kpi-c"><span class="ci-kpi-lbl-muted">工具调用</span><span class="ci-kpi-val-20">29</span></div>
+                  <div class="ci-kpi-vdiv-41"></div>
+                  <div class="ci-kpi-c"><span class="ci-kpi-lbl-muted">API计费</span><span class="ci-kpi-val-20">¥1.72</span></div>
+                </div>
+                <div>
+                  <div class="ci-div-full"></div>
+                  <div style="display:flex;align-items:center;height:38px;padding-top:12px;gap:24px;font-size:14px;line-height:1.4286;font-variant-numeric:tabular-nums;">
+                    <span class="ci-l" style="gap:8px;"><span class="ci-opt-dot"><i class="ci-dot6" style="background:var(--accent-solid);"></i></span><span class="ci-secondary">CSTOA 积分</span></span>
+                    <span style="width:1px;height:11px;background:var(--border-subtle);"></span>
+                    <span class="ci-l" style="gap:24px;">
+                      <span class="ci-l" style="gap:8px;"><span class="ci-muted">消耗</span><span class="ci-primary">680</span></span>
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- tYAuY 板块 01 · 上下文 -->
+            <div class="ci-block-20">
+              <div class="ci-chapter-head">
+                <span class="ci-sec-title">上下文</span>
+                <div class="ci-chapter-line"></div>
+              </div>
+              <div class="ci-block-12">
+                <div class="ci-sec-head">
+                  <span class="ci-sec-sub">上下文演进</span>
+                  <div class="ci-light-seg" id="ci-evo-seg">
+                    <button type="button" class="ci-light-opt" data-e="total" data-active="${curEvo === "total"}">总量</button>
+                    <button type="button" class="ci-light-opt" data-e="delta" data-active="${curEvo === "delta"}">Delta</button>
+                  </div>
+                </div>
+                <div class="ci-evo-wrap">
+                  <div class="ci-y-evo" id="ci-evo-y"><span>200k</span><span>100k</span><span>0</span></div>
+                  <div class="ci-evo-right">
+                    <div>
+                      <div class="ci-evo-bars" id="ci-evo-bars">
+                        <div class="ci-zero-line" id="ci-evo-zero" data-show="false"></div>
+                        ${EVO_H.map((_, i) => `<div class="ci-evo-col" data-i="${i}" tabindex="0"><span class="ci-evo-val"></span><div class="ci-evo-bar"></div></div>`).join("")}
+                      </div>
+                      <div class="ci-axis-x"></div>
+                    </div>
+                    <div class="ci-x-axis-wrap">
+                      <div class="ci-x-evo" id="ci-evo-x"><span>第 1 轮</span><span>第 2 轮</span><span>第 3 轮</span><span>第 4 轮</span><span class="ci-x-evo-danger">第 5 轮</span><span>第 6 轮</span></div>
+                      <span class="ci-x-hover" id="ci-evo-x-hover"></span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Vbth8 上下文构成明细（局部切换分类折叠 ↔ DNA 顺序） -->
+              <div class="ci-block-12 ci-sub-pt20">
+                <div class="ci-sec-head">
+                  <span class="ci-sec-sub">上下文构成明细</span>
+                  <div class="ci-light-seg" id="ci-ctx-view">
+                    <button type="button" class="ci-light-opt" data-cv="acc" data-active="${curCtxView === "acc"}">分类折叠</button>
+                    <button type="button" class="ci-light-opt" data-cv="dna" data-active="${curCtxView === "dna"}">DNA 顺序</button>
+                  </div>
+                </div>
+                <div class="ci-dna-bar" id="ci-dna-bar">${DNA_SEGS.map((sg) => `<span data-dna-tip="${sg.label} · ${sg.tok}" style="flex:${sg.w};background:${sg.color};"></span>`).join("")}</div>
+                <div id="ci-ctx-list"></div>
+              </div>
+            </div>
+
+            <!-- wwjsz 板块 02 · 时间 -->
+            <div class="ci-block-20 ci-chapter-pt8">
+              <div class="ci-chapter-head">
+                <span class="ci-sec-title">时间</span>
+                <div class="ci-chapter-line"></div>
+              </div>
+
+              <!-- NV6cj 耗时构成（6m 12s 双列） -->
+              <div class="ci-block-12 ci-link-box" id="ci-s-time">
+                <div class="ci-sec-head"><span class="ci-sec-sub">耗时构成</span></div>
+                <div class="ci-seg-strip ci-seg-8">${TIME_SESSION.map((c) => `<span data-link="${c.id}" style="flex:${c.w};background:${c.color};"></span>`).join("")}</div>
+                <div class="ci-dual-36">
+                  <div>
+                    ${TIME_SESSION.slice(0, 3).map((c) => `<div class="ci-kv-24" data-link="${c.id}"><span class="ci-kv-l8" style="color:var(--text-primary);"><i class="ci-dot7 ci-leg-dot" style="background:${c.color};"></i><span>${c.label}</span></span><span class="ci-kv-r12"><span class="ci-muted" style="width:60px;text-align:right;">${c.cnt}</span><span class="ci-primary" style="width:72px;text-align:right;">${c.v}</span><span class="ci-secondary" style="width:56px;text-align:right;">${c.p}</span></span></div>`).join("")}
+                  </div>
+                  <div>
+                    ${TIME_SESSION.slice(3, 6).map((c) => `<div class="ci-kv-24" data-link="${c.id}"><span class="ci-kv-l8" style="color:var(--text-primary);"><i class="ci-dot7 ci-leg-dot" style="background:${c.color};"></i><span>${c.label}</span></span><span class="ci-kv-r12"><span class="ci-muted" style="width:60px;text-align:right;">${c.cnt}</span><span class="ci-primary" style="width:72px;text-align:right;">${c.v}</span><span class="ci-secondary" style="width:56px;text-align:right;">${c.p}</span></span></div>`).join("")}
+                  </div>
+                </div>
+                <div class="ci-kv-tot28">
+                  <span>共计</span>
+                  <span class="ci-kv-r12"><span>6m 12s</span><span class="ci-muted" style="width:56px;text-align:right;font-weight:400;">100.0%</span></span>
+                </div>
+              </div>
+
+              <!-- a3kn7r 逐轮步骤记录（局部筛选 + 超过 20 项默认折叠可展开） -->
+              <div class="ci-block-10 ci-sub-pt20">
+                <div class="ci-sec-head">
+                  <span class="ci-sec-sub">逐轮步骤记录</span>
+                  <div class="ci-light-seg" id="ci-st-filter">
+                    ${[["all",`全部 ${STEPS.length}`],["comp",`压缩 ${STEPS.filter((x) => x.cat === "comp").length}`],["err",`异常 ${STEPS.filter((x) => x.cat === "err").length}`],["ev",`事件 ${STEPS.filter((x) => x.cat === "ev").length}`]].map(([k, lbl]) => `<button type="button" class="ci-light-opt" data-sf="${k}" data-active="${curStepFilter === k}">${lbl}</button>`).join("")}
+                  </div>
+                </div>
+                <div id="ci-st-list"></div>
+              </div>
+
+              <!-- wHm3h 本会话工具调用 -->
+              <div class="ci-block-10 ci-sub-pt20">
+                <div class="ci-sec-head"><span class="ci-sec-sub">本会话工具调用</span></div>
+                <div>
+                  <div class="ci-th">
+                    <span style="width:266px;flex-shrink:0;">工具</span>
+                    <span class="ci-r" style="width:72px;flex-shrink:0;">次数</span>
+                    <span class="ci-r" style="width:162px;flex-shrink:0;">总耗时</span>
+                    <span class="ci-r" style="width:112px;flex-shrink:0;">结果体积</span>
+                    <span class="ci-r" style="width:84px;flex-shrink:0;">失败</span>
+                    <span class="ci-r" style="width:84px;flex-shrink:0;">降级</span>
+                    <span class="ci-r" style="width:84px;flex-shrink:0;">截断</span>
+                  </div>
+                  <div class="ci-div-full"></div>
+                  ${[["codemode",196,"×9","25.6s","64 KB","—","1","—"],["read",152,"×7","1.4s","58 KB","—","—","1"],["eventlog",109,"×5","9.2s","142 KB","—","—","1"],["disk",109,"×5","2.1s","24 KB","—","1","—"],["pwsh",65,"×3","18.5s","16 KB","1","—","—"]].map((r) => `
+                    <div style="display:flex;align-items:center;height:34px;font-size:14px;font-variant-numeric:tabular-nums;">
+                      <span style="width:266px;display:flex;flex-direction:column;gap:3px;flex-shrink:0;"><span class="ci-mono ci-primary">${r[0]}</span><span class="ci-tool-trk-204"><i style="width:${r[1]}px;"></i></span></span>
+                      <span class="ci-r ci-primary" style="width:72px;flex-shrink:0;">${r[2]}</span>
+                      <span class="ci-r ci-secondary" style="width:162px;flex-shrink:0;">${r[3]}</span>
+                      <span class="ci-r ci-secondary" style="width:112px;flex-shrink:0;">${r[4]}</span>
+                      <span class="ci-r ${r[5] !== "—" ? "ci-danger" : "ci-muted"}" style="width:84px;flex-shrink:0;">${r[5]}</span>
+                      <span class="ci-r ${r[6] !== "—" ? "ci-warn" : "ci-muted"}" style="width:84px;flex-shrink:0;">${r[6]}</span>
+                      <span class="ci-r ${r[7] !== "—" ? "ci-warn" : "ci-muted"}" style="width:84px;flex-shrink:0;">${r[7]}</span>
+                    </div>
+                  `).join("")}
+                  <div style="display:flex;align-items:center;height:34px;font-size:14px;font-variant-numeric:tabular-nums;">
+                    <span class="ci-primary" style="width:266px;font-weight:500;flex-shrink:0;">共计 · 5 类工具</span>
+                    <span class="ci-r ci-primary" style="width:72px;font-weight:500;flex-shrink:0;">×29</span>
+                    <span class="ci-r ci-primary" style="width:162px;font-weight:500;flex-shrink:0;">56.8s</span>
+                    <span class="ci-r ci-secondary" style="width:112px;flex-shrink:0;">304 KB</span>
+                    <span class="ci-r ci-danger" style="width:84px;font-weight:500;flex-shrink:0;">1</span>
+                    <span class="ci-r ci-warn" style="width:84px;font-weight:500;flex-shrink:0;">2</span>
+                    <span class="ci-r ci-warn" style="width:84px;font-weight:500;flex-shrink:0;">3</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+
+        wireLinkBox(pageBody.querySelector("#ci-sess-cap"));
+        wireLinkBox(pageBody.querySelector("#ci-s-time"));
+        pageBody.querySelector("#ci-open-chat").addEventListener("click", () => logPrim("insightIconFeedback · 打开对话 ↗ (2,-2)px"));
+
+        // 会话 & 分支下拉菜单（锚点展开 + Esc 焦点栈归还 + 切页自动清理）
+        const sessBtn = pageBody.querySelector("#ci-sess-pick");
+        const sessMenu = pageBody.querySelector("#ci-sess-menu");
+        const leafBtn = pageBody.querySelector("#ci-leaf-pick");
+        const leafMenu = pageBody.querySelector("#ci-leaf-menu");
+        let sessMenuOpen = false, leafMenuOpen = false;
+        const setSessMenu = (open, restore = false) => {
+          if (sessMenuOpen === open) return;
+          if (open) setLeafMenu(false, false);
+          sessMenuOpen = open;
+          sessBtn.dataset.open = String(open);
+          sessBtn.setAttribute("aria-expanded", String(open));
+          sessMenu.dataset.open = String(open);
+          logPrim(open ? "dropdown · session open 220ms" : "dropdown · session close 150ms");
+          if (open) pushSurface("ci-sess-menu", "会话选择器", sessBtn, (r) => setSessMenu(false, r));
+          else popSurfaceById("ci-sess-menu", restore);
+        };
+        const setLeafMenu = (open, restore = false) => {
+          if (leafMenuOpen === open) return;
+          if (open) setSessMenu(false, false);
+          leafMenuOpen = open;
+          leafBtn.dataset.open = String(open);
+          leafBtn.setAttribute("aria-expanded", String(open));
+          leafMenu.dataset.open = String(open);
+          logPrim(open ? "dropdown · branch open 220ms" : "dropdown · branch close 150ms");
+          if (open) pushSurface("ci-leaf-menu", "分支选择器", leafBtn, (r) => setLeafMenu(false, r));
+          else popSurfaceById("ci-leaf-menu", restore);
+        };
+        sessBtn.addEventListener("click", (e) => { e.stopPropagation(); setSessMenu(!sessMenuOpen, false); });
+        leafBtn.addEventListener("click", (e) => { e.stopPropagation(); setLeafMenu(!leafMenuOpen, false); });
+        const onDocOutside = (e) => {
+          if (sessMenuOpen && !sessMenu.contains(e.target) && !sessBtn.contains(e.target)) setSessMenu(false, false);
+          if (leafMenuOpen && !leafMenu.contains(e.target) && !leafBtn.contains(e.target)) setLeafMenu(false, false);
+        };
+        document.addEventListener("click", onDocOutside);
+        pageCleanups.push(() => {
+          document.removeEventListener("click", onDocOutside);
+          popSurfaceById("ci-sess-menu", false);
+          popSurfaceById("ci-leaf-menu", false);
+        });
+        sessMenu.querySelectorAll("[data-pick-sess]").forEach((opt) => opt.addEventListener("click", () => {
+          activeSessIdx = Number(opt.dataset.pickSess);
+          const picked = SESSIONS[activeSessIdx];
+          pageBody.querySelector("#ci-sess-pick-title").textContent = picked.title;
+          pageBody.querySelector("#ci-sess-pick-idx").textContent = `${activeSessIdx + 1} / 12`;
+          sessMenu.querySelectorAll("[data-pick-sess]").forEach((x) => { x.dataset.selected = String(Number(x.dataset.pickSess) === activeSessIdx); });
+          setSessMenu(false, true);
+        }));
+        leafMenu.querySelectorAll("[data-pick-leaf]").forEach((opt) => opt.addEventListener("click", () => {
+          activeLeafIdx = Number(opt.dataset.pickLeaf);
+          const picked = BRANCHES[activeLeafIdx];
+          pageBody.querySelector("#ci-leaf-pick-lbl").textContent = picked.label;
+          leafMenu.querySelectorAll("[data-pick-leaf]").forEach((x) => { x.dataset.selected = String(Number(x.dataset.pickLeaf) === activeLeafIdx); });
+          setLeafMenu(false, true);
+        }));
+
+        // 上下文演进 19 步柱图（clip-path 连续过渡总量 ↔ Delta + 连续无断层扫掠 + 轴底刻度避让）
+        const evoWrap = pageBody.querySelector("#ci-evo-bars");
+        const evoZero = pageBody.querySelector("#ci-evo-zero");
+        const evoX = pageBody.querySelector("#ci-evo-x");
+        const evoXHover = pageBody.querySelector("#ci-evo-x-hover");
+        const evoCols = [...evoWrap.querySelectorAll(".ci-evo-col")];
+        const evoBarTops = new Array(EVO_H.length).fill(0);
+        const paintEvo = () => {
+          pageBody.querySelector("#ci-evo-y").innerHTML = curEvo === "total"
+            ? "<span>200k</span><span>100k</span><span>0</span>"
+            : "<span>+30k</span><span>0</span><span>-150k</span>";
+          evoZero.dataset.show = String(curEvo === "delta");
+          evoCols.forEach((col, i) => {
+            const bar = col.querySelector(".ci-evo-bar");
+            const val = col.querySelector(".ci-evo-val");
+            if (curEvo === "total") {
+              const topPx = 121 - EVO_H[i];
+              evoBarTops[i] = topPx;
+              bar.style.clipPath = `inset(${topPx}px 0px 0px 0px round 2px 2px 0px 0px)`;
+              bar.style.background = i === 12 ? "var(--insight-bar-3)" : i === 13 ? "var(--status-danger)" : i === 18 ? "var(--accent-solid)" : "var(--insight-bar-2)";
+              val.textContent = `${EVO_V[i]}k`;
+              val.style.transform = `translate3d(-50%, ${topPx - 24}px, 0)`;
+              val.dataset.danger = String(i === 13);
+            } else {
+              const v = EVO_DELTA[i];
+              const neg = v < 0;
+              const px = Math.max(3, Math.round(Math.abs(v) / (neg ? 150 : 30) * 58));
+              if (neg) {
+                evoBarTops[i] = 60.5;
+                bar.style.clipPath = `inset(60.5px 0px ${60.5 - px}px 0px round 0px 0px 2px 2px)`;
+                bar.style.background = "var(--status-danger)";
+                val.textContent = `${v}k`;
+                val.style.transform = "translate3d(-50%, 36.5px, 0)";
+                val.dataset.danger = "true";
+              } else {
+                evoBarTops[i] = 60.5 - px;
+                bar.style.clipPath = `inset(${60.5 - px}px 0px 60.5px 0px round 2px 2px 0px 0px)`;
+                bar.style.background = i === 18 ? "var(--accent-solid)" : "var(--insight-bar-2)";
+                val.textContent = `+${v}k`;
+                val.style.transform = `translate3d(-50%, ${60.5 - px - 24}px, 0)`;
+                val.dataset.danger = "false";
+              }
+            }
+          });
+        };
+        const evoScrubber = wireBarScrubber(evoWrap, evoCols, evoX, evoXHover, {
+          edgePad: 24,
+          clearRadius: 52,
+          axisLabel: (i) => `步 #${i + 1}`,
+          valLabel: (i) => evoCols[i].querySelector(".ci-evo-val").textContent,
+          isDanger: (i) => i === 13
+        });
+        paintEvo();
+        bindLightSeg(pageBody, "#ci-evo-seg", "data-e", (e) => {
+          curEvo = e;
+          paintEvo();
+          evoScrubber.refresh();
+          logPrim(`chartSegmentLink · clip-path morph 240ms (${e})`);
+        });
+
+        // 局部切换：上下文构成明细（分类折叠 ↔ DNA 顺序，零整页闪烁）
+        const ctxListEl = pageBody.querySelector("#ci-ctx-list");
+        const renderCtxList = (animate = false) => {
+          ctxListEl.innerHTML = curCtxView === "acc" ? CTX_ACC.map((it) => `
+            <div class="ci-acc-item" data-ctx-item="${it.id}" data-open="${it.open}">
+              <div class="ci-acc-top">
+                <div class="ci-rail-col">
+                  <div class="ci-rail-sp-14"></div>
+                  <span class="ci-rail-ic">${icon("chevron-right", 12)}</span>
+                  <div class="ci-rail-v"></div>
+                </div>
+                <div class="ci-acc-right ci-acc-right-pt8">
+                  <button type="button" class="ci-acc-hit" data-ctx-btn="${it.id}" aria-expanded="${it.open}" style="height:40px;padding-left:8px;justify-content:space-between;">
+                    <span class="ci-l" style="gap:8px;"><i class="ci-sq8" style="background:${it.sw};"></i><span class="ci-primary">${it.name}</span></span>
+                    <span class="ci-l" style="gap:12px;"><span class="ci-r ci-secondary" style="width:64px;">${it.delta}</span><span class="ci-r ci-primary" style="width:56px;">${it.tok}</span><span class="ci-r ci-muted" style="width:52px;">${it.pct}</span></span>
+                  </button>
+                  <div class="ci-row-body">
+                    <div class="ci-row-body-clip"><div style="padding:4px 0 12px 8px;display:flex;flex-direction:column;gap:6px;">
+                      ${it.rows.map((sr) => `
+                        <div style="display:flex;align-items:center;justify-content:space-between;height:28px;font-size:14px;font-variant-numeric:tabular-nums;">
+                          <span class="ci-l" style="gap:8px;"><span class="ci-mono ${sr.cls || "ci-primary"}">${sr.k}</span>${sr.d ? `<span class="ci-muted">${sr.d}</span>` : ""}</span>
+                          <span class="${sr.cls || "ci-secondary"}">${sr.v}</span>
+                        </div>
+                      `).join("")}
+                    </div></div>
+                  </div>
+                </div>
+              </div>
+              <div class="ci-div-x6"></div>
+            </div>
+          `).join("") : `
+            <div class="ci-dna-seq-list">
+              ${DNA_SEGS.map((sg, i) => `
+                <div class="ci-dna-seq-row">
+                  <span class="ci-l" style="gap:8px;"><span class="ci-muted ci-mono" style="width:24px;">#${String(i + 1).padStart(2, "0")}</span><i class="ci-sq8" style="background:${sg.color};"></i><span class="ci-primary">${sg.label}</span></span>
+                  <span class="ci-secondary">${sg.tok}</span>
+                </div>
+              `).join("")}
+            </div>
+          `;
+          ctxListEl.querySelectorAll("[data-ctx-item]").forEach((item) => {
+            const btn = item.querySelector("[data-ctx-btn]");
+            wireAccordion(item, btn, () => {
+              const open = item.dataset.open !== "true";
+              item.dataset.open = String(open);
+              btn.setAttribute("aria-expanded", String(open));
+              const rec = CTX_ACC.find((x) => x.id === item.dataset.ctxItem);
+              if (rec) rec.open = open;
+              logPrim(open ? "accordion · ctx open 240ms" : "accordion · ctx close 180ms");
+            });
+          });
+          if (animate) animateSectionSwap(ctxListEl, 4);
+        };
+        renderCtxList(false);
+        bindLightSeg(pageBody, "#ci-ctx-view", "data-cv", (cv) => {
+          curCtxView = cv;
+          renderCtxList(true);
+          logPrim(`lightSegSelect · scoped ctx view (${cv}) 160ms`);
+        });
+
+        // 局部切换：逐轮步骤记录（超过 20 项默认折叠可展开，零整页重载）
+        const stListEl = pageBody.querySelector("#ci-st-list");
+        const renderStepList = (animate = false) => {
+          const allFiltered = STEPS.filter((st) => curStepFilter === "all" || st.cat === curStepFilter);
+          const visSteps = stepsExpandedAll ? allFiltered : allFiltered.slice(0, 20);
+          const remainCount = allFiltered.length - visSteps.length;
+          stListEl.innerHTML = visSteps.map((st, idx) => {
+            const isLast = idx === visSteps.length - 1;
+            const defaultOpen = Boolean(st.detail);
+            const bodyInner = st.detail ? `
+              <div style="padding:6px 0 14px 10px;display:flex;flex-direction:column;gap:10px;">
+                <div style="display:flex;align-items:flex-start;gap:12px;padding:2px 0;font-size:14px;">
+                  <span class="ci-muted" style="width:56px;flex-shrink:0;">耗时</span>
+                  <div style="flex:1;display:flex;flex-direction:column;gap:8px;min-width:0;">
+                    <div class="ci-seg-strip ci-seg-4">
+                      <span style="flex:390;background:var(--insight-time-think);"></span>
+                      <span style="flex:66;background:var(--insight-time-wait);"></span>
+                      <span style="flex:174;background:var(--insight-time-reply);"></span>
+                      <span style="flex:46;background:var(--insight-time-args);"></span>
+                      <span style="flex:79;background:var(--insight-time-exec);"></span>
+                      <span style="flex:9;background:var(--insight-time-other);"></span>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap;font-variant-numeric:tabular-nums;">
+                      ${[["思考","9.4s","var(--insight-time-think)"],["等待","1.6s","var(--insight-time-wait)"],["回复","4.2s","var(--insight-time-reply)"],["参数","1.1s","var(--insight-time-args)"],["执行","1.9s","var(--insight-time-exec)"],["其他","0.2s","var(--insight-time-other)"]].map((x) => `<span class="ci-l" style="gap:6px;"><span class="ci-opt-dot"><i class="ci-dot6" style="background:${x[2]};"></i></span><span class="ci-secondary">${x[0]}</span><span class="ci-primary">${x[1]}</span></span>`).join("")}
+                    </div>
+                  </div>
+                </div>
+                <div style="display:flex;align-items:center;gap:12px;height:22px;font-size:14px;font-variant-numeric:tabular-nums;">
+                  <span class="ci-muted" style="width:56px;flex-shrink:0;">上下文</span>
+                  <span class="ci-l" style="gap:32px;">
+                    <span class="ci-l" style="gap:6px;"><span class="ci-secondary">输入</span><span class="ci-primary">68.4k</span></span>
+                    <span class="ci-l" style="gap:6px;"><span class="ci-secondary">输出</span><span class="ci-primary">2.2k</span></span>
+                    <span class="ci-l" style="gap:6px;"><span class="ci-secondary">命中</span><span class="ci-ok">92.6%</span></span>
+                  </span>
+                </div>
+                <div style="display:flex;align-items:flex-start;gap:12px;font-size:14px;font-variant-numeric:tabular-nums;">
+                  <span class="ci-muted" style="width:56px;flex-shrink:0;">子调用</span>
+                  <div style="flex:1;display:flex;flex-direction:column;gap:4px;">
+                    ${[["disk",'drive: "C", scope: "info"',"304ms","成功","var(--status-success)","ci-secondary"],["ls",'path: "C:\\Windows\\WinSxS", top: 20',"642ms","降级","var(--status-warning)","ci-warn"],["disk",'drive: "C", scope: "health"',"13ms","成功","var(--status-success)","ci-secondary"]].map((nc) => `
+                      <div style="display:flex;align-items:center;justify-content:space-between;height:26px;">
+                        <span class="ci-l" style="gap:8px;"><span class="ci-opt-dot"><i class="ci-dot5" style="background:${nc[4]};"></i></span><span class="ci-mono ci-primary">${nc[0]}</span><span class="ci-mono ci-muted">${nc[1]}</span></span>
+                        <span class="ci-l" style="gap:16px;"><span class="ci-r ci-secondary" style="width:60px;">${nc[2]}</span><span class="ci-r ${nc[5]}" style="width:40px;">${nc[3]}</span></span>
+                      </div>
+                    `).join("")}
+                  </div>
+                </div>
+              </div>
+            ` : `
+              <div style="padding:4px 0 12px 10px;display:flex;align-items:center;gap:28px;flex-wrap:wrap;font-size:14px;font-variant-numeric:tabular-nums;">
+                ${(st.kv || []).map(([k, v]) => `<span class="ci-l" style="gap:8px;"><span class="ci-muted">${k}</span><span class="ci-primary">${v}</span></span>`).join("")}
+              </div>
+            `;
+            return `
+              <div class="ci-acc-item" data-st-item="${st.id}" data-open="${defaultOpen}">
+                <div class="ci-acc-top">
+                  <div class="ci-rail-col">
+                    <div class="ci-rail-sp-15"></div>
+                    <span class="ci-rail-ic">${icon("chevron-right", 12)}</span>
+                    <div class="ci-rail-v"></div>
+                  </div>
+                  <div class="ci-acc-right">
+                    <button type="button" class="ci-acc-hit" data-st-btn="${st.id}" aria-expanded="${defaultOpen}" style="height:42px;padding-left:10px;justify-content:space-between;">
+                      <span class="ci-l" style="gap:10px;min-width:0;"><span class="ci-muted">${st.num}</span><span class="ci-primary" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${st.title}</span><span class="ci-badge ${st.bcls}">${st.badge}</span></span>
+                      <span class="ci-l" style="gap:14px;flex-shrink:0;">
+                        ${st.pairs ? `<span class="ci-l" style="gap:16px;">${st.pairs.map((p) => `<span class="ci-l" style="gap:8px;"><span class="ci-muted">${p[0]}</span><span class="ci-secondary">${p[1]}</span></span>`).join("")}</span>` : (st.meta ? `<span class="ci-mono ${st.mcls}">${st.meta}</span>` : "")}
+                        <span class="ci-r ci-muted" style="width:60px;">${st.dur}</span>
+                      </span>
+                    </button>
+                    <div class="ci-row-body">
+                      <div class="ci-row-body-clip">${bodyInner}</div>
+                    </div>
+                  </div>
+                </div>
+                ${isLast ? "" : `<div class="ci-div-x6"></div>`}
+              </div>
+            `;
+          }).join("") + (allFiltered.length > 20 ? `
+            <button type="button" class="ci-fold-row" id="ci-st-fold-btn">
+              <span>${stepsExpandedAll ? "收起至前 20 条" : `展开其余 ${remainCount} 条（共 ${allFiltered.length} 条）`}</span>
+            </button>
+          ` : "");
+          stListEl.querySelectorAll("[data-st-item]").forEach((item) => {
+            const btn = item.querySelector("[data-st-btn]");
+            wireAccordion(item, btn, () => {
+              const open = item.dataset.open !== "true";
+              item.dataset.open = String(open);
+              btn.setAttribute("aria-expanded", String(open));
+              logPrim(open ? "accordion · step open 240ms" : "accordion · step close 180ms");
+            });
+          });
+          const foldBtn = stListEl.querySelector("#ci-st-fold-btn");
+          if (foldBtn) {
+            foldBtn.addEventListener("click", () => {
+              stepsExpandedAll = !stepsExpandedAll;
+              renderStepList(true);
+              logPrim(stepsExpandedAll ? "listFold · expand all" : "listFold · collapse to 20");
+            });
+          }
+          if (animate) animateSectionSwap(stListEl, 3);
+        };
+        renderStepList(false);
+        bindLightSeg(pageBody, "#ci-st-filter", "data-sf", (sf) => {
+          curStepFilter = sf;
+          stepsExpandedAll = false;
+          renderStepList(true);
+          logPrim(`lightSegSelect · scoped step filter (${sf}) 160ms`);
+        });
+
+        const dnaBar = pageBody.querySelector("#ci-dna-bar");
+        const dnaSegs = [...dnaBar.querySelectorAll("[data-dna-tip]")];
+        dnaBar.addEventListener("mouseleave", () => {
+          delete dnaBar.dataset.hasHover;
+          dnaSegs.forEach((x) => { delete x.dataset.hot; });
+          hideTip();
+        });
+        dnaSegs.forEach((seg) => {
+          seg.addEventListener("mouseenter", () => {
+            dnaBar.dataset.hasHover = "true";
+            dnaSegs.forEach((x) => { x.dataset.hot = String(x === seg); });
+            showTip(seg, seg.dataset.dnaTip, { delay: 80, glide: true });
+          });
+        });
+      };
+
+      const goPage = (id, isInit = false) => {
+        const prevIdx = PAGES.findIndex((p) => p.id === activePage);
+        const nextIdx = PAGES.findIndex((p) => p.id === id);
+        hideTip();
+        flushPageCleanups();
+        activePage = id;
+        bodyBand.dataset.page = id;
+        headStat.style.display = id === "tools" ? "none" : "";
+        controlsEl.querySelectorAll("[data-ci-page]").forEach((b) => { b.dataset.active = String(b.dataset.ciPage === id); });
+        topicTabs.querySelectorAll("[data-ci-page]").forEach((b) => { b.dataset.active = String(b.dataset.ciPage === id); });
+        requestAnimationFrame(() => { updateSegPill(pageSeg); syncTopicIndicator(isInit); });
+        if (id === "overview") renderOverview();
+        else if (id === "tools") renderTools();
+        else renderSession();
+        if (!isInit) {
+          ciWrap.scrollTop = 0;
+          const viewEl = pageBody.querySelector(".ci-view");
+          const dur = ms(180);
+          if (viewEl && dur > 0 && prevIdx !== nextIdx) {
+            const dx = nextIdx > prevIdx ? 8 : -8;
+            viewEl.animate(
+              [{ opacity: 0.01, transform: `translateX(${dx}px)` }, { opacity: 1, transform: "translateX(0)" }],
+              { duration: dur, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+            );
+          }
+          logPrim(`tabIndicator · scaleX 240ms + slide ${nextIdx >= prevIdx ? "+8→0" : "-8→0"}px`);
+        }
+      };
+
+      controlsEl.querySelectorAll("[data-ci-page]").forEach((b) => b.addEventListener("click", () => goPage(b.dataset.ciPage)));
+      topicTabs.querySelectorAll("[data-ci-page]").forEach((b) => b.addEventListener("click", () => goPage(b.dataset.ciPage)));
+      goPage("overview", true);
+    },
+    hosts: {
+      gpui: { note: "上下文洞察三页（概览 / 构成与工具 / 会话明细）按 tKT2C 864px 开放无框脊线渲染，复用 00B 轻块选项与 gpui::cubic_bezier(0.22,1,0.36,1) / 0.22,1.12,0.36,1；应用内控件统一默认箭头光标，键盘聚焦态自动关闭悬停蓝线，折叠行与 L 型导轨采用快关慢开。", html: "" },
+      web: { note: "Web 端同构实现：柱图切换仅改 GPU translateY / clip-path，标签底线仅改 translateX+scaleX，排序走 WAAPI FLIP；所有悬停位移包裹 @media (hover: hover) and (pointer: fine)；prefers-reduced-motion 瞬时落位并清零延迟。", html: "" }
+    },
+    contracts: [
+      ["合成层图表与无刷新局部过渡", "每日趋势采用裁切轨 translateY（零 height 布局回流），上下文演进采用 clip-path 连续变形总量 ↔ Delta，专题底线仅走 scaleX；会话排序走 WAAPI FLIP，筛选与 DNA 视图仅局部更新", "26 项 insight-* 色板仅在上下文洞察作用域内生效，完整适配 0.25× 慢放与 0ms 减少动态"],
+      ["快关慢开、连续悬停与桌面规范", "折叠行与竖向 L 型导轨开 240ms / 关 180ms（模型摘要行沿单节点竖向直滑 41px，零交叉淡出）；柱图容器级 pointermove 连续扫掠（零缝隙闪断），轴底读数带 4px 定位标沿 GPU translate3d 140ms 滑移并智能避让重叠刻度；热力图与 DNA 条 80ms 轻驻留 120ms 滑移显示完整 YYYY/MM/DD 日期；6 处分段图例 48ms 间隙桥接零闪回", "零双层底槽、零热力图放大遮挡、零柱间与图例间隙闪回"],
+      ["切日骨架过渡态与错峰入场", "切换具体日期或时间范围时，日期按钮切旋转加载环，主区按 864px 对应几何呈现无框线性扫光骨架（1200ms linear translateX）；数据就绪后各板块按 0 / 35 / 65 / 90 / 115 / 135ms 非均匀错峰入场（240ms ease-out，translateY(8px)→0 + opacity 0→1），重复切换即时打断重放", "减少动态下停用扫光与位移，保留 160ms 轻量淡入"]
+    ]
+  },
+
   /* @story:motion-voice-input | kind:motion | cat:motion */
   {
     id: "motion-voice-input",
@@ -16629,7 +19162,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
                   ${renderVoiceLeftMorphHtml("vi", 24)}
                   <div style="display:flex;align-items:center;gap:8px;position:relative;flex-shrink:0;">
                     <div style="display:flex;align-items:center;gap:4px;">
-                      <span class="sb-tip-wrap"><button type="button" class="btn-icon sm-28" id="vi-quota-btn" aria-label="上下文容量与剩余额度">${ringSvg}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">上下文容量与剩余额度</span></span>
+                      <span class="sb-tip-wrap"><button type="button" class="btn-icon sm-28" id="vi-quota-btn" aria-label="上下文容量与会话洞察">${ringSvg}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">上下文容量与会话洞察</span></span>
                       <button type="button" class="btn-ghost" id="vi-model-btn" style="height:28px;padding:0 6px;gap:4px;">
                         <span style="font-size:12px;color:var(--text-primary);">DeepSeek V4.1 Flash</span>
                         <span style="font-size:12px;color:var(--text-secondary);">Max</span>

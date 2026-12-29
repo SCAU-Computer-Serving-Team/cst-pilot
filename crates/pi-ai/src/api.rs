@@ -265,29 +265,33 @@ fn estimate_context_tokens(context: &TranscriptContext) -> u64 {
     messages.iter().map(estimate_message_tokens).sum()
 }
 
+/// 按模型上下文窗口与安全边际裁剪输出上限，供请求构造与上下文洞察共用（R3-P2-02）。
+pub fn clamp_max_tokens_for_input_tokens(model: &Model, input_tokens: u64, max_tokens: u64) -> u64 {
+    if model.context_window == 0 {
+        return max_tokens.max(MIN_MAX_TOKENS);
+    }
+    let ratio_margin = ((input_tokens as f64) * CONTEXT_SAFETY_RATIO).ceil() as u64;
+    let margin = CONTEXT_SAFETY_TOKENS.max(ratio_margin);
+    let mut room = model
+        .context_window
+        .saturating_sub(input_tokens)
+        .saturating_sub(margin);
+    if room < MIN_OUTPUT_WITH_RATIO_MARGIN {
+        let fixed_room = model
+            .context_window
+            .saturating_sub(input_tokens)
+            .saturating_sub(CONTEXT_SAFETY_TOKENS);
+        room = MIN_OUTPUT_WITH_RATIO_MARGIN.min(fixed_room);
+    }
+    max_tokens.min(room.max(MIN_MAX_TOKENS))
+}
+
 pub fn clamp_max_tokens_to_context(
     model: &Model,
     context: &TranscriptContext,
     max_tokens: u64,
 ) -> u64 {
-    if model.context_window == 0 {
-        return max_tokens.max(MIN_MAX_TOKENS);
-    }
-    let input = estimate_context_tokens(context);
-    let ratio_margin = ((input as f64) * CONTEXT_SAFETY_RATIO).ceil() as u64;
-    let margin = CONTEXT_SAFETY_TOKENS.max(ratio_margin);
-    let mut room = model
-        .context_window
-        .saturating_sub(input)
-        .saturating_sub(margin);
-    if room < MIN_OUTPUT_WITH_RATIO_MARGIN {
-        let fixed_room = model
-            .context_window
-            .saturating_sub(input)
-            .saturating_sub(CONTEXT_SAFETY_TOKENS);
-        room = MIN_OUTPUT_WITH_RATIO_MARGIN.min(fixed_room);
-    }
-    max_tokens.min(room.max(MIN_MAX_TOKENS))
+    clamp_max_tokens_for_input_tokens(model, estimate_context_tokens(context), max_tokens)
 }
 
 pub fn build_base_options(

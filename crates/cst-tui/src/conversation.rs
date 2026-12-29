@@ -847,9 +847,47 @@ pub(crate) fn build_with_cache(
         );
     }
 
-    // 4. Local ephemeral notices (e.g. `/help` quick reference, never written to JSONL)
+    // 4. Local ephemeral notices (e.g. `/help` quick reference, `/context` fixed 2-row readout)
     for (idx, note) in input.local_notices.iter().enumerate() {
         let bid = format!("local-notice-{idx}");
+        if note.starts_with("当前上下文 ") && note.lines().count() == 2 {
+            let max_cols = width.max(1);
+            for (li, raw_line) in note.lines().enumerate() {
+                let mut fitted = String::new();
+                let mut col = 0usize;
+                for ch in raw_line.chars() {
+                    let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+                    if col + w > max_cols {
+                        if max_cols >= 1 {
+                            while !fitted.is_empty() && col + 1 > max_cols {
+                                if let Some(popped) = fitted.pop() {
+                                    col = col.saturating_sub(
+                                        unicode_width::UnicodeWidthChar::width(popped).unwrap_or(0),
+                                    );
+                                }
+                            }
+                            if col < max_cols {
+                                fitted.push('…');
+                            }
+                        }
+                        break;
+                    }
+                    fitted.push(ch);
+                    col += w;
+                }
+                let style = if li == 0 {
+                    Style::default().fg(palette.text_primary.to_ratatui())
+                } else {
+                    Style::default().fg(palette.text_muted.to_ratatui())
+                };
+                lines.push(ConvLine::plain(
+                    bid.clone(),
+                    li,
+                    Line::from(Span::styled(fitted, style)),
+                ));
+            }
+            continue;
+        }
         for (li, mdl) in render_markdown_lines(note, width, palette)
             .into_iter()
             .enumerate()

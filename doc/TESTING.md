@@ -87,6 +87,23 @@ $null = winapp ui inspect -w $hwnd --interactive; Start-Sleep -Milliseconds 150
 - **工作台与设置**：`composer-input`、`composer-model-picker-btn`、`composer-send-btn-b0mrik`、`settings-tab-general`、`settings-tab-providers`、`settings-tab-preferences`、`settings-tab-tools`、`settings-tab-capture`、`settings-tab-voice`、`settings-tab-shortcuts`
 - **密码框（只走无回显脚本）**：`login-apikey-input`、`providers-apikey-input`、`bitlocker-pwd-input-<call_id>`
 
+### 2.3 UI 1:1 视觉与 CUA 验收
+
+UI 改动在提交 PR 或交付验收前，须在隔离环境跑通 Web 与桌面端深浅双态实渲，对照目标 `.pen` 帧与 [storybook.html](../design/storybook.html) 完成 1:1 逐项核对：
+
+1. **同步隔离包与测试数据**：在 `E:/tmp/<YYYY-MM-DD>/` 下准备覆盖空态、多模型、多分支与长文本的隔离数据；更新产物时同步覆盖 `kit/cst-pilot.exe`、`kit/app/cst-server.exe`（桌面端实际拉起路径）与 `kit/src/web/frontend/build/client`。
+2. **Web 双态实渲检查**：使用本地浏览器脚本截取浅/深模式的主视图、展开态、浮层与窄窗边界，同时断言控制台零报错、零非预期横向溢出及关键节点字号/字重计算值。
+3. **桌面端 `cua-driver` 实渲检查**：以独立常驻后台进程启动隔离 `cst-pilot.exe`，截取浅/深模式主视图、滚动段、展开态与浮层，实测悬停、切页、展开收起与 `Esc` 焦点归还；验收后关闭 CUA 会话并终止隔离进程。
+4. **逐项对照表**：
+
+| 核对维度 | 参照规范 | 合格判据 |
+|---|---|---|
+| 字号、字重与光学对齐 | 目标 `.pen` 帧、`typography.rs` / `styles.css` | 标题、表头、正文/数据行、快捷键与数字指标的字号、字体和字重（`400` / `500` / `600`）与画布一致，图文同行基线对齐 |
+| 留白、列宽与动态高度 | 目标 `.pen` 帧 | 区块间距、行高、多列脊线、右边缘数值、浮层宽度与窄窗横滚零裁切，折叠展开和虚拟列表行高无遮挡重叠 |
+| 线条与表面边界 | 目标 `.pen` 帧、[DESIGN.md](../DESIGN.md) | 仅保留画布定义的 `1px` `$border-subtle` 分隔线；无框细线列表悬停不铺灰块，键盘聚焦态不出现双高光，无多余外边框或行下划线 |
+| 交互瞬态、浮层与焦点栈 | [storybook.html](../design/storybook.html) | 悬停响应、展开收起、动效起止边界、减动效降级与 `ViewTransition` 中断无异常；浮层具备防穿透（`.occlude()`）与点外关闭，键盘导航及 `Esc` 逐层归还焦点 |
+| 深浅双态与双端口径 | 桌面与 Web `.pen` 双态主题轴 | 浅深模式底面、磨砂玻璃与语义色无串色；桌面端、Web 端与画布保持单向 1:1 对齐，不反改画布迁就代码 |
+
 ---
 
 ## 3. Windows 兼容性风险与发布前真机验收

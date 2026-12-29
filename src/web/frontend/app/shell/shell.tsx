@@ -847,15 +847,16 @@ export function Sidebar({
 						<>
 							{/* 2b. 主功能导航（WKJAy，gap 6px） */}
 							<nav className="sidebar-primary-nav" aria-label="主导航">
-								<button
-									type="button"
-									className="sidebar-nav-item sidebar-dashboard"
-									disabled
-									title="仪表盘功能计划中"
+								<Link
+									className={`sidebar-nav-item sidebar-dashboard ${!management.managing && location.pathname === "/insights" ? "selected" : ""}`}
+									to={preview ? "/insights?preview=1" : "/insights"}
+									aria-current={location.pathname === "/insights" ? "page" : undefined}
+									viewTransition
+									onClick={onNavigate}
 								>
 									<LayoutDashboard size={18} aria-hidden="true" />
-									<span>仪表盘</span>
-								</button>
+									<span>上下文洞察</span>
+								</Link>
 								<Link
 									className={`sidebar-nav-item sidebar-all ${!management.managing && location.pathname === "/sessions" ? "selected" : ""}`}
 									to={preview ? "/sessions?preview=1" : "/sessions"}

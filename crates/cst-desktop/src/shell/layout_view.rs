@@ -19,12 +19,7 @@ fn mount_body_entity<V: gpui::Render + 'static>(
 }
 
 impl AppShell {
-    fn render_workspace_body(
-        &self,
-        palette: &DesktopPalette,
-        allow_body_cache: bool,
-        entity: &Entity<Self>,
-    ) -> gpui_kit::AnyElement {
+    fn render_workspace_body(&self, allow_body_cache: bool) -> gpui_kit::AnyElement {
         let active_view = self.client.with_workspace(|ws| ws.active_view());
         match self.route {
             ShellRoute::Home => {
@@ -41,82 +36,10 @@ impl AppShell {
                     if active_view == WorkspaceView::Tui {
                         return mount_body_entity(&self.tui_view, allow_body_cache);
                     }
-                    let active_session_id = self
-                        .client
-                        .with_workspace(|ws| ws.active_session_id().map(str::to_owned));
-                    if let Some(sum_sid) = active_session_id
-                        .filter(|sid| self.branch_summarizing_sessions.contains(sid))
-                    {
-                        let sid_abort = sum_sid.clone();
-                        let ent_abort = entity.clone();
-                        div()
-                            .size_full()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .id("branch-summarizing-banner")
-                                    .test_support()
-                                    .a11y_status(
-                                        "branch-summarizing-banner",
-                                        "正在生成所选分支的上下文总结",
-                                    )
-                                    .w_full()
-                                    .h(height::CONTROL)
-                                    .px(space::GROUP)
-                                    .rounded_t(radius::ROW)
-                                    .bg(palette.bg_surface)
-                                    .border_b_1()
-                                    .border_color(palette.border_subtle)
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
-                                        apply_scale(div(), scale::CAPTION_MEDIUM)
-                                            .text_color(palette.accent_solid)
-                                            .child("正在生成所选分支的上下文总结…"),
-                                    )
-                                    .child(
-                                        apply_scale(div(), scale::CAPTION_MEDIUM)
-                                            .id("branch-summarizing-cancel-btn")
-                                            .test_support()
-                                            .a11y_button(
-                                                "branch-summarizing-cancel-btn",
-                                                "取消总结",
-                                            )
-                                            .h(height::INLINE)
-                                            .px(space::SM)
-                                            .rounded(radius::CONTROL)
-                                            .text_color(palette.status_danger)
-                                            .flex()
-                                            .items_center()
-                                            .on_click(move |_, _, cx| {
-                                                let s = sid_abort.clone();
-                                                ent_abort.update(cx, |this, cx| {
-                                                    this.branch_summarizing_sessions.remove(&s);
-                                                    let c = this.client.clone();
-                                                    cx.spawn(async move |_, _| {
-                                                        let _ = c.abort_session(s).await;
-                                                    })
-                                                    .detach();
-                                                    cx.notify();
-                                                });
-                                            })
-                                            .child(cjk_inline_label("取消总结")),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .child(mount_body_entity(&self.workbench, allow_body_cache)),
-                            )
-                            .into_any_element()
-                    } else {
-                        mount_body_entity(&self.workbench, allow_body_cache)
-                    }
+                    mount_body_entity(&self.workbench, allow_body_cache)
                 }
             },
+            ShellRoute::Insights => mount_body_entity(&self.insights_view, allow_body_cache),
             ShellRoute::AllSessions => mount_body_entity(&self.all_sessions_view, allow_body_cache),
             ShellRoute::Settings => mount_body_entity(&self.settings_view, allow_body_cache),
             ShellRoute::Login => mount_body_entity(&self.login_view, allow_body_cache),
@@ -373,7 +296,9 @@ impl AppShell {
                         e4.update(cx, |this, cx| {
                             this.sidebar_batch_mode = false;
                             this.sidebar_selected_ids.clear();
-                            this.show_top_notice("本地用量仪表盘将在后续版本开放。", cx);
+                            this.set_route(ShellRoute::Insights, cx);
+                            this.insights_view
+                                .update(cx, |view, cx| view.open_overview(cx));
                         });
                     }),
                     on_select_view: Rc::new(move |view, w, cx| {
@@ -506,7 +431,7 @@ impl AppShell {
                 .opacity(route_sample.container_opacity * view_mode_opacity)
                 .left(route_sample.container_dx)
                 .top(route_sample.container_dy + view_mode_dy)
-                .child(self.render_workspace_body(&palette, allow_body_cache, entity)),
+                .child(self.render_workspace_body(allow_body_cache)),
         );
 
         if let Some(banner_el) = self.render_active_or_exiting_banner(

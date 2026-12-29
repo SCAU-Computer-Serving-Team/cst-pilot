@@ -467,6 +467,23 @@ impl Agent {
             .clone()
     }
 
+    pub fn max_tokens(&self) -> Option<u64> {
+        self.inner
+            .config
+            .read()
+            .expect("config lock poisoned")
+            .max_tokens
+    }
+
+    pub fn thinking_budgets(&self) -> Option<ThinkingBudgets> {
+        self.inner
+            .config
+            .read()
+            .expect("config lock poisoned")
+            .thinking_budgets
+            .clone()
+    }
+
     pub fn set_session_id(&self, session_id: Option<String>) {
         let mut guard = self.inner.config.write().expect("config lock poisoned");
         guard.session_id = session_id;

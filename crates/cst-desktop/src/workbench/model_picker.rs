@@ -10,14 +10,13 @@ use gpui_kit::base::ElementExt as _;
 use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::component::Icon;
 use gpui_kit::{
-    App, CursorStyle, FocusHandle, InteractiveElement, IntoElement, ParentElement, PathBuilder,
-    SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window, canvas, div, point,
-    px, relative,
+    App, FocusHandle, InteractiveElement, IntoElement, ParentElement, PathBuilder, SharedString,
+    StatefulInteractiveElement, Styled, TestSupportExt, Window, canvas, div, point, px, relative,
+    rgba,
 };
 use serde_json::Value;
 
 use crate::accessibility::A11yElementExt as _;
-use crate::shell::open_url_in_trusted_browser;
 use crate::theme::kbd_focus::{
     KbdDynamicBoundsTracker, KbdDynamicSpec, render_gliding_dynamic_indicator,
 };
@@ -235,23 +234,20 @@ pub fn render_context_ring_button(
 
 pub type SimpleUiFn = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// Renders the `336px` context capacity & remaining quota popover (`cst-pilot-desktop.pen` 「01 · 工作台」 `h5jG6d`).
+/// Renders the `336px` context capacity & session insights popover (`cst-pilot-desktop.pen` 「01 · 工作台」 `h5jG6d` / `CwuSQ`).
 #[allow(clippy::too_many_arguments)]
 pub fn render_context_quota_popover(
     interactive: bool,
     metric_scope: &str,
     progress: f32,
-    provider: &str,
     context_usage: Option<&Value>,
     usage_stats: Option<&Value>,
-    quota: Option<&Value>,
-    quota_loading: bool,
     _mono_family: SharedString,
     palette: &DesktopPalette,
     _transparency_enabled: bool,
     scale_factor: f32,
-    on_retry_quota: SimpleUiFn,
-    on_open_account: SimpleUiFn,
+    open_insights_focus: &FocusHandle,
+    on_open_insights: SimpleUiFn,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
@@ -270,8 +266,9 @@ pub fn render_context_quota_popover(
         .and_then(|u| u.get("source"))
         .and_then(Value::as_str)
         == Some("estimated");
-    let cache_hit_opt = usage_stats
-        .and_then(|u| u.get("cacheHitRate"))
+    let session_totals = usage_stats.and_then(|u| u.get("sessionTotals"));
+    let cache_hit_opt = session_totals
+        .and_then(|t| t.get("cacheHitRate"))
         .and_then(Value::as_f64)
         .map(|r| (r * 100.0).clamp(0.0, 100.0));
 
@@ -323,10 +320,81 @@ pub fn render_context_quota_popover(
         }
     };
 
-    let cache_str = match anim_cache_pct {
-        Some(pct) => format!("{:.1}%", pct.clamp(0.0, 100.0)),
-        None => "暂无缓存数据".to_owned(),
+    let cache_str = if session_totals.is_none() {
+        "—".to_owned()
+    } else {
+        match anim_cache_pct {
+            Some(pct) => format!("{:.1}%", pct.clamp(0.0, 100.0)),
+            None => "暂无缓存数据".to_owned(),
+        }
     };
+
+    let breakdown = context_usage.and_then(|u| u.get("breakdown"));
+    let bd_u64 = |key: &str| {
+        breakdown
+            .and_then(|b| b.get(key))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    };
+    let cat_tools = bd_u64("toolResults") + bd_u64("toolCalls");
+    let cat_dialog = bd_u64("messages") + bd_u64("thinking");
+    let cat_sys_def = bd_u64("system") + bd_u64("toolDefinitions");
+    let cat_skills_inject =
+        bd_u64("skills") + bd_u64("hooks") + bd_u64("compactionSummary") + bd_u64("branchSummary");
+    let cat_sum = cat_tools + cat_dialog + cat_sys_def + cat_skills_inject;
+    let pct_of = |v: u64| -> u64 {
+        if cat_sum == 0 {
+            0
+        } else {
+            ((v as f64 / cat_sum as f64) * 100.0).round() as u64
+        }
+    };
+    let hex = |c: u32| -> Hsla { rgba((c << 8) | 0xFF).into() };
+    let (c_tools, c_dialog, c_sys, c_inject) = if palette.mode == crate::theme::ResolvedTheme::Dark
+    {
+        (hex(0x3B6BF5), hex(0x77B4FF), hex(0x9776E5), hex(0xE4A247))
+    } else {
+        (hex(0x1A4BE0), hex(0x688FF8), hex(0x9776E5), hex(0xDF9520))
+    };
+    let cat_segments = [
+        ("工具", cat_tools, pct_of(cat_tools), c_tools),
+        ("对话", cat_dialog, pct_of(cat_dialog), c_dialog),
+        ("系统与定义", cat_sys_def, pct_of(cat_sys_def), c_sys),
+        (
+            "技能与注入",
+            cat_skills_inject,
+            pct_of(cat_skills_inject),
+            c_inject,
+        ),
+    ];
+
+    let api_cost_str = if let Some(totals) = session_totals {
+        let cost = totals.get("apiCost");
+        let cny = cost
+            .and_then(|c| c.get("cny"))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        let usd = cost
+            .and_then(|c| c.get("usd"))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        match (cny > 0.0, usd > 0.0) {
+            (true, true) => format!("¥{cny:.2} · ${usd:.2}"),
+            (true, false) => format!("¥{cny:.2}"),
+            (false, true) => format!("${usd:.2}"),
+            (false, false) => "¥0.00".to_owned(),
+        }
+    } else {
+        "—".to_owned()
+    };
+    let cstoa_used = session_totals
+        .and_then(|t| t.get("cstoaUsed"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let cstoa_points = session_totals
+        .and_then(|t| t.get("cstoaPoints"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
 
     let bar_ratio = (anim_percent.unwrap_or(0.0).clamp(0.0, 100.0) / 100.0) as f32;
     let bar_warn_t =
@@ -351,14 +419,14 @@ pub fn render_context_quota_popover(
             progress.powi(3),
         ))
         .w(px(336.0))
-        .p(space::LG)
+        .p(px(14.0))
         .rounded(radius::ROW)
         .bg(palette.bg_glass)
         .border_1()
         .border_color(palette.border_subtle)
         .flex()
         .flex_col()
-        .gap(space::SM)
+        .gap(px(10.0))
         .child(
             div()
                 .relative()
@@ -367,23 +435,95 @@ pub fn render_context_quota_popover(
                 .justify_between()
                 .gap(space::SM)
                 .child(
-                    apply_scale(div(), scale::CAPTION_MEDIUM)
+                    apply_scale(div(), scale::UI)
                         .text_color(palette.text_secondary)
                         .child("上下文容量"),
                 )
                 .child(
-                    apply_scale(div(), scale::CAPTION)
+                    apply_scale(div(), scale::UI)
                         .font_features(tabular.clone())
                         .whitespace_nowrap()
                         .text_color(palette.text_primary)
                         .child(SharedString::from(capacity_str)),
                 ),
-        )
-        .child(
+        );
+
+    if cat_sum > 0 {
+        let mut stacked_fill = div()
+            .w(relative(bar_ratio))
+            .h_full()
+            .rounded(radius::FULL)
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .gap(px(1.0));
+        for &(_, val, _, color) in &cat_segments {
+            if val > 0 {
+                let ratio = (val as f32 / cat_sum as f32).clamp(0.0, 1.0);
+                stacked_fill = stacked_fill.child(div().w(relative(ratio)).h_full().bg(color));
+            }
+        }
+        let stacked_bar = div()
+            .relative()
+            .w_full()
+            .h(px(7.0))
+            .rounded(radius::FULL)
+            .bg(palette.bg_surface)
+            .overflow_hidden()
+            .child(stacked_fill);
+        let render_cat_item = |&(label, _, pct, color): &(&str, u64, u64, Hsla)| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .flex_shrink_0()
+                        .rounded(px(2.0))
+                        .bg(color),
+                )
+                .child(
+                    apply_scale(div(), scale::UI)
+                        .font_features(tabular.clone())
+                        .text_color(palette.text_muted)
+                        .child(SharedString::from(format!("{label} {pct}%"))),
+                )
+        };
+        let cats_row = div()
+            .relative()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(16.0))
+                    .child(render_cat_item(&cat_segments[0]))
+                    .child(render_cat_item(&cat_segments[1])),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(16.0))
+                    .child(render_cat_item(&cat_segments[2]))
+                    .child(render_cat_item(&cat_segments[3])),
+            );
+        card = card.child(stacked_bar).child(cats_row);
+    } else {
+        card = card.child(
             div()
                 .relative()
                 .w_full()
-                .h(px(6.0))
+                .h(px(7.0))
                 .rounded(radius::FULL)
                 .bg(palette.bg_surface)
                 .overflow_hidden()
@@ -394,6 +534,16 @@ pub fn render_context_quota_popover(
                         .rounded(radius::FULL)
                         .bg(bar_color),
                 ),
+        );
+    }
+
+    card = card
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .h(px(1.0))
+                .bg(palette.border_subtle),
         )
         .child(
             div()
@@ -402,220 +552,128 @@ pub fn render_context_quota_popover(
                 .items_center()
                 .justify_between()
                 .child(
-                    apply_scale(div(), scale::CAPTION)
+                    apply_scale(div(), scale::UI)
                         .text_color(palette.text_secondary)
-                        .child("平均缓存命中率"),
+                        .child("API计费"),
                 )
                 .child(
-                    apply_scale(div(), scale::CAPTION)
+                    apply_scale(div(), scale::UI)
                         .font_features(tabular.clone())
                         .whitespace_nowrap()
                         .text_color(palette.text_primary)
-                        .child(SharedString::from(cache_str)),
+                        .child(SharedString::from(api_cost_str)),
                 ),
         );
 
-    if is_quota_provider(provider) {
-        let is_external_more = provider != "cstoa";
-        let prov_owned = provider.to_owned();
-        let more_action: SimpleUiFn = if provider == "cstoa" {
-            Rc::clone(&on_open_account)
-        } else {
-            Rc::new(move |_, _| {
-                let url = if prov_owned == "deepseek" {
-                    "https://platform.deepseek.com/"
-                } else {
-                    "https://opencode.ai/auth"
-                };
-                open_url_in_trusted_browser(url);
-            })
-        };
+    if cstoa_used {
+        card = card.child(
+            div()
+                .relative()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    apply_scale(div(), scale::UI)
+                        .text_color(palette.text_secondary)
+                        .child("CSTOA 积分"),
+                )
+                .child(
+                    apply_scale(div(), scale::UI)
+                        .font_features(tabular.clone())
+                        .whitespace_nowrap()
+                        .text_color(palette.accent_ink)
+                        .child(SharedString::from(format_thousands_u64(cstoa_points))),
+                ),
+        );
+    }
 
-        let more_btn = apply_scale(div(), scale::CAPTION_MEDIUM)
-            .id(if interactive {
-                "context-popover-more-btn"
-            } else {
-                "context-popover-more-btn-exit"
-            })
-            .text_color(palette.accent_ink)
+    let cache_color = if cache_hit_opt.is_some() {
+        palette.status_success
+    } else {
+        palette.text_muted
+    };
+    card = card.child(
+        div()
+            .relative()
             .flex()
             .items_center()
-            .gap(space::MICRO)
-            .child(cjk_inline_label(if provider == "cstoa" {
-                "账号信息"
-            } else {
-                "更多"
-            }))
+            .justify_between()
             .child(
-                Icon::new(IconName::ChevronRight)
-                    .size(px(13.0))
-                    .text_color(palette.accent_ink),
-            );
-        let more_btn = if interactive {
-            let mut b = more_btn
-                .test_support()
-                .a11y_button(
-                    "context-popover-more-btn",
-                    if provider == "cstoa" {
-                        "账号信息"
-                    } else {
-                        "更多额度信息"
-                    },
-                )
-                .on_click(move |_, w, cx| (more_action)(w, cx));
-            if is_external_more {
-                b = b.cursor(CursorStyle::PointingHand);
-            }
-            b.into_any_element()
-        } else {
-            more_btn.into_any_element()
-        };
-
-        card = card
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .h(px(1.0))
-                    .bg(palette.border_subtle),
+                apply_scale(div(), scale::UI)
+                    .text_color(palette.text_secondary)
+                    .child("平均缓存命中率"),
             )
             .child(
-                div()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::XS)
-                            .child(
-                                apply_scale(div(), scale::CAPTION_MEDIUM)
-                                    .text_color(palette.text_secondary)
-                                    .child("剩余额度"),
-                            )
-                            .child(
-                                Icon::new(IconName::Info)
-                                    .size(px(13.0))
-                                    .text_color(palette.text_muted),
-                            ),
-                    )
-                    .child(more_btn),
-            );
+                apply_scale(div(), scale::UI)
+                    .font_features(tabular.clone())
+                    .whitespace_nowrap()
+                    .text_color(cache_color)
+                    .child(SharedString::from(cache_str)),
+            ),
+    );
 
-        if let Some(q) = quota {
-            if let Some(bal) = format_quota_balance(q) {
-                card = card.child(
-                    apply_scale(div(), scale::BODY_SEMIBOLD)
-                        .font_features(tabular.clone())
-                        .relative()
-                        .text_color(palette.text_primary)
-                        .child(SharedString::from(bal)),
-                );
-            }
-            if provider == "opencode-go"
-                && q.get("supported").and_then(Value::as_bool) == Some(true)
-                && let Some(windows) = q.get("windows").and_then(Value::as_object)
-            {
-                for (key, label) in [
-                    ("rolling", "5 小时"),
-                    ("weekly", "本周"),
-                    ("monthly", "本月"),
-                ] {
-                    if let Some(win) = windows.get(key) {
-                        let status = win.get("status").and_then(Value::as_str).unwrap_or("");
-                        let pct = win.get("percent").and_then(Value::as_f64).unwrap_or(0.0);
-                        let rem = if status == "rate-limited" {
-                            0
-                        } else {
-                            (100.0 - pct).round().max(0.0) as u64
-                        };
-                        card = card.child(
-                            div()
-                                .relative()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    apply_scale(div(), scale::CAPTION)
-                                        .text_color(palette.text_secondary)
-                                        .child(label),
-                                )
-                                .child(
-                                    apply_scale(div(), scale::CAPTION)
-                                        .font_features(tabular.clone())
-                                        .text_color(palette.text_primary)
-                                        .child(SharedString::from(format!("剩余 {rem}%"))),
-                                ),
-                        );
-                    }
-                }
-            }
-            if q.get("supported").and_then(Value::as_bool) != Some(true) {
-                let reason = if quota_loading {
-                    "正在查询额度…".to_owned()
-                } else {
-                    q.get("reason")
-                        .and_then(Value::as_str)
-                        .unwrap_or("暂无额度数据")
-                        .to_owned()
-                };
-                let requires_login = q
-                    .get("requiresLogin")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let retry_fn = Rc::clone(&on_retry_quota);
-                let mut row = div()
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(space::SM)
-                    .child(
-                        apply_scale(div(), scale::CAPTION)
-                            .text_color(palette.text_muted)
-                            .child(SharedString::from(reason)),
-                    );
-                if !requires_login && !quota_loading {
-                    let retry_el = apply_scale(div(), scale::CAPTION_MEDIUM)
-                        .id(if interactive {
-                            "context-popover-retry-quota-btn"
-                        } else {
-                            "context-popover-retry-quota-btn-exit"
-                        })
-                        .text_color(palette.accent_solid)
-                        .child("重试");
-                    row = row.child(if interactive {
-                        retry_el
-                            .test_support()
-                            .a11y_button("context-popover-retry-quota-btn", "重试查询额度")
-                            .on_click(move |_, w, cx| (retry_fn)(w, cx))
-                            .into_any_element()
-                    } else {
-                        retry_el.into_any_element()
-                    });
-                }
-                card = card.child(row);
-            }
+    let open_btn = div()
+        .id(if interactive {
+            "context-popover-open-insights-btn"
         } else {
-            card = card.child(
-                apply_scale(div(), scale::CAPTION)
-                    .relative()
-                    .text_color(palette.text_muted)
-                    .child(if quota_loading {
-                        "正在查询额度…"
-                    } else {
-                        "暂无额度数据"
-                    }),
-            );
-        }
-    }
+            "context-popover-open-insights-btn-exit"
+        })
+        .relative()
+        .rounded(radius::CONTROL)
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .child(
+            apply_scale(div(), scale::UI_MEDIUM)
+                .text_color(palette.accent_ink)
+                .child(cjk_inline_label("更多")),
+        )
+        .child(
+            Icon::new(IconName::ChevronRight)
+                .size(px(12.0))
+                .text_color(palette.accent_ink),
+        );
+    let open_btn = if interactive {
+        let on_open_key = Rc::clone(&on_open_insights);
+        open_btn
+            .track_focus(open_insights_focus)
+            .test_support()
+            .a11y_button("context-popover-open-insights-btn", "更多")
+            .hover(|s| s.opacity(0.8))
+            .on_click(move |_, w, cx| (on_open_insights)(w, cx))
+            .on_key_down(move |ev, w, cx| {
+                if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    (on_open_key)(w, cx);
+                }
+            })
+            .into_any_element()
+    } else {
+        open_btn.into_any_element()
+    };
+
+    card = card
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .h(px(1.0))
+                .bg(palette.border_subtle),
+        )
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_end()
+                .child(open_btn),
+        );
 
     if interactive {
         card.test_support()
             .occlude()
-            .a11y_dialog("composer-context-popover-h5jg6d", "上下文容量与剩余额度")
+            .a11y_dialog("composer-context-popover-h5jg6d", "上下文容量与会话洞察")
             .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())

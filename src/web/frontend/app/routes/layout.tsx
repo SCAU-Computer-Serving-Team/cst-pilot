@@ -9,6 +9,7 @@ import type { SessionDetail } from "../data/web-state";
 import { CommandPalette } from "../palette/command-palette";
 import {
 	extractActiveSessionId,
+	insightsHrefForSession,
 	type PaletteMode,
 	type PaletteTarget,
 	type RecentExportSummary,
@@ -517,6 +518,9 @@ function WorkspaceShell({
 			switch (target.kind) {
 				case "new_session":
 					navigate("/", { viewTransition: true });
+					return;
+				case "open_insights":
+					navigate(insightsHrefForSession(activeSessionId), { viewTransition: true });
 					return;
 				case "all_sessions":
 					navigate("/sessions", { viewTransition: true });

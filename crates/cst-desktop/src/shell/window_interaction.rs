@@ -555,6 +555,7 @@ impl AppShell {
                 }
                 SessionSubView::Export => false,
             },
+            ShellRoute::Insights => false,
             ShellRoute::AllSessions => {
                 if self.all_sessions_view.read(cx).has_rename_modal() {
                     return self
@@ -679,6 +680,13 @@ impl AppShell {
         {
             return true;
         }
+        if self.route == ShellRoute::Insights
+            && self
+                .insights_view
+                .update(cx, |iv, cx| iv.dismiss_topmost_surface(window, cx))
+        {
+            return true;
+        }
         let shows_tui = self.shows_tui();
         if shows_tui && self.tui_view.read(cx).focus_handle(cx).is_focused(window) {
             self.tui_view.update(cx, |tv, cx| tv.dismiss(window, cx));
@@ -743,7 +751,10 @@ impl AppShell {
         }
         if matches!(
             self.route,
-            ShellRoute::Settings | ShellRoute::AllSessions | ShellRoute::Account
+            ShellRoute::Settings
+                | ShellRoute::Insights
+                | ShellRoute::AllSessions
+                | ShellRoute::Account
         ) {
             self.navigate_back(window, cx);
             return true;

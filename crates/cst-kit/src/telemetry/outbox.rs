@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -13,6 +14,8 @@ pub const MAX_RECORD_BYTES: usize = 1024 * 1024;
 pub const BATCH_RECORDS: usize = 50;
 pub const BATCH_BYTES: usize = 900 * 1024;
 const MAX_QUEUE_BYTES: usize = (MAX_RECORDS + 1) * (MAX_RECORD_BYTES + 1);
+const MAX_ACKED_RECORDS: usize = 512;
+const MAX_ACKED_BYTES: usize = 256 * 1024;
 const MAX_SAFE: u64 = 9_007_199_254_740_991;
 
 /// Value retains unknown forward-compatible record fields.
@@ -136,6 +139,36 @@ impl Outbox {
         }
         self.files.write(path, &bytes, cancel)
     }
+    fn acked_path(&self, endpoint: &str) -> PathBuf {
+        let hash = hex(&Sha256::digest(endpoint.as_bytes()));
+        self.files.path(&format!("acked-{}.json", &hash[..16]))
+    }
+    fn read_acked(&self, endpoint: &str) -> BTreeMap<String, u64> {
+        let path = self.acked_path(endpoint);
+        let Ok(Some(bytes)) = self.files.read(&path, MAX_ACKED_BYTES) else {
+            return BTreeMap::new();
+        };
+        serde_json::from_slice(&bytes).unwrap_or_default()
+    }
+    fn write_acked(
+        &self,
+        endpoint: &str,
+        mut acked: BTreeMap<String, u64>,
+        cancel: &CancellationToken,
+    ) {
+        while acked.len() > MAX_ACKED_RECORDS {
+            if let Some(first_key) = acked.keys().next().cloned() {
+                acked.remove(&first_key);
+            } else {
+                break;
+            }
+        }
+        if let Ok(bytes) = serde_json::to_vec(&acked)
+            && bytes.len() <= MAX_ACKED_BYTES
+        {
+            let _ = self.files.write(&self.acked_path(endpoint), &bytes, cancel);
+        }
+    }
     pub fn append(
         &self,
         record: &QueuedRecord,
@@ -144,6 +177,14 @@ impl Outbox {
     ) -> Result<QueuedRecord, String> {
         let path = self.path(endpoint);
         self.files.transaction(&path, cancel, || {
+            // 若该端点的 (recordId, revision) 已被远端确认，幂等跳过避免重复入队上传（R2-P1-05）。
+            let acked = self.read_acked(endpoint);
+            if acked
+                .get(record.id())
+                .is_some_and(|&acked_rev| acked_rev >= record.revision())
+            {
+                return Ok(record.clone());
+            }
             let mut contents = self.contents(&path)?;
             if let Some(current) = contents
                 .records
@@ -174,7 +215,22 @@ impl Outbox {
         self.files.transaction(&path, cancel, || {
             let mut contents = self.contents(&path)?;
             contents.records.retain(|item| !sent.contains(item));
-            self.rewrite(&path, contents, cancel)
+            self.rewrite(&path, contents, cancel)?;
+            if !sent.is_empty() {
+                let mut acked = self.read_acked(endpoint);
+                let mut changed = false;
+                for item in sent {
+                    let entry = acked.entry(item.id().to_owned()).or_insert(0);
+                    if item.revision() > *entry {
+                        *entry = item.revision();
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.write_acked(endpoint, acked, cancel);
+                }
+            }
+            Ok(())
         })
     }
     /// Partial failure leaves successful endpoints intact and the caller's draft recoverable.
