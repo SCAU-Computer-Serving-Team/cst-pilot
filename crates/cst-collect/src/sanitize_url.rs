@@ -463,57 +463,49 @@ fn redact_cookie_headers(mut text: String) -> String {
 }
 
 fn redact_sensitive_kv_assignments(mut text: String) -> String {
-    for key in FREE_TEXT_KV_KEYS {
-        let mut cursor = 0usize;
-        while let Some(idx) = find_ascii_case_insensitive(&text, key, cursor) {
-            cursor = idx + key.len();
-            if idx > 0 {
-                let prev = text.as_bytes()[idx - 1];
-                if prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'-' {
+    // Pass 1: redact quoted values first so an earlier unquoted KV token cannot swallow
+    // a subsequent quoted secret separated only by fullwidth punctuation.
+    // Pass 2: redact unquoted values stopping strictly at ASCII whitespace and ASCII delimiters
+    // (never stopping on Chinese punctuation, which could otherwise leave secrets unredacted).
+    for quoted_only in [true, false] {
+        for key in FREE_TEXT_KV_KEYS {
+            let mut cursor = 0usize;
+            while let Some(idx) = find_ascii_case_insensitive(&text, key, cursor) {
+                cursor = idx + key.len();
+                if idx > 0 {
+                    let prev = text.as_bytes()[idx - 1];
+                    if prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'-' {
+                        continue;
+                    }
+                }
+                let Some((p, quote)) = value_after_key(&text, cursor) else {
+                    continue;
+                };
+                if quoted_only != quote.is_some() {
                     continue;
                 }
-            }
-            let Some((p, quote)) = value_after_key(&text, cursor) else {
-                continue;
-            };
-            let rest = &text[p..];
-            if quote.is_none() && rest.starts_with("[REDACTED") {
-                cursor = p + "[REDACTED".len();
-                continue;
-            }
-            let val_len = if let Some(quote) = quote {
-                quoted_value_end(rest, quote)
-            } else {
-                rest.char_indices()
-                    .find(|&(_, ch)| {
-                        ch.is_whitespace()
-                            || matches!(
-                                ch,
-                                '&' | '"'
-                                    | '\''
-                                    | '#'
-                                    | ','
-                                    | ';'
-                                    | ')'
-                                    | ']'
-                                    | '}'
-                                    | '，'
-                                    | '。'
-                                    | '；'
-                                    | '、'
-                                    | '）'
-                                    | '」'
-                                    | '』'
-                                    | '”'
-                                    | '’'
-                            )
-                    })
-                    .map(|(i, _)| i)
-                    .unwrap_or(rest.len())
-            };
-            if val_len > 0 {
-                text.replace_range(p..p + val_len, "[REDACTED]");
-                cursor = p + "[REDACTED]".len();
+                let rest = &text[p..];
+                if quote.is_none() && rest.starts_with("[REDACTED") {
+                    cursor = p + "[REDACTED".len();
+                    continue;
+                }
+                let val_len = if let Some(quote) = quote {
+                    quoted_value_end(rest, quote)
+                } else {
+                    rest.bytes()
+                        .take_while(|b| {
+                            !b.is_ascii_whitespace()
+                                && !matches!(
+                                    b,
+                                    b'&' | b'"' | b'\'' | b'#' | b',' | b';' | b')' | b']' | b'}'
+                                )
+                        })
+                        .count()
+                };
+                if val_len > 0 {
+                    text.replace_range(p..p + val_len, "[REDACTED]");
+                    cursor = p + "[REDACTED]".len();
+                }
             }
         }
     }

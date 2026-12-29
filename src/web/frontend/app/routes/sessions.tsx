@@ -45,7 +45,7 @@ export default function Sessions() {
 				row?.querySelector<HTMLElement>("input") ??
 				row ??
 				root.current?.querySelector<HTMLElement>(".session-list-manage")
-			)?.focus();
+			)?.focus({ preventScroll: true });
 		});
 	}, []);
 	const shell = useWorkspaceShell();

@@ -335,6 +335,8 @@ pub struct SettingsView {
     default_view_saving: bool,
     pending_default_view: Option<DefaultViewDto>,
     auto_naming_settings: AutoNamingSettingsDto,
+    auto_naming_loaded: bool,
+    auto_naming_load_error: Option<String>,
     auto_naming_loaded_rev: Option<u64>,
     auto_naming_models_ptr: usize,
     auto_naming_loading: bool,
@@ -571,6 +573,8 @@ impl SettingsView {
             default_view_saving: false,
             pending_default_view: None,
             auto_naming_settings: AutoNamingSettingsDto::default(),
+            auto_naming_loaded: false,
+            auto_naming_load_error: None,
             auto_naming_loaded_rev: None,
             auto_naming_models_ptr: initial_models_ptr,
             auto_naming_loading: false,
@@ -796,6 +800,10 @@ impl SettingsView {
         }
     }
 
+    fn auto_naming_menu_scroll_index(idx: usize) -> usize {
+        if idx == 0 { 0 } else { idx + 1 }
+    }
+
     fn load_auto_naming_settings(&mut self, force: bool, cx: &mut Context<Self>) {
         let snap = self.client.snapshot();
         let rev = snap.auto_naming_settings_revision;
@@ -805,7 +813,7 @@ impl SettingsView {
             }
             return;
         }
-        if !force && self.auto_naming_loaded_rev == Some(rev) {
+        if !force && self.auto_naming_loaded && self.auto_naming_loaded_rev == Some(rev) {
             return;
         }
         self.auto_naming_loading = true;
@@ -815,17 +823,28 @@ impl SettingsView {
             let result = client.get_auto_naming_settings().await;
             let _ = weak.update(cx, |this, cx| {
                 this.auto_naming_loading = false;
-                if let Ok(dto) = result {
-                    this.auto_naming_loaded_rev = Some(rev);
-                    this.auto_naming_settings = dto;
-                    if !this.auto_naming_saving
-                        && this.optimistic_auto_naming.as_ref()
-                            == Some(&this.auto_naming_settings.model)
-                    {
-                        this.optimistic_auto_naming = None;
+                match result {
+                    Ok(dto) => {
+                        this.auto_naming_loaded = true;
+                        this.auto_naming_load_error = None;
+                        this.auto_naming_loaded_rev = Some(rev);
+                        this.auto_naming_settings = dto;
+                        if !this.auto_naming_saving
+                            && this.optimistic_auto_naming.as_ref()
+                                == Some(&this.auto_naming_settings.model)
+                        {
+                            this.optimistic_auto_naming = None;
+                        }
                     }
-                    cx.notify();
+                    Err(err) => {
+                        this.auto_naming_load_error = Some(err.to_string());
+                        if !this.auto_naming_loaded {
+                            this.auto_naming_dropdown_open = false;
+                            this.auto_naming_menu_kbd_active = false;
+                        }
+                    }
                 }
+                cx.notify();
                 let latest_rev = this.client.snapshot().auto_naming_settings_revision;
                 let needs_reload = this.auto_naming_dirty || latest_rev != rev;
                 this.auto_naming_dirty = false;
@@ -852,6 +871,7 @@ impl SettingsView {
             return;
         }
         self.auto_naming_saving = true;
+        let rev_before = self.client.snapshot().auto_naming_settings_revision;
         let client = self.client.clone();
         cx.spawn(async move |weak, cx| {
             let result = client.patch_auto_naming_settings(model.clone()).await;
@@ -862,11 +882,20 @@ impl SettingsView {
                 } else {
                     match result {
                         Ok(dto) => {
-                            this.auto_naming_settings = dto;
-                            this.auto_naming_loaded_rev =
-                                Some(this.client.snapshot().auto_naming_settings_revision);
+                            let latest_rev = this.client.snapshot().auto_naming_settings_revision;
                             if this.optimistic_auto_naming.as_ref() == Some(&model) {
                                 this.optimistic_auto_naming = None;
+                            }
+                            if latest_rev == rev_before {
+                                this.auto_naming_loaded = true;
+                                this.auto_naming_load_error = None;
+                                this.auto_naming_settings = dto;
+                                this.auto_naming_loaded_rev = Some(rev_before);
+                            } else {
+                                // A concurrent update changed the server revision while our PATCH
+                                // was in flight; re-read canonical settings instead of stamping
+                                // this response as current.
+                                this.load_auto_naming_settings(true, cx);
                             }
                         }
                         Err(err) => {
@@ -1651,6 +1680,16 @@ impl SettingsView {
             && !event.keystroke.modifiers.shift
             && !event.keystroke.modifiers.platform;
         if alt_down && current_row == GeneralControlRow::AutoNamingModel {
+            if self.auto_naming_load_error.is_some() {
+                self.load_auto_naming_settings(true, cx);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if !self.auto_naming_loaded {
+                cx.stop_propagation();
+                return;
+            }
             let models = self.available_auto_naming_models(&snap);
             let effective = self.effective_auto_naming_settings(&snap);
             self.auto_naming_dropdown_open = true;
@@ -1658,11 +1697,9 @@ impl SettingsView {
             self.auto_naming_menu_kbd_active = true;
             self.auto_naming_menu_last_pointer = Some(window.mouse_position());
             self.auto_naming_menu_scroll
-                .scroll_to_item(if self.auto_naming_menu_idx == 0 {
-                    0
-                } else {
-                    self.auto_naming_menu_idx + 1
-                });
+                .scroll_to_item(Self::auto_naming_menu_scroll_index(
+                    self.auto_naming_menu_idx,
+                ));
             cx.stop_propagation();
             cx.notify();
             return;
@@ -1871,15 +1908,20 @@ impl SettingsView {
                         self.save_default_view(next, cx);
                     }
                     GeneralControlRow::AutoNamingModel => {
-                        let models = self.available_auto_naming_models(&snap);
-                        let effective = self.effective_auto_naming_settings(&snap);
-                        self.auto_naming_dropdown_open = true;
-                        self.auto_naming_menu_idx =
-                            self.current_auto_naming_menu_index(&effective, &models);
-                        self.auto_naming_menu_kbd_active = true;
-                        self.auto_naming_menu_last_pointer = Some(window.mouse_position());
-                        self.auto_naming_menu_scroll
-                            .scroll_to_item(self.auto_naming_menu_idx);
+                        if self.auto_naming_load_error.is_some() {
+                            self.load_auto_naming_settings(true, cx);
+                        } else if self.auto_naming_loaded {
+                            let models = self.available_auto_naming_models(&snap);
+                            let effective = self.effective_auto_naming_settings(&snap);
+                            self.auto_naming_dropdown_open = true;
+                            self.auto_naming_menu_idx =
+                                self.current_auto_naming_menu_index(&effective, &models);
+                            self.auto_naming_menu_kbd_active = true;
+                            self.auto_naming_menu_last_pointer = Some(window.mouse_position());
+                            self.auto_naming_menu_scroll.scroll_to_item(
+                                Self::auto_naming_menu_scroll_index(self.auto_naming_menu_idx),
+                            );
+                        }
                     }
                     GeneralControlRow::RuntimeLogs => {
                         self.open_logs_folder(cx);
@@ -2221,6 +2263,9 @@ impl Render for SettingsView {
                     self.logs_fallback_path.as_deref(),
                     AutoNamingControlProps {
                         settings: &effective_auto_naming,
+                        loaded: self.auto_naming_loaded,
+                        loading: self.auto_naming_loading,
+                        load_error: self.auto_naming_load_error.as_deref(),
                         available_models: &auto_naming_models,
                         fallback_default_name: SharedString::from(fallback_default_name),
                         dropdown_open: self.auto_naming_dropdown_open,
@@ -2232,6 +2277,16 @@ impl Render for SettingsView {
                         on_toggle_dropdown: Rc::new(move |from_kbd, w, cx| {
                             e_an_toggle.update(cx, |this, cx| {
                                 this.general_kbd_active = false;
+                                if this.auto_naming_load_error.is_some() {
+                                    this.auto_naming_dropdown_open = false;
+                                    this.auto_naming_menu_kbd_active = false;
+                                    this.load_auto_naming_settings(true, cx);
+                                    cx.notify();
+                                    return;
+                                }
+                                if !this.auto_naming_loaded {
+                                    return;
+                                }
                                 this.auto_naming_dropdown_open = !this.auto_naming_dropdown_open;
                                 this.auto_naming_menu_kbd_active =
                                     from_kbd && this.auto_naming_dropdown_open;
@@ -2242,8 +2297,11 @@ impl Render for SettingsView {
                                     let eff = this.effective_auto_naming_settings(&snap);
                                     this.auto_naming_menu_idx =
                                         this.current_auto_naming_menu_index(&eff, &models);
-                                    this.auto_naming_menu_scroll
-                                        .scroll_to_item(this.auto_naming_menu_idx);
+                                    this.auto_naming_menu_scroll.scroll_to_item(
+                                        Self::auto_naming_menu_scroll_index(
+                                            this.auto_naming_menu_idx,
+                                        ),
+                                    );
                                     this.suppress_focus_kbd_for = Some(this.general_focus.clone());
                                     this.general_focus.focus(w, cx);
                                 }

@@ -290,6 +290,7 @@ pub(crate) fn render_title_failure_dialog(
     scale_factor: f32,
     trap_focus: &FocusHandle,
     ok_focus: &FocusHandle,
+    list_scroll: &gpui::ScrollHandle,
     on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
@@ -339,6 +340,7 @@ pub(crate) fn render_title_failure_dialog(
             .id("title-failure-summary-list")
             .max_h(px(200.0))
             .overflow_y_scroll()
+            .track_scroll(list_scroll)
             .flex()
             .flex_col()
             .gap(space::TIGHT);
@@ -509,6 +511,7 @@ pub(crate) fn render_title_failure_dialog(
 pub(crate) fn render_title_failure_dialog_inert(
     state: &TitleFailureModalState,
     scrim_progress: f32,
+    scroll_offset_y: gpui::Pixels,
     palette: &DesktopPalette,
     transparency_enabled: bool,
     scale_factor: f32,
@@ -520,14 +523,13 @@ pub(crate) fn render_title_failure_dialog_inert(
             .child(SharedString::from(copy.lead)),
     );
     if !copy.rows.is_empty() {
-        let mut list = div()
-            .max_h(px(200.0))
-            .overflow_hidden()
+        let mut inner = div()
+            .mt(scroll_offset_y)
             .flex()
             .flex_col()
             .gap(space::TIGHT);
-        for (sess_title, reason) in copy.rows.iter().take(4) {
-            list = list.child(
+        for (sess_title, reason) in &copy.rows {
+            inner = inner.child(
                 div()
                     .w_full()
                     .px(space::SM)
@@ -552,7 +554,7 @@ pub(crate) fn render_title_failure_dialog_inert(
                     ),
             );
         }
-        body = body.child(list);
+        body = body.child(div().max_h(px(200.0)).overflow_hidden().child(inner));
     }
 
     let card = render_frosted_surface(

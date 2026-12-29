@@ -471,14 +471,26 @@ export function TitleGenerationFailureDialog({
 					<p id={descId} className="exit-description">
 						以下会话未能生成标题，已保留原标题：
 					</p>
-					<ul className="title-failure-list">
-						{failures.map((item) => (
-							<li key={`${item.sessionId}:${item.reason}`}>
-								<strong>{item.title.trim() || "新对话"}</strong>
-								<span>{item.reason}</span>
-							</li>
-						))}
-					</ul>
+					<section
+						className="title-failure-list-region"
+						// biome-ignore lint/a11y/noNoninteractiveTabindex: 可滚动失败列表支持键盘聚焦与上下滚动浏览。
+						tabIndex={0}
+						aria-label="失败会话列表"
+						onKeyDown={(event) => {
+							if (event.key !== "Tab" && event.key !== "Escape") {
+								event.stopPropagation();
+							}
+						}}
+					>
+						<ul className="title-failure-list">
+							{failures.map((item) => (
+								<li key={`${item.sessionId}:${item.reason}`}>
+									<strong>{item.title.trim() || "新对话"}</strong>
+									<span>{item.reason}</span>
+								</li>
+							))}
+						</ul>
+					</section>
 				</>
 			)}
 			<div

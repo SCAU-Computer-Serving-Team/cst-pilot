@@ -707,6 +707,26 @@ impl ClientHandle {
             .map_err(|e| ClientError::Disconnected(format!("客户端异步任务异常中止：{e}")))?
     }
 
+    /// Like [`Self::spawn_tokio`], but aborts the spawned Tokio task when the returned future is
+    /// dropped so upstream HTTP requests cancel immediately instead of detaching.
+    pub async fn spawn_tokio_abort_on_drop<F, T>(&self, fut: F) -> Result<T, ClientError>
+    where
+        F: std::future::Future<Output = Result<T, ClientError>> + Send + 'static,
+        T: Send + 'static,
+    {
+        struct AbortOnDrop(tokio::task::AbortHandle);
+        impl Drop for AbortOnDrop {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
+        let handle = self.core.rt_handle.spawn(fut);
+        let _guard = AbortOnDrop(handle.abort_handle());
+        handle
+            .await
+            .map_err(|e| ClientError::Disconnected(format!("客户端异步任务异常中止：{e}")))?
+    }
+
     /// Lock-free (nanosecond `Arc::clone`) read of the latest immutable `ClientSnapshot`.
     pub fn snapshot(&self) -> Arc<ClientSnapshot> {
         Arc::clone(&self.core.snapshot.lock().expect("snapshot lock"))
@@ -1215,7 +1235,7 @@ impl ClientHandle {
         session_id: String,
     ) -> Result<crate::state::ResetSessionTitleResultDto, ClientError> {
         let http = self.core.http.clone();
-        self.spawn_tokio(async move { http.reset_session_title(&session_id).await })
+        self.spawn_tokio_abort_on_drop(async move { http.reset_session_title(&session_id).await })
             .await
     }
 
@@ -3283,6 +3303,8 @@ async fn run_state_reducer_loop(
                                     };
                                     if next.channel_mode != next_mode {
                                         next.channel_mode = next_mode;
+                                        next.channel_mode_revision =
+                                            next.channel_mode_revision.wrapping_add(1);
                                         changed = true;
                                     }
                                 }
@@ -4118,7 +4140,11 @@ async fn run_state_reducer_loop(
                         let res = core.http.open_web().await;
                         if let Ok(ref opened) = res {
                             publish(&core, &revision_tx, &mut |snap| {
-                                snap.channel_mode = opened.mode;
+                                if snap.channel_mode != opened.mode {
+                                    snap.channel_mode = opened.mode;
+                                    snap.channel_mode_revision =
+                                        snap.channel_mode_revision.wrapping_add(1);
+                                }
                             });
                         }
                         let _ = reply.send(res);
@@ -4127,7 +4153,11 @@ async fn run_state_reducer_loop(
                         let res = core.http.close_web().await;
                         if res.is_ok() {
                             publish(&core, &revision_tx, &mut |snap| {
-                                snap.channel_mode = ChannelModeDto::AppActive;
+                                if snap.channel_mode != ChannelModeDto::AppActive {
+                                    snap.channel_mode = ChannelModeDto::AppActive;
+                                    snap.channel_mode_revision =
+                                        snap.channel_mode_revision.wrapping_add(1);
+                                }
                             });
                         }
                         let _ = reply.send(res.map(|_| ()));
@@ -4499,6 +4529,7 @@ fn handle_global_state_payload(
             if guard.channel_mode != new_mode {
                 let mut next = (**guard).clone();
                 next.channel_mode = new_mode;
+                next.channel_mode_revision = next.channel_mode_revision.wrapping_add(1);
                 if new_mode == ChannelModeDto::WebActive
                     && !next.title_generation_failures.is_empty()
                 {

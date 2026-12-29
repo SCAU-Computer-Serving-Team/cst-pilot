@@ -1007,6 +1007,100 @@ async fn hardening_corrupt_config_app_web_app_roundtrip_idempotency_and_real_exe
         2,
         "idempotent replay must not invoke LLM a second time"
     );
+
+    // 2b. Concurrent waiters on the same Idempotency-Key receive the leader's structured error,
+    // and retrying the same key after a pre-commit error succeeds instead of getting stuck at 409.
+    {
+        let mut q = exec_epoch.responses.lock().unwrap();
+        q.push_back(Err(AuxLlmError::rate_limited("HTTP 429")));
+        q.push_back(Ok("重试恢复标题".to_owned()));
+    }
+    let err_idem = "reset-title-err-retry-key-1".to_owned();
+    let leader_fut = {
+        let c = client.clone();
+        let u = format!(
+            "{}/api/sessions/{sid_e}/reset-title",
+            server_epoch.base_url()
+        );
+        let h = host_e.clone();
+        let a = auth_e.clone();
+        let k = err_idem.clone();
+        tokio::spawn(async move {
+            c.post(u)
+                .header("Host", h)
+                .header("Authorization", a)
+                .header("Idempotency-Key", k)
+                .send()
+                .await
+                .unwrap()
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(5), started.notified())
+        .await
+        .unwrap();
+    let waiter_fut = {
+        let c = client.clone();
+        let u = format!(
+            "{}/api/sessions/{sid_e}/reset-title",
+            server_epoch.base_url()
+        );
+        let h = host_e.clone();
+        let a = auth_e.clone();
+        let k = err_idem.clone();
+        tokio::spawn(async move {
+            c.post(u)
+                .header("Host", h)
+                .header("Authorization", a)
+                .header("Idempotency-Key", k)
+                .send()
+                .await
+                .unwrap()
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    release.notify_one();
+    let leader_resp = leader_fut.await.unwrap();
+    let waiter_resp = waiter_fut.await.unwrap();
+    assert_eq!(leader_resp.status(), 429);
+    assert_eq!(waiter_resp.status(), 429);
+    assert_eq!(
+        leader_resp.json::<Value>().await.unwrap()["error"]["code"],
+        "rate_limited"
+    );
+    assert_eq!(
+        waiter_resp.json::<Value>().await.unwrap()["error"]["code"],
+        "rate_limited"
+    );
+
+    let retry_fut = {
+        let c = client.clone();
+        let u = format!(
+            "{}/api/sessions/{sid_e}/reset-title",
+            server_epoch.base_url()
+        );
+        let h = host_e.clone();
+        let a = auth_e.clone();
+        let k = err_idem.clone();
+        tokio::spawn(async move {
+            c.post(u)
+                .header("Host", h)
+                .header("Authorization", a)
+                .header("Idempotency-Key", k)
+                .send()
+                .await
+                .unwrap()
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(5), started.notified())
+        .await
+        .unwrap();
+    release.notify_one();
+    let retry_resp = retry_fut.await.unwrap();
+    assert_eq!(retry_resp.status(), 200);
+    assert_eq!(
+        retry_resp.json::<Value>().await.unwrap()["name"],
+        "重试恢复标题"
+    );
     server_epoch.shutdown().await;
 
     // 3. Real RuntimeAuxLlmExecutor over local HTTP server verifies end-to-end streaming + zero secret leak
@@ -1018,9 +1112,38 @@ async fn hardening_corrupt_config_app_web_app_roundtrip_idempotency_and_real_exe
         while let Ok((mut stream, _)) = listener.accept().await {
             let cap = cap_clone.clone();
             tokio::spawn(async move {
-                let mut buf = vec![0u8; 64 * 1024];
-                let n = stream.read(&mut buf).await.unwrap_or(0);
-                let req_str = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut header_end: Option<usize> = None;
+                let mut content_length: usize = 0;
+                loop {
+                    let n = stream.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&chunk[..n]);
+                    if header_end.is_none()
+                        && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        let end = pos + 4;
+                        header_end = Some(end);
+                        let headers_str = String::from_utf8_lossy(&raw[..end]);
+                        for line in headers_str.lines() {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                                && let Ok(len) = v.trim().parse::<usize>()
+                            {
+                                content_length = len;
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end
+                        && raw.len() >= end + content_length
+                    {
+                        break;
+                    }
+                }
+                let req_str = String::from_utf8_lossy(&raw).into_owned();
                 cap.lock().unwrap().push(req_str);
                 let chunk1 = json!({
                     "id": "chatcmpl-real-aux",

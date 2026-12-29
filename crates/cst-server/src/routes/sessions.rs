@@ -1150,39 +1150,25 @@ pub async fn handle_sessions_route(
                 pathname,
                 &json!({}),
             );
-            let err_slot: std::sync::Arc<std::sync::Mutex<Option<ApiError>>> =
-                std::sync::Arc::new(std::sync::Mutex::new(None));
-            let err_slot_inner = err_slot.clone();
-            let receipt_res = state
+            state
                 .pool
                 .receipts
-                .once_value_with_acceptance(&key, &signature, mode_guard, || async move {
-                    match run_reset(None).await {
-                        Ok(val) => Ok(val),
-                        Err(api_err) => {
-                            let msg = api_err.message.clone();
-                            *err_slot_inner.lock().expect("err_slot") = Some(api_err);
-                            Err(crate::session::receipts::ReceiptError::Action(msg))
-                        }
-                    }
-                })
-                .await;
-            match receipt_res {
-                Ok(val) => val,
-                Err(crate::session::receipts::ReceiptError::Action(_)) => {
-                    match err_slot.lock().expect("err_slot").take() {
-                        Some(api_err) => return Err(api_err),
-                        None => {
-                            return Err(ApiError::new(
-                                StatusCode::BAD_GATEWAY,
-                                "provider_error",
-                                "生成会话标题失败，请稍后重试。",
-                            ));
-                        }
-                    }
-                }
-                Err(other) => return Err(ApiError::from(other)),
-            }
+                .once_value_with_acceptance_clearing_on_err(
+                    &key,
+                    &signature,
+                    mode_guard,
+                    || async move {
+                        run_reset(None).await.map_err(|api_err| {
+                            crate::session::receipts::ReceiptError::StructuredAction {
+                                status: api_err.status.as_u16(),
+                                code: api_err.code,
+                                message: api_err.message,
+                            }
+                        })
+                    },
+                )
+                .await
+                .map_err(ApiError::from)?
         } else {
             run_reset(Some(mode_guard)).await?
         };

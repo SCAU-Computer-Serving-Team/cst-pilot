@@ -547,6 +547,11 @@ async fn auto_naming_and_manage_mode_alignment(cx: &mut TestAppContext) {
         app.click(cx, "account-menu-settings-btn");
         app.wait_for_element(cx, "settings-auto-naming-row-jsadc", UI)
             .await;
+        app.wait_for(cx, UI, |win, _| {
+            win.try_find("settings-auto-naming-model-trigger")
+                .is_some_and(|el| el.label().is_some_and(|l| l.contains("跟随默认")))
+        })
+        .await;
         app.click(cx, "settings-auto-naming-model-trigger");
         app.wait_for_element(cx, "settings-auto-naming-popover", UI)
             .await;

@@ -59342,7 +59342,7 @@
                                                           "type": "text",
                                                           "id": "ymGAL",
                                                           "name": "生效模型名",
-                                                          "fill": "$text-muted",
+                                                          "fill": "$text-secondary",
                                                           "fontFamily": "Source Han Sans CN",
                                                           "fontSize": "$font-ui",
                                                           "fontWeight": "normal",

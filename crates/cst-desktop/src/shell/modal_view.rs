@@ -33,12 +33,75 @@ impl AppShell {
             scale_factor,
         } = chrome;
         // `384px` Sidebar Batch Delete Confirmation Dialog (`KvvVJ`)
+        let sidebar_delete_nav = crate::theme::kbd_focus::use_dialog_action_nav(
+            "sidebar-batch-delete",
+            self.sidebar_batch_delete_confirm.is_some(),
+            0,
+            window,
+            cx,
+        );
         if let Some(ref confirm_state) = self.sidebar_batch_delete_confirm {
             let count = confirm_state.targets.len().max(1);
             let ent_cancel = entity.clone();
             let ent_backdrop = entity.clone();
-            let ent_esc = entity.clone();
             let ent_confirm = entity.clone();
+            let on_cancel_rc: crate::theme::kbd_focus::DialogActionCallback =
+                Rc::new(move |w, cx| {
+                    ent_cancel.update(cx, |this, cx| {
+                        let _ = this.dismiss_topmost_surface(w, cx);
+                    });
+                });
+            let on_confirm_rc: crate::theme::kbd_focus::DialogActionCallback =
+                Rc::new(move |w, cx| {
+                    ent_confirm.update(cx, |this, cx| {
+                        let Some(confirm) = this.sidebar_batch_delete_confirm.take() else {
+                            return;
+                        };
+                        if confirm.clear_batch_mode {
+                            this.sidebar_selected_ids.clear();
+                            this.sidebar_batch_mode = false;
+                        } else {
+                            for id in &confirm.targets {
+                                this.sidebar_selected_ids.remove(id);
+                            }
+                        }
+                        this.restore_surface_focus(confirm.prior_focus, w, cx);
+                        this.all_sessions_view.update(cx, |view, cx| {
+                            view.delete_sessions_optimistic(confirm.targets, true, cx);
+                        });
+                        cx.notify();
+                    });
+                });
+            let confirm_focus = sidebar_delete_nav.fallback_focus(1, cx);
+            let focuses = [
+                self.sidebar_batch_delete_cancel_focus.clone(),
+                confirm_focus.clone(),
+            ];
+            sidebar_delete_nav.clear_tracker(cx);
+            let kbd_active = sidebar_delete_nav.is_keyboard_active(cx);
+            let tracker_cancel = sidebar_delete_nav.tracker(cx);
+            let tracker_confirm = sidebar_delete_nav.tracker(cx);
+            let kbd_overlay = sidebar_delete_nav.render_overlay(
+                kbd_style,
+                &focuses,
+                [
+                    crate::theme::kbd_focus::KbdTone::Neutral,
+                    crate::theme::kbd_focus::KbdTone::Danger,
+                ],
+                false,
+                &palette,
+                window,
+                cx,
+            );
+            let nav_move = sidebar_delete_nav.clone();
+            let nav_key = sidebar_delete_nav.clone();
+            let nav_click_cancel = sidebar_delete_nav.clone();
+            let nav_click_confirm = sidebar_delete_nav.clone();
+            let key_cancel = Rc::clone(&on_cancel_rc);
+            let key_confirm = Rc::clone(&on_confirm_rc);
+            let click_cancel = Rc::clone(&on_cancel_rc);
+            let click_confirm = Rc::clone(&on_confirm_rc);
+
             let card = render_frosted_surface(
                 "sidebar-batch-delete-modal",
                 FrostedGlassSpec::modal(&palette, 8.0),
@@ -60,15 +123,21 @@ impl AppShell {
             .flex_col()
             .gap(space::MD)
             .on_key_down(move |ev: &gpui::KeyDownEvent, w, cx| {
-                if ev.keystroke.key.as_str() == "escape" {
+                if nav_key.handle_key_down(
+                    ev,
+                    &focuses,
+                    false,
+                    key_cancel.as_ref(),
+                    key_confirm.as_ref(),
+                    w,
+                    cx,
+                ) {
                     cx.stop_propagation();
-                    ent_esc.update(cx, |this, cx| {
-                        let _ = this.dismiss_topmost_surface(w, cx);
-                    });
                 }
             })
             .child(
                 div()
+                    .relative()
                     .flex()
                     .flex_col()
                     .gap(space::SM)
@@ -96,6 +165,7 @@ impl AppShell {
             )
             .child(
                 div()
+                    .relative()
                     .flex()
                     .items_center()
                     .justify_end()
@@ -105,6 +175,7 @@ impl AppShell {
                             .id("sidebar-cancel-batch-delete-btn")
                             .test_support()
                             .track_focus(&self.sidebar_batch_delete_cancel_focus)
+                            .tab_index(0)
                             .a11y_button("sidebar-cancel-batch-delete-btn", "取消")
                             .h(height::CONTROL)
                             .px(space::MD)
@@ -116,18 +187,22 @@ impl AppShell {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .hover(|s| s.bg(palette.bg_item_hover))
+                            .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_hover)))
                             .on_click(move |_, w, cx| {
-                                ent_cancel.update(cx, |this, cx| {
-                                    let _ = this.dismiss_topmost_surface(w, cx);
-                                });
+                                nav_click_cancel.clear_keyboard(w, cx);
+                                click_cancel(w, cx);
                             })
-                            .child(cjk_inline_label("取消")),
+                            .child(cjk_inline_label("取消"))
+                            .on_prepaint(move |bounds, _, _| {
+                                tracker_cancel.set(0, bounds);
+                            }),
                     )
                     .child(
                         apply_scale(div(), scale::UI_MEDIUM)
                             .id("sidebar-confirm-batch-delete-btn")
                             .test_support()
+                            .track_focus(&confirm_focus)
+                            .tab_index(0)
                             .a11y_button("sidebar-confirm-batch-delete-btn", "确认删除")
                             .h(height::CONTROL)
                             .px(space::LG)
@@ -137,30 +212,17 @@ impl AppShell {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .hover(|s| s.opacity(0.9))
+                            .when(!kbd_active, |el| el.hover(|s| s.opacity(0.9)))
                             .on_click(move |_, w, cx| {
-                                ent_confirm.update(cx, |this, cx| {
-                                    let Some(confirm) = this.sidebar_batch_delete_confirm.take()
-                                    else {
-                                        return;
-                                    };
-                                    if confirm.clear_batch_mode {
-                                        this.sidebar_selected_ids.clear();
-                                        this.sidebar_batch_mode = false;
-                                    } else {
-                                        for id in &confirm.targets {
-                                            this.sidebar_selected_ids.remove(id);
-                                        }
-                                    }
-                                    this.restore_surface_focus(confirm.prior_focus, w, cx);
-                                    this.all_sessions_view.update(cx, |view, cx| {
-                                        view.delete_sessions_optimistic(confirm.targets, true, cx);
-                                    });
-                                    cx.notify();
-                                });
+                                nav_click_confirm.clear_keyboard(w, cx);
+                                click_confirm(w, cx);
                             })
-                            .child(cjk_inline_label("确认删除")),
-                    ),
+                            .child(cjk_inline_label("确认删除"))
+                            .on_prepaint(move |bounds, _, _| {
+                                tracker_confirm.set(1, bounds);
+                            }),
+                    )
+                    .child(kbd_overlay),
             );
             root = root.child(
                 render_frosted_scrim(
@@ -180,6 +242,7 @@ impl AppShell {
                 .items_center()
                 .justify_center()
                 .occlude()
+                .on_mouse_move(move |ev, w, cx| nav_move.handle_mouse_move(ev, w, cx))
                 .on_mouse_down(gpui::MouseButton::Left, move |_, w, cx| {
                     ent_backdrop.update(cx, |this, cx| {
                         let _ = this.dismiss_topmost_surface(w, cx);
@@ -199,6 +262,7 @@ impl AppShell {
         // `384px` Title Generation / AI Rename Failure Dialog (`K3x72`)
         if let Some(ref tf_state) = self.title_failure_modal {
             self.last_title_failure = Some(tf_state.clone());
+            self.last_title_failure_scroll_y = self.title_failure_list_scroll.offset().y;
         }
         let title_failure_p = motion::surface_presence(
             "title-failure-scrim-p",
@@ -218,6 +282,7 @@ impl AppShell {
                 scale_factor,
                 &self.title_failure_trap_focus,
                 &self.title_failure_ok_focus,
+                &self.title_failure_list_scroll,
                 move |w, cx| {
                     ent_dismiss.update(cx, |this, cx| {
                         let _ = this.dismiss_topmost_surface(w, cx);
@@ -231,6 +296,7 @@ impl AppShell {
                 root = root.child(render_title_failure_dialog_inert(
                     tf_state,
                     title_failure_p,
+                    self.last_title_failure_scroll_y,
                     &palette,
                     transparency_enabled,
                     scale_factor,
@@ -238,6 +304,9 @@ impl AppShell {
             }
         } else {
             self.last_title_failure = None;
+            self.last_title_failure_scroll_y = px(0.0);
+            self.title_failure_list_scroll
+                .set_offset(gpui::point(px(0.0), px(0.0)));
         }
 
         // `384px` Missing Key Dialog (`e7fEty`)

@@ -146,6 +146,9 @@ pub fn general_row_track_key(
 
 pub struct AutoNamingControlProps<'a> {
     pub settings: &'a AutoNamingSettingsDto,
+    pub loaded: bool,
+    pub loading: bool,
+    pub load_error: Option<&'a str>,
     pub available_models: &'a [ModelChoiceDto],
     pub fallback_default_name: SharedString,
     pub dropdown_open: bool,
@@ -1280,7 +1283,8 @@ fn render_auto_naming_row(
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
-    let dropdown_open = props.dropdown_open;
+    let has_load_error = props.load_error.is_some();
+    let dropdown_open = props.dropdown_open && props.loaded && !has_load_error;
     let pop_p = motion::surface_presence(
         "gen-auto-naming-pop-p",
         dropdown_open,
@@ -1288,25 +1292,40 @@ fn render_auto_naming_row(
         window,
         cx,
     );
-    let (primary_label, secondary_label) = format_auto_naming_trigger_labels(
-        props.settings,
-        props.available_models,
-        props.fallback_default_name.as_ref(),
-    );
+    let (primary_label, secondary_label) = if has_load_error {
+        ("读取失败".to_owned(), "点击重试".to_owned())
+    } else if !props.loaded {
+        (
+            if props.loading {
+                "加载中…".to_owned()
+            } else {
+                "未加载".to_owned()
+            },
+            String::new(),
+        )
+    } else {
+        format_auto_naming_trigger_labels(
+            props.settings,
+            props.available_models,
+            props.fallback_default_name.as_ref(),
+        )
+    };
     let aria_label = if secondary_label.is_empty() {
         format!("自动命名模型：{primary_label}")
     } else {
         format!("自动命名模型：{primary_label} {secondary_label}")
     };
-    let chev = motion::animated_chevron(
-        "gen-auto-naming-chev",
-        dropdown_open,
-        true,
-        px(14.0),
-        palette.text_muted,
-        window,
-        cx,
-    );
+    let chev = (!has_load_error && props.loaded).then(|| {
+        motion::animated_chevron(
+            "gen-auto-naming-chev",
+            dropdown_open,
+            true,
+            px(14.0),
+            palette.text_muted,
+            window,
+            cx,
+        )
+    });
     let tr_trigger = row_tracker.clone();
     let on_toggle = Rc::clone(&props.on_toggle_dropdown);
 
@@ -1353,16 +1372,26 @@ fn render_auto_naming_row(
                 .gap(space::TIGHT)
                 .child(
                     apply_scale(div(), scale::UI_MEDIUM)
-                        .text_color(palette.text_primary)
+                        .text_color(if has_load_error {
+                            palette.status_danger
+                        } else if !props.loaded {
+                            palette.text_secondary
+                        } else {
+                            palette.text_primary
+                        })
                         .child(inline_label_aligned(primary_label)),
                 )
                 .children((!secondary_label.is_empty()).then(|| {
                     apply_scale(div(), scale::UI)
-                        .text_color(palette.text_muted)
+                        .text_color(if has_load_error {
+                            palette.accent_ink
+                        } else {
+                            palette.text_secondary
+                        })
                         .child(inline_label_aligned(secondary_label))
                 })),
         )
-        .child(chev);
+        .children(chev);
 
     let dropdown_opt = (dropdown_open || pop_p > 0.001).then(|| {
         props.menu_tracker.clear();

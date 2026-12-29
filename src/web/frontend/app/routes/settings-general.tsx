@@ -334,7 +334,7 @@ export default function GeneralSettings() {
 								aria-haspopup="listbox"
 								aria-expanded={autoNamingOpen}
 								aria-label={triggerAriaLabel}
-								disabled={!autoNaming}
+								disabled={!autoNaming && !autoNamingState.error}
 								onKeyDown={(event) => {
 									if (autoNamingOpen || event.nativeEvent.isComposing || event.keyCode === 229) return;
 									if (event.altKey && event.key === "ArrowDown" && autoNaming) {
@@ -356,14 +356,17 @@ export default function GeneralSettings() {
 									}
 								}}
 								onClick={() => {
-									if (!autoNaming) return;
+									if (!autoNaming) {
+										if (autoNamingState.error) void autoNamingState.refresh();
+										return;
+									}
 									setAutoNamingOpen((open) => !open);
 								}}
 							>
 								<span className="settings-autonaming-trigger-main">
 									{!autoNaming ? (
 										<span className="settings-autonaming-meta">
-											{autoNamingState.error ? "读取失败" : "加载中…"}
+											{autoNamingState.error ? "读取失败 · 点击重试" : "加载中…"}
 										</span>
 									) : followingDefault ? (
 										<>
@@ -432,7 +435,20 @@ export default function GeneralSettings() {
 											)}
 										</button>
 										<hr className="menu-sep" />
-										{availableModels.length === 0 ? (
+										{modelsState.loading && !modelsState.data ? (
+											<p className="settings-autonaming-empty">正在加载模型列表…</p>
+										) : modelsState.error && !modelsState.data ? (
+											<div className="settings-autonaming-error" role="alert">
+												<span>模型列表加载失败</span>
+												<button
+													type="button"
+													className="btn-ghost settings-autonaming-retry"
+													onClick={() => void modelsState.refresh()}
+												>
+													重试
+												</button>
+											</div>
+										) : availableModels.length === 0 ? (
 											<p className="settings-autonaming-empty">暂未配置可用模型</p>
 										) : (
 											availableModels.map((item) => {

@@ -287,6 +287,7 @@ impl AppShell {
             missing_voice_pack_cancel_focus: cx.focus_handle().tab_stop(true),
             title_failure_trap_focus: cx.focus_handle(),
             title_failure_ok_focus: cx.focus_handle().tab_stop(true),
+            title_failure_list_scroll: gpui::ScrollHandle::new(),
             last_title_failure_seq: initial_title_failure_seq,
             voice_settings: cst_client::VoiceSettingsDto::default(),
             observed_voice_settings_rev: None,
@@ -358,6 +359,7 @@ impl AppShell {
             last_missing_key: None,
             last_missing_voice_pack: None,
             last_title_failure: None,
+            last_title_failure_scroll_y: px(0.0),
             ai_rename_in_flight: BTreeSet::new(),
             ai_rename_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 title_failure_modal::AI_RENAME_BATCH_CONCURRENCY,
@@ -775,7 +777,9 @@ impl AppShell {
                             apply_desktop_theme(this.theme_preference, Some(window), None, cx);
                         }
                     }
-                    if prev_mode != this.snapshot.channel_mode {
+                    if prev_snap.channel_mode_revision != this.snapshot.channel_mode_revision
+                        || prev_mode != this.snapshot.channel_mode
+                    {
                         this.ai_rename_epoch_tx
                             .send_modify(|e| *e = e.wrapping_add(1));
                         if this.snapshot.channel_mode == ChannelModeDto::WebActive {
@@ -805,21 +809,28 @@ impl AppShell {
                                 this.web_lock_prior_focus = window.focused(cx);
                                 this.web_lock_switch_focus.focus(window, cx);
                             }
-                        } else if prev_mode == ChannelModeDto::WebActive {
+                        } else {
+                            // Handles both WebActive -> AppActive and coalesced App -> Web -> App switches.
+                            this.title_failure_modal = None;
+                            this.last_title_failure = None;
+                            this.sidebar_batch_delete_confirm = None;
                             this.refresh_voice_settings_async(cx);
                             this.settings_view
                                 .update(cx, |sv, cx| sv.sync_from_snapshot(cx));
-                            if this.shows_tui() {
-                                this.tui_view
-                                    .update(cx, |tv, cx| tv.set_surface_visible(true, cx));
-                            }
-                            let prior = this.web_lock_prior_focus.take();
-                            if this.exit_dialog.is_none() {
-                                this.restore_surface_focus(prior, window, cx);
-                            }
-                            if !window.is_window_active() {
-                                window.activate_window();
-                                let _ = cst_capture::bring_pid_window_to_front(std::process::id());
+                            if prev_mode == ChannelModeDto::WebActive {
+                                if this.shows_tui() {
+                                    this.tui_view
+                                        .update(cx, |tv, cx| tv.set_surface_visible(true, cx));
+                                }
+                                let prior = this.web_lock_prior_focus.take();
+                                if this.exit_dialog.is_none() {
+                                    this.restore_surface_focus(prior, window, cx);
+                                }
+                                if !window.is_window_active() {
+                                    window.activate_window();
+                                    let _ =
+                                        cst_capture::bring_pid_window_to_front(std::process::id());
+                                }
                             }
                         }
                     }

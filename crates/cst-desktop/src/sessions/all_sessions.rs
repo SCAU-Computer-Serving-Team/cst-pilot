@@ -653,9 +653,9 @@ impl AllSessionsView {
             cx.notify();
             return;
         }
-        self.rename_prior_focus = window
-            .focused(cx)
-            .filter(|f| self.focus.contains(f, window));
+        self.rename_prior_focus = window.focused(cx).filter(|f| {
+            self.focus.contains(f, window) && !self.context_menu_focus.contains(f, window)
+        });
         self.renaming_session_id = Some(session_id);
         let input = cx.new(|cx| {
             let mut state = InputState::new(window, cx).placeholder("输入会话标题…");
@@ -1329,16 +1329,14 @@ impl AllSessionsView {
                 .test_support()
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.context_menu = None;
-                        cx.notify();
+                    cx.listener(|this, _, window, cx| {
+                        this.close_context_menu_restore_focus(window, cx);
                     }),
                 )
                 .on_mouse_down(
                     MouseButton::Right,
-                    cx.listener(|this, _, _, cx| {
-                        this.context_menu = None;
-                        cx.notify();
+                    cx.listener(|this, _, window, cx| {
+                        this.close_context_menu_restore_focus(window, cx);
                     }),
                 )
                 .into_any_element()

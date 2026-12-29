@@ -279,8 +279,8 @@ pub fn redact_sensitive_text(raw: &str) -> String {
         .map(|c| if c.is_control() && c != '\n' { ' ' } else { c })
         .collect();
     let masked = cst_collect::mask_bitlocker_recovery_passwords(&cleaned);
-    let redacted = cst_collect::redact_hard_credentials(&masked);
-    redact_extra_credentials(&redacted)
+    let extra = redact_extra_credentials(&masked);
+    cst_collect::redact_hard_credentials(&extra)
 }
 
 /// Collects providers that cannot currently authenticate (marked invalid or holding a locally

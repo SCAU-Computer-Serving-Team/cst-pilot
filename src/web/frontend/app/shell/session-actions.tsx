@@ -163,6 +163,7 @@ export function useSessionActions(
 
 	function aiRenameSingle(session: { id: string; title: string }) {
 		setMenu(null);
+		focusSession(session.id);
 		shell?.runAiRename([{ id: session.id, title: session.title }]);
 	}
 
@@ -170,6 +171,7 @@ export function useSessionActions(
 		const targets = resolveBatchMenuTargets(sessions, management.selection, clicked);
 		setMenu(null);
 		management.finish();
+		focusSession(clicked.id);
 		shell?.runAiRename(targets);
 	}
 

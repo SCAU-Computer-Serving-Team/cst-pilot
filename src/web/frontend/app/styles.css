@@ -1516,7 +1516,9 @@ a.context-more[target="_blank"] { cursor: pointer; }
 .exit-dialog > p { margin:0 0 var(--space-component); font-size:var(--font-ui); line-height: var(--line-ui); color:var(--text-primary); }
 .exit-dialog .exit-description { color:var(--text-secondary); font-size:var(--font-ui); line-height: var(--line-ui); overflow-wrap: anywhere; }
 .exit-dialog .title-failure-session { margin: 0 0 var(--space-tight); color: var(--text-primary); font-size: var(--font-ui); font-weight: 500; line-height: var(--line-ui); overflow-wrap: anywhere; }
-.title-failure-list { margin: 0 0 var(--space-component); padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--space-inline); max-height: 220px; overflow-y: auto; }
+.title-failure-list-region { margin: 0 0 var(--space-component); max-height: 220px; overflow-y: auto; border-radius: var(--radius-control); }
+.title-failure-list-region:focus-visible { outline: none; box-shadow: var(--focus-shadow); }
+.title-failure-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--space-inline); }
 .title-failure-list li { display: flex; flex-direction: column; gap: 2px; padding-bottom: var(--space-inline); border-bottom: 1px solid var(--border-subtle); font-size: var(--font-ui); line-height: var(--line-ui); overflow-wrap: anywhere; }
 .title-failure-list li:last-child { padding-bottom: 0; border-bottom: 0; }
 .title-failure-list strong { color: var(--text-primary); font-weight: 500; }
