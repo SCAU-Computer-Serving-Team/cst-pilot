@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -128,4 +128,71 @@ test("深色模式瞬态令牌与 storybook.html:237-264 精确对齐", () => {
 	const kbdSystemDark = parseCssBlock(kbdCss.slice(kbdSystemStart), ':root[data-theme="system"]');
 	assert.equal(kbdDark.get("kbd-bracket-color"), "rgba(242, 242, 246, 0.80)");
 	assert.equal(kbdSystemDark.get("kbd-bracket-color"), "rgba(242, 242, 246, 0.80)");
+});
+
+function collectCssFiles(dir: string): string[] {
+	const files: string[] = [];
+	for (const entry of readdirSync(dir, { withFileTypes: true })) {
+		const full = join(dir, entry.name);
+		if (entry.isDirectory()) {
+			files.push(...collectCssFiles(full));
+		} else if (entry.isFile() && entry.name.endsWith(".css")) {
+			files.push(full);
+		}
+	}
+	return files;
+}
+
+test("W-39: 字体栈剔除冗余 Microsoft YaHei、清理无引用旧兼容别名并禁绝 transition: all", () => {
+	const tokensCss = normalizeLf(readFileSync(resolve(appDir, "tokens.css"), "utf8"));
+	const rootVars = parseCssBlock(tokensCss, ":root {");
+	assert.equal(
+		rootVars.get("font-sans")?.includes("Microsoft YaHei"),
+		false,
+		"--font-sans 不应包含冗余 Microsoft YaHei",
+	);
+	assert.equal(
+		rootVars.get("font-mono")?.includes("Microsoft YaHei"),
+		false,
+		"--font-mono 不应包含冗余 Microsoft YaHei",
+	);
+
+	for (const removed of [
+		"app-ink",
+		"app-muted",
+		"chat-bg",
+		"chat-muted",
+		"login-card",
+		"settings-surface",
+		"tabs-dur",
+		"duration-slow",
+		"control-inline",
+		"bg-image-badge",
+	]) {
+		assert.equal(
+			new RegExp(`--${removed}\\s*:`).test(tokensCss),
+			false,
+			`tokens.css 不应保留已清理的无引用别名 --${removed}`,
+		);
+	}
+
+	for (const cssFile of collectCssFiles(appDir)) {
+		const content = readFileSync(cssFile, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+		assert.equal(
+			/\btransition(?:-property)?\s*:\s*all\b/i.test(content),
+			false,
+			`${cssFile} 存在禁止的 transition: all`,
+		);
+	}
+
+	const stylesCss = readFileSync(resolve(appDir, "styles.css"), "utf8");
+	for (const selector of [
+		'[data-slot="list-box-item-indicator--checkmark"]',
+		'[data-slot="menu-item-indicator--checkmark"]',
+		'[data-slot="menu-item-indicator--dot"]',
+		".slider .slider__thumb::after",
+		'[data-slot="checkbox-default-indicator--checkmark"]',
+	]) {
+		assert.ok(stylesCss.includes(selector), `styles.css 应显式覆盖 HeroUI 过渡选择器：${selector}`);
+	}
 });

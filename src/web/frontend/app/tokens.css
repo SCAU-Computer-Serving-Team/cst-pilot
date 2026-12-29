@@ -19,9 +19,7 @@
 @property --duration-medium { syntax: "<time>"; inherits: true; initial-value: 340ms; }
 @property --duration-micro { syntax: "<time>"; inherits: true; initial-value: 80ms; }
 @property --duration-stagger { syntax: "<time>"; inherits: true; initial-value: 40ms; }
-@property --duration-slow { syntax: "<time>"; inherits: true; initial-value: 400ms; }
 @property --duration-very-slow { syntax: "<time>"; inherits: true; initial-value: 500ms; }
-@property --tabs-dur { syntax: "<time>"; inherits: true; initial-value: 240ms; }
 @property --acc-expand { syntax: "<time>"; inherits: true; initial-value: 240ms; }
 @property --acc-collapse { syntax: "<time>"; inherits: true; initial-value: 150ms; }
 @property --acc-chevron { syntax: "<time>"; inherits: true; initial-value: 240ms; }
@@ -61,8 +59,8 @@
   --font-hero: 40px;
 
   /* --- B. 字体栈与动效时长/曲线/微缩放（严格对齐 design/storybook.html） --- */
-  --font-sans: "Source Han Sans CN", -apple-system, BlinkMacSystemFont, "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
-  --font-mono: "JetBrainsMonoNL Nerd Font Mono", "JetBrains Mono", "Cascadia Mono", Consolas, "Source Han Sans CN", "Noto Sans SC", "Microsoft YaHei", monospace;
+  --font-sans: "Source Han Sans CN", -apple-system, BlinkMacSystemFont, "Noto Sans SC", system-ui, sans-serif;
+  --font-mono: "JetBrainsMonoNL Nerd Font Mono", "JetBrains Mono", "Cascadia Mono", Consolas, "Source Han Sans CN", "Noto Sans SC", monospace;
 
   --motion-scale: 1;
   --instant: 0ms;
@@ -84,111 +82,30 @@
   --scale-press: 0.97;
   --scale-modal: 0.96;
 
-  /* --- C. 过渡期非色值与语义别名（阶段 2–5 逐模块清理后移除） --- */
+  /* --- C. 仍被引用的派生排版/动效令牌（已清理全部零引用旧兼容别名） --- */
   --line-caption: 16px;
   --line-ui: 20px;
   --line-body: 24px;
   --line-title: 28px;
-  --line-display: 32px;
 
-  --icon-inline: 14px;
   --icon-body: 16px;
-  --icon-menu: 18px;
-  --icon-header: 22px;
 
   --duration-micro: calc(80ms * var(--motion-scale));
   --duration-stagger: calc(40ms * var(--motion-scale));
-  --duration-slow: calc(400ms * var(--motion-scale));
   --duration-very-slow: calc(500ms * var(--motion-scale));
   --ease-linear: linear;
-  --ease-bounce: var(--ease-spring);
-  --ease-bounce-strong: cubic-bezier(0.34, 1.36, 0.64, 1);
 
-  --login-unit: min(0.9px, calc(90vh / 1080), calc((100vw - 48px) / 1080));
   --page-transition-time-scale: 1;
   --distance-micro: 4px;
-  --distance-small: 6px;
   --distance-base: 8px;
   --distance-medium: 12px;
   --distance-large: 30px;
-  --scale-large: var(--scale-modal);
-  --scale-medium: var(--scale-press);
   --scale-small: 0.98;
   --scale-tiny: 0.99;
 
-  --control-inline: var(--h-inline);
-  --control: var(--h-compact);
-  --control-lg: var(--h-control);
-  --control-field: var(--h-field);
-  --control-menu: var(--h-field);
-
-  --radius-menu: var(--radius-row);
   --radius-composer: var(--radius-row);
-  --radius-card: var(--radius-special);
-  --radius-panel: var(--radius-special);
-
-  --app-ink: var(--text-primary);
-  --app-muted: var(--text-secondary);
-  --app-sidebar: var(--bg-shell);
-  --app-sidebar-border: var(--border-subtle);
-  --app-hover: var(--bg-hover);
-  --app-selected: var(--bg-item-active);
-  --app-pressed: var(--bg-active-press);
-  --app-composer: var(--bg-workspace);
-  --app-control: var(--bg-workspace);
-  --app-send: var(--accent-solid);
-  --app-send-icon: var(--text-on-accent);
-  --app-send-hover: var(--accent-solid-hover);
-  --app-send-pressed: var(--accent-solid-hover);
-  --app-focus: var(--accent-ink);
-  --app-device: var(--bg-surface);
-  --app-track: var(--bg-surface);
-
-  --chat-bg: var(--bg-workspace);
-  --chat-sidebar: var(--bg-shell);
-  --chat-header: color-mix(in srgb, var(--bg-workspace) 95%, transparent);
-  --chat-ink: var(--text-primary);
-  --chat-muted: var(--text-secondary);
-  --chat-border: var(--border-subtle);
-  --chat-input-border: var(--border-strong);
-  --chat-bubble: var(--bg-surface);
-  --chat-row: var(--bg-glass);
-  --chat-tool: var(--accent-ink);
-  --chat-success: var(--status-success);
-
-  --notice-bg: var(--bg-glass);
-  --notice-danger: var(--status-danger);
-  --notice-warning: var(--status-warning);
-
-  --login-card: var(--bg-glass);
-  --login-switch: var(--bg-surface);
-  --login-selected: var(--craft-bg-thumb);
-  --login-input-bg: var(--bg-workspace);
-  --air-fallback: var(--sky-fallback);
-
-  --settings-surface: var(--bg-workspace);
-  --settings-segment-on: var(--craft-bg-thumb);
-  --settings-ok-bg: var(--status-success-tint);
-  --settings-ok-tx: var(--status-success);
-  --settings-warn-bg: var(--status-warning-tint);
-  --settings-warn-tx: var(--status-warning);
-  --settings-danger-tx: var(--status-danger);
-
-  --tool-danger: var(--status-danger);
-  --tool-raw: var(--bg-surface);
-  --tree-line: var(--border-strong);
-  --tree-summary: var(--status-warning);
   --primary: var(--accent-solid);
 
-  --shadow-menu: var(--craft-lift);
-  --shadow-dialog: var(--craft-stack);
-
-  --tabs-dur: var(--normal);
-  --tabs-ease: var(--ease-in-out);
-  --tabs-text-muted: var(--text-secondary);
-  --tabs-text-active: var(--text-primary);
-  --tabs-bar-bg: var(--craft-bg-recess);
-  --tabs-pill-bg: var(--craft-bg-thumb);
   --acc-expand: var(--normal);
   --acc-collapse: var(--fast);
   --acc-chevron: var(--normal);
@@ -285,12 +202,15 @@
   --focus-shadow: 0 0 0 1px rgba(17, 17, 20, 0.03), 0 2px 8px 1px rgba(17, 17, 20, 0.055);
   --running-glyph-target: #FFFFFF;
   --home-footnote-webgl: #4A4A52;
-  --bg-image-badge: rgba(17, 17, 20, 0.75);
-  --bg-image-badge-solid: #111114;
-  --context-cat-tools: var(--accent-solid);
+  --context-cat-sys: #5F676C;
+  --context-cat-tool-def: #7F888C;
+  --context-cat-skill: #20A655;
+  --context-cat-inject: #9776E5;
+  --context-cat-summary: #DF9520;
   --context-cat-dialog: #688FF8;
-  --context-cat-sys: #9776E5;
-  --context-cat-inject: #DF9520;
+  --context-cat-thinking: #7785DE;
+  --context-cat-tool-call: #3493FB;
+  --context-cat-tool-result: #1A4BE0;
 
   /* 静态着色回退渐变（无 WebGL / 上下文丢失时保持 ≥4.5:1 对比度） */
   --home-fallback: linear-gradient(180deg, #1E2A6C 0%, #3B4EA8 35%, #6072AB 100%);
@@ -364,12 +284,15 @@
   --focus-shadow: 0 0 0 1px rgba(242, 242, 246, 0.05), 0 2px 10px 1px rgba(242, 242, 246, 0.06);
   --running-glyph-target: #0D0D14;
   --home-footnote-webgl: var(--text-secondary);
-  --bg-image-badge: rgba(17, 17, 20, 0.75);
-  --bg-image-badge-solid: #111114;
-  --context-cat-tools: var(--accent-solid);
+  --context-cat-sys: #AAB3B7;
+  --context-cat-tool-def: #7F888C;
+  --context-cat-skill: #3CB264;
+  --context-cat-inject: #9776E5;
+  --context-cat-summary: #E4A247;
   --context-cat-dialog: #77B4FF;
-  --context-cat-sys: #9776E5;
-  --context-cat-inject: var(--status-warning);
+  --context-cat-thinking: #7785DE;
+  --context-cat-tool-call: #3493FB;
+  --context-cat-tool-result: #3B6BF5;
 
   --home-fallback: linear-gradient(180deg, #1B223D 0%, #16161D 100%);
   --sky-fallback: linear-gradient(180deg, #4A5AA0 0%, #2D3664 55%, #16161D 100%);
@@ -444,12 +367,15 @@
     --focus-shadow: 0 0 0 1px rgba(242, 242, 246, 0.05), 0 2px 10px 1px rgba(242, 242, 246, 0.06);
     --running-glyph-target: #0D0D14;
     --home-footnote-webgl: var(--text-secondary);
-    --bg-image-badge: rgba(17, 17, 20, 0.75);
-    --bg-image-badge-solid: #111114;
-    --context-cat-tools: var(--accent-solid);
+    --context-cat-sys: #AAB3B7;
+    --context-cat-tool-def: #7F888C;
+    --context-cat-skill: #3CB264;
+    --context-cat-inject: #9776E5;
+    --context-cat-summary: #E4A247;
     --context-cat-dialog: #77B4FF;
-    --context-cat-sys: #9776E5;
-    --context-cat-inject: var(--status-warning);
+    --context-cat-thinking: #7785DE;
+    --context-cat-tool-call: #3493FB;
+    --context-cat-tool-result: #3B6BF5;
 
     --home-fallback: linear-gradient(180deg, #1B223D 0%, #16161D 100%);
     --sky-fallback: linear-gradient(180deg, #4A5AA0 0%, #2D3664 55%, #16161D 100%);

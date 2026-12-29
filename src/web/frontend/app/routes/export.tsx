@@ -1,4 +1,4 @@
-import { ArrowLeft, Download } from "lucide-react";
+import { ArrowLeft, CircleAlert, Download, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { apiJson, sessionPath } from "../data/api";
@@ -42,7 +42,7 @@ function initialOptions(): ExportOptions {
 				? "dark"
 				: "light",
 		includeThinking: false,
-		includeTools: false,
+		includeTools: true,
 	};
 }
 
@@ -156,6 +156,10 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 		};
 	}, [result]);
 	const running = busy || result?.status === "queued" || result?.status === "rendering";
+	const failedMessage = !running
+		? error || (result?.status === "failed" ? (result.error?.message ?? "导出未完成") : "")
+		: "";
+	const isFailed = Boolean(failedMessage);
 	const isImageExport = options.format !== "html";
 	const isJpeg = options.format === "jpeg";
 	const hasOpenButton = result?.status === "completed";
@@ -417,35 +421,34 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 							</label>
 						</div>
 					</fieldset>
-					<button
-						ref={setItemRef("save")}
-						type="button"
-						className="tier-1-btn-primary export-generate"
-						disabled={!snapshot || previewPending}
-						aria-disabled={running || undefined}
-						onClick={() => {
-							if (running) return;
-							clearKeyboard();
-							void generate();
-						}}
-					>
-						<Download size={16} aria-hidden="true" />
-						{running ? "正在生成…" : "生成并保存"}
-					</button>
-					{error && (
-						<ErrorNotice
-							message={error}
-							onRetry={() => {
-								if (result && result.status !== "failed") {
+					<div className="export-submit-group">
+						<button
+							ref={setItemRef("save")}
+							type="button"
+							className="tier-1-btn-primary export-generate"
+							disabled={!snapshot || previewPending}
+							aria-disabled={running || undefined}
+							onClick={() => {
+								if (running) return;
+								clearKeyboard();
+								if (error && result && result.status !== "failed") {
 									setError("");
 									setResult({ ...result });
-								} else void generate();
+								} else {
+									void generate();
+								}
 							}}
-						/>
-					)}
-					{result?.status === "failed" && (
-						<ErrorNotice message={result.error?.message ?? "导出未完成"} onRetry={() => void generate()} />
-					)}
+						>
+							{isFailed ? <RefreshCw size={16} aria-hidden="true" /> : <Download size={16} aria-hidden="true" />}
+							{running ? "正在生成…" : isFailed ? "重新生成" : "生成并保存"}
+						</button>
+						{isFailed && (
+							<p className="export-inline-error" role="alert">
+								<CircleAlert size={14} aria-hidden="true" />
+								<span>{failedMessage}</span>
+							</p>
+						)}
+					</div>
 					{result?.status === "completed" && (
 						<ExportResult key={result.id} result={result} openButtonRef={setItemRef("open")} />
 					)}

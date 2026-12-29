@@ -42,8 +42,9 @@ import { WorkspaceShellProvider } from "../shell/workspace-shell-context";
 
 /** 侧栏折叠偏好：1 = 收起，0 = 展开；无记录时按窗口宽度定初值。 */
 const SIDEBAR_KEY = "cst-ui-sidebar";
-/** 半屏（≤960px）侧栏改为浮层盖在内容上，收起时不占布局位。 */
+/** 半屏（≤960px）对话页侧栏改为浮层盖在内容上；设置页在 761–960px 保持展开，≤760px 才切换浮层。 */
 const NARROW_QUERY = "(max-width: 960px)";
+const MOBILE_QUERY = "(max-width: 760px)";
 
 function useMediaQuery(query: string) {
 	const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
@@ -237,21 +238,31 @@ export default function WorkspaceLayout() {
 		if (!homeTransition) setSettledHome(home);
 	}, [home, homeTransition]);
 	const narrow = useMediaQuery(NARROW_QUERY);
-	const mobile = useMediaQuery("(max-width: 760px)");
+	const mobile = useMediaQuery(MOBILE_QUERY);
+	const userToggledSidebarRef = useRef(false);
 	const [collapsed, setCollapsed] = useState(() => {
 		const stored = localStorage.getItem(SIDEBAR_KEY);
 		if (stored) return stored === "1";
-		return window.matchMedia(NARROW_QUERY).matches;
+		return window.matchMedia(settings ? MOBILE_QUERY : NARROW_QUERY).matches;
 	});
+	const prevSettingsRef = useRef(settings);
 	useEffect(() => {
-		localStorage.setItem(SIDEBAR_KEY, collapsed ? "1" : "0");
-	}, [collapsed]);
+		const wasSettings = prevSettingsRef.current;
+		prevSettingsRef.current = settings;
+		if (!wasSettings && settings && narrow && !mobile && !userToggledSidebarRef.current) {
+			setCollapsed(false);
+		}
+	}, [settings, narrow, mobile]);
 	const motion = useSidebarMotion(collapsed);
 	const captureMotion = motion.capture;
 	const changeCollapsed = useCallback(
-		(value: boolean) => {
+		(value: boolean, persist = true) => {
 			captureMotion();
 			setStartup(false);
+			if (persist) {
+				userToggledSidebarRef.current = true;
+				localStorage.setItem(SIDEBAR_KEY, value ? "1" : "0");
+			}
 			setCollapsed(value);
 		},
 		[captureMotion],
@@ -333,7 +344,7 @@ function WorkspaceShell({
 	routeEntry: boolean;
 	homeExit: boolean;
 	motionRoot: React.RefObject<HTMLDivElement | null>;
-	changeCollapsed: (value: boolean) => void;
+	changeCollapsed: (value: boolean, persist?: boolean) => void;
 }) {
 	const navigate = useNavigate();
 	const sessionsState = useWorkspaceSessions();
@@ -371,13 +382,13 @@ function WorkspaceShell({
 	const paletteNavigatedRef = useRef(false);
 	const prevPaletteOpenRef = useRef(false);
 	const pendingStandbyForkRef = useRef<string | null>(null);
-	const expandSidebar = useCallback(() => changeCollapsed(false), [changeCollapsed]);
+	const expandSidebar = useCallback(() => changeCollapsed(false, !overlayLayout), [changeCollapsed, overlayLayout]);
 	const closeSidebar = useCallback(
 		(restoreFocus: boolean) => {
 			restoreExpandFocusRef.current = restoreFocus;
-			changeCollapsed(true);
+			changeCollapsed(true, !overlayLayout);
 		},
-		[changeCollapsed],
+		[changeCollapsed, overlayLayout],
 	);
 
 	// 全局双快捷面板（Ctrl+P / Ctrl+O）与全局快捷键状态。
@@ -396,6 +407,11 @@ function WorkspaceShell({
 	const forkBusyRef = useRef(false);
 	const exportOpenBusyRef = useRef(false);
 	const aiRenameInFlightRef = useRef(new Set<string>());
+	const [aiRenamingIds, setAiRenamingIds] = useState<ReadonlySet<string>>(() => new Set());
+	const syncAiRenamingIds = useCallback(() => {
+		if (!mountedRef.current) return;
+		setAiRenamingIds(new Set(aiRenameInFlightRef.current));
+	}, []);
 	const aiRenameSchedulerRef = useRef(createAiRenameScheduler(MAX_AI_RENAME_CONCURRENCY));
 	const aiRenameAbortRef = useRef<AbortController | null>(null);
 	const mountedRef = useRef(true);
@@ -434,6 +450,7 @@ function WorkspaceShell({
 				return;
 			}
 			for (const item of eligible) aiRenameInFlightRef.current.add(item.id);
+			syncAiRenamingIds();
 			const originEpoch = channelEpochRef.current;
 			if (!aiRenameAbortRef.current || aiRenameAbortRef.current.signal.aborted) {
 				aiRenameAbortRef.current = new AbortController();
@@ -448,6 +465,11 @@ function WorkspaceShell({
 						onItemSuccess: () => {
 							if (mountedRef.current && !appActiveRef.current && channelEpochRef.current === originEpoch) {
 								void refreshSessions();
+							}
+						},
+						onItemSettled: (id) => {
+							if (aiRenameInFlightRef.current.delete(id)) {
+								syncAiRenamingIds();
 							}
 						},
 					});
@@ -468,22 +490,39 @@ function WorkspaceShell({
 						});
 					}
 				} finally {
-					for (const item of eligible) aiRenameInFlightRef.current.delete(item.id);
+					let changed = false;
+					for (const item of eligible) {
+						if (aiRenameInFlightRef.current.delete(item.id)) changed = true;
+					}
+					if (changed) syncAiRenamingIds();
 				}
 			})();
 		},
-		[preview, refreshSessions, reportTitleGenerationFailures, showShellToast],
+		[preview, refreshSessions, reportTitleGenerationFailures, showShellToast, syncAiRenamingIds],
 	);
 
 	const shellContext = useMemo(
-		() => ({ collapsed, overlay, appActive, lastWorkspacePath, expandSidebar, expandButtonRef, runAiRename }),
-		[collapsed, overlay, appActive, lastWorkspacePath, expandSidebar, runAiRename],
+		() => ({
+			collapsed,
+			overlay,
+			appActive,
+			lastWorkspacePath,
+			expandSidebar,
+			expandButtonRef,
+			runAiRename,
+			aiRenamingIds,
+		}),
+		[collapsed, overlay, appActive, lastWorkspacePath, expandSidebar, runAiRename, aiRenamingIds],
 	);
 
 	useEffect(() => {
 		if (appActive) {
 			aiRenameAbortRef.current?.abort();
 			aiRenameAbortRef.current = null;
+			if (aiRenameInFlightRef.current.size > 0) {
+				aiRenameInFlightRef.current.clear();
+				setAiRenamingIds(new Set());
+			}
 			setPaletteMode(null);
 			setTitleFailureState(null);
 			return;

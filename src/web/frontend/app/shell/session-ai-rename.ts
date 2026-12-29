@@ -277,6 +277,7 @@ export async function aiRenameSessions(
 		scheduler?: AiRenameScheduler;
 		rename?: (id: string, signal?: AbortSignal) => Promise<ResetTitleResponse>;
 		onItemSuccess?: (item: AiRenameSuccess) => void | Promise<void>;
+		onItemSettled?: (id: string) => void;
 	} = {},
 ): Promise<AiRenameBatchResult> {
 	const unique: AiRenameTarget[] = [];
@@ -340,6 +341,8 @@ export async function aiRenameSessions(
 						reason,
 					},
 				};
+			} finally {
+				options.onItemSettled?.(target.id);
 			}
 		}
 	}

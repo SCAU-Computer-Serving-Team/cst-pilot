@@ -153,9 +153,9 @@
 .floating-capture-thumb .image-env-badge {
 	left: calc(var(--dock-u) * 4);
 	bottom: calc(var(--dock-u) * 4);
-	height: clamp(14px, calc(var(--dock-u) * 18), 24px);
-	padding: 0 clamp(4px, calc(var(--dock-u) * 5), 7px);
-	font-size: clamp(9px, calc(var(--dock-u) * 10), 13px);
+	height: clamp(18px, calc(var(--dock-u) * 20), 24px);
+	padding: 0 clamp(5px, calc(var(--dock-u) * 6), 8px);
+	font-size: clamp(12px, calc(var(--dock-u) * 12), 14px);
 }
 
 /* 多张暂存截图等高计数槽（随窗口等比缩放） */
@@ -171,7 +171,7 @@
 	border: 1px solid var(--border-subtle);
 	color: var(--text-primary);
 	font-family: var(--font-mono);
-	font-size: clamp(10px, calc(var(--dock-u) * 12), 16px);
+	font-size: clamp(12px, calc(var(--dock-u) * 12), 16px);
 	font-weight: 600;
 	font-variant-numeric: tabular-nums;
 	cursor: default;
@@ -198,7 +198,7 @@
 	flex: none;
 	margin-left: auto;
 	padding-left: 6px;
-	font-size: 11px;
+	font-size: var(--font-caption);
 	font-weight: 600;
 	color: var(--accent-ink);
 	white-space: nowrap;

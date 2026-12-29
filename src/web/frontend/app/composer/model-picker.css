@@ -186,8 +186,8 @@
   padding: 0 var(--space-inline);
   border-radius: var(--radius-control);
   color: var(--text-primary);
-  font-size: 13px;
-  line-height: 18px;
+  font-size: var(--font-ui);
+  line-height: var(--line-ui);
   font-weight: 400;
   cursor: default;
   transform: none;
@@ -212,8 +212,8 @@
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--text-muted);
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--font-caption);
+  line-height: var(--line-caption);
   font-weight: 400;
 }
 .model-picker-option-check {

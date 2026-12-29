@@ -5,7 +5,7 @@ import type { SessionTotalsSummary } from "../data/insights-api";
 import { fmtCostInline } from "../insights/format";
 import { usePanelDismiss } from "../shell/panel-dismiss";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
-import { formatContextCapacityText } from "./context-spring";
+import { buildContextBreakdownSegments, formatContextCapacityText } from "./context-spring";
 import { useAnimatedContextMetrics } from "./use-animated-context";
 import type { SessionContextUsage } from "./use-session-usage";
 
@@ -72,29 +72,7 @@ export function ContextMeter({
 		wrap,
 		trigger,
 	);
-	const breakdown = usage?.breakdown;
-	const catTools = (breakdown?.toolResults ?? 0) + (breakdown?.toolCalls ?? 0);
-	const catDialog = (breakdown?.messages ?? 0) + (breakdown?.thinking ?? 0);
-	const catSysDef = (breakdown?.system ?? 0) + (breakdown?.toolDefinitions ?? 0);
-	const catSkillsInject =
-		(breakdown?.skills ?? 0) +
-		(breakdown?.hooks ?? 0) +
-		(breakdown?.compactionSummary ?? 0) +
-		(breakdown?.branchSummary ?? 0);
-	const catSum = catTools + catDialog + catSysDef + catSkillsInject;
-	const pctOf = (v: number) => (catSum > 0 ? Math.round((v / catSum) * 100) : 0);
-	const catSegments = [
-		{ key: "tools", label: "工具", value: catTools, pct: pctOf(catTools), color: "var(--context-cat-tools)" },
-		{ key: "dialog", label: "对话", value: catDialog, pct: pctOf(catDialog), color: "var(--context-cat-dialog)" },
-		{ key: "sys", label: "系统与定义", value: catSysDef, pct: pctOf(catSysDef), color: "var(--context-cat-sys)" },
-		{
-			key: "inject",
-			label: "技能与注入",
-			value: catSkillsInject,
-			pct: pctOf(catSkillsInject),
-			color: "var(--context-cat-inject)",
-		},
-	];
+	const { segments: catSegments, total: catSum } = buildContextBreakdownSegments(usage?.breakdown);
 	const fillPercent = Math.max(0, Math.min(100, animated.percent ?? rawPercent));
 	const showCstoaPoints = sessionTotals?.cstoaUsed === true;
 	const cacheHitDisplay =
@@ -230,17 +208,15 @@ export function ContextMeter({
 					<>
 						<span className="context-stacked-bar" aria-hidden="true">
 							<span className="context-stacked-fill" style={{ width: `${fillPercent.toFixed(2)}%` }}>
-								{catSegments
-									.filter((seg) => seg.value > 0)
-									.map((seg) => (
-										<span
-											key={seg.key}
-											style={{
-												flex: seg.value,
-												background: seg.color,
-											}}
-										/>
-									))}
+								{catSegments.map((seg) => (
+									<span
+										key={seg.key}
+										style={{
+											flex: seg.value,
+											background: seg.color,
+										}}
+									/>
+								))}
 							</span>
 						</span>
 						<span className="context-cats">
@@ -248,7 +224,7 @@ export function ContextMeter({
 								<span key={seg.key} className="context-cat-item">
 									<i className="context-cat-dot" style={{ background: seg.color }} />
 									<span>
-										{seg.label} {seg.pct}%
+										{seg.label} {seg.pctLabel}
 									</span>
 								</span>
 							))}
@@ -261,7 +237,7 @@ export function ContextMeter({
 				)}
 				<span className="context-divider" aria-hidden="true" />
 				<span className="context-row context-row--sub">
-					<span className="context-label">API计费</span>
+					<span className="context-label">API 计费</span>
 					<span className="context-value context-value--strong">
 						{sessionTotals ? fmtCostInline(sessionTotals.apiCost) : "—"}
 					</span>

@@ -233,7 +233,7 @@ export function ComposerActions({
 							isDisabled={attachmentDisabled}
 							onPress={() => fileInput.current?.click()}
 						>
-							<Plus size={15} aria-hidden="true" />
+							<Plus size={16} aria-hidden="true" />
 						</Button>
 					</span>
 					{onCapture && (
@@ -246,7 +246,7 @@ export function ComposerActions({
 								isDisabled={attachmentDisabled || captureDisabled}
 								onPress={onCapture}
 							>
-								<Scissors size={14} className="capture-scissors-icon" aria-hidden="true" />
+								<Scissors size={16} className="capture-scissors-icon" aria-hidden="true" />
 							</Button>
 						</span>
 					)}
@@ -264,13 +264,13 @@ export function ComposerActions({
 							>
 								<span className="composer-mic-swap">
 									<span className="composer-mic-ico" aria-hidden="true">
-										<Mic size={14} />
+										<Mic size={16} />
 									</span>
 									<span className="composer-mic-loader" aria-hidden="true">
 										<svg
 											className="composer-mic-ring-spin"
-											width="14"
-											height="14"
+											width="16"
+											height="16"
 											viewBox="0 0 14 14"
 											aria-hidden="true"
 										>

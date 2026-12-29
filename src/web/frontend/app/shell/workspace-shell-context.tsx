@@ -11,6 +11,7 @@ export type WorkspaceShellState = {
 	expandSidebar: () => void;
 	expandButtonRef: RefObject<HTMLButtonElement | null>;
 	runAiRename: (targets: readonly AiRenameTarget[]) => void;
+	aiRenamingIds: ReadonlySet<string>;
 };
 
 export type WorkspaceShellMeta = Omit<WorkspaceShellState, "collapsed">;
@@ -27,6 +28,7 @@ export function WorkspaceShellProvider({ value, children }: { value: WorkspaceSh
 			expandSidebar: value.expandSidebar,
 			expandButtonRef: value.expandButtonRef,
 			runAiRename: value.runAiRename,
+			aiRenamingIds: value.aiRenamingIds,
 		}),
 		[
 			value.overlay,
@@ -35,6 +37,7 @@ export function WorkspaceShellProvider({ value, children }: { value: WorkspaceSh
 			value.expandSidebar,
 			value.expandButtonRef,
 			value.runAiRename,
+			value.aiRenamingIds,
 		],
 	);
 	return (

@@ -1,4 +1,4 @@
-import { Check, Ellipsis } from "lucide-react";
+import { Check, Ellipsis, LoaderCircle } from "lucide-react";
 import {
 	type CSSProperties,
 	type KeyboardEvent,
@@ -31,6 +31,7 @@ export function SessionEntry({
 	viewTransition,
 	showMoreButton = false,
 	completedUnread = false,
+	renaming = false,
 	menuOpen = false,
 	onToggle,
 	onNavigate,
@@ -47,6 +48,7 @@ export function SessionEntry({
 	viewTransition?: boolean;
 	showMoreButton?: boolean;
 	completedUnread?: boolean;
+	renaming?: boolean;
 	menuOpen?: boolean;
 	onToggle: () => void;
 	onNavigate?: (event: MouseEvent<HTMLAnchorElement>) => void;
@@ -153,13 +155,15 @@ export function SessionEntry({
 	}
 
 	const title = displaySessionTitle(session.title);
-	const showUnreadDot = !managing && !active && !captureDropActive && completedUnread;
+	const showRenaming = !managing && renaming;
+	const showUnreadDot = !managing && !active && !captureDropActive && !showRenaming && completedUnread;
 	return (
 		<div
 			ref={rowRef}
 			className="sidebar-session-row"
 			data-menu-open={menuOpen || undefined}
 			data-active={(!managing && active) || undefined}
+			data-ai-renaming={showRenaming || undefined}
 			data-capture-drop-session-id={canReceiveCaptureDrop ? session.id : undefined}
 			data-capture-drop={captureDropActive || undefined}
 			style={{ "--startup-row": Math.min(index + 1, 11) } as CSSProperties}
@@ -175,6 +179,11 @@ export function SessionEntry({
 					<Check size={12} />
 				</span>
 				<span className="sidebar-selection-text">{title}</span>
+				{showRenaming && (
+					<span className="sidebar-session-renaming-indicator">
+						<LoaderCircle size={13} className="icon-spin" />
+					</span>
+				)}
 				{captureDropActive && <span className="sidebar-capture-drop-hint">松开插入</span>}
 			</div>
 			{managing ? (
@@ -223,9 +232,10 @@ export function SessionEntry({
 						className={`sidebar-session sidebar-session-hit ${active ? "selected" : ""}`}
 						data-session-id={session.id}
 						aria-current={active ? "page" : undefined}
+						aria-busy={showRenaming || undefined}
 						to={`/s/${session.id}${preview ? "?preview=1" : ""}`}
 						viewTransition={viewTransition}
-						title={title}
+						title={showRenaming ? `${title}（正在生成标题…）` : title}
 						onPointerEnter={(event) => {
 							if (event.pointerType !== "touch") schedulePrefetch();
 						}}
@@ -255,7 +265,9 @@ export function SessionEntry({
 							onNavigate?.(event);
 						}}
 					>
-						<span className="sidebar-session-sr">{showUnreadDot ? `${title}（已完成）` : title}</span>
+						<span className="sidebar-session-sr">
+							{showRenaming ? `${title}（正在生成标题）` : showUnreadDot ? `${title}（已完成）` : title}
+						</span>
 					</Link>
 					{showUnreadDot && <span className="sidebar-session-unread-dot" aria-hidden="true" />}
 					{showMoreButton && !preview && (

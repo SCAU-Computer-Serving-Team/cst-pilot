@@ -113,8 +113,7 @@ export function ExitDialog({ onClose }: { onClose: () => void }) {
 			setBusy(false);
 		}
 	}
-	const runningSessions = state?.sessions.filter((s) => s.running) ?? [];
-	const runningCount = runningSessions.length;
+	const runningCount = state?.sessions.filter((s) => s.running).length ?? 0;
 	const pendingInboxCount = state?.sessions.reduce((sum, s) => sum + (s.pendingInboxCount ?? 0), 0) ?? 0;
 	const activeExports = state?.activeExports ?? 0;
 	const activeRunbookRuns =
@@ -129,22 +128,14 @@ export function ExitDialog({ onClose }: { onClose: () => void }) {
 		activeShells > 0 ||
 		unresolvedOutbox > 0;
 	const hasDrafts = unsentDrafts > 0;
-	const pendingItems: string[] = [];
-	if (runningCount > 0) pendingItems.push(`${runningCount} 个运行中会话`);
-	if (activeRunbookRuns > 0) pendingItems.push(`${activeRunbookRuns} 个运行中命令步骤`);
-	if (activeShells > 0) pendingItems.push(`${activeShells} 个内置 PowerShell 终端窗口`);
-	if (activeExports > 0) pendingItems.push(`${activeExports} 个进行中导出`);
-	if (pendingInboxCount + unresolvedOutbox > 0)
-		pendingItems.push(`${pendingInboxCount + unresolvedOutbox} 条待投递或未确认消息`);
-	if (unsentDrafts > 0) pendingItems.push(`${unsentDrafts} 份未发送草稿`);
 
 	const summaryMessage =
 		!state && !hasTasks && !hasDrafts
 			? "正在检查未完成任务，也可直接退出。"
 			: hasTasks && hasDrafts
-				? "有未完成任务和草稿，退出将中断并清空。"
+				? "有运行中的任务和未发送草稿，退出将中断任务并清空草稿。"
 				: hasTasks
-					? "有运行中的任务或待投递消息，退出将立即中断。"
+					? "有运行中的任务，退出将立即中断。"
 					: hasDrafts
 						? "有未发送的草稿，退出后将清空。"
 						: "退出后当前会话进度仍会保留。";
@@ -170,18 +161,7 @@ export function ExitDialog({ onClose }: { onClose: () => void }) {
 				<p className="exit-description">会话已保存。需要时可重新打开 CST Pilot。</p>
 			) : (
 				<>
-					<p>{summaryMessage}</p>
-					{pendingItems.length > 0 && (
-						<ul className="exit-session-list">
-							{pendingItems.map((label) => (
-								<li key={label}>{label}</li>
-							))}
-							{runningSessions.map((s) => (
-								<li key={s.id}>{s.title ?? "会话"}</li>
-							))}
-						</ul>
-					)}
-					{state && <p className="exit-description">{hasTasks ? "记录保留，任务不自动重放。" : "会话保留。"}</p>}
+					<p className="exit-description">{summaryMessage}</p>
 					{error && <ErrorNotice message={error} />}
 					<div
 						ref={actionNav.containerRef}

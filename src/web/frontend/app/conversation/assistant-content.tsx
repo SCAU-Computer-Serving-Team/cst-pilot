@@ -68,14 +68,9 @@ export function AssistantContent({
 		return () => window.clearTimeout(timer);
 	}, [effectiveWaitGate]);
 
-	const errorOnlyEmptyProcess = !process.length && !finalText.trim() && errors.length > 0 && !live;
-	const waitingSuppressed =
-		!format &&
-		!process.length &&
-		(effectiveWaitGate === "delaying" || (effectiveWaitGate === "skipped" && !activeRetry));
-	const segments = turnSegments(process, {
-		omitEmptyLeadingProcess: errorOnlyEmptyProcess || waitingSuppressed,
-	});
+	const segments = turnSegments(process);
+	// 仅在首字尚未到达的 300ms 延迟窗口内暂缓展示等待行；一旦有输出、报错、重试或轮次结束，始终保留「工作中 / 已完成」状态行。
+	const hideWaitingRow = !format && live && !hasContent && effectiveWaitGate === "delaying";
 	return (
 		<article className="assistant-block assistant-turn" data-live={live || undefined}>
 			{segments.map((segment, index) => {
@@ -155,6 +150,7 @@ export function AssistantContent({
 						</div>
 					);
 				}
+				if (index === 0 && hideWaitingRow) return null;
 				const label = index === 0 ? firstProcessLabel : processSegmentLabel(segment.parts, resultsByTurn, live);
 				const segmentHasLocate = Boolean(
 					(locateToolCallId &&

@@ -6,7 +6,7 @@ import type {
 	SessionSearchResponse,
 	TitleSearchMatch,
 } from "../data/web-state.ts";
-import { buildSnippet, collapseWhitespace, matchQuery } from "./search-matcher.ts";
+import { buildSnippet, matchQuery, stripMarkdownSummary } from "./search-matcher.ts";
 
 export const SEARCH_PAGE_SIZE = 10;
 
@@ -320,7 +320,7 @@ function extractEntrySearchable(
 							.map((part) => part.text)
 							.join("\n")
 					: "";
-		const clean = collapseWhitespace(raw);
+		const clean = stripMarkdownSummary(raw);
 		return clean ? { entryId: entry.id, kind: msg.role, timestamp: ts, text: clean } : null;
 	}
 	if (msg.role === "toolResult") {
@@ -334,11 +334,11 @@ function extractEntrySearchable(
 							.map((part) => part.text)
 							.join("\n")
 					: "";
-		const clean = collapseWhitespace(raw);
+		const clean = stripMarkdownSummary(raw);
 		return clean ? { entryId: entry.id, kind: "tool", timestamp: ts, text: clean } : null;
 	}
 	if (msg.role === "branchSummary" || msg.role === "compactionSummary") {
-		const clean = collapseWhitespace(msg.summary ?? "");
+		const clean = stripMarkdownSummary(msg.summary ?? "");
 		return clean ? { entryId: entry.id, kind: "summary", timestamp: ts, text: clean } : null;
 	}
 	return null;

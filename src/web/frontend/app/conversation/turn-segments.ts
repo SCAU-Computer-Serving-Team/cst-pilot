@@ -120,13 +120,8 @@ export function processSegmentLabel(
 	if (!meaningful.length) return undefined;
 	return meaningful.every(({ part }) => part.kind === "thinking") ? "思考过程" : "处理过程";
 }
-export type TurnSegmentOptions = {
-	/** 空过程且仅含报错，或等待门控尚未打开/已跳过时，不强行注入顶部空过程分割行。 */
-	omitEmptyLeadingProcess?: boolean;
-};
-
-/** 特殊组件、附图与助手正文持续外显；相邻思考与普通工具独立折叠，按需保留第一段工作时长入口。 */
-export function turnSegments(process: TurnPart[], options: TurnSegmentOptions = {}): TurnSegment[] {
+/** 特殊组件、附图与助手正文持续外显；相邻思考与普通工具独立折叠，始终保留第一段工作时长入口（含纯正文与错误结束态）。 */
+export function turnSegments(process: TurnPart[]): TurnSegment[] {
 	const segments: TurnSegment[] = [];
 	for (const item of process) {
 		if (item.part.kind === "text" && !item.part.text.trim()) continue;
@@ -143,7 +138,6 @@ export function turnSegments(process: TurnPart[], options: TurnSegmentOptions = 
 				key: `${kind}-${item.entry.message.timestamp}-${segments.length}`,
 			});
 	}
-	if (!segments.length && options.omitEmptyLeadingProcess) return [];
 	if (!segments.length || segments[0]?.kind !== "process")
 		segments.unshift({ kind: "process", parts: [], key: "process-start" });
 	segments[0]!.key = "process-start";

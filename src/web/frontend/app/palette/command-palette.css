@@ -72,9 +72,9 @@
   background: var(--bg-surface);
   color: var(--text-secondary);
   font-family: var(--font-sans);
-  font-size: 11px;
+  font-size: var(--font-caption);
   font-weight: 400;
-  line-height: 16px;
+  line-height: var(--line-caption);
 }
 
 .palette-list {

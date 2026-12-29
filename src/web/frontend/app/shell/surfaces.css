@@ -324,6 +324,13 @@ a.menu-row[target="_blank"] {
   color: var(--text-secondary);
   transition: color var(--fast) var(--ease-out);
 }
+.menu-row[data-active="true"] {
+  background-color: var(--bg-item-active);
+  color: var(--text-primary);
+}
+.menu-row[data-active="true"] > svg {
+  color: var(--text-primary);
+}
 .menu-row:is(:hover, [data-hovered="true"], :focus-visible, [data-focused="true"]):not(:disabled, [aria-disabled="true"], [data-disabled="true"]) {
   background-color: var(--bg-item-active);
   color: var(--text-primary);

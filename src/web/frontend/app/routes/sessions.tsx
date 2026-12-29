@@ -233,6 +233,7 @@ export default function Sessions() {
 										selected={management.selection?.has(session.id) ?? false}
 										disabled={management.busy}
 										preview={preview}
+										renaming={shell?.aiRenamingIds.has(session.id) ?? false}
 										menuOpen={actions.menu?.id === session.id}
 										onToggle={() => {
 											setMenu(null);

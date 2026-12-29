@@ -2,6 +2,7 @@ import { ArrowUpRight, ChevronDown, ChevronRight, GitBranch, MessageSquare } fro
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import type { ContextInsightsSessionDetail, InsightsSessionRow } from "../data/insights-api";
+import { stripMarkdownSummary } from "../data/markdown-plain";
 import { useSmoothWheel } from "../shell/smooth-wheel";
 import { DnaStrip, EvolutionChart, type EvoMode } from "./charts";
 import { resolveDnaSourceStep } from "./evolution-helpers";
@@ -84,8 +85,8 @@ export function SessionTab({
 	const leafWrapRef = useRef<HTMLDivElement>(null);
 	const leafBtnRef = useRef<HTMLButtonElement>(null);
 	const leafMenuRef = useRef<HTMLDivElement>(null);
-	useSmoothWheel(sessMenuRef);
-	useSmoothWheel(leafMenuRef);
+	useSmoothWheel(sessMenuRef, { attachKey: sessMenuOpen });
+	useSmoothWheel(leafMenuRef, { attachKey: leafMenuOpen });
 	const sessTimerRef = useRef<number | null>(null);
 	const leafTimerRef = useRef<number | null>(null);
 	const sessGenRef = useRef(0);
@@ -413,7 +414,10 @@ export function SessionTab({
 											<span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
 												{s.title || "新对话"}
 											</span>
-											<span className="ci-muted ci-mono" style={{ fontSize: "13px", flexShrink: 0 }}>
+											<span
+												className="ci-muted ci-mono"
+												style={{ fontSize: "var(--font-ui)", flexShrink: 0 }}
+											>
 												{fmtTokens(s.totalTokens)}
 											</span>
 										</button>
@@ -472,7 +476,7 @@ export function SessionTab({
 												}}
 											>
 												<span>叶 #{br.leafIndex}</span>
-												<span className="ci-muted" style={{ fontSize: "13px" }}>
+												<span className="ci-muted" style={{ fontSize: "var(--font-ui)" }}>
 													{br.label}
 												</span>
 											</button>
@@ -485,7 +489,7 @@ export function SessionTab({
 							<Link to={`/s/${encodeURIComponent(selectedSessionId)}`} viewTransition className="ci-primary-btn">
 								<span>打开对话</span>
 								<span className="ci-ext-ico" aria-hidden="true">
-									<ArrowUpRight size={13} />
+									<ArrowUpRight size={12} />
 								</span>
 							</Link>
 						)}
@@ -900,12 +904,14 @@ export function SessionTab({
 										{visibleDnaRows.map((seg) => {
 											const catColor = DNA_COLOR[seg.category] ?? "var(--insight-bar-2)";
 											const catLabel = seg.categoryLabel || seg.label;
+											const cleanPreview = seg.preview ? stripMarkdownSummary(seg.preview) : "";
+											const cleanLabel = seg.label ? stripMarkdownSummary(seg.label) : "";
 											const summary =
-												seg.label && seg.label !== catLabel
-													? seg.preview
-														? `${seg.label} · ${seg.preview}`
-														: seg.label
-													: seg.preview || seg.label;
+												cleanLabel && cleanLabel !== catLabel
+													? cleanPreview
+														? `${cleanLabel} · ${cleanPreview}`
+														: cleanLabel
+													: cleanPreview || cleanLabel;
 											const sourceStep = resolveDnaSourceStep(seg, detail.evolution);
 											return (
 												<div
@@ -1172,6 +1178,12 @@ export function SessionTab({
 										cacheHitRatio != null && Number.isFinite(cacheHitRatio)
 											? `${(Math.max(0, Math.min(1, cacheHitRatio)) * 100).toFixed(1)}%`
 											: null;
+									const cleanStepTitle = stripMarkdownSummary(st.title) || st.title;
+									const showInlineMetrics =
+										!isOpen &&
+										!st.statusDetail &&
+										!isCompactionStep &&
+										(totalInputTokens != null || cacheHitPct != null || st.outputTokens != null);
 
 									return (
 										<div key={st.entryId} className="ci-acc-item" data-open={isOpen ? "true" : "false"}>
@@ -1186,41 +1198,21 @@ export function SessionTab({
 												<div className="ci-acc-right">
 													<button
 														type="button"
-														className="ci-acc-hit"
+														className="ci-acc-hit ci-step-hit"
 														aria-expanded={isOpen}
-														style={{
-															height: "42px",
-															paddingLeft: "10px",
-															justifyContent: "space-between",
-															gap: "12px",
-														}}
 														onClick={toggle}
 													>
-														<span
-															style={{
-																display: "inline-flex",
-																alignItems: "center",
-																gap: "10px",
-																minWidth: 0,
-															}}
-														>
-															<span className="ci-muted" style={{ flexShrink: 0 }}>
+														<span className="ci-step-left">
+															<span className="ci-step-num ci-muted">
 																#{String(st.stepNumber).padStart(2, "0")}
 															</span>
-															<span
-																className="ci-primary"
-																style={{
-																	overflow: "hidden",
-																	textOverflow: "ellipsis",
-																	whiteSpace: "nowrap",
-																}}
-															>
-																{st.title}
+															<span className="ci-step-title ci-primary" title={cleanStepTitle}>
+																{cleanStepTitle}
 															</span>
 															<span className={statusBadgeClass(st.status)}>{st.statusLabel}</span>
 														</span>
 														<span className="ci-step-meta">
-															{st.statusDetail && (
+															{st.statusDetail ? (
 																<span
 																	title={st.statusDetail}
 																	className={`ci-mono ci-step-detail ${
@@ -1233,11 +1225,31 @@ export function SessionTab({
 																>
 																	{st.statusDetail}
 																</span>
+															) : (
+																showInlineMetrics && (
+																	<span className="ci-step-metrics">
+																		<span className="ci-step-metric ci-step-metric--in">
+																			<span className="ci-muted">输入</span>
+																			<span className="ci-secondary">
+																				{totalInputTokens != null
+																					? fmtTokens(totalInputTokens)
+																					: "—"}
+																			</span>
+																		</span>
+																		<span className="ci-step-metric ci-step-metric--hit">
+																			<span className="ci-muted">命中</span>
+																			<span className="ci-secondary">{cacheHitPct ?? "—"}</span>
+																		</span>
+																		<span className="ci-step-metric ci-step-metric--out">
+																			<span className="ci-muted">输出</span>
+																			<span className="ci-secondary">
+																				{st.outputTokens != null ? fmtTokens(st.outputTokens) : "—"}
+																			</span>
+																		</span>
+																	</span>
+																)
 															)}
-															<span
-																className="ci-num-r ci-muted"
-																style={{ width: "60px", flexShrink: 0 }}
-															>
+															<span className="ci-num-r ci-muted ci-step-dur">
 																{stepTotalMs != null ? fmtDurationMs(stepTotalMs) : "—"}
 															</span>
 														</span>
@@ -1317,39 +1329,6 @@ export function SessionTab({
 																	</div>
 																)}
 
-																{st.statusDetail && (
-																	<div
-																		style={{
-																			display: "flex",
-																			alignItems: "flex-start",
-																			gap: "12px",
-																		}}
-																	>
-																		<span
-																			className="ci-muted"
-																			style={{ width: "56px", flexShrink: 0 }}
-																		>
-																			详情
-																		</span>
-																		<span
-																			className={`ci-mono ${
-																				st.status === "compaction" ||
-																				st.status === "blocked" ||
-																				st.status === "error"
-																					? "ci-danger"
-																					: "ci-secondary"
-																			}`}
-																			style={{
-																				flex: 1,
-																				minWidth: 0,
-																				wordBreak: "break-word",
-																			}}
-																		>
-																			{st.statusDetail}
-																		</span>
-																	</div>
-																)}
-
 																{(st.contextTokens != null ||
 																	totalInputTokens != null ||
 																	st.outputTokens != null) && (
@@ -1372,7 +1351,7 @@ export function SessionTab({
 																			style={{
 																				display: "inline-flex",
 																				flexWrap: "wrap",
-																				gap: "24px",
+																				gap: "32px",
 																			}}
 																		>
 																			{isCompactionStep ? (
@@ -1399,14 +1378,6 @@ export function SessionTab({
 																							<span className="ci-secondary">输出</span>
 																							<span className="ci-primary">
 																								{fmtTokens(st.outputTokens)}
-																							</span>
-																						</span>
-																					)}
-																					{st.contextTokens != null && (
-																						<span style={{ display: "inline-flex", gap: "6px" }}>
-																							<span className="ci-secondary">上下文占用</span>
-																							<span className="ci-primary">
-																								{fmtTokens(st.contextTokens)}
 																							</span>
 																						</span>
 																					)}
@@ -1516,7 +1487,7 @@ export function SessionTab({
 																								>
 																									<span
 																										className="ci-num-r ci-secondary"
-																										style={{ width: "60px" }}
+																										style={{ width: "52px" }}
 																									>
 																										{sc.durationMs != null
 																											? fmtDurationMs(sc.durationMs)
@@ -1524,7 +1495,10 @@ export function SessionTab({
 																									</span>
 																									<span
 																										className={`ci-num-r ${stTextCls}`}
-																										style={{ width: "44px" }}
+																										style={{
+																											minWidth: "32px",
+																											whiteSpace: "nowrap",
+																										}}
 																									>
 																										{sc.statusLabel}
 																									</span>
@@ -1549,7 +1523,7 @@ export function SessionTab({
 																											justifyContent: "space-between",
 																											height: "24px",
 																											paddingLeft: "16px",
-																											fontSize: "13px",
+																											fontSize: "var(--font-caption)",
 																										}}
 																									>
 																										<span
@@ -1576,7 +1550,7 @@ export function SessionTab({
 																										>
 																											<span
 																												className="ci-num-r ci-muted"
-																												style={{ width: "60px" }}
+																												style={{ width: "52px" }}
 																											>
 																												{nc.durationMs != null
 																													? fmtDurationMs(nc.durationMs)
@@ -1584,7 +1558,10 @@ export function SessionTab({
 																											</span>
 																											<span
 																												className={`ci-num-r ${nc.degraded ? "ci-warn" : "ci-secondary"}`}
-																												style={{ width: "44px" }}
+																												style={{
+																													minWidth: "32px",
+																													whiteSpace: "nowrap",
+																												}}
 																											>
 																												{nc.degraded
 																													? "降级"

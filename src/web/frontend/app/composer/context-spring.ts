@@ -46,6 +46,36 @@ export function stepCriticallyDampedSpring(
 	return { pos: nextPos, vel: nextVel, settled: false };
 }
 
+export interface ContextBreakdownInput {
+	system?: number;
+	toolDefinitions?: number;
+	messages?: number;
+	thinking?: number;
+	toolCalls?: number;
+	toolResults?: number;
+	skills?: number;
+	hooks?: number;
+	compactionSummary?: number;
+	branchSummary?: number;
+	streamingDelta?: number;
+}
+
+export interface ContextBreakdownSegment {
+	key: string;
+	label: string;
+	value: number;
+	pctLabel: string;
+	color: string;
+}
+
+export function formatCompactTokens(tokens: number): string {
+	if (!Number.isFinite(tokens) || tokens <= 0) return "0";
+	if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(2)}M`;
+	if (tokens >= 100_000) return `${Math.round(tokens / 1_000)}k`;
+	if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}k`;
+	return Math.round(tokens).toLocaleString("en-US");
+}
+
 export function formatContextCapacityText(
 	tokens: number | null,
 	contextWindow: number,
@@ -56,5 +86,56 @@ export function formatContextCapacityText(
 	const roundedTokens = Math.max(0, Math.round(tokens));
 	const prefix = estimated ? "~" : "";
 	const pctText = percent == null ? "占比未知" : `${prefix}${Math.max(0, Math.min(100, percent)).toFixed(1)}%`;
-	return `${prefix}${roundedTokens.toLocaleString("zh-CN")} / ${contextWindow.toLocaleString("zh-CN")} (${pctText})`;
+	return `${prefix}${formatCompactTokens(roundedTokens)} / ${formatCompactTokens(contextWindow)} (${pctText})`;
+}
+
+/** 按真实返回的非零字段正序生成堆叠条与明细段，映射与上下文洞察一致的语义色，不伪造空字段。 */
+export function buildContextBreakdownSegments(breakdown: ContextBreakdownInput | null | undefined): {
+	segments: ContextBreakdownSegment[];
+	total: number;
+} {
+	if (!breakdown) return { segments: [], total: 0 };
+	const compaction = Math.max(0, breakdown.compactionSummary ?? 0);
+	const branch = Math.max(0, breakdown.branchSummary ?? 0);
+	const summary = compaction + branch;
+	const summaryLabel = compaction > 0 && branch > 0 ? "摘要" : branch > 0 ? "分支摘要" : "压缩摘要";
+	const dialog = Math.max(0, breakdown.messages ?? 0) + Math.max(0, breakdown.streamingDelta ?? 0);
+	const raw = [
+		{ key: "system", label: "系统", value: Math.max(0, breakdown.system ?? 0), color: "var(--context-cat-sys)" },
+		{
+			key: "tool_definitions",
+			label: "工具定义",
+			value: Math.max(0, breakdown.toolDefinitions ?? 0),
+			color: "var(--context-cat-tool-def)",
+		},
+		{ key: "skills", label: "技能", value: Math.max(0, breakdown.skills ?? 0), color: "var(--context-cat-skill)" },
+		{ key: "hooks", label: "注入", value: Math.max(0, breakdown.hooks ?? 0), color: "var(--context-cat-inject)" },
+		{ key: "summary", label: summaryLabel, value: summary, color: "var(--context-cat-summary)" },
+		{ key: "messages", label: "对话", value: dialog, color: "var(--context-cat-dialog)" },
+		{
+			key: "thinking",
+			label: "思考",
+			value: Math.max(0, breakdown.thinking ?? 0),
+			color: "var(--context-cat-thinking)",
+		},
+		{
+			key: "tool_calls",
+			label: "工具调用",
+			value: Math.max(0, breakdown.toolCalls ?? 0),
+			color: "var(--context-cat-tool-call)",
+		},
+		{
+			key: "tool_results",
+			label: "工具结果",
+			value: Math.max(0, breakdown.toolResults ?? 0),
+			color: "var(--context-cat-tool-result)",
+		},
+	].filter((item) => item.value > 0);
+	const total = raw.reduce((sum, item) => sum + item.value, 0);
+	const segments: ContextBreakdownSegment[] = raw.map((item) => {
+		const rounded = total > 0 ? Math.round((item.value / total) * 100) : 0;
+		const pctLabel = rounded === 0 && item.value > 0 ? "<1%" : `${rounded}%`;
+		return { ...item, pctLabel };
+	});
+	return { segments, total };
 }

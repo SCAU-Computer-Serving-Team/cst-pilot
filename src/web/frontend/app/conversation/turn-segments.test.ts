@@ -252,22 +252,17 @@ test("同轮多条 codemode 间穿插 pwsh/read 等普通可折叠工具时仍�
 	}
 });
 
-test("空过程且仅含报错的轮次启用 omitEmptyLeadingProcess 时不注入顶部已完成分割行", () => {
-	assert.deepEqual(turnSegments([], { omitEmptyLeadingProcess: true }), []);
-	const withThinking = turnSegments(partsOf([{ type: "thinking", thinking: "排查原因" }]), {
-		omitEmptyLeadingProcess: true,
-	});
-	assert.equal(withThinking.length, 1);
-	assert.equal(withThinking[0]?.kind, "process");
-});
-
-test("空过程段（例如无思考无工具的失败轮次或纯正文轮次）不可折叠展开", () => {
+test("空过程轮次（含仅报错与纯正文轮次）始终保留顶部过程状态入口，且空段不可折叠展开", () => {
 	const emptyProcess = turnSegments([]);
 	assert.equal(emptyProcess.length, 1);
+	assert.equal(emptyProcess[0]?.kind, "process");
+	assert.equal(emptyProcess[0]?.key, "process-start");
 	const emptyRendered = mergeConsecutiveToolParts(emptyProcess[0]!.parts, empty);
 	assert.equal(hasExpandableProcessItems(emptyRendered), false);
 
 	const thinkingProcess = turnSegments(partsOf([{ type: "thinking", thinking: "检查过程" }]));
+	assert.equal(thinkingProcess.length, 1);
+	assert.equal(thinkingProcess[0]?.kind, "process");
 	const thinkingRendered = mergeConsecutiveToolParts(thinkingProcess[0]!.parts, empty);
 	assert.equal(hasExpandableProcessItems(thinkingRendered), true);
 });

@@ -1,13 +1,14 @@
 import { Popover } from "@heroui/react";
 import {
 	ChevronDown,
+	CircleUserRound,
 	History,
 	LayoutDashboard,
-	LogOut,
-	MessageSquare,
+	MessageSquareWarning,
 	Monitor,
 	Moon,
 	PanelLeft,
+	Power,
 	Search,
 	Settings,
 	SquarePen,
@@ -59,7 +60,7 @@ import { ExitDialog } from "./exit-dialog";
 import { handleTextFieldVerticalArrow } from "./input-shortcuts";
 import { usePanelDismiss } from "./panel-dismiss";
 import { sampleSessions } from "./sample-sessions";
-import { matchQuery } from "./search-matcher";
+import { cleanSearchSnippet, matchQuery } from "./search-matcher";
 import { SessionActionsOverlay, useSessionActions } from "./session-actions";
 import { SessionEntry } from "./session-entry";
 import {
@@ -90,6 +91,7 @@ import {
 import { useSmoothWheel } from "./smooth-wheel";
 import { currentTheme, nextTheme, type Theme, themeLabels } from "./theme";
 import { ActionTooltip } from "./tooltip-group";
+import { useWorkspaceShell } from "./workspace-shell-context";
 
 function avatarInitialFor(label: string): string {
 	const trimmed = label.trim();
@@ -156,9 +158,9 @@ export function Sidebar({
 	const location = useLocation();
 	const navigate = useNavigate();
 	const state = useWorkspaceSessions();
+	const shell = useWorkspaceShell();
 	const ready = preview || !!state.stage || !!state.error;
 	const startupPendingList = startup && !ready;
-	const [recentOpen, setRecentOpen] = useState(true);
 	const [searchQuery, setSearchQuery] = useState("");
 	const searchInputRef = useRef<HTMLInputElement>(null);
 	const [searchState, setSearchState] = useState<SidebarSearchState>(createInitialSidebarSearchState);
@@ -516,7 +518,7 @@ export function Sidebar({
 	const recentListRef = useRef<HTMLDivElement>(null);
 	const searchResultsRef = useRef<HTMLDivElement>(null);
 	const searchHasHits = searchState.titleMatches.length > 0 || searchState.contentMatches.length > 0;
-	useSmoothWheel(recentListRef, { attachKey: !hasSearchQuery && recentOpen });
+	useSmoothWheel(recentListRef, { attachKey: !hasSearchQuery });
 	useSmoothWheel(searchResultsRef, { attachKey: hasSearchQuery && searchHasHits });
 	const focusSession = useCallback((id?: string) => {
 		requestAnimationFrame(() => {
@@ -806,9 +808,14 @@ export function Sidebar({
 												<span>正文</span>
 												<span className="sidebar-search-group-count">{searchState.contentTotal}</span>
 											</div>
-											<div className="sidebar-search-group-list">
+											<div className="sidebar-search-group-list sidebar-search-group-list--content">
 												{searchState.contentMatches.map((item) => {
 													const active = activeSessionId === item.sessionId;
+													const cleanedSnippet = cleanSearchSnippet(
+														item.bestHit.snippet,
+														item.bestHit.spans,
+														searchState.query,
+													);
 													return (
 														<button
 															key={item.sessionId}
@@ -823,8 +830,8 @@ export function Sidebar({
 															</span>
 															<span className="sidebar-search-content-snippet">
 																<HighlightedText
-																	text={item.bestHit.snippet}
-																	spans={item.bestHit.spans}
+																	text={cleanedSnippet.text}
+																	spans={cleanedSnippet.spans}
 																/>
 															</span>
 														</button>
@@ -872,28 +879,12 @@ export function Sidebar({
 								</Link>
 							</nav>
 
-							{/* 2c. 最近会话组（CzUNm / STl1A） */}
+							{/* 2c. 最近会话组（CzUNm / STl1A：静态常驻标题 16px，无折叠箭头与折叠功能） */}
 							<div className="sidebar-recent">
 								<div className="sidebar-recent-bar">
-									<button
-										type="button"
-										className="sidebar-recent-heading"
-										aria-expanded={recentOpen}
-										style={{ "--startup-row": 0 } as CSSProperties}
-										onClick={() => {
-											setMenu(null);
-											if (recentOpen) finishManagement();
-											setRecentOpen((open) => !open);
-										}}
-									>
-										<span>最近</span>
-										<ChevronDown
-											size={14}
-											className="disc-chevron"
-											data-expanded={recentOpen ? "true" : "false"}
-											aria-hidden="true"
-										/>
-									</button>
+									<span className="sidebar-recent-heading" style={{ "--startup-row": 0 } as CSSProperties}>
+										最近
+									</span>
 									<SessionManagementToolbar
 										active={management.managing}
 										allSelected={management.allSelected}
@@ -902,12 +893,7 @@ export function Sidebar({
 										onToggleAll={management.toggleAll}
 									/>
 								</div>
-								<div
-									className="sidebar-recent-panel"
-									data-open={recentOpen ? "true" : "false"}
-									inert={!recentOpen || undefined}
-									aria-hidden={!recentOpen || undefined}
-								>
+								<div className="sidebar-recent-panel">
 									<div ref={recentListRef} className="sidebar-recent-list">
 										{sessions.map((session, index) => (
 											<SessionEntry
@@ -921,10 +907,11 @@ export function Sidebar({
 												managing={management.managing}
 												selected={management.selection?.has(session.id) ?? false}
 												disabled={management.busy}
-												inactive={!recentOpen || inactive}
+												inactive={inactive}
 												preview={preview}
 												showMoreButton
 												completedUnread={completedUnread.unreadIds.has(session.id)}
+												renaming={shell?.aiRenamingIds.has(session.id) ?? false}
 												menuOpen={actions.menu?.id === session.id}
 												viewTransition={
 													location.pathname.startsWith("/settings") ||
@@ -967,6 +954,7 @@ export function Sidebar({
 						aria-label={`账号菜单：${accountDisplayName}`}
 						aria-haspopup="menu"
 						aria-expanded={accountMenuOpen}
+						data-active={location.pathname === "/account" || undefined}
 						onClick={(event) => toggleAccountMenu(event.currentTarget)}
 					>
 						<span className="sidebar-avatar" aria-hidden="true">
@@ -1026,22 +1014,37 @@ export function Sidebar({
 										</>
 									)}
 									{signedInActive ? (
-										<Link className="menu-row" to="/account" viewTransition onClick={closeAccountMenu}>
-											<User size={16} aria-hidden="true" />
+										<Link
+											className="menu-row"
+											to="/account"
+											data-active={location.pathname === "/account" || undefined}
+											aria-current={location.pathname === "/account" ? "page" : undefined}
+											viewTransition
+											onClick={closeAccountMenu}
+										>
+											<CircleUserRound size={16} aria-hidden="true" />
 											<span>账号信息</span>
 										</Link>
 									) : (
 										<Link
 											className="menu-row"
 											to={loginPath("cstoa", "oauth", "/account")}
+											data-active={location.pathname === "/account" || undefined}
 											viewTransition={location.pathname.endsWith("/export")}
 											onClick={closeAccountMenu}
 										>
-											<User size={16} aria-hidden="true" />
+											<CircleUserRound size={16} aria-hidden="true" />
 											<span>{teamRequiresLogin ? "重新登录 CSTOA" : "登录 CSTOA"}</span>
 										</Link>
 									)}
-									<Link className="menu-row" to="/settings" viewTransition onClick={closeAccountMenu}>
+									<Link
+										className="menu-row"
+										to="/settings"
+										data-active={location.pathname.startsWith("/settings") || undefined}
+										aria-current={location.pathname.startsWith("/settings") ? "page" : undefined}
+										viewTransition
+										onClick={closeAccountMenu}
+									>
 										<Settings size={16} aria-hidden="true" />
 										<span>设置</span>
 									</Link>
@@ -1066,7 +1069,7 @@ export function Sidebar({
 										target="_blank"
 										rel="noopener noreferrer"
 									>
-										<MessageSquare size={16} aria-hidden="true" />
+										<MessageSquareWarning size={16} aria-hidden="true" />
 										<span>反馈问题</span>
 									</a>
 									<hr className="menu-sep" />
@@ -1092,7 +1095,7 @@ export function Sidebar({
 												setExitOpen(true);
 											}}
 										>
-											<LogOut size={16} aria-hidden="true" />
+											<Power size={16} aria-hidden="true" />
 											<span>退出 CST Pilot</span>
 										</button>
 									)}

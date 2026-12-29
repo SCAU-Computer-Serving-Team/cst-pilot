@@ -49,8 +49,8 @@ type CaptureSettingsPayload = {
 };
 
 const QUICK_SCOPE_ITEMS = [
-	{ id: "cursorMonitor", label: "光标所在屏" },
-	{ id: "foregroundWindow", label: "前台窗口" },
+	{ id: "cursorMonitor", label: "指针所在屏" },
+	{ id: "foregroundWindow", label: "当前窗口" },
 ] as const;
 
 const IMAGE_QUALITY_ITEMS = [
@@ -335,12 +335,12 @@ export default function CaptureSettings() {
 				<div className="settings-flat-list">
 					<div className="settings-flat-row">
 						<div className="settings-row-copy">
-							<span>全局截图热键</span>
-							<span className="settings-description">软件启动时注册全局热键，随时呼出截图</span>
+							<span>启用全局截图热键</span>
+							<span className="settings-description">在任意应用内一键框选或快截屏幕</span>
 						</div>
 						<SettingsSwitch
 							buttonRef={registerControl("enabled")}
-							label="全局截图热键"
+							label="启用全局截图热键"
 							checked={cap.enabled}
 							disabled={captureDisabled}
 							busy={busy || captureState.loading}
@@ -415,9 +415,7 @@ export default function CaptureSettings() {
 									{quickConflict}
 								</span>
 							) : (
-								<span className="settings-description">
-									静默截取当前屏幕并采集窗口与无障碍文本，自动粘贴到当前会话
-								</span>
+								<span className="settings-description">无弹窗静默截取并附带前台窗口信息，便于 AI 排障</span>
 							)}
 						</div>
 						<div className="settings-hotkey-control">
@@ -467,10 +465,10 @@ export default function CaptureSettings() {
 					</div>
 					<div className="settings-flat-row">
 						<div className="settings-row-copy">
-							<span>快速截图范围</span>
+							<span>快截默认范围</span>
 						</div>
 						<SettingsSegment
-							label="快速截图范围"
+							label="快截默认范围"
 							value={cap.quickScope ?? "cursorMonitor"}
 							items={QUICK_SCOPE_ITEMS}
 							recessed
@@ -603,7 +601,7 @@ export default function CaptureSettings() {
 										}}
 									>
 										<span>{FORMAT_LABELS[format]}</span>
-										<ChevronDown size={13} aria-hidden="true" />
+										<ChevronDown size={14} aria-hidden="true" />
 									</button>
 									{formatMenuPresence.mounted && (
 										<div
