@@ -222,11 +222,27 @@ test("DESIGN.md WCAG AA：主要正文与交互控件色对在浅深双态下满
 });
 
 test("DESIGN.md 唯一术语表与文案语气：界面源码无禁用混称且无中文感叹号", () => {
-  const forbiddenTerms = ["聊天室", "新提问", "推理深度", "思考预算", "历史图谱", "克隆对话", "解锁码", "BitLocker 密钥串", "供应商", "模型服务"];
+  const forbiddenTerms = [
+    "聊天室",
+    "新提问",
+    "推理深度",
+    "思考预算",
+    "历史图谱",
+    "克隆对话",
+    "解锁码",
+    "BitLocker 密钥串",
+    "供应商",
+    "模型服务",
+    "额度点",
+  ];
   const uiFiles = [
     ...walkFiles("crates/cst-desktop/src", [".rs"]),
     ...walkFiles("crates/cst-tui/src", [".rs"]),
+    ...walkFiles("crates/cst-client/src", [".rs"]),
+    ...walkFiles("crates/cst-server/src", [".rs"]),
     ...walkFiles("src/web/frontend/app", [".ts", ".tsx"]),
+    path.join(root, "design/cst-pilot-desktop.pen"),
+    path.join(root, "design/cst-pilot-web.pen"),
   ];
   const termHits = [];
   const bangHits = [];

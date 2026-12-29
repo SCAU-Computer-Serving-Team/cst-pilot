@@ -21,12 +21,12 @@ MACHINE-READABLE JSON SPEC:
   - Script element: script#cst-agent-spec [type="application/json"] (anchor: @section:agent-spec:start)
   - Runtime global: window.__CST_STORYBOOK_SPEC__
   - Parse via JSON to read all tokens, motion primitives, frequency tiers, surface craft layers,
-    47 .pen master dimensions, taxonomy, per-component specs, and per-story motion bindings.
+    56 .pen master dimensions, taxonomy, per-component specs, and per-story motion bindings.
 
 SECTION GREP ANCHORS:
   - @section:tokens:start          CSS variables (A: static .pen | B: interactive/motion/craft)
   - @section:shell-css:start       Storybook shell, canvas stage, shader-fill & material stage CSS
-  - @section:components-css:start  47 master component styles, states & transitions
+  - @section:components-css:start  56 master component styles, states & transitions
   - @section:agent-spec:start      Canonical JSON specification manifest (single source of truth)
   - @section:stories:start         38 static .pen stories + 13 interactive motion specs (grep "@story:<id>")
   - @section:runtime:start         Auto-zoom, blueprint/ruler/grid, spec panel, navigation engine
@@ -65,10 +65,10 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     menu-item         | 菜单项           | UyJBj              | 208 × 32      | hover
   [app · 窗口与对话]
     sidebar           | 左侧边栏         | L081M1, h5AY3, r01Oq | 248 × 760     | flip, sidebarShift, popover, modal
-    topbar            | 窗口顶栏         | GElS8, MKlBE       | 1048/1280×40  | segPill, modal
+    topbar            | 窗口顶栏         | GElS8, MKlBE       | 1032/1280×40  | segPill, modal
     caption-buttons   | 窗口控制钮       | T1U1Xf             | 120 × 40      | hover, modal
-    chat-header       | 对话标题栏       | HUkqs              | 1040 × 44     | popover
-    subpage-header    | 子页标题栏       | xWJOf              | 1040 × 44     | dirtyGuard
+    chat-header       | 对话标题栏       | HUkqs              | 1024 × 44     | popover
+    subpage-header    | 子页标题栏       | xWJOf              | 1024 × 44     | dirtyGuard
     settings-tabs     | 设置分类栏       | VPWAF              | 816 × 40      | tabIndicator
     composer          | 消息输入框       | ZWAs1, G3s2US, DY3zB               | 600 × 88      | focus, flip, popover, pageSlide, ime, voiceRailSwap
     user-message      | 用户消息气泡     | CpxAu, sZwTX       | 816 × auto    | focus, hover, iconSwap
@@ -2408,7 +2408,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     color: var(--text-secondary);
     padding: 6px 14px;
     border-radius: 8px;
-    background: rgba(var(--craft-glass-rgb), 0.90);
+    background: rgba(var(--craft-glass-rgb), 0.92);
     -webkit-backdrop-filter: blur(12px);
     backdrop-filter: blur(12px);
     box-shadow: inset 0 1px 0 var(--highlight-top), inset 0 0 0 1px var(--border-hairline), var(--craft-lift);
@@ -3019,7 +3019,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     color: var(--text-muted);
   }
   .mat-plate-l3 {
-    background: rgba(var(--craft-glass-rgb), 0.90);
+    background: rgba(var(--craft-glass-rgb), 0.92);
     -webkit-backdrop-filter: blur(10px) saturate(1.10);
     backdrop-filter: blur(10px) saturate(1.10);
     border: 1px solid var(--border-hairline);
@@ -3888,7 +3888,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
 
   /* 浮层玻璃 (对齐 timdesignize glass-popover: 顶光在发丝内边之上 + 叠栈投影) */
   .tier-2-glass {
-    background-color: rgba(var(--craft-glass-rgb), 0.90);
+    background-color: rgba(var(--craft-glass-rgb), 0.92);
     -webkit-backdrop-filter: blur(14px) saturate(1.10);
     backdrop-filter: blur(14px) saturate(1.10);
     border-radius: var(--radius-row);
@@ -7116,7 +7116,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
       { "id": "L0", "name": "底层工作区实底", "penId": "workspace", "light": "#FFFFFF (100%)", "dark": "#16161D (100%, Eigengrau)", "rule": "主工作区与表单底板永不使用毛玻璃" },
       { "id": "L1", "name": "模糊遮罩层", "penId": "DZ0Fp", "light": "rgba(17,17,20,0.18) + blur(14px)", "dark": "rgba(9,9,13,0.42) + blur(14px)", "rule": "仅模态弹窗启用，收敛底层视觉焦点" },
       { "id": "L2", "name": "三层叠栈投影", "penId": "craft-stack", "light": "接触 1-2px + 中距 6-14px + 负扩散漫射 20-38px", "dark": "深色中性三层漫射投影", "rule": "无彩色投影，提供空间抬升深度" },
-      { "id": "L3", "name": "毛玻璃材质基底", "penId": "H2p2z / K3x72", "light": "H2p2z 90-92% / K3x72 95% + blur(14px) saturate(1.10/1.05)", "dark": "rgb(30,30,40) 90-92% / 95% + blur(14px)", "glsl": "design/asset/frosted-glass.glsl (13x13 Gaussian, step<=1.35px)", "rule": "降透明模式自动回退 100% 实底" },
+      { "id": "L3", "name": "毛玻璃材质基底", "penId": "H2p2z / K3x72", "light": "H2p2z 92% / K3x72 95% + blur(14px) saturate(1.10/1.05)", "dark": "rgb(30,30,40) 92% / 95% + blur(14px)", "glsl": "design/asset/frosted-glass.glsl (13x13 Gaussian, step<=1.35px)", "rule": "降透明模式自动回退 100% 实底" },
       { "id": "L4", "name": "顶光与发丝内边", "penId": "highlight + rim", "light": "y=1px #FFFFFF 顶光 + 1px rgba(17,17,17,0.09) 内边", "dark": "y=1px rgba(255,255,255,0.20) 顶光 + 1px rgba(242,242,246,0.10) 内边", "rule": "box-shadow 中顶光排在发丝内边之前，避免压暗顶沿" }
     ]
   },
@@ -7125,10 +7125,10 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "h5AY3":  "248 × 760 px",
     "r01Oq":  "216 × 36 px",
     "T1U1Xf": "120 × 40 px",
-    "GElS8":  "1048 × 40 px",
+    "GElS8":  "1032 × 40 px",
     "MKlBE":  "1280 × 40 px",
-    "HUkqs":  "1040 × 44 px",
-    "xWJOf":  "1040 × 44 px",
+    "HUkqs":  "1024 × 44 px",
+    "xWJOf":  "1024 × 44 px",
     "VPWAF":  "816 × 40 px",
     "ZWAs1":  "600 × 88 px",
     "G3s2US": "792 × 28 px",
@@ -7171,6 +7171,11 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "UEf7g":  "816 × 自适应",
     "jzHSt":  "864 × 800 px",
     "k6JMV":  "864 × 800 px",
+    "e0ZoH":  "自适应 × 28 px",
+    "WqGVV":  "自适应 × 28 px",
+    "FsRN4":  "自适应 × 24 px",
+    "iElXu":  "自适应 × 24 px",
+    "y66bl":  "240 × 240 px",
     "HmEJM":  "816 × 自适应"
   },
   "categories": [
@@ -7318,7 +7323,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     ],
     "kbd": [
       ["内边距与圆角", "独立母版左右 8px（行内紧凑款左右 6px），圆角 4px"],
-      ["外观与排版", "次级浅底 $bg-surface 配 1px 浅边 $border-subtle，12px/500 等宽字体"],
+      ["外观与排版", "次级浅底 $bg-surface 配 1px 浅边 $border-subtle，12px/500 Source Han Sans CN"],
       ["交互属性", "纯只读展示标签，不设悬停变色，不接收键盘焦点"]
     ],
     "text-input": [
@@ -7613,7 +7618,7 @@ const LUCIDE_PATHS = {
   "wifi-off": '<path d="M12 20h.01"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/><path d="M5 12.859a10 10 0 0 1 5.17-2.69"/><path d="M19 12.859a10 10 0 0 0-2.007-1.523"/><path d="M2 8.82a15 15 0 0 1 4.177-2.643"/><path d="M22 8.82a15 15 0 0 0-11.288-3.764"/><path d="m2 2 20 20"/>'
 };
 
-/* cst-pilot-desktop.pen 43 个可复用母版原始参考尺寸 (单一数据源：AGENT_SPEC.penMasters) */
+/* cst-pilot-desktop.pen 56 个可复用母版原始参考尺寸 (单一数据源：AGENT_SPEC.penMasters) */
 const PEN_MASTER_SPECS = AGENT_SPEC.penMasters;
 
 function icon(name, size = 16, extraClass = "") {
@@ -9030,7 +9035,7 @@ const STORIES = [
     en: "Window Topbar",
     penIds: ["GElS8", "MKlBE"],
     meta: [
-      ["展开态母版", "GElS8 · 1048 × 40px"],
+      ["展开态母版", "GElS8 · 1032 × 40px"],
       ["收起态母版", "MKlBE · 1280 × 40px"]
     ],
     thumb: `
@@ -9150,7 +9155,7 @@ const STORIES = [
       { name: "收起态会话钮", sub: "MKlBE · G3Ro9", html: `<span class="btn-ghost" style="height:28px;padding:0 6px 0 8px;gap:6px;color:var(--text-primary);font-weight:500;">${icon("message-square",16)}<span>最近会话</span>${icon("chevron-down",12)}</span>` }
     ],
     hosts: {
-      gpui: { note: "桌面端无边框窗口顶部 40px 栏，收起侧栏时自动切换为 MKlBE；处于对话工作区时隐藏 HUkqs 并将当前会话标题移入 G3Ro9（限 5 字且第 5 字右半区羽化渐变），紧右侧显示会话更多操作钮（oCuU3，ellipsis-vertical），左侧所有工具图标统一 16px 与 $text-secondary 光学观感。", html: `<span class="mono" style="font-size:12px;">GElS8 (1048×40) ↔ MKlBE (1280×40)</span>` },
+      gpui: { note: "桌面端无边框窗口顶部 40px 栏，收起侧栏时自动切换为 MKlBE；处于对话工作区时隐藏 HUkqs 并将当前会话标题移入 G3Ro9（限 5 字且第 5 字右半区羽化渐变），紧右侧显示会话更多操作钮（oCuU3，ellipsis-vertical），左侧所有工具图标统一 16px 与 $text-secondary 光学观感。", html: `<span class="mono" style="font-size:12px;">GElS8 (1032×40) ↔ MKlBE (1280×40)</span>` },
       web: { note: "浏览器环境不渲染右侧 T1U1Xf 窗口三键与「网页 ↗」跳转钮。", html: `<span class="mono" style="font-size:12px;">省略窗口控制三键与网页自跳入口</span>` }
     },
     contracts: [
@@ -9237,7 +9242,7 @@ const STORIES = [
     en: "Chat Header",
     penIds: ["HUkqs"],
     meta: [
-      ["母版尺寸", "1040 × 44px · 内边距 0 16 0 24"],
+      ["母版尺寸", "1024 × 44px · 内边距 0 16 0 24"],
       ["触发图标", "gChG5 (AxUEZ 28×28 · ellipsis-vertical)"]
     ],
     thumb: `
@@ -9251,7 +9256,7 @@ const STORIES = [
       controlsEl.innerHTML = "";
       stageEl.classList.add("stretch");
       stageEl.innerHTML = `
-        <div data-pen-id="HUkqs" style="width:100%;max-width:1040px;margin:0 auto;height:44px;background:var(--bg-workspace);border-bottom:1px solid var(--border-subtle);padding:0 16px 0 24px;display:flex;align-items:center;justify-content:space-between;position:relative;">
+        <div data-pen-id="HUkqs" style="width:100%;max-width:1024px;margin:0 auto;height:44px;background:var(--bg-workspace);border-bottom:1px solid var(--border-subtle);padding:0 16px 0 24px;display:flex;align-items:center;justify-content:space-between;position:relative;">
           <div style="display:flex;align-items:center;gap:12px;min-width:0;">
             <span style="color:var(--text-secondary);display:inline-flex;">${icon("hard-drive", 16)}</span>
             <span class="cjk" style="font-size:16px;font-weight:500;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">C 盘空间与硬盘信息</span>
@@ -9291,7 +9296,7 @@ const STORIES = [
       { name: "触发器展开", sub: "gChG5 Open", html: `<span class="btn-icon sm-28" data-open="true">${icon("ellipsis-vertical",16)}</span>` }
     ],
     hosts: {
-      gpui: { note: "工作区顶部 44px 底边 1px 分割线，右侧固定使用纵向三点图标 (ellipsis-vertical)。", html: `<span class="mono" style="font-size:12px;">HUkqs · 1040 × 44px</span>` },
+      gpui: { note: "工作区顶部 44px 底边 1px 分割线，右侧固定使用纵向三点图标 (ellipsis-vertical)。", html: `<span class="mono" style="font-size:12px;">HUkqs · 1024 × 44px</span>` },
       web: { note: "同构渲染，窄屏左侧补齐呼出侧栏抽屉图标。", html: `<span class="mono" style="font-size:12px;">同构 44px 底边细线</span>` }
     },
     contracts: [
@@ -9307,7 +9312,7 @@ const STORIES = [
     en: "Subpage Header",
     penIds: ["xWJOf"],
     meta: [
-      ["母版尺寸", "1040 × 44px · 底边 1px $border-subtle"],
+      ["母版尺寸", "1024 × 44px · 底边 1px $border-subtle"],
       ["标题排版", "16px 图标 + 16px/600 主标题 (gap 12px)"]
     ],
     thumb: `
@@ -9326,7 +9331,7 @@ const STORIES = [
         <button type="button" class="tier-1-btn-outline" id="sub-switch" style="height:28px;font-size:12px;">切换子页实例</button>
       `;
       stageEl.classList.add("stretch");
-      stageEl.innerHTML = `<div id="sub-host" style="width:100%;max-width:1040px;margin:0 auto;"></div>`;
+      stageEl.innerHTML = `<div id="sub-host" style="width:100%;max-width:1024px;margin:0 auto;"></div>`;
       const host = stageEl.querySelector("#sub-host");
       function render() {
         const v = variants[idx];
@@ -9354,7 +9359,7 @@ const STORIES = [
       { name: "全部会话实例", sub: "Sessions", html: `<div style="display:flex;align-items:center;gap:10px;"><span style="color:var(--text-secondary);">${icon("history",16)}</span><span style="font-size:15px;font-weight:600;">全部会话</span></div>` }
     ],
     hosts: {
-      gpui: { note: "子页面统一使用 44px xWJOf 标题栏，左侧 16px 线性图标配 16px/600 页面名。", html: `<span class="mono" style="font-size:12px;">xWJOf · 1040 × 44px</span>` },
+      gpui: { note: "子页面统一使用 44px xWJOf 标题栏，左侧 16px 线性图标配 16px/600 页面名。", html: `<span class="mono" style="font-size:12px;">xWJOf · 1024 × 44px</span>` },
       web: { note: "与桌面端一致，通过侧边栏或 Esc 切回主工作台时校验未保存表单。", html: `<span class="mono" style="font-size:12px;">路由离开前执行脏表单检查</span>` }
     },
     contracts: [
@@ -10952,7 +10957,7 @@ const STORIES = [
     ],
     hosts: {
       gpui: { note: "用于「设置 · 快捷键」只读映射表展示，不响应点击。", html: `<span class="kbd-master">Enter</span>` },
-      web: { note: "等宽字体居中排布，只读非聚焦元素。", html: `<span class="kbd-master">Enter</span>` }
+      web: { note: "Source Han Sans CN 居中排布，只读非聚焦元素。", html: `<span class="kbd-master">Enter</span>` }
     },
     contracts: [
       ["只读属性", "纯展示标签，不设 hover 变色或 tabindex 焦点", "与可点按钮严格区分"]
@@ -11377,7 +11382,7 @@ const STORIES = [
     penIds: ["DZ0Fp", "H2p2z", "K3x72"],
     meta: [
       ["H2p2z", "无遮罩浮层 92% · blur(14px)"],
-      ["K3x72 / DZ0Fp", "有遮罩弹窗 95% · 遮罩 18% / 38%"]
+      ["K3x72 / DZ0Fp", "有遮罩弹窗 95% · 遮罩 18% / 42%"]
     ],
     mount(stageEl, controlsEl) {
       let variant = "popover";  // popover (H2p2z) | modal (DZ0Fp + K3x72)
@@ -11518,7 +11523,7 @@ const STORIES = [
       function renderMaterialStage() {
         const isDark = AppState.theme === "dark";
         const isModal = variant === "modal";
-        const scrimOpacity = isDark ? "38%" : "18%";
+        const scrimOpacity = isDark ? "42%" : "18%";
 
         statusTag.textContent = reducedTrans
           ? "100% 实底"
@@ -18052,7 +18057,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
             <div class="ci-kpi-4">
               <div class="ci-kpi-c"><span class="ci-kpi-lbl">计费 Token</span><span class="ci-kpi-val">7.93M</span></div>
               <div class="ci-kpi-vdiv-54"></div>
-              <div class="ci-kpi-c"><span class="ci-kpi-lbl">API计费</span><span class="ci-kpi-val"><span>¥3.81</span><span class="ci-kpi-usd">$0.34</span></span></div>
+              <div class="ci-kpi-c"><span class="ci-kpi-lbl">API 计费</span><span class="ci-kpi-val"><span>¥3.81</span><span class="ci-kpi-usd">$0.34</span></span></div>
               <div class="ci-kpi-vdiv-54"></div>
               <div class="ci-kpi-c"><span class="ci-kpi-lbl">平均缓存命中</span><span class="ci-kpi-val">89.6%</span></div>
               <div class="ci-kpi-vdiv-54"></div>
@@ -18142,7 +18147,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
                   <span class="ci-l" style="width:128px;flex-shrink:0;">轮次</span>
                   <span class="ci-l" style="width:124px;flex-shrink:0;">Tokens</span>
                   <span class="ci-l" style="width:100px;flex-shrink:0;">缓存命中</span>
-                  <span class="ci-r" style="width:88px;flex-shrink:0;">API计费</span>
+                  <span class="ci-r" style="width:88px;flex-shrink:0;">API 计费</span>
                 </div>
                 <div class="ci-div-x6"></div>
                 ${MODELS.map((m, idx) => renderModelItem(m, idx, idx === MODELS.length - 1)).join("")}
@@ -18181,7 +18186,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
                   <span style="flex:1;">标题 / 模型</span>
                   <span class="ci-r" style="width:172px;flex-shrink:0;">当前 Context</span>
                   <span class="ci-r" style="width:100px;flex-shrink:0;">Tokens</span>
-                  <span class="ci-r" style="width:92px;flex-shrink:0;">API计费</span>
+                  <span class="ci-r" style="width:92px;flex-shrink:0;">API 计费</span>
                   <span class="ci-r" style="width:84px;flex-shrink:0;">最近更新</span>
                 </div>
                 <div class="ci-div-full"></div>
@@ -18615,7 +18620,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
                   <div class="ci-kpi-vdiv-41"></div>
                   <div class="ci-kpi-c"><span class="ci-kpi-lbl-muted">工具调用</span><span class="ci-kpi-val-20">29</span></div>
                   <div class="ci-kpi-vdiv-41"></div>
-                  <div class="ci-kpi-c"><span class="ci-kpi-lbl-muted">API计费</span><span class="ci-kpi-val-20">¥1.72</span></div>
+                  <div class="ci-kpi-c"><span class="ci-kpi-lbl-muted">API 计费</span><span class="ci-kpi-val-20">¥1.72</span></div>
                 </div>
                 <div>
                   <div class="ci-div-full"></div>

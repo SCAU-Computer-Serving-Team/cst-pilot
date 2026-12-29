@@ -3159,7 +3159,7 @@
                               "fontFamily": "Source Han Sans CN",
                               "fontSize": "$font-caption",
                               "fontWeight": "400",
-                              "content": "面板 / 浮层 / 窗口工作区"
+                              "content": "主输入框 / 面板 / 浮层 / 窗口工作区"
                             }
                           ]
                         }
@@ -3226,7 +3226,7 @@
                               "fontFamily": "Source Han Sans CN",
                               "fontSize": "$font-caption",
                               "fontWeight": "400",
-                              "content": "主输入框 / 特殊容器"
+                              "content": "特殊容器"
                             }
                           ]
                         }
@@ -4511,7 +4511,7 @@
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                       "fontSize": "$font-caption",
                                       "fontWeight": "600",
-                                      "content": "232"
+                                      "content": "248"
                                     },
                                     {
                                       "type": "text",
@@ -4607,7 +4607,7 @@
                                               "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                               "fontSize": "$font-caption",
                                               "fontWeight": "400",
-                                              "content": "Workspace 1040 · inset(0,8,8,0)"
+                                              "content": "Workspace 1024 · inset(0,8,8,0)"
                                             },
                                             {
                                               "type": "frame",
@@ -4875,7 +4875,7 @@
                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                       "fontSize": "$font-caption",
                       "fontWeight": "400",
-                      "content": "无遮罩 92% · 有遮罩 95% / 18% · 按钮与卡片实底（无 Shader）",
+                      "content": "无遮罩 92% · 有遮罩 95%（遮罩 18% / 42%）· 按钮与卡片实底（无 Shader）",
                       "textGrowth": "fixed-width"
                     },
                     {
@@ -5435,7 +5435,7 @@
                                       "u_refract": 0,
                                       "u_vibrancy": 1.02,
                                       "u_tint": "$bg-scrim",
-                                      "u_tintOpacity": 0.18,
+                                      "u_tintOpacity": 0.42,
                                       "u_specular": 0,
                                       "u_grain": 0
                                     }
@@ -5660,7 +5660,7 @@
                                               "fontSize": "$font-caption",
                                               "fontWeight": "400",
                                               "lineHeight": 1.3333,
-                                              "content": "遮罩 18%"
+                                              "content": "遮罩 42%"
                                             }
                                           ]
                                         },
@@ -7321,6 +7321,7 @@
                           "type": "frame",
                           "id": "T1U1Xf",
                           "name": "窗口控制按钮",
+                          "width": 120,
                           "height": 40,
                           "reusable": true,
                           "alignItems": "center",
@@ -7394,7 +7395,7 @@
                           "type": "frame",
                           "id": "GElS8",
                           "name": "顶栏 · 侧栏展开",
-                          "width": 1048,
+                          "width": 1032,
                           "height": 40,
                           "fill": "$bg-shell",
                           "reusable": true,
@@ -8143,7 +8144,7 @@
                           "type": "frame",
                           "id": "HUkqs",
                           "name": "对话标题栏",
-                          "width": 1040,
+                          "width": 1024,
                           "height": 44,
                           "stroke": "$border-subtle",
                           "strokeWidth": {
@@ -8224,7 +8225,7 @@
                           "type": "frame",
                           "id": "xWJOf",
                           "name": "子页标题栏",
-                          "width": 1040,
+                          "width": 1024,
                           "height": 44,
                           "stroke": "$border-subtle",
                           "strokeWidth": {
@@ -10557,6 +10558,7 @@
                       "fill": "$bg-surface",
                       "cornerRadius": "$radius-control",
                       "reusable": true,
+                      "gap": 6,
                       "padding": [
                         0,
                         10
@@ -10564,6 +10566,19 @@
                       "justifyContent": "center",
                       "alignItems": "center",
                       "children": [
+                        {
+                          "type": "icon",
+                          "id": "QVjNX",
+                          "x": 0,
+                          "y": 0,
+                          "name": "选项图标",
+                          "enabled": false,
+                          "width": 14,
+                          "height": 14,
+                          "library": "lucide",
+                          "icon": "sun",
+                          "fill": "$text-primary"
+                        },
                         {
                           "type": "frame",
                           "id": "o2Fyk6",
@@ -10601,6 +10616,7 @@
                       "fill": "#00000000",
                       "cornerRadius": "$radius-control",
                       "reusable": true,
+                      "gap": 6,
                       "padding": [
                         0,
                         10
@@ -10608,6 +10624,19 @@
                       "justifyContent": "center",
                       "alignItems": "center",
                       "children": [
+                        {
+                          "type": "icon",
+                          "id": "o6UET",
+                          "x": 0,
+                          "y": 0,
+                          "name": "选项图标",
+                          "enabled": false,
+                          "width": 14,
+                          "height": 14,
+                          "library": "lucide",
+                          "icon": "monitor",
+                          "fill": "$text-secondary"
+                        },
                         {
                           "type": "frame",
                           "id": "G0zi2Q",
@@ -12623,7 +12652,7 @@
                           "id": "VJJXr",
                           "name": "压缩时间",
                           "fill": "$text-muted",
-                          "fontFamily": "Source Han Sans CN",
+                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                           "fontSize": "$font-caption",
                           "fontWeight": "normal",
                           "lineHeight": 1.3333,
@@ -12718,7 +12747,7 @@
                               "id": "TJYEy",
                               "name": "压缩时间",
                               "fill": "$text-muted",
-                              "fontFamily": "Source Han Sans CN",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "normal",
                               "lineHeight": 1.3333,
@@ -22733,199 +22762,37 @@
                         {
                           "type": "frame",
                           "id": "uGwV9",
-                          "name": "多行代码块 · 8px 圆角 + 1px 描边 + 3 色语义高亮",
+                          "name": "多行代码块 · 8px 圆角 + 36px 顶栏 + 3 色语义高亮",
                           "width": "fill_container",
                           "stroke": "$border-subtle",
                           "strokeWidth": 1,
                           "fill": "$bg-surface",
                           "cornerRadius": "$radius-row",
                           "layout": "vertical",
-                          "gap": 2,
-                          "padding": [
-                            12,
-                            14,
-                            14,
-                            14
-                          ],
+                          "clip": true,
                           "children": [
                             {
                               "type": "frame",
-                              "id": "cE7CM",
-                              "name": "代码行 1 · 注释",
+                              "id": "E9wQN3",
+                              "name": "代码块顶栏 · 36px",
                               "width": "fill_container",
+                              "height": 36,
+                              "stroke": "$border-subtle",
+                              "strokeWidth": {
+                                "bottom": 1
+                              },
+                              "padding": [
+                                0,
+                                8,
+                                0,
+                                14
+                              ],
+                              "justifyContent": "space_between",
                               "alignItems": "center",
                               "children": [
                                 {
                                   "type": "text",
-                                  "id": "i7y0a",
-                                  "name": "词元 1",
-                                  "fill": "$text-muted",
-                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 13,
-                                  "fontWeight": "normal",
-                                  "lineHeight": 1.615,
-                                  "content": "# 关闭系统休眠并立即释放 hiberfil.sys"
-                                }
-                              ]
-                            },
-                            {
-                              "type": "frame",
-                              "id": "Xvjle",
-                              "name": "代码行 2 · 命令",
-                              "width": "fill_container",
-                              "alignItems": "center",
-                              "children": [
-                                {
-                                  "type": "text",
-                                  "id": "jWJe7",
-                                  "name": "词元 1",
-                                  "fill": "$accent-ink",
-                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 13,
-                                  "fontWeight": "normal",
-                                  "lineHeight": 1.615,
-                                  "content": "powercfg"
-                                },
-                                {
-                                  "type": "text",
-                                  "id": "xw0eM",
-                                  "name": "词元 2",
-                                  "fill": "$text-primary",
-                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 13,
-                                  "fontWeight": "normal",
-                                  "lineHeight": 1.615,
-                                  "content": " "
-                                },
-                                {
-                                  "type": "text",
-                                  "id": "kRPrx",
-                                  "name": "词元 3",
-                                  "fill": "$status-success",
-                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 13,
-                                  "fontWeight": "normal",
-                                  "lineHeight": 1.615,
-                                  "content": "/h off"
-                                }
-                              ]
-                            },
-                            {
-                              "type": "frame",
-                              "id": "Q54vc",
-                              "name": "代码空行",
-                              "width": "fill_container",
-                              "height": 10
-                            },
-                            {
-                              "type": "frame",
-                              "id": "i24LQf",
-                              "name": "代码行 4 · 注释",
-                              "width": "fill_container",
-                              "alignItems": "center",
-                              "children": [
-                                {
-                                  "type": "text",
-                                  "id": "y2F4H",
-                                  "name": "词元 1",
-                                  "fill": "$text-muted",
-                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 13,
-                                  "fontWeight": "normal",
-                                  "lineHeight": 1.615,
-                                  "content": "# 校验 C 盘剩余可用空间（GB）"
-                                }
-                              ]
-                            },
-                            {
-                              "type": "frame",
-                              "id": "Q6r6W",
-                              "name": "代码行 5 · 管道命令",
-                              "width": "fill_container",
-                              "alignItems": "center",
-                              "children": [
-                                {
-                                  "type": "text",
-                                  "id": "lEx1O",
-                                  "name": "词元 1",
-                                  "fill": "$accent-ink",
-                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 13,
-                                  "fontWeight": "normal",
-                                  "lineHeight": 1.615,
-                                  "content": "Get-PSDrive"
-                                },
-                                {
-                                  "type": "text",
-                                  "id": "tLsbc",
-                                  "name": "词元 2",
-                                  "fill": "$text-primary",
-                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 13,
-                                  "fontWeight": "normal",
-                                  "lineHeight": 1.615,
-                                  "content": " "
-                                },
-                                {
-                                  "type": "text",
-                                  "id": "L3zQO",
-                                  "name": "词元 3",
-                                  "fill": "$status-success",
-                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 13,
-                                  "fontWeight": "normal",
-                                  "lineHeight": 1.615,
-                                  "content": "C"
-                                },
-                                {
-                                  "type": "text",
-                                  "id": "my3en",
-                                  "name": "词元 4",
-                                  "fill": "$text-secondary",
-                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 13,
-                                  "fontWeight": "normal",
-                                  "lineHeight": 1.615,
-                                  "content": " | "
-                                },
-                                {
-                                  "type": "text",
-                                  "id": "oxiji",
-                                  "name": "词元 5",
-                                  "fill": "$accent-ink",
-                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 13,
-                                  "fontWeight": "normal",
-                                  "lineHeight": 1.615,
-                                  "content": "Select-Object"
-                                },
-                                {
-                                  "type": "text",
-                                  "id": "Wvmmh",
-                                  "name": "词元 6",
-                                  "fill": "$text-primary",
-                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 13,
-                                  "fontWeight": "normal",
-                                  "lineHeight": 1.615,
-                                  "content": " Used, Free"
-                                }
-                              ]
-                            },
-                            {
-                              "type": "frame",
-                              "id": "g2JpL",
-                              "x": 695,
-                              "y": 8,
-                              "name": "右上操作组 · 语言名 + 复制钮",
-                              "layoutPosition": "absolute",
-                              "height": 28,
-                              "gap": 6,
-                              "alignItems": "center",
-                              "children": [
-                                {
-                                  "type": "text",
-                                  "id": "KjGJ7",
+                                  "id": "ts6Ee",
                                   "name": "语言标签",
                                   "fill": "$text-muted",
                                   "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
@@ -22936,7 +22803,7 @@
                                 },
                                 {
                                   "type": "frame",
-                                  "id": "N1g8gu",
+                                  "id": "m7XPi",
                                   "name": "复制按钮 · 默认态",
                                   "width": 28,
                                   "height": 28,
@@ -22946,7 +22813,7 @@
                                   "children": [
                                     {
                                       "type": "icon",
-                                      "id": "pMmAK",
+                                      "id": "vLRnn",
                                       "name": "复制图标",
                                       "width": 14,
                                       "height": 14,
@@ -22957,65 +22824,223 @@
                                   ]
                                 }
                               ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "CcuNW",
+                              "name": "代码正文区",
+                              "width": "fill_container",
+                              "layout": "vertical",
+                              "gap": 2,
+                              "padding": [
+                                12,
+                                14,
+                                14,
+                                14
+                              ],
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "cE7CM",
+                                  "name": "代码行 1 · 注释",
+                                  "width": "fill_container",
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "i7y0a",
+                                      "name": "词元 1",
+                                      "fill": "$text-muted",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                                      "fontSize": 13,
+                                      "fontWeight": "normal",
+                                      "lineHeight": 1.615,
+                                      "content": "# 关闭系统休眠并立即释放 hiberfil.sys"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "Xvjle",
+                                  "name": "代码行 2 · 命令",
+                                  "width": "fill_container",
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "jWJe7",
+                                      "name": "词元 1",
+                                      "fill": "$accent-ink",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                                      "fontSize": 13,
+                                      "fontWeight": "normal",
+                                      "lineHeight": 1.615,
+                                      "content": "powercfg"
+                                    },
+                                    {
+                                      "type": "text",
+                                      "id": "xw0eM",
+                                      "name": "词元 2",
+                                      "fill": "$text-primary",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                                      "fontSize": 13,
+                                      "fontWeight": "normal",
+                                      "lineHeight": 1.615,
+                                      "content": " "
+                                    },
+                                    {
+                                      "type": "text",
+                                      "id": "kRPrx",
+                                      "name": "词元 3",
+                                      "fill": "$status-success",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                                      "fontSize": 13,
+                                      "fontWeight": "normal",
+                                      "lineHeight": 1.615,
+                                      "content": "/h off"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "Q54vc",
+                                  "name": "代码空行",
+                                  "width": "fill_container",
+                                  "height": 10
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "i24LQf",
+                                  "name": "代码行 4 · 注释",
+                                  "width": "fill_container",
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "y2F4H",
+                                      "name": "词元 1",
+                                      "fill": "$text-muted",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                                      "fontSize": 13,
+                                      "fontWeight": "normal",
+                                      "lineHeight": 1.615,
+                                      "content": "# 校验 C 盘剩余可用空间（GB）"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "Q6r6W",
+                                  "name": "代码行 5 · 管道命令",
+                                  "width": "fill_container",
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "lEx1O",
+                                      "name": "词元 1",
+                                      "fill": "$accent-ink",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                                      "fontSize": 13,
+                                      "fontWeight": "normal",
+                                      "lineHeight": 1.615,
+                                      "content": "Get-PSDrive"
+                                    },
+                                    {
+                                      "type": "text",
+                                      "id": "tLsbc",
+                                      "name": "词元 2",
+                                      "fill": "$text-primary",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                                      "fontSize": 13,
+                                      "fontWeight": "normal",
+                                      "lineHeight": 1.615,
+                                      "content": " "
+                                    },
+                                    {
+                                      "type": "text",
+                                      "id": "L3zQO",
+                                      "name": "词元 3",
+                                      "fill": "$status-success",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                                      "fontSize": 13,
+                                      "fontWeight": "normal",
+                                      "lineHeight": 1.615,
+                                      "content": "C"
+                                    },
+                                    {
+                                      "type": "text",
+                                      "id": "my3en",
+                                      "name": "词元 4",
+                                      "fill": "$text-secondary",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                                      "fontSize": 13,
+                                      "fontWeight": "normal",
+                                      "lineHeight": 1.615,
+                                      "content": " | "
+                                    },
+                                    {
+                                      "type": "text",
+                                      "id": "oxiji",
+                                      "name": "词元 5",
+                                      "fill": "$accent-ink",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                                      "fontSize": 13,
+                                      "fontWeight": "normal",
+                                      "lineHeight": 1.615,
+                                      "content": "Select-Object"
+                                    },
+                                    {
+                                      "type": "text",
+                                      "id": "Wvmmh",
+                                      "name": "词元 6",
+                                      "fill": "$text-primary",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                                      "fontSize": 13,
+                                      "fontWeight": "normal",
+                                      "lineHeight": 1.615,
+                                      "content": " Used, Free"
+                                    }
+                                  ]
+                                }
+                              ]
                             }
                           ]
                         },
                         {
                           "type": "frame",
                           "id": "z5R23",
-                          "name": "单行代码块 · 8px 圆角 + 已复制反馈态",
+                          "name": "单行代码块 · 8px 圆角 + 36px 顶栏 + 已复制反馈态",
                           "width": "fill_container",
                           "stroke": "$border-subtle",
                           "strokeWidth": 1,
                           "fill": "$bg-surface",
                           "cornerRadius": "$radius-row",
-                          "padding": [
-                            10,
-                            14
-                          ],
-                          "justifyContent": "space_between",
-                          "alignItems": "center",
+                          "layout": "vertical",
+                          "clip": true,
                           "children": [
                             {
                               "type": "frame",
-                              "id": "yEynW",
-                              "name": "单行代码词元",
+                              "id": "kGzWl",
+                              "name": "代码块顶栏 · 已复制态",
+                              "width": "fill_container",
+                              "height": 36,
+                              "stroke": "$border-subtle",
+                              "strokeWidth": {
+                                "bottom": 1
+                              },
+                              "padding": [
+                                0,
+                                8,
+                                0,
+                                14
+                              ],
+                              "justifyContent": "space_between",
                               "alignItems": "center",
                               "children": [
                                 {
                                   "type": "text",
-                                  "id": "lS0jE",
-                                  "name": "命令词元",
-                                  "fill": "$accent-ink",
-                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 13,
-                                  "fontWeight": "normal",
-                                  "lineHeight": 1.5,
-                                  "content": "powercfg"
-                                },
-                                {
-                                  "type": "text",
-                                  "id": "XIQRl",
-                                  "name": "参数词元",
-                                  "fill": "$status-success",
-                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 13,
-                                  "fontWeight": "normal",
-                                  "lineHeight": 1.5,
-                                  "content": " /h off"
-                                }
-                              ]
-                            },
-                            {
-                              "type": "frame",
-                              "id": "Gw0BL",
-                              "name": "右侧操作组 · 已复制态",
-                              "gap": 6,
-                              "alignItems": "center",
-                              "children": [
-                                {
-                                  "type": "text",
-                                  "id": "uhoc8",
+                                  "id": "fvfRQ",
                                   "name": "语言标签",
                                   "fill": "$text-muted",
                                   "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
@@ -23026,7 +23051,7 @@
                                 },
                                 {
                                   "type": "frame",
-                                  "id": "gVEpo",
+                                  "id": "h5cZc",
                                   "name": "复制按钮 · 已复制态",
                                   "width": 28,
                                   "height": 28,
@@ -23036,13 +23061,56 @@
                                   "children": [
                                     {
                                       "type": "icon",
-                                      "id": "dUuq6",
+                                      "id": "FikTp",
                                       "name": "已复制勾选图标",
                                       "width": 14,
                                       "height": 14,
                                       "library": "lucide",
                                       "icon": "check",
                                       "fill": "$status-success"
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "mKgVT",
+                              "name": "单行代码正文区",
+                              "width": "fill_container",
+                              "padding": [
+                                10,
+                                14
+                              ],
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "yEynW",
+                                  "name": "单行代码词元",
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "lS0jE",
+                                      "name": "命令词元",
+                                      "fill": "$accent-ink",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                                      "fontSize": 13,
+                                      "fontWeight": "normal",
+                                      "lineHeight": 1.5,
+                                      "content": "powercfg"
+                                    },
+                                    {
+                                      "type": "text",
+                                      "id": "XIQRl",
+                                      "name": "参数词元",
+                                      "fill": "$status-success",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                                      "fontSize": 13,
+                                      "fontWeight": "normal",
+                                      "lineHeight": 1.5,
+                                      "content": " /h off"
                                     }
                                   ]
                                 }
@@ -36982,7 +37050,7 @@
                                   "name": "命令分组列表",
                                   "width": "fill_container",
                                   "layout": "vertical",
-                                  "gap": "$space-inline",
+                                  "gap": "$space-tight",
                                   "padding": "$space-inline",
                                   "children": [
                                     {
@@ -36991,7 +37059,7 @@
                                       "name": "分组 · 当前会话命令",
                                       "width": "fill_container",
                                       "layout": "vertical",
-                                      "gap": "$space-tight",
+                                      "gap": "$space-micro",
                                       "children": [
                                         {
                                           "type": "frame",
@@ -37037,7 +37105,7 @@
                                           "id": "r8Rek",
                                           "name": "条目 · export",
                                           "width": "fill_container",
-                                          "height": 40,
+                                          "height": 36,
                                           "fill": "$bg-item-active",
                                           "cornerRadius": "$radius-control",
                                           "padding": [
@@ -37118,7 +37186,7 @@
                                           "id": "l36aKo",
                                           "name": "条目 · tree",
                                           "width": "fill_container",
-                                          "height": 40,
+                                          "height": 36,
                                           "cornerRadius": "$radius-control",
                                           "padding": [
                                             0,
@@ -37198,7 +37266,7 @@
                                           "id": "T8apJN",
                                           "name": "条目 · compact",
                                           "width": "fill_container",
-                                          "height": 40,
+                                          "height": 36,
                                           "cornerRadius": "$radius-control",
                                           "padding": [
                                             0,
@@ -37278,7 +37346,7 @@
                                           "id": "FNcBW",
                                           "name": "条目 · fork",
                                           "width": "fill_container",
-                                          "height": 40,
+                                          "height": 36,
                                           "cornerRadius": "$radius-control",
                                           "padding": [
                                             0,
@@ -37358,7 +37426,7 @@
                                           "id": "FBodb",
                                           "name": "条目 · AI 重命名",
                                           "width": "fill_container",
-                                          "height": 40,
+                                          "height": 36,
                                           "cornerRadius": "$radius-control",
                                           "padding": [
                                             0,
@@ -37449,7 +37517,7 @@
                                       "name": "分组 · 常见导航",
                                       "width": "fill_container",
                                       "layout": "vertical",
-                                      "gap": "$space-tight",
+                                      "gap": "$space-micro",
                                       "children": [
                                         {
                                           "type": "frame",
@@ -37495,7 +37563,7 @@
                                           "id": "b1YxV6",
                                           "name": "条目 · 新建对话",
                                           "width": "fill_container",
-                                          "height": 40,
+                                          "height": 36,
                                           "cornerRadius": "$radius-control",
                                           "padding": [
                                             0,
@@ -37575,7 +37643,7 @@
                                           "id": "ByB5R",
                                           "name": "条目 · 打开全部会话",
                                           "width": "fill_container",
-                                          "height": 40,
+                                          "height": 36,
                                           "cornerRadius": "$radius-control",
                                           "padding": [
                                             0,
@@ -37635,7 +37703,7 @@
                                           "id": "Qps1z",
                                           "name": "条目 · 切换侧边栏显示",
                                           "width": "fill_container",
-                                          "height": 40,
+                                          "height": 36,
                                           "cornerRadius": "$radius-control",
                                           "padding": [
                                             0,
@@ -37715,7 +37783,7 @@
                                           "id": "H5s5ey",
                                           "name": "条目 · 打开设置",
                                           "width": "fill_container",
-                                          "height": 40,
+                                          "height": 36,
                                           "cornerRadius": "$radius-control",
                                           "padding": [
                                             0,
@@ -37795,7 +37863,7 @@
                                           "id": "VIE4H",
                                           "name": "条目 · 打开网页端",
                                           "width": "fill_container",
-                                          "height": 40,
+                                          "height": 36,
                                           "cornerRadius": "$radius-control",
                                           "padding": [
                                             0,
@@ -38709,7 +38777,7 @@
                                               "fontSize": "$font-ui",
                                               "fontWeight": "400",
                                               "lineHeight": 1.4286,
-                                              "content": "API计费"
+                                              "content": "API 计费"
                                             },
                                             {
                                               "type": "text",
@@ -59515,7 +59583,7 @@
                                                   "id": "R3Qn4",
                                                   "name": "总结时间",
                                                   "fill": "$text-muted",
-                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                   "fontSize": "$font-caption",
                                                   "fontWeight": "normal",
                                                   "lineHeight": 1.3333,
@@ -59607,7 +59675,7 @@
                                                       "id": "KfKwP",
                                                       "name": "展开总结时间",
                                                       "fill": "$text-muted",
-                                                      "fontFamily": "Source Han Sans CN",
+                                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                       "fontSize": "$font-caption",
                                                       "fontWeight": "normal",
                                                       "lineHeight": 1.3333,
@@ -59652,7 +59720,7 @@
                                                       "id": "a4UYnd",
                                                       "name": "引导线",
                                                       "width": 2,
-                                                      "height": 130,
+                                                      "height": 118,
                                                       "fill": "$border-subtle",
                                                       "cornerRadius": "$radius-full"
                                                     }
@@ -59689,7 +59757,7 @@
                                                           "fontFamily": "Source Han Sans CN",
                                                           "fontSize": "$font-caption",
                                                           "fontWeight": "normal",
-                                                          "lineHeight": 1.5,
+                                                          "lineHeight": 1.3333,
                                                           "content": "Goal\n排查 C 盘空间占用并对比清理方案。\n\nProgress\n- 已确认休眠文件（25.4 GB）与更新缓存（18.2 GB）为主要占用，已排除硬件坏道。\n- 现切回节点重新评估安全清理顺序。",
                                                           "textGrowth": "fixed-width"
                                                         },
@@ -68366,6 +68434,10 @@
                                                       "ref": "WqGVV",
                                                       "name": "选项 · 跟随系统",
                                                       "descendants": {
+                                                        "o6UET": {
+                                                          "enabled": true,
+                                                          "icon": "monitor"
+                                                        },
                                                         "gYQLF": {
                                                           "content": "跟随系统"
                                                         }
@@ -68377,6 +68449,10 @@
                                                       "ref": "e0ZoH",
                                                       "name": "选项 · 浅色",
                                                       "descendants": {
+                                                        "QVjNX": {
+                                                          "enabled": true,
+                                                          "icon": "sun"
+                                                        },
                                                         "w1XUg": {
                                                           "content": "浅色"
                                                         }
@@ -68388,6 +68464,10 @@
                                                       "ref": "WqGVV",
                                                       "name": "选项 · 深色",
                                                       "descendants": {
+                                                        "o6UET": {
+                                                          "enabled": true,
+                                                          "icon": "moon"
+                                                        },
                                                         "gYQLF": {
                                                           "content": "深色"
                                                         }
@@ -68448,6 +68528,10 @@
                                                       "ref": "e0ZoH",
                                                       "name": "选项 · 四角",
                                                       "descendants": {
+                                                        "QVjNX": {
+                                                          "enabled": true,
+                                                          "icon": "scan"
+                                                        },
                                                         "w1XUg": {
                                                           "content": "四角"
                                                         }
@@ -68459,6 +68543,10 @@
                                                       "ref": "WqGVV",
                                                       "name": "选项 · 游标",
                                                       "descendants": {
+                                                        "o6UET": {
+                                                          "enabled": true,
+                                                          "icon": "panel-left"
+                                                        },
                                                         "gYQLF": {
                                                           "content": "游标"
                                                         }
@@ -68519,6 +68607,10 @@
                                                       "ref": "e0ZoH",
                                                       "name": "选项 · 图形",
                                                       "descendants": {
+                                                        "QVjNX": {
+                                                          "enabled": true,
+                                                          "icon": "monitor"
+                                                        },
                                                         "w1XUg": {
                                                           "content": "图形"
                                                         }
@@ -68530,6 +68622,10 @@
                                                       "ref": "WqGVV",
                                                       "name": "选项 · 终端",
                                                       "descendants": {
+                                                        "o6UET": {
+                                                          "enabled": true,
+                                                          "icon": "square-terminal"
+                                                        },
                                                         "gYQLF": {
                                                           "content": "终端"
                                                         }
@@ -68607,7 +68703,7 @@
                                                           "type": "text",
                                                           "id": "ZgOC6",
                                                           "name": "生效模型名",
-                                                          "fill": "$text-secondary",
+                                                          "fill": "$text-muted",
                                                           "fontFamily": "Source Han Sans CN",
                                                           "fontSize": "$font-ui",
                                                           "fontWeight": "normal",
@@ -89986,7 +90082,8 @@
                                       "width": "fill_container",
                                       "descendants": {
                                         "Bmp2t": {
-                                          "icon": "circle-user-round"
+                                          "icon": "circle-user-round",
+                                          "enabled": false
                                         },
                                         "b1kkb": {
                                           "content": "账号信息"
@@ -90088,10 +90185,10 @@
                                                   "strokeWidth": 0,
                                                   "descendants": {
                                                     "K00vo": {
-                                                      "content": "剩余额度"
+                                                      "content": "剩余积分"
                                                     },
                                                     "vLH1B": {
-                                                      "content": "1,280 额度点"
+                                                      "content": "1,280 积分"
                                                     }
                                                   }
                                                 }
@@ -90194,6 +90291,9 @@
                       "height": "fill_container",
                       "descendants": {
                         "Ldhu0": {
+                          "fill": "#00000000"
+                        },
+                        "lGrov": {
                           "fill": "$bg-item-active"
                         }
                       }
@@ -90382,10 +90482,10 @@
                                                   "strokeWidth": 0,
                                                   "descendants": {
                                                     "K00vo": {
-                                                      "content": "剩余额度"
+                                                      "content": "剩余积分"
                                                     },
                                                     "vLH1B": {
-                                                      "content": "1,280 额度点"
+                                                      "content": "1,280 积分"
                                                     }
                                                   }
                                                 }
@@ -90520,7 +90620,9 @@
                                           "fill": "$bg-item-active",
                                           "descendants": {
                                             "c4kHX": {
-                                              "icon": "circle-user-round"
+                                              "icon": "circle-user-round",
+                                              "width": 15,
+                                              "height": 15
                                             },
                                             "cru2C": {
                                               "content": "账号信息"
@@ -90538,7 +90640,9 @@
                                           "width": "fill_container",
                                           "descendants": {
                                             "c4kHX": {
-                                              "icon": "settings"
+                                              "icon": "settings",
+                                              "width": 15,
+                                              "height": 15
                                             },
                                             "cru2C": {
                                               "content": "设置"
@@ -90556,10 +90660,18 @@
                                           "width": "fill_container",
                                           "descendants": {
                                             "c4kHX": {
-                                              "icon": "sun-moon"
+                                              "icon": "sun",
+                                              "width": 15,
+                                              "height": 15
                                             },
                                             "cru2C": {
                                               "content": "主题"
+                                            },
+                                            "QbMDc": {
+                                              "enabled": true
+                                            },
+                                            "snnSx": {
+                                              "content": "浅色"
                                             }
                                           }
                                         },
@@ -90571,7 +90683,9 @@
                                           "width": "fill_container",
                                           "descendants": {
                                             "c4kHX": {
-                                              "icon": "message-square-warning"
+                                              "icon": "message-square-warning",
+                                              "width": 15,
+                                              "height": 15
                                             },
                                             "cru2C": {
                                               "content": "反馈问题"
@@ -90611,7 +90725,9 @@
                                           "descendants": {
                                             "c4kHX": {
                                               "icon": "power",
-                                              "fill": "$status-danger"
+                                              "fill": "$status-danger",
+                                              "width": 15,
+                                              "height": 15
                                             },
                                             "cru2C": {
                                               "content": "退出 CST Pilot",
@@ -90741,7 +90857,8 @@
                                       "width": "fill_container",
                                       "descendants": {
                                         "Bmp2t": {
-                                          "icon": "circle-user-round"
+                                          "icon": "circle-user-round",
+                                          "enabled": false
                                         },
                                         "b1kkb": {
                                           "content": "账号信息"
@@ -95295,69 +95412,35 @@
                           "id": "qpHCk",
                           "name": "多工具折叠组",
                           "width": "fill_container",
-                          "gap": "$space-inline",
+                          "layout": "vertical",
                           "children": [
                             {
                               "type": "frame",
-                              "id": "jY5Rd",
-                              "name": "组图标与引导线列",
-                              "width": 18,
-                              "layout": "vertical",
+                              "id": "HXCmn",
+                              "name": "过程总览行",
+                              "width": "fill_container",
+                              "height": 28,
+                              "gap": "$space-inline",
+                              "justifyContent": "space_between",
                               "alignItems": "center",
                               "children": [
                                 {
                                   "type": "frame",
-                                  "id": "t6HhT",
-                                  "name": "组图标槽",
-                                  "width": 18,
-                                  "height": 22,
-                                  "padding": [
-                                    4,
-                                    0,
-                                    0,
-                                    0
-                                  ],
-                                  "justifyContent": "center",
+                                  "id": "zXIzJ",
+                                  "name": "过程标题左组",
+                                  "gap": "$space-inline",
                                   "alignItems": "center",
                                   "children": [
                                     {
                                       "type": "icon",
                                       "id": "x61b7",
                                       "name": "运行图标",
-                                      "width": 18,
-                                      "height": 18,
+                                      "width": 16,
+                                      "height": 16,
                                       "library": "lucide",
                                       "icon": "loader-circle",
-                                      "fill": "$text-primary"
-                                    }
-                                  ]
-                                },
-                                {
-                                  "type": "rectangle",
-                                  "id": "SjVXU",
-                                  "name": "外层引导线",
-                                  "width": 2,
-                                  "height": 104,
-                                  "fill": "$border-subtle"
-                                }
-                              ]
-                            },
-                            {
-                              "type": "frame",
-                              "id": "g8bWXa",
-                              "name": "折叠组内容列",
-                              "width": "fill_container",
-                              "layout": "vertical",
-                              "gap": "$space-inline",
-                              "children": [
-                                {
-                                  "type": "frame",
-                                  "id": "HXCmn",
-                                  "name": "过程总览行",
-                                  "width": "fill_container",
-                                  "gap": "$space-inline",
-                                  "alignItems": "center",
-                                  "children": [
+                                      "fill": "$accent-ink"
+                                    },
                                     {
                                       "type": "frame",
                                       "id": "fGLSK",
@@ -95374,49 +95457,63 @@
                                           "type": "text",
                                           "id": "z1JMn",
                                           "name": "过程标题",
-                                          "fill": "$text-primary",
-                                          "fontFamily": "Source Han Sans CN",
-                                          "fontSize": "$font-body",
-                                          "fontWeight": "normal",
-                                          "lineHeight": 1.5,
-                                          "content": "正在调用多个工具…"
-                                        }
-                                      ]
-                                    },
-                                    {
-                                      "type": "frame",
-                                      "id": "E6IJIO",
-                                      "name": "调用计数槽",
-                                      "padding": [
-                                        0,
-                                        0,
-                                        "$space-micro",
-                                        0
-                                      ],
-                                      "alignItems": "center",
-                                      "children": [
-                                        {
-                                          "type": "text",
-                                          "id": "qDSpj",
-                                          "name": "调用计数",
                                           "fill": "$text-secondary",
                                           "fontFamily": "Source Han Sans CN",
-                                          "fontSize": "$font-body",
+                                          "fontSize": "$font-ui",
                                           "fontWeight": "normal",
-                                          "lineHeight": 1.5,
-                                          "content": "3 次工具调用"
+                                          "lineHeight": 1.4286,
+                                          "content": "正在调用多个工具… · 3 次工具调用"
                                         }
                                       ]
-                                    },
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "icon",
+                                  "id": "CKzXh",
+                                  "name": "展开箭头",
+                                  "width": 16,
+                                  "height": 16,
+                                  "library": "lucide",
+                                  "icon": "chevron-down",
+                                  "fill": "$text-secondary"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "lOILR",
+                              "name": "折叠组主体",
+                              "width": "fill_container",
+                              "gap": "$space-inline",
+                              "padding": [
+                                "$space-tight",
+                                0,
+                                0,
+                                0
+                              ],
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "jY5Rd",
+                                  "name": "引导线列",
+                                  "width": 16,
+                                  "padding": [
+                                    2,
+                                    0,
+                                    4,
+                                    0
+                                  ],
+                                  "justifyContent": "center",
+                                  "children": [
                                     {
-                                      "type": "icon",
-                                      "id": "CKzXh",
-                                      "name": "展开箭头",
-                                      "width": 16,
-                                      "height": 16,
-                                      "library": "lucide",
-                                      "icon": "chevron-down",
-                                      "fill": "$text-secondary"
+                                      "type": "rectangle",
+                                      "id": "SjVXU",
+                                      "name": "外层引导线",
+                                      "width": 2,
+                                      "height": 86,
+                                      "fill": "$border-subtle",
+                                      "cornerRadius": "$radius-full"
                                     }
                                   ]
                                 },
@@ -137874,7 +137971,7 @@
                   "fontSize": "$font-ui",
                   "fontWeight": "400",
                   "lineHeight": 1.4286,
-                  "content": "864px 居中无框细线折叠流 · 单侧边栏 · 顶部三专题 · API计费与 CSTOA 积分分列"
+                  "content": "864px 居中无框细线折叠流 · 单侧边栏 · 顶部三专题 · API 计费与 CSTOA 积分分列"
                 }
               ]
             },
@@ -138374,7 +138471,7 @@
                                                       "fontSize": "$font-ui",
                                                       "fontWeight": "400",
                                                       "lineHeight": 1.4286,
-                                                      "content": "API计费"
+                                                      "content": "API 计费"
                                                     }
                                                   ]
                                                 },
@@ -141807,7 +141904,7 @@
                                                           "fontSize": "$font-ui",
                                                           "fontWeight": "400",
                                                           "lineHeight": 1.4286,
-                                                          "content": "API计费"
+                                                          "content": "API 计费"
                                                         }
                                                       ]
                                                     }
@@ -143827,7 +143924,7 @@
                                                           "fontSize": "$font-ui",
                                                           "fontWeight": "400",
                                                           "lineHeight": 1.4286,
-                                                          "content": "API计费"
+                                                          "content": "API 计费"
                                                         }
                                                       ]
                                                     },
@@ -144552,7 +144649,7 @@
                           "fontSize": "$font-ui",
                           "fontWeight": "500",
                           "lineHeight": 1.4286,
-                          "content": "含 4 项核心 KPI（统一 API计费）、14 天趋势、通宽 CSTOA 积分用量与近半年活跃度热力图、可折叠模型使用列表、异常信号与最近会话"
+                          "content": "含 4 项核心 KPI（统一 API 计费）、14 天趋势、通宽 CSTOA 积分用量与近半年活跃度热力图、可折叠模型使用列表、异常信号与最近会话"
                         }
                       ]
                     }
@@ -151567,7 +151664,7 @@
                                                           "fontSize": "$font-ui",
                                                           "fontWeight": "400",
                                                           "lineHeight": 1.4286,
-                                                          "content": "API计费"
+                                                          "content": "API 计费"
                                                         },
                                                         {
                                                           "type": "text",
@@ -158182,7 +158279,7 @@
                           "fontSize": "$font-ui",
                           "fontWeight": "500",
                           "lineHeight": 1.4286,
-                          "content": "顶部切换会话与分支；整页含容量标尺、统一 API计费、按需展示的 CSTOA 积分行（未使用 CSTOA 模型时隐藏）、六段耗时与失败/降级/截断工具表"
+                          "content": "顶部切换会话与分支；整页含容量标尺、统一 API 计费、按需展示的 CSTOA 积分行（未使用 CSTOA 模型时隐藏）、六段耗时与失败/降级/截断工具表"
                         }
                       ]
                     }
@@ -158614,7 +158711,7 @@
                                           "fontSize": "$font-ui",
                                           "fontWeight": "400",
                                           "lineHeight": 1.4286,
-                                          "content": "API计费"
+                                          "content": "API 计费"
                                         },
                                         {
                                           "type": "text",
@@ -159128,7 +159225,7 @@
                                           "fontSize": "$font-ui",
                                           "fontWeight": "400",
                                           "lineHeight": 1.4286,
-                                          "content": "API计费"
+                                          "content": "API 计费"
                                         },
                                         {
                                           "type": "text",
@@ -163592,7 +163689,7 @@
                       "fill": "$bg-special",
                       "cornerRadius": "$radius-row",
                       "layout": "vertical",
-                      "gap": 10,
+                      "gap": 12,
                       "padding": [
                         14,
                         16
@@ -163604,7 +163701,7 @@
                           "name": "DNA头",
                           "width": "fill_container",
                           "justifyContent": "space_between",
-                          "alignItems": "end",
+                          "alignItems": "center",
                           "children": [
                             {
                               "type": "frame",
@@ -163628,27 +163725,32 @@
                             },
                             {
                               "type": "frame",
-                              "id": "IwjtB",
-                              "name": "DNA状态标",
-                              "height": 26,
-                              "fill": "$accent-tint",
-                              "cornerRadius": "$radius-control",
-                              "padding": [
-                                0,
-                                8
-                              ],
+                              "id": "qAwIC",
+                              "name": "视图切换组",
+                              "gap": "$space-tight",
                               "alignItems": "center",
                               "children": [
                                 {
-                                  "type": "text",
-                                  "id": "d3EX9m",
-                                  "name": "DNA标文",
-                                  "fill": "$accent-ink",
-                                  "fontFamily": "Source Han Sans CN",
-                                  "fontSize": "$font-ui",
-                                  "fontWeight": "400",
-                                  "lineHeight": 1.4286,
-                                  "content": "DNA 平铺已启用 · 共 19 项"
+                                  "id": "a1xoa",
+                                  "type": "ref",
+                                  "ref": "iElXu",
+                                  "name": "分类折叠按钮",
+                                  "descendants": {
+                                    "YkrX0": {
+                                      "content": "分类折叠"
+                                    }
+                                  }
+                                },
+                                {
+                                  "id": "kB3b9",
+                                  "type": "ref",
+                                  "ref": "FsRN4",
+                                  "name": "DNA 顺序按钮",
+                                  "descendants": {
+                                    "g8ImB": {
+                                      "content": "DNA 顺序"
+                                    }
+                                  }
                                 }
                               ]
                             }
@@ -163659,141 +163761,138 @@
                           "id": "ZkqeX",
                           "name": "DNA连续色带",
                           "width": "fill_container",
-                          "height": 18,
-                          "fill": "$bg-track-recess",
+                          "height": 8,
+                          "fill": "$bg-surface",
                           "cornerRadius": "$radius-control",
-                          "gap": 2,
+                          "gap": 1,
                           "clip": true,
                           "children": [
                             {
                               "type": "rectangle",
-                              "id": "xqjoN",
+                              "id": "o2iw6",
                               "name": "DNA段0",
                               "width": 38,
-                              "height": 18,
+                              "height": 8,
                               "fill": "#5F676C"
                             },
                             {
                               "type": "rectangle",
-                              "id": "hBLjg",
+                              "id": "E29gH",
                               "name": "DNA段1",
                               "width": 76,
-                              "height": 18,
+                              "height": 8,
                               "fill": "#DF9520"
                             },
                             {
                               "type": "rectangle",
-                              "id": "yROgV",
+                              "id": "QBU8f",
                               "name": "DNA段2",
                               "width": 18,
-                              "height": 18,
+                              "height": 8,
                               "fill": "#9776E5"
                             },
                             {
                               "type": "rectangle",
-                              "id": "j3lvB",
+                              "id": "RFi2d",
                               "name": "DNA段3",
                               "width": 24,
-                              "height": 18,
+                              "height": 8,
                               "fill": "#7F888C"
                             },
                             {
                               "type": "rectangle",
-                              "id": "qKzJp",
+                              "id": "d7sTc",
                               "name": "DNA段4",
                               "width": 30,
-                              "height": 18,
+                              "height": 8,
                               "fill": "#20A655"
                             },
                             {
                               "type": "rectangle",
-                              "id": "eIyo8",
+                              "id": "rblp0",
                               "name": "DNA段5",
                               "width": 42,
-                              "height": 18,
+                              "height": 8,
                               "fill": "#DF9520"
                             },
                             {
                               "type": "rectangle",
-                              "id": "aOPGP",
+                              "id": "BYjar",
                               "name": "DNA段6",
                               "width": 54,
-                              "height": 18,
+                              "height": 8,
                               "fill": "#688FF8"
                             },
                             {
                               "type": "rectangle",
-                              "id": "L90S0",
+                              "id": "boKMz",
                               "name": "DNA段7",
                               "width": 116,
-                              "height": 18,
+                              "height": 8,
                               "fill": "#1A4BE0"
                             },
                             {
                               "type": "rectangle",
-                              "id": "o2VbZm",
+                              "id": "P7Wsg",
                               "name": "DNA段8",
                               "width": 46,
-                              "height": 18,
+                              "height": 8,
                               "fill": "#9776E5"
                             },
                             {
                               "type": "rectangle",
-                              "id": "k65JC",
+                              "id": "Meksz",
                               "name": "DNA段9",
                               "width": 68,
-                              "height": 18,
+                              "height": 8,
                               "fill": "#688FF8"
                             },
                             {
                               "type": "rectangle",
-                              "id": "Efwfr",
+                              "id": "D5Hd9Y",
                               "name": "DNA段10",
                               "width": 148,
-                              "height": 18,
+                              "height": 8,
                               "fill": "#1A4BE0"
                             },
                             {
                               "type": "rectangle",
-                              "id": "yUvCZ",
+                              "id": "zLCuY",
                               "name": "DNA段11",
                               "width": 36,
-                              "height": 18,
+                              "height": 8,
                               "fill": "#9776E5"
                             },
                             {
                               "type": "rectangle",
-                              "id": "u3sPz",
+                              "id": "y2sa3T",
                               "name": "DNA段12",
                               "width": 86,
-                              "height": 18,
+                              "height": 8,
                               "fill": "#688FF8"
                             },
                             {
                               "type": "rectangle",
-                              "id": "AjLux",
+                              "id": "Sgvet",
                               "name": "DNA段13",
                               "width": 164,
-                              "height": 18,
+                              "height": 8,
                               "fill": "#1A4BE0"
                             },
                             {
                               "type": "rectangle",
-                              "id": "uaS1G",
+                              "id": "RpQfn",
                               "name": "DNA段14",
                               "width": 72,
-                              "height": 18,
+                              "height": 8,
                               "fill": "#688FF8"
                             },
                             {
                               "type": "rectangle",
-                              "id": "vEai6",
+                              "id": "wo5kL",
                               "name": "DNA段15",
-                              "width": 134,
-                              "height": 18,
-                              "stroke": "$text-primary",
-                              "strokeWidth": 1.5,
-                              "strokeAlignment": "inner",
+                              "width": 159,
+                              "height": 8,
                               "fill": "#1A4BE0"
                             }
                           ]
@@ -163804,40 +163903,37 @@
                           "name": "DNA平铺行列表",
                           "width": "fill_container",
                           "layout": "vertical",
-                          "gap": 5,
                           "children": [
                             {
                               "type": "frame",
-                              "id": "Pg9p2",
+                              "id": "g3xZrn",
                               "name": "DNA行 #19",
                               "width": "fill_container",
-                              "height": 34,
+                              "height": 32,
                               "stroke": "$border-subtle",
-                              "strokeWidth": 1,
+                              "strokeWidth": {
+                                "bottom": 1
+                              },
                               "strokeAlignment": "inner",
-                              "fill": "$bg-workspace",
-                              "cornerRadius": "$radius-control",
-                              "padding": [
-                                0,
-                                10
-                              ],
+                              "gap": "$space-component",
                               "justifyContent": "space_between",
                               "alignItems": "center",
                               "children": [
                                 {
                                   "type": "frame",
-                                  "id": "UX966",
-                                  "name": "左",
-                                  "gap": 8,
+                                  "id": "D2PrdO",
+                                  "name": "行左组",
+                                  "width": "fill_container",
+                                  "gap": "$space-inline",
                                   "alignItems": "center",
                                   "children": [
                                     {
                                       "type": "text",
-                                      "id": "EhRru",
+                                      "id": "azVxb",
                                       "name": "序号",
-                                      "width": 64,
+                                      "width": 30,
                                       "fill": "$text-muted",
-                                      "fontFamily": "Source Han Sans CN",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                       "fontSize": "$font-ui",
                                       "fontWeight": "400",
                                       "lineHeight": 1.4286,
@@ -163845,117 +163941,84 @@
                                       "textGrowth": "fixed-width"
                                     },
                                     {
-                                      "type": "frame",
-                                      "id": "EwbCE",
-                                      "name": "类标",
-                                      "width": 88,
-                                      "height": 24,
-                                      "stroke": "#1A4BE0",
-                                      "strokeWidth": 1,
-                                      "strokeAlignment": "inner",
-                                      "fill": "$bg-surface",
-                                      "cornerRadius": 3,
-                                      "padding": [
-                                        0,
-                                        8
-                                      ],
-                                      "justifyContent": "center",
-                                      "alignItems": "center",
-                                      "children": [
-                                        {
-                                          "type": "text",
-                                          "id": "UWji4",
-                                          "name": "类文",
-                                          "fill": "#1A4BE0",
-                                          "fontFamily": "Source Han Sans CN",
-                                          "fontSize": "$font-ui",
-                                          "fontWeight": "400",
-                                          "lineHeight": 1.4286,
-                                          "content": "工具结果"
-                                        }
-                                      ]
+                                      "type": "rectangle",
+                                      "id": "B9zsg",
+                                      "name": "分类色块",
+                                      "width": 8,
+                                      "height": 8,
+                                      "fill": "#1A4BE0",
+                                      "cornerRadius": 2
                                     },
                                     {
                                       "type": "text",
-                                      "id": "bTYWI",
-                                      "name": "预览",
+                                      "id": "P6v7a",
+                                      "name": "分类标签",
                                       "fill": "$text-primary",
                                       "fontFamily": "Source Han Sans CN",
                                       "fontSize": "$font-ui",
                                       "fontWeight": "400",
                                       "lineHeight": 1.4286,
-                                      "content": "codemode(disk + ls + disk) · 3 次嵌套调用 · 959ms"
-                                    }
-                                  ]
-                                },
-                                {
-                                  "type": "frame",
-                                  "id": "YQxAi",
-                                  "name": "右",
-                                  "gap": 14,
-                                  "alignItems": "center",
-                                  "children": [
+                                      "content": "工具结果"
+                                    },
                                     {
                                       "type": "text",
-                                      "id": "bwxtn",
-                                      "name": "来源步",
+                                      "id": "jW9Rp",
+                                      "name": "预览摘要",
+                                      "width": "fill_container",
                                       "fill": "$text-muted",
                                       "fontFamily": "Source Han Sans CN",
                                       "fontSize": "$font-ui",
                                       "fontWeight": "400",
                                       "lineHeight": 1.4286,
-                                      "content": "第 6 轮 · 步 19"
-                                    },
-                                    {
-                                      "type": "text",
-                                      "id": "EUqIN",
-                                      "name": "量",
-                                      "width": 52,
-                                      "fill": "$text-secondary",
-                                      "fontFamily": "Source Han Sans CN",
-                                      "fontSize": "$font-ui",
-                                      "fontWeight": "400",
-                                      "lineHeight": 1.4286,
-                                      "textAlign": "right",
-                                      "content": "≈6.4k",
+                                      "content": "codemode(disk + ls + disk) · 3 次嵌套调用 · 959ms",
                                       "textGrowth": "fixed-width"
                                     }
                                   ]
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "aXrtS",
+                                  "name": "Token 量",
+                                  "fill": "$text-secondary",
+                                  "fontFamily": "Source Han Sans CN",
+                                  "fontSize": "$font-ui",
+                                  "fontWeight": "400",
+                                  "lineHeight": 1.4286,
+                                  "textAlign": "right",
+                                  "content": "≈6.4k"
                                 }
                               ]
                             },
                             {
                               "type": "frame",
-                              "id": "uoGzI",
+                              "id": "ljQ0u",
                               "name": "DNA行 #18",
                               "width": "fill_container",
-                              "height": 34,
+                              "height": 32,
                               "stroke": "$border-subtle",
-                              "strokeWidth": 1,
+                              "strokeWidth": {
+                                "bottom": 1
+                              },
                               "strokeAlignment": "inner",
-                              "fill": "$bg-workspace",
-                              "cornerRadius": "$radius-control",
-                              "padding": [
-                                0,
-                                10
-                              ],
+                              "gap": "$space-component",
                               "justifyContent": "space_between",
                               "alignItems": "center",
                               "children": [
                                 {
                                   "type": "frame",
-                                  "id": "fcRfm",
-                                  "name": "左",
-                                  "gap": 8,
+                                  "id": "JlOyp",
+                                  "name": "行左组",
+                                  "width": "fill_container",
+                                  "gap": "$space-inline",
                                   "alignItems": "center",
                                   "children": [
                                     {
                                       "type": "text",
-                                      "id": "PFBUc",
+                                      "id": "atruI",
                                       "name": "序号",
-                                      "width": 64,
+                                      "width": 30,
                                       "fill": "$text-muted",
-                                      "fontFamily": "Source Han Sans CN",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                       "fontSize": "$font-ui",
                                       "fontWeight": "400",
                                       "lineHeight": 1.4286,
@@ -163963,117 +164026,84 @@
                                       "textGrowth": "fixed-width"
                                     },
                                     {
-                                      "type": "frame",
-                                      "id": "fb6pt",
-                                      "name": "类标",
-                                      "width": 88,
-                                      "height": 24,
-                                      "stroke": "#688FF8",
-                                      "strokeWidth": 1,
-                                      "strokeAlignment": "inner",
-                                      "fill": "$bg-surface",
-                                      "cornerRadius": 3,
-                                      "padding": [
-                                        0,
-                                        8
-                                      ],
-                                      "justifyContent": "center",
-                                      "alignItems": "center",
-                                      "children": [
-                                        {
-                                          "type": "text",
-                                          "id": "f8xAB",
-                                          "name": "类文",
-                                          "fill": "#688FF8",
-                                          "fontFamily": "Source Han Sans CN",
-                                          "fontSize": "$font-ui",
-                                          "fontWeight": "400",
-                                          "lineHeight": 1.4286,
-                                          "content": "助手回复"
-                                        }
-                                      ]
+                                      "type": "rectangle",
+                                      "id": "npa2D",
+                                      "name": "分类色块",
+                                      "width": 8,
+                                      "height": 8,
+                                      "fill": "#688FF8",
+                                      "cornerRadius": 2
                                     },
                                     {
                                       "type": "text",
-                                      "id": "VDC5q",
-                                      "name": "预览",
+                                      "id": "YhagC",
+                                      "name": "分类标签",
                                       "fill": "$text-primary",
                                       "fontFamily": "Source Han Sans CN",
                                       "fontSize": "$font-ui",
                                       "fontWeight": "400",
                                       "lineHeight": 1.4286,
-                                      "content": "思考 + 工具调用 · 准备核对 WinSxS 组件存储与休眠文件占用明细"
-                                    }
-                                  ]
-                                },
-                                {
-                                  "type": "frame",
-                                  "id": "n5c4ce",
-                                  "name": "右",
-                                  "gap": 14,
-                                  "alignItems": "center",
-                                  "children": [
+                                      "content": "助手回复"
+                                    },
                                     {
                                       "type": "text",
-                                      "id": "H2zRRf",
-                                      "name": "来源步",
+                                      "id": "K98fSk",
+                                      "name": "预览摘要",
+                                      "width": "fill_container",
                                       "fill": "$text-muted",
                                       "fontFamily": "Source Han Sans CN",
                                       "fontSize": "$font-ui",
                                       "fontWeight": "400",
                                       "lineHeight": 1.4286,
-                                      "content": "第 6 轮 · 步 18"
-                                    },
-                                    {
-                                      "type": "text",
-                                      "id": "sDhmo",
-                                      "name": "量",
-                                      "width": 52,
-                                      "fill": "$text-secondary",
-                                      "fontFamily": "Source Han Sans CN",
-                                      "fontSize": "$font-ui",
-                                      "fontWeight": "400",
-                                      "lineHeight": 1.4286,
-                                      "textAlign": "right",
-                                      "content": "≈3.2k",
+                                      "content": "思考 + 工具调用 · 准备核对 WinSxS 组件存储与休眠文件占用明细",
                                       "textGrowth": "fixed-width"
                                     }
                                   ]
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "npbdp",
+                                  "name": "Token 量",
+                                  "fill": "$text-secondary",
+                                  "fontFamily": "Source Han Sans CN",
+                                  "fontSize": "$font-ui",
+                                  "fontWeight": "400",
+                                  "lineHeight": 1.4286,
+                                  "textAlign": "right",
+                                  "content": "≈3.2k"
                                 }
                               ]
                             },
                             {
                               "type": "frame",
-                              "id": "YH9VY",
+                              "id": "jNFEa",
                               "name": "DNA行 #17",
                               "width": "fill_container",
-                              "height": 34,
+                              "height": 32,
                               "stroke": "$border-subtle",
-                              "strokeWidth": 1,
+                              "strokeWidth": {
+                                "bottom": 1
+                              },
                               "strokeAlignment": "inner",
-                              "fill": "$bg-workspace",
-                              "cornerRadius": "$radius-control",
-                              "padding": [
-                                0,
-                                10
-                              ],
+                              "gap": "$space-component",
                               "justifyContent": "space_between",
                               "alignItems": "center",
                               "children": [
                                 {
                                   "type": "frame",
-                                  "id": "sF0v0",
-                                  "name": "左",
-                                  "gap": 8,
+                                  "id": "aiHGs",
+                                  "name": "行左组",
+                                  "width": "fill_container",
+                                  "gap": "$space-inline",
                                   "alignItems": "center",
                                   "children": [
                                     {
                                       "type": "text",
-                                      "id": "didJc",
+                                      "id": "vl5Io",
                                       "name": "序号",
-                                      "width": 64,
+                                      "width": 30,
                                       "fill": "$text-muted",
-                                      "fontFamily": "Source Han Sans CN",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                       "fontSize": "$font-ui",
                                       "fontWeight": "400",
                                       "lineHeight": 1.4286,
@@ -164081,117 +164111,84 @@
                                       "textGrowth": "fixed-width"
                                     },
                                     {
-                                      "type": "frame",
-                                      "id": "GJjG8",
-                                      "name": "类标",
-                                      "width": 88,
-                                      "height": 24,
-                                      "stroke": "#9776E5",
-                                      "strokeWidth": 1,
-                                      "strokeAlignment": "inner",
-                                      "fill": "$bg-surface",
-                                      "cornerRadius": 3,
-                                      "padding": [
-                                        0,
-                                        8
-                                      ],
-                                      "justifyContent": "center",
-                                      "alignItems": "center",
-                                      "children": [
-                                        {
-                                          "type": "text",
-                                          "id": "WGACz",
-                                          "name": "类文",
-                                          "fill": "#9776E5",
-                                          "fontFamily": "Source Han Sans CN",
-                                          "fontSize": "$font-ui",
-                                          "fontWeight": "400",
-                                          "lineHeight": 1.4286,
-                                          "content": "环境与附图"
-                                        }
-                                      ]
+                                      "type": "rectangle",
+                                      "id": "rulBc",
+                                      "name": "分类色块",
+                                      "width": 8,
+                                      "height": 8,
+                                      "fill": "#9776E5",
+                                      "cornerRadius": 2
                                     },
                                     {
                                       "type": "text",
-                                      "id": "M5Tg4",
-                                      "name": "预览",
+                                      "id": "HJP9j",
+                                      "name": "分类标签",
                                       "fill": "$text-primary",
                                       "fontFamily": "Source Han Sans CN",
                                       "fontSize": "$font-ui",
                                       "fontWeight": "400",
                                       "lineHeight": 1.4286,
-                                      "content": "cst-runbook-exec · Runbook 步骤 #1 Get-ChildItem C:\\ · 成功 0.8s"
-                                    }
-                                  ]
-                                },
-                                {
-                                  "type": "frame",
-                                  "id": "ansnn",
-                                  "name": "右",
-                                  "gap": 14,
-                                  "alignItems": "center",
-                                  "children": [
+                                      "content": "环境与附图"
+                                    },
                                     {
                                       "type": "text",
-                                      "id": "O3k23j",
-                                      "name": "来源步",
+                                      "id": "geSe2",
+                                      "name": "预览摘要",
+                                      "width": "fill_container",
                                       "fill": "$text-muted",
                                       "fontFamily": "Source Han Sans CN",
                                       "fontSize": "$font-ui",
                                       "fontWeight": "400",
                                       "lineHeight": 1.4286,
-                                      "content": "第 5 轮 · 步 14"
-                                    },
-                                    {
-                                      "type": "text",
-                                      "id": "a9aBVU",
-                                      "name": "量",
-                                      "width": 52,
-                                      "fill": "$text-secondary",
-                                      "fontFamily": "Source Han Sans CN",
-                                      "fontSize": "$font-ui",
-                                      "fontWeight": "400",
-                                      "lineHeight": 1.4286,
-                                      "textAlign": "right",
-                                      "content": "≈1.5k",
+                                      "content": "cst-runbook-exec · Runbook 步骤 #1 Get-ChildItem C:\\ · 成功 0.8s",
                                       "textGrowth": "fixed-width"
                                     }
                                   ]
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "j2Xffx",
+                                  "name": "Token 量",
+                                  "fill": "$text-secondary",
+                                  "fontFamily": "Source Han Sans CN",
+                                  "fontSize": "$font-ui",
+                                  "fontWeight": "400",
+                                  "lineHeight": 1.4286,
+                                  "textAlign": "right",
+                                  "content": "≈1.5k"
                                 }
                               ]
                             },
                             {
                               "type": "frame",
-                              "id": "o9HGc",
+                              "id": "Qsi1U",
                               "name": "DNA行 #16",
                               "width": "fill_container",
-                              "height": 34,
+                              "height": 32,
                               "stroke": "$border-subtle",
-                              "strokeWidth": 1,
+                              "strokeWidth": {
+                                "bottom": 1
+                              },
                               "strokeAlignment": "inner",
-                              "fill": "$bg-workspace",
-                              "cornerRadius": "$radius-control",
-                              "padding": [
-                                0,
-                                10
-                              ],
+                              "gap": "$space-component",
                               "justifyContent": "space_between",
                               "alignItems": "center",
                               "children": [
                                 {
                                   "type": "frame",
-                                  "id": "t1nmMl",
-                                  "name": "左",
-                                  "gap": 8,
+                                  "id": "vCnsP",
+                                  "name": "行左组",
+                                  "width": "fill_container",
+                                  "gap": "$space-inline",
                                   "alignItems": "center",
                                   "children": [
                                     {
                                       "type": "text",
-                                      "id": "P4R6SV",
+                                      "id": "vERvz",
                                       "name": "序号",
-                                      "width": 64,
+                                      "width": 30,
                                       "fill": "$text-muted",
-                                      "fontFamily": "Source Han Sans CN",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                       "fontSize": "$font-ui",
                                       "fontWeight": "400",
                                       "lineHeight": 1.4286,
@@ -164199,200 +164196,136 @@
                                       "textGrowth": "fixed-width"
                                     },
                                     {
-                                      "type": "frame",
-                                      "id": "MzUVd",
-                                      "name": "类标",
-                                      "width": 88,
-                                      "height": 24,
-                                      "stroke": "#7F888C",
-                                      "strokeWidth": 1,
-                                      "strokeAlignment": "inner",
-                                      "fill": "$bg-surface",
-                                      "cornerRadius": 3,
-                                      "padding": [
-                                        0,
-                                        8
-                                      ],
-                                      "justifyContent": "center",
-                                      "alignItems": "center",
-                                      "children": [
-                                        {
-                                          "type": "text",
-                                          "id": "T8A0lZ",
-                                          "name": "类文",
-                                          "fill": "#7F888C",
-                                          "fontFamily": "Source Han Sans CN",
-                                          "fontSize": "$font-ui",
-                                          "fontWeight": "400",
-                                          "lineHeight": 1.4286,
-                                          "content": "压缩摘要"
-                                        }
-                                      ]
+                                      "type": "rectangle",
+                                      "id": "FMVPg",
+                                      "name": "分类色块",
+                                      "width": 8,
+                                      "height": 8,
+                                      "fill": "#7F888C",
+                                      "cornerRadius": 2
                                     },
                                     {
                                       "type": "text",
-                                      "id": "C9are",
-                                      "name": "预览",
+                                      "id": "xECwn",
+                                      "name": "分类标签",
                                       "fill": "$text-primary",
                                       "fontFamily": "Source Han Sans CN",
                                       "fontSize": "$font-ui",
                                       "fontWeight": "400",
                                       "lineHeight": 1.4286,
-                                      "content": "CompactionSummary · 压缩早期 28 条记录（回收 148k tokens）"
-                                    }
-                                  ]
-                                },
-                                {
-                                  "type": "frame",
-                                  "id": "a83bg",
-                                  "name": "右",
-                                  "gap": 14,
-                                  "alignItems": "center",
-                                  "children": [
+                                      "content": "压缩摘要"
+                                    },
                                     {
                                       "type": "text",
-                                      "id": "VA2FA",
-                                      "name": "来源步",
+                                      "id": "UHCOG",
+                                      "name": "预览摘要",
+                                      "width": "fill_container",
                                       "fill": "$text-muted",
                                       "fontFamily": "Source Han Sans CN",
                                       "fontSize": "$font-ui",
                                       "fontWeight": "400",
                                       "lineHeight": 1.4286,
-                                      "content": "第 5 轮 · 步 14"
-                                    },
-                                    {
-                                      "type": "text",
-                                      "id": "Mgj3M",
-                                      "name": "量",
-                                      "width": 52,
-                                      "fill": "$text-secondary",
-                                      "fontFamily": "Source Han Sans CN",
-                                      "fontSize": "$font-ui",
-                                      "fontWeight": "400",
-                                      "lineHeight": 1.4286,
-                                      "textAlign": "right",
-                                      "content": "≈1.6k",
+                                      "content": "CompactionSummary · 压缩早期 28 条记录（回收 148k tokens）",
                                       "textGrowth": "fixed-width"
                                     }
                                   ]
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "cKQmJ",
+                                  "name": "Token 量",
+                                  "fill": "$text-secondary",
+                                  "fontFamily": "Source Han Sans CN",
+                                  "fontSize": "$font-ui",
+                                  "fontWeight": "400",
+                                  "lineHeight": 1.4286,
+                                  "textAlign": "right",
+                                  "content": "≈1.6k"
                                 }
                               ]
                             },
                             {
                               "type": "frame",
-                              "id": "OaGC5",
-                              "name": "DNA行 #01–#02",
+                              "id": "VtyCH",
+                              "name": "DNA行 #01",
                               "width": "fill_container",
-                              "height": 34,
+                              "height": 32,
                               "stroke": "$border-subtle",
-                              "strokeWidth": 1,
+                              "strokeWidth": {
+                                "bottom": 1
+                              },
                               "strokeAlignment": "inner",
-                              "fill": "$bg-workspace",
-                              "cornerRadius": "$radius-control",
-                              "padding": [
-                                0,
-                                10
-                              ],
+                              "gap": "$space-component",
                               "justifyContent": "space_between",
                               "alignItems": "center",
                               "children": [
                                 {
                                   "type": "frame",
-                                  "id": "t4yZJ",
-                                  "name": "左",
-                                  "gap": 8,
+                                  "id": "Lcghu",
+                                  "name": "行左组",
+                                  "width": "fill_container",
+                                  "gap": "$space-inline",
                                   "alignItems": "center",
                                   "children": [
                                     {
                                       "type": "text",
-                                      "id": "C3j9Uy",
+                                      "id": "iKyhE",
                                       "name": "序号",
-                                      "width": 64,
+                                      "width": 30,
                                       "fill": "$text-muted",
-                                      "fontFamily": "Source Han Sans CN",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                       "fontSize": "$font-ui",
                                       "fontWeight": "400",
                                       "lineHeight": 1.4286,
-                                      "content": "#01–#02",
+                                      "content": "#01",
                                       "textGrowth": "fixed-width"
                                     },
                                     {
-                                      "type": "frame",
-                                      "id": "hIO2k",
-                                      "name": "类标",
-                                      "width": 88,
-                                      "height": 24,
-                                      "stroke": "#5F676C",
-                                      "strokeWidth": 1,
-                                      "strokeAlignment": "inner",
-                                      "fill": "$bg-surface",
-                                      "cornerRadius": 3,
-                                      "padding": [
-                                        0,
-                                        8
-                                      ],
-                                      "justifyContent": "center",
-                                      "alignItems": "center",
-                                      "children": [
-                                        {
-                                          "type": "text",
-                                          "id": "PCsuX",
-                                          "name": "类文",
-                                          "fill": "#5F676C",
-                                          "fontFamily": "Source Han Sans CN",
-                                          "fontSize": "$font-ui",
-                                          "fontWeight": "400",
-                                          "lineHeight": 1.4286,
-                                          "content": "固定前缀"
-                                        }
-                                      ]
+                                      "type": "rectangle",
+                                      "id": "oE284",
+                                      "name": "分类色块",
+                                      "width": 8,
+                                      "height": 8,
+                                      "fill": "#5F676C",
+                                      "cornerRadius": 2
                                     },
                                     {
                                       "type": "text",
-                                      "id": "c21lF",
-                                      "name": "预览",
+                                      "id": "YOU0e",
+                                      "name": "分类标签",
                                       "fill": "$text-primary",
                                       "fontFamily": "Source Han Sans CN",
                                       "fontSize": "$font-ui",
                                       "fontWeight": "400",
                                       "lineHeight": 1.4286,
-                                      "content": "系统提示词（preamble + skills + cwd · 3.2k）+ 16 项只读工具定义（6.8k）"
-                                    }
-                                  ]
-                                },
-                                {
-                                  "type": "frame",
-                                  "id": "B0qodL",
-                                  "name": "右",
-                                  "gap": 14,
-                                  "alignItems": "center",
-                                  "children": [
+                                      "content": "固定前缀"
+                                    },
                                     {
                                       "type": "text",
-                                      "id": "xofn6",
-                                      "name": "来源步",
+                                      "id": "Vx9Xe",
+                                      "name": "预览摘要",
+                                      "width": "fill_container",
                                       "fill": "$text-muted",
                                       "fontFamily": "Source Han Sans CN",
                                       "fontSize": "$font-ui",
                                       "fontWeight": "400",
                                       "lineHeight": 1.4286,
-                                      "content": "会话初始化"
-                                    },
-                                    {
-                                      "type": "text",
-                                      "id": "geH2L",
-                                      "name": "量",
-                                      "width": 52,
-                                      "fill": "$text-secondary",
-                                      "fontFamily": "Source Han Sans CN",
-                                      "fontSize": "$font-ui",
-                                      "fontWeight": "400",
-                                      "lineHeight": 1.4286,
-                                      "textAlign": "right",
-                                      "content": "≈10.0k",
+                                      "content": "系统提示词（preamble + skills + cwd · 3.2k）+ 16 项只读工具定义（6.8k）",
                                       "textGrowth": "fixed-width"
                                     }
                                   ]
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "G92udi",
+                                  "name": "Token 量",
+                                  "fill": "$text-secondary",
+                                  "fontFamily": "Source Han Sans CN",
+                                  "fontSize": "$font-ui",
+                                  "fontWeight": "400",
+                                  "lineHeight": 1.4286,
+                                  "textAlign": "right",
+                                  "content": "≈10.0k"
                                 }
                               ]
                             }
@@ -164564,7 +164497,7 @@
                               "fontSize": "$font-ui",
                               "fontWeight": "400",
                               "lineHeight": 1.4286,
-                              "content": "会话累计   计费 1.71M · 缓存命中 92.7% · 平均输出 191 tok/s · API计费 ¥1.72 · CSTOA 680 积分 · 压缩 1 次（-148k @步14）"
+                              "content": "会话累计   计费 1.71M · 缓存命中 92.7% · 平均输出 191 tok/s · API 计费 ¥1.72 · CSTOA 680 积分 · 压缩 1 次（-148k @步14）"
                             }
                           ]
                         }
@@ -177741,7 +177674,7 @@
                       "strokeAlignment": "inner",
                       "fill": "$bg-workspace",
                       "layout": "vertical",
-                      "gap": "$space-section",
+                      "gap": "$space-group",
                       "padding": 28,
                       "children": [
                         {
@@ -178287,15 +178220,34 @@
                                       ]
                                     },
                                     {
-                                      "type": "text",
+                                      "type": "frame",
                                       "id": "r1w9oO",
-                                      "name": "模型",
-                                      "fill": "$text-secondary",
-                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 16,
-                                      "fontWeight": "normal",
-                                      "lineHeight": 1.5,
-                                      "content": "cstoa/deepseek-flash · high"
+                                      "name": "模型名与档位",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "ftwH7",
+                                          "name": "模型名",
+                                          "fill": "$text-secondary",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                                          "fontSize": 16,
+                                          "fontWeight": "normal",
+                                          "lineHeight": 1.5,
+                                          "content": "cstoa/deepseek-flash · "
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "T79MHb",
+                                          "name": "思考档位",
+                                          "fill": "#9776E5",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                                          "fontSize": 16,
+                                          "fontWeight": "600",
+                                          "lineHeight": 1.5,
+                                          "content": "high"
+                                        }
+                                      ]
                                     }
                                   ]
                                 },
@@ -178434,7 +178386,7 @@
                       "strokeAlignment": "inner",
                       "fill": "$bg-workspace",
                       "layout": "vertical",
-                      "gap": "$space-section",
+                      "gap": "$space-group",
                       "padding": 28,
                       "children": [
                         {
@@ -179054,15 +179006,34 @@
                                       ]
                                     },
                                     {
-                                      "type": "text",
+                                      "type": "frame",
                                       "id": "CFX2c",
-                                      "name": "模型",
-                                      "fill": "$text-secondary",
-                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 16,
-                                      "fontWeight": "normal",
-                                      "lineHeight": 1.5,
-                                      "content": "cstoa/deepseek-flash · high"
+                                      "name": "模型名与档位",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "N1wEl",
+                                          "name": "模型名",
+                                          "fill": "$text-secondary",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                                          "fontSize": 16,
+                                          "fontWeight": "normal",
+                                          "lineHeight": 1.5,
+                                          "content": "cstoa/deepseek-flash · "
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "rpTWo",
+                                          "name": "思考档位",
+                                          "fill": "#9776E5",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                                          "fontSize": 16,
+                                          "fontWeight": "600",
+                                          "lineHeight": 1.5,
+                                          "content": "high"
+                                        }
+                                      ]
                                     }
                                   ]
                                 },
@@ -179153,7 +179124,7 @@
                       "strokeAlignment": "inner",
                       "fill": "$bg-workspace",
                       "layout": "vertical",
-                      "gap": "$space-section",
+                      "gap": "$space-group",
                       "padding": 28,
                       "children": [
                         {
@@ -179535,15 +179506,34 @@
                                       ]
                                     },
                                     {
-                                      "type": "text",
+                                      "type": "frame",
                                       "id": "e3nWIj",
-                                      "name": "模型",
-                                      "fill": "$text-secondary",
-                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 16,
-                                      "fontWeight": "normal",
-                                      "lineHeight": 1.5,
-                                      "content": "cstoa/deepseek-flash · high"
+                                      "name": "模型名与档位",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "zVD37",
+                                          "name": "模型名",
+                                          "fill": "$text-secondary",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                                          "fontSize": 16,
+                                          "fontWeight": "normal",
+                                          "lineHeight": 1.5,
+                                          "content": "cstoa/deepseek-flash · "
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "NF8b4",
+                                          "name": "思考档位",
+                                          "fill": "#9776E5",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                                          "fontSize": 16,
+                                          "fontWeight": "600",
+                                          "lineHeight": 1.5,
+                                          "content": "high"
+                                        }
+                                      ]
                                     }
                                   ]
                                 },
