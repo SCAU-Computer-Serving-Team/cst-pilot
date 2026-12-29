@@ -145,7 +145,7 @@ impl DesktopHarness {
             match self.write_failure_bundle(step, message, snapshot) {
                 Ok(path) => {
                     eprintln!("Failure bundle: {}", path.display());
-                    if std::env::var_os("CI").is_some() {
+                    {
                         let non_poll: Vec<String> = self
                             .backend
                             .recent_events(120)
@@ -157,10 +157,24 @@ impl DesktopHarness {
                                         | "GET /api/app/settings -> 200"
                                         | "GET /api/auth -> 200"
                                         | "GET /api/models -> 200"
+                                        | "GET /api/settings/auto-naming -> 200"
                                 )
                             })
-                            .map(|e| {
-                                format!("[{}] {}: {}", e.event_name, e.level.as_str(), e.message)
+                            .map(|e| match &e.error {
+                                Some(err) => format!(
+                                    "[{}] {}: {} [error {}: {}]",
+                                    e.event_name,
+                                    e.level.as_str(),
+                                    e.message,
+                                    err.error_code.as_deref().unwrap_or("-"),
+                                    err.error_message
+                                ),
+                                None => format!(
+                                    "[{}] {}: {}",
+                                    e.event_name,
+                                    e.level.as_str(),
+                                    e.message
+                                ),
                             })
                             .collect();
                         let snap = self.client.snapshot();

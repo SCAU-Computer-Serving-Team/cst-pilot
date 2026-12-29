@@ -332,7 +332,11 @@ impl KitFixture {
             let entries = fs::read_dir(&dir).expect("enumerate isolated sessions");
             for entry in entries {
                 let path = entry.expect("read isolated session entry").path();
-                let meta = fs::symlink_metadata(&path).expect("inspect isolated session entry");
+                let meta = match fs::symlink_metadata(&path) {
+                    Ok(meta) => meta,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(err) => panic!("inspect isolated session entry: {err:?}"),
+                };
                 assert!(
                     !cst_os::is_reparse_or_symlink(&meta),
                     "unexpected session link"

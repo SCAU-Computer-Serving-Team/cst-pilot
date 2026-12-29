@@ -2579,7 +2579,6 @@ impl DirtyRefreshFlags {
         self.auth = true;
         self.desktop_settings = true;
         self.tui_settings = true;
-        self.auto_naming = true;
     }
 }
 
