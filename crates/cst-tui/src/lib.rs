@@ -50,6 +50,8 @@ pub use markdown::{MarkdownRenderedLine, render_markdown_lines, wrap_plain_text,
 pub use ratatui::buffer::Buffer as CellBuffer;
 pub use ratatui::style::{Color as CellColor, Modifier as CellModifier};
 pub use selection::{CellSelection, HitAction, HitRegion, QueueOperation};
-pub use status_bar::{StatusBarData, render_status_bar};
-pub use theme::{ResolvedTuiTheme, Rgb, TuiPalette, icons};
+pub use status_bar::{
+    StatusBarData, StatusCapacityMeta, render_status_bar, render_status_bar_with_meta,
+};
+pub use theme::{BrandingBannerPalette, ResolvedTuiTheme, Rgb, TuiPalette, icons};
 pub use tree::{TreeKeyOutcome, TreeModalState, TuiTreeFilter, TuiTreePanel};

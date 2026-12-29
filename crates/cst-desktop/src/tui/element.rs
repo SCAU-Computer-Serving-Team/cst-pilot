@@ -846,6 +846,8 @@ impl Element for TuiViewportElement {
                         y,
                         cols,
                         row_y,
+                        row_y,
+                        ch,
                         origin.x,
                         cw,
                         ch,
@@ -1073,6 +1075,8 @@ impl Element for TuiViewportElement {
                                 0,
                                 row.buffer.area.width.min(cols),
                                 text_y,
+                                row_y,
+                                rh,
                                 origin.x,
                                 cw,
                                 ch,
@@ -1248,6 +1252,8 @@ impl Element for TuiViewportElement {
                 y,
                 cols,
                 row_y,
+                row_y,
+                ch,
                 origin.x,
                 cw,
                 ch,
@@ -1652,6 +1658,29 @@ fn completion_top_offset_px(
     snap(16.0).min(max_shift)
 }
 
+/// Refined status-bar context-capacity font hierarchy (`IoYJe > ojg3K` & `B5HI9p > HUjFF`, `T-27`):
+/// returns `(rail_and_icon_px, metrics_px)` — `(15.0, 13.0)` at the `16px` default scale —
+/// scoped exclusively to the Row 1 capacity widget so the main grid stays strictly on `12/14/16/20/40px`.
+fn status_capacity_font_sizes_px(base_font_size_px: f32) -> (f32, f32) {
+    let rail_px = (base_font_size_px - 1.0).max(11.0);
+    let metrics_px = (base_font_size_px - 3.0).max(10.0);
+    (rail_px, metrics_px)
+}
+
+/// Computes the physical-pixel-snapped Y coordinate for `RowRenderMeta::bottom_rule`,
+/// lifting the rule by `inset_px` when requested (e.g. `10px` top padding above `r5xMNz`
+/// footer rows when `/tree` is active, `T-33`).
+fn bottom_rule_y_px(row_y: f32, rh: f32, inset_px: u8, stroke_f: f32, scale_factor: f32) -> f32 {
+    let scale = scale_factor.max(1.0);
+    let snap = |v: f32| (v * scale).round() / scale;
+    let inset = if inset_px > 0 {
+        snap(f32::from(inset_px)).min((rh - stroke_f).max(0.0))
+    } else {
+        0.0
+    };
+    snap(row_y + rh - inset - stroke_f)
+}
+
 /// Resolves logical font size and line height (`IoYJe > PgqUD > wUzbw`, 5-tier scale floor `12px`):
 /// H1 = `1.35x`, H2 = `1.4x`, H3 = `1.45x` of the scaled heading font size;
 /// `compact_text` = `14px` (`$font-ui`), `caption_text` = `12px` (`$font-caption`).
@@ -1735,11 +1764,164 @@ fn layout_context_bar_slices(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn paint_status_capacity_widget(
+    buf: &CellBuffer,
+    y: u16,
+    cols: u16,
+    row_y: Pixels,
+    origin_x: Pixels,
+    cw: f32,
+    ch: f32,
+    m: CellMetrics,
+    cap: cst_tui::StatusCapacityMeta,
+    palette: TuiPalette,
+    mono_family: &SharedString,
+    shapes: &mut ViewportShapeCache,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let scale = m.scale_factor.max(1.0);
+    let snap = |v: f32| (v * scale).round() / scale;
+    let (rail_fs_px, metrics_fs_px) = status_capacity_font_sizes_px(m.font_size_px);
+    let clamped_end = cap.metrics_end_col.min(cols);
+    let min_x = f32::from(origin_x) + f32::from(cap.icon_col) * cw;
+    let right_edge_x = f32::from(origin_x) + f32::from(clamped_end) * cw;
+    let gap_px = snap(8.0 * (m.font_size_px / 16.0).clamp(0.75, 1.5));
+
+    // 1. Shape & paint metrics readout (`42% · 420k/1M`) at 13px (at 16px base), flush-right.
+    let m_start = cap.metrics_start_col.min(clamped_end);
+    let mut metrics_text = String::new();
+    let mut metrics_fg = palette.text_secondary;
+    let mut found_metrics_fg = false;
+    for col in m_start..clamped_end {
+        let cell = &buf[(col, y)];
+        let sym = cell.symbol();
+        if !sym.is_empty() {
+            if !found_metrics_fg && sym != " " {
+                metrics_fg = resolve_fg_color(cell.fg, palette);
+                found_metrics_fg = true;
+            }
+            metrics_text.push_str(sym);
+        }
+    }
+    let metrics_trimmed = metrics_text.trim();
+    let mut cursor_right_x = right_edge_x;
+    if !metrics_trimmed.is_empty() {
+        let run = TextRun {
+            len: metrics_trimmed.len(),
+            font: build_mono_font(mono_family.clone(), FontWeight::NORMAL, FontStyle::Normal),
+            color: rgb_to_hsla(metrics_fg),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let shaped = shapes.shape(
+            RowRunKey {
+                text: SharedString::from(metrics_trimmed.to_owned()),
+                foreground: metrics_fg,
+                modifiers: Modifier::empty().bits(),
+                columns: metrics_trimmed.width() as u16,
+                wide: false,
+                monospaced: false,
+                font_size_bits: metrics_fs_px.to_bits(),
+            },
+            px(metrics_fs_px),
+            m.cell_w,
+            run,
+            window,
+        );
+        let shaped_w = f32::from(shaped.width());
+        let metrics_x = snap((cursor_right_x - shaped_w).max(min_x));
+        let _ = shaped.paint(
+            point(px(metrics_x), row_y),
+            m.line_height,
+            TextAlign::Left,
+            None,
+            window,
+            cx,
+        );
+        cursor_right_x = metrics_x;
+    }
+
+    // 2. Paint 8-cell 15px-scaled rail (`━`/`─`) directly left of metrics with 8px gap.
+    let r_start = cap.rail_start_col.min(clamped_end);
+    let r_end = cap.rail_end_col.min(clamped_end);
+    if r_end > r_start {
+        let rail_cells = usize::from(r_end - r_start);
+        let rail_scale = rail_fs_px / m.font_size_px.max(1.0);
+        let rail_cw = snap((cw * rail_scale).max(4.0));
+        let rail_total_w = rail_cw * rail_cells as f32;
+        let rail_x0 = snap((cursor_right_x - gap_px - rail_total_w).max(min_x));
+        let rail_h = snap((ch * rail_scale).min(ch));
+        let rail_y = snap(f32::from(row_y) + (ch - rail_h) * 0.5);
+        for offset in 0..rail_cells {
+            let col = r_start + offset as u16;
+            let cell = &buf[(col, y)];
+            if let Some(ch_box) = cell.symbol().chars().next()
+                && matches!(ch_box, '━' | '─')
+            {
+                let fg = resolve_fg_color(cell.fg, palette);
+                let cell_rect = bounds(
+                    point(px(rail_x0 + rail_cw * offset as f32), px(rail_y)),
+                    size(px(rail_cw), px(rail_h)),
+                );
+                paint_box_or_block_quad(ch_box, cell_rect, m, rgb_to_hsla(fg), window);
+            }
+        }
+        cursor_right_x = rail_x0;
+    }
+
+    // 3. Paint slice ring icon at 15px (at 16px base) left of rail/metrics with 8px gap.
+    if cap.icon_col < cols {
+        let icon_cell = &buf[(cap.icon_col, y)];
+        let sym = icon_cell.symbol();
+        if !sym.is_empty() && sym != " " {
+            let fg = resolve_fg_color(icon_cell.fg, palette);
+            let run = TextRun {
+                len: sym.len(),
+                font: build_mono_font(mono_family.clone(), FontWeight::NORMAL, FontStyle::Normal),
+                color: rgb_to_hsla(fg),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shaped = shapes.shape(
+                RowRunKey {
+                    text: SharedString::from(sym.to_owned()),
+                    foreground: fg,
+                    modifiers: Modifier::empty().bits(),
+                    columns: 1,
+                    wide: false,
+                    monospaced: false,
+                    font_size_bits: rail_fs_px.to_bits(),
+                },
+                px(rail_fs_px),
+                m.cell_w,
+                run,
+                window,
+            );
+            let icon_w = f32::from(shaped.width());
+            let icon_x = snap((cursor_right_x - gap_px - icon_w).max(min_x));
+            let _ = shaped.paint(
+                point(px(icon_x), row_y),
+                m.line_height,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn paint_row_content(
     buf: &CellBuffer,
     y: u16,
     cols: u16,
     row_y: Pixels,
+    box_y: Pixels,
+    box_h: f32,
     origin_x: Pixels,
     cw: f32,
     ch: f32,
@@ -1815,6 +1997,27 @@ fn paint_row_content(
                 ));
             }
         }
+        if let Some(cap) = row_meta.status_capacity
+            && cap.icon_col < cap.metrics_end_col
+            && cap.icon_col < cols
+        {
+            paint_status_capacity_widget(
+                buf,
+                y,
+                cols,
+                row_y,
+                origin_x,
+                cw,
+                ch,
+                m,
+                cap,
+                palette,
+                mono_family,
+                shapes,
+                window,
+                cx,
+            );
+        }
         let mut x = 0u16;
         while x < cols {
             if let Some(bar) = row_meta.context_bar
@@ -1822,6 +2025,13 @@ fn paint_row_content(
                 && x < bar.end_col
             {
                 x = bar.end_col.min(cols);
+                continue;
+            }
+            if let Some(cap) = row_meta.status_capacity
+                && x >= cap.icon_col
+                && x < cap.metrics_end_col
+            {
+                x = cap.metrics_end_col.min(cols);
                 continue;
             }
             let cell = &buf[(x, y)];
@@ -1833,7 +2043,6 @@ fn paint_row_content(
 
             let in_art = art_geom.and_then(|(s, e, ay, ah)| (x >= s && x < e).then_some((ay, ah)));
             let cell_y = in_art.map_or(row_y, |(ay, _)| ay);
-            let cell_h = in_art.map_or(m.cell_h, |(_, ah)| ah);
             let cell_lh = in_art.map_or(m.line_height, |(_, ah)| ah);
             let in_tail_compact = row_meta
                 .compact_text_from_col
@@ -1855,7 +2064,9 @@ fn paint_row_content(
             let fg = resolve_fg_color(cell.fg, palette);
             let fg_hsla = rgb_to_hsla(fg);
             let modifier = cell.modifier;
-            let weight = if matches!(row_meta.heading_level, Some(4 | 5)) {
+            let weight = if matches!(row_meta.heading_level, Some(4 | 5))
+                || (row_meta.table_header && modifier.contains(Modifier::BOLD))
+            {
                 FontWeight::SEMIBOLD
             } else if modifier.contains(Modifier::BOLD) {
                 FontWeight::MEDIUM
@@ -1884,9 +2095,10 @@ fn paint_row_content(
 
             match classify_cell_symbol(sym) {
                 CellDrawClass::QuadBoxOrBlock(box_ch) => {
+                    let (quad_y, quad_h) = in_art.unwrap_or((box_y, px(box_h)));
                     let cell_rect = bounds(
-                        point(origin_x + px(f32::from(x) * cw), cell_y),
-                        size(m.cell_w, cell_h),
+                        point(origin_x + px(f32::from(x) * cw), quad_y),
+                        size(m.cell_w, quad_h),
                     );
                     paint_box_or_block_quad(box_ch, cell_rect, m, fg_hsla, window);
                     x += 1;
@@ -1971,6 +2183,10 @@ fn paint_row_content(
                     };
                     let run_limit = match row_meta.compact_text_from_col {
                         Some(ccol) if start_x < ccol => run_limit.min(ccol),
+                        _ => run_limit,
+                    };
+                    let run_limit = match row_meta.status_capacity {
+                        Some(cap) if start_x < cap.icon_col => run_limit.min(cap.icon_col),
                         _ => run_limit,
                     };
                     let mut text_buf = String::new();
@@ -2086,7 +2302,13 @@ fn paint_row_decorations(
         };
         let rx = f32::from(origin_x) + f32::from(start_col) * cw + inset_stroke;
         let rw = (f32::from(clamped_end - start_col) * cw - inset_stroke * 2.0).max(0.0);
-        let ry = row_y + px(rh) - stroke;
+        let ry = px(bottom_rule_y_px(
+            f32::from(row_y),
+            rh,
+            row_meta.bottom_rule_inset_px,
+            stroke_f,
+            m.scale_factor,
+        ));
         if rw > 0.0 {
             window.paint_quad(fill(
                 bounds(point(px(rx), ry), size(px(rw), stroke)),
@@ -2516,8 +2738,9 @@ fn rgb_to_hsla(c: Rgb) -> Hsla {
 #[cfg(test)]
 mod tests {
     use super::{
-        SmoothScrollState, cjk_optical_y_offset_px, completion_top_offset_px, cursor_geometry_px,
-        layout_context_bar_slices, row_font_and_line_height_px,
+        SmoothScrollState, bottom_rule_y_px, cjk_optical_y_offset_px, completion_top_offset_px,
+        cursor_geometry_px, layout_context_bar_slices, row_font_and_line_height_px,
+        status_capacity_font_sizes_px,
     };
     use std::time::{Duration, Instant};
 
@@ -2585,6 +2808,17 @@ mod tests {
         // T-18: Completion top gap is 16px when footer gap row exists, 0px when tightly packed.
         assert_eq!(completion_top_offset_px(5, 25, 28, 24.0, 1.0), 16.0);
         assert_eq!(completion_top_offset_px(5, 25, 27, 24.0, 1.0), 0.0);
+
+        // T-27: Status-bar capacity rail & metrics step down to 15px / 13px at 16px base font
+        // while main-grid rows stay strictly on the 12/14/16px scale.
+        assert_eq!(status_capacity_font_sizes_px(16.0), (15.0, 13.0));
+        assert_eq!(status_capacity_font_sizes_px(12.0), (11.0, 10.0));
+        assert_eq!(status_capacity_font_sizes_px(20.0), (19.0, 17.0));
+
+        // T-33: `/tree` footer top divider lifts 10px above `footer_rect.y` when gap row exists
+        // (`r5xMNz` `padding: [10, 0, 0, 0]`) and rests flush at bottom when inset is 0.
+        assert_eq!(bottom_rule_y_px(100.0, 24.0, 10, 1.0, 1.0), 113.0);
+        assert_eq!(bottom_rule_y_px(100.0, 24.0, 0, 1.0, 1.0), 123.0);
 
         // T-10: Directional vertical scroll blur respects deadzone (<= 1400 px/s), reduce_motion, and 0.85px cap.
         let mut s = SmoothScrollState::new();

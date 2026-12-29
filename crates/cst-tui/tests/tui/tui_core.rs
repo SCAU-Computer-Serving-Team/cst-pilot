@@ -5,11 +5,11 @@ use cst_client::{
     ClientSnapshot, ComposerDraft, OutboxItem, OutboxItemState, SessionViewSnapshot, ThemeModeDto,
 };
 use cst_tui::{
-    ALL_THINKING_LEVELS, BRANDING_FREEZE_AT_SECS, BrandingHeaderInput, FontCommandArg,
-    ParsedSlashCommand, ResolvedTuiTheme, Rgb, StatusBarData, TUI_SLASH_CATALOG, TuiAction,
-    TuiEditor, TuiEngine, TuiKey, TuiPalette, TuiPopup, TuiRenderContext, TuiScrollMode,
-    TuiSecretBuffer, filter_slash_commands, parse_slash_command, render_branding_header,
-    render_markdown_lines, render_status_bar,
+    ALL_THINKING_LEVELS, BRANDING_FREEZE_AT_SECS, BrandingBannerPalette, BrandingHeaderInput,
+    CellModifier, FontCommandArg, ParsedSlashCommand, ResolvedTuiTheme, Rgb, StatusBarData,
+    TUI_SLASH_CATALOG, TuiAction, TuiEditor, TuiEngine, TuiKey, TuiPalette, TuiPopup,
+    TuiRenderContext, TuiScrollMode, TuiSecretBuffer, filter_slash_commands, parse_slash_command,
+    render_branding_header, render_markdown_lines, render_status_bar, render_status_bar_with_meta,
 };
 use serde_json::json;
 use unicode_width::UnicodeWidthStr;
@@ -3759,5 +3759,540 @@ fn t21_t22_runbook_pwsh_env_label_and_inset_alignment() {
                 "outer left inset margin must remain workspace background"
             );
         }
+    }
+}
+
+#[test]
+fn t25_t26_markdown_table_padding_and_compact_thematic_break_sync_scroll_and_copy() {
+    let md = "第一段正文。\n\n\
+        ---\n\n\
+        | 路径 | 体积 | 处理建议 |\n\
+        |---|---|---|\n\
+        | C:\\hiberfil.sys | 25.4 GB | 关闭休眠即可整块释放 |\n\
+        | C:\\Users\\Tim2354\\AppData | 64.8 GB | 按子目录核查 |\n\n\
+        收尾段落。";
+    let palette = TuiPalette::dark();
+
+    // T-25 & T-26 markdown layout contract: compact_rule on `---` and table rules, table_header on header row.
+    let rendered = render_markdown_lines(md, 96, palette);
+    let hr_line = rendered
+        .iter()
+        .find(|l| {
+            let s = l.line.to_string();
+            s.contains('─') && !s.contains('┌') && !s.contains('├') && !s.contains('└')
+        })
+        .expect("thematic break line");
+    assert!(
+        hr_line.compact_rule,
+        "Markdown `---` must emit compact_rule"
+    );
+    assert!(!hr_line.table_header);
+    assert_eq!(hr_line.line.to_string().width(), 96);
+
+    let table_rules: Vec<_> = rendered
+        .iter()
+        .filter(|l| {
+            let s = l.line.to_string();
+            s.starts_with('┌') || s.starts_with('├') || s.starts_with('└')
+        })
+        .collect();
+    assert_eq!(table_rules.len(), 4, "top + 2 inner + bottom table rules");
+    for rule in &table_rules {
+        assert!(
+            rule.compact_rule,
+            "table border rule must use compact_rule (12px -> 6px top/bottom cell padding)"
+        );
+    }
+
+    let header_row = rendered
+        .iter()
+        .find(|l| l.line.to_string().contains("路径") && l.line.to_string().contains("体积"))
+        .expect("table header row");
+    assert!(
+        header_row.table_header && !header_row.compact_rule,
+        "table header row must carry table_header=true"
+    );
+    // Wide table grants breathing columns to non-last columns (`体积` cell wider than min `25.4 GB`).
+    let header_text = header_row.line.to_string();
+    let cols_parts: Vec<&str> = header_text.split('│').collect();
+    assert_eq!(cols_parts.len(), 5, "3-col bordered table keeps │ walls");
+    assert!(
+        cols_parts[2].width() >= " 25.4 GB ".width() + 2,
+        "short middle column should gain breathing slack on wide viewport: {header_text:?}"
+    );
+
+    // Narrow viewports stay strictly within bounds.
+    for narrow_w in [20usize, 40, 60] {
+        for line in render_markdown_lines(md, narrow_w, palette) {
+            assert!(
+                line.line.to_string().width() <= narrow_w,
+                "table/hr overflowed {narrow_w} cols: {:?}",
+                line.line.to_string()
+            );
+        }
+    }
+
+    // End-to-end conversation + scroll contiguity + drag-selection copy across `---` & table.
+    let session = SessionViewSnapshot::from_http_payload(
+        json!({
+            "id": "s-t25-t26",
+            "entries": [{
+                "id": "a-1",
+                "type": "message",
+                "message": { "role": "assistant", "content": [{ "type": "text", "text": md }] }
+            }]
+        }),
+        1,
+    )
+    .expect("session");
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    let ctx = make_render_ctx(
+        &snap,
+        Some(&session),
+        Some("s-t25-t26"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
+    let mut engine = TuiEngine::new(96, 36);
+    engine.resize_and_render(96, 36, &ctx);
+
+    let vis = engine.conv_visible_rows();
+    for pair in vis.windows(2) {
+        let expected_next = pair[0].y_units_rel + f32::from(pair[0].height_units);
+        assert!(
+            (pair[1].y_units_rel - expected_next).abs() < 0.01,
+            "compact rule rows must stay strictly contiguous in visual-unit scroll space"
+        );
+    }
+
+    let read_row = |row: &cst_tui::ConvVisibleRow| -> String {
+        let mut s = String::new();
+        let mut x = 0u16;
+        while x < row.buffer.area.width {
+            let sym = row.buffer[(x, 0)].symbol();
+            if !sym.is_empty() {
+                s.push_str(sym);
+                x = x.saturating_add(sym.width().max(1) as u16);
+            } else {
+                x = x.saturating_add(1);
+            }
+        }
+        s
+    };
+
+    let first_para_idx = vis
+        .iter()
+        .find(|r| read_row(r).contains("第一段正文"))
+        .expect("first para")
+        .line_idx;
+    let hr_vis = vis
+        .iter()
+        .find(|r| {
+            let s = read_row(r);
+            r.line_idx > first_para_idx
+                && s.contains('─')
+                && !s.contains('│')
+                && !s.contains('┌')
+                && !s.contains('├')
+                && !s.contains('└')
+        })
+        .expect("visible thematic break row");
+    assert_eq!(
+        hr_vis.height_units, 1,
+        "--- must occupy 1 half-row unit (12px)"
+    );
+    assert!(
+        !hr_vis.meta.compact_spacer,
+        "--- must NOT be marked compact_spacer so GPUI paints its 1px centered rule"
+    );
+
+    let vis_table_rules: Vec<_> = vis
+        .iter()
+        .filter(|r| {
+            let s = read_row(r);
+            r.line_idx > first_para_idx && (s.contains('┌') || s.contains('├') || s.contains('└'))
+        })
+        .collect();
+    assert_eq!(
+        vis_table_rules.len(),
+        4,
+        "all 4 visible table border rules must be present"
+    );
+    for rule in vis_table_rules {
+        assert_eq!(
+            rule.height_units, 1,
+            "table border rule must occupy 1 half-row unit (12px -> 6px padding)"
+        );
+    }
+
+    let hdr_vis = vis
+        .iter()
+        .find(|r| read_row(r).contains("路径") && read_row(r).contains("体积"))
+        .expect("visible table header row");
+    assert!(hdr_vis.meta.table_header);
+    assert_eq!(hdr_vis.height_units, 2);
+
+    let body_row_idx = vis
+        .iter()
+        .find(|r| read_row(r).contains("25.4 GB"))
+        .expect("table body row")
+        .line_idx;
+    let _ = engine.mouse_down_conv(0, first_para_idx);
+    engine.mouse_move_conv(95, body_row_idx);
+    let _ = engine.release_mouse_conv(Some((95, body_row_idx)));
+    let actions = engine.handle_key(
+        TuiKey::CtrlC,
+        &snap,
+        Some(&session),
+        Some("s-t25-t26"),
+        false,
+        16,
+    );
+    let copied = actions
+        .into_iter()
+        .find_map(|a| match a {
+            TuiAction::CopyToClipboard(t) => Some(t),
+            _ => None,
+        })
+        .expect("Ctrl+C copy across --- and table");
+    assert!(
+        copied.contains("第一段正文。") && copied.contains('─') && copied.contains("25.4 GB"),
+        "selection copy across compact --- and table must stay synchronized: {copied:?}"
+    );
+}
+
+#[test]
+fn t27_status_bar_emits_capacity_rail_and_metrics_meta_keeping_thinking_bold() {
+    let palette = TuiPalette::dark();
+    let data = StatusBarData {
+        cwd: r"E:\cst-pilot".into(),
+        running: true,
+        status_elapsed_label: Some("3.1s".into()),
+        context_used_tokens: Some(420_000),
+        context_window_tokens: Some(1_000_000),
+        model_provider: "cstoa".into(),
+        model_id: "deepseek-flash".into(),
+        thinking_level: "high".into(),
+        ..Default::default()
+    };
+
+    // Wide status bar (>= 88 cols): emits icon + 8-cell rail + flush-right metrics meta.
+    let (wide_lines, wide_meta) = render_status_bar_with_meta(100, &data, palette);
+    let cap = wide_meta.expect("wide status bar must emit StatusCapacityMeta");
+    assert_eq!(cap.rail_start_col, cap.icon_col + 2);
+    assert_eq!(cap.rail_end_col - cap.rail_start_col, 8);
+    assert_eq!(cap.metrics_start_col, cap.rail_end_col);
+    assert_eq!(cap.metrics_end_col, 100);
+
+    // T-17 thinking level remains bold on Row 2.
+    let high_span = wide_lines[1]
+        .spans
+        .iter()
+        .find(|s| s.content.as_ref() == "high")
+        .expect("thinking level span");
+    assert!(
+        high_span.style.add_modifier.contains(CellModifier::BOLD),
+        "T-17 thinking level must stay bold"
+    );
+
+    // Narrow status bar (< 88 cols): omits 8-cell rail while keeping icon + metrics meta.
+    let (_, narrow_meta) = render_status_bar_with_meta(72, &data, palette);
+    let narrow_cap = narrow_meta.expect("narrow status bar must emit StatusCapacityMeta");
+    assert_eq!(narrow_cap.rail_start_col, narrow_cap.rail_end_col);
+    assert_eq!(narrow_cap.metrics_end_col, 72);
+
+    // Engine propagates `status_capacity` exclusively on footer Row 1 (`RowRenderMeta`).
+    let mut session =
+        SessionViewSnapshot::from_http_payload(json!({ "id": "s-t27", "entries": [] }), 1)
+            .expect("session");
+    session.context_usage = Some(json!({ "tokens": 420_000, "contextWindow": 1_000_000 }));
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    let ctx = make_render_ctx(
+        &snap,
+        Some(&session),
+        Some("s-t27"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
+    let mut engine = TuiEngine::new(100, 26);
+    engine.resize_and_render(100, 26, &ctx);
+
+    let footer_y = engine.footer_rect().y;
+    let footer_cap = engine
+        .row_meta(footer_y)
+        .status_capacity
+        .expect("footer Row 1 must carry status_capacity metadata");
+    assert_eq!(footer_cap.rail_end_col - footer_cap.rail_start_col, 8);
+    assert_eq!(footer_cap.metrics_end_col, 100);
+    assert!(
+        engine.row_meta(footer_y + 1).status_capacity.is_none(),
+        "footer Row 2 must not carry status_capacity metadata"
+    );
+    assert!(
+        engine.row_meta(0).status_capacity.is_none(),
+        "main grid rows must never carry status_capacity metadata"
+    );
+}
+
+#[test]
+fn t28_slash_completion_follows_command_with_two_space_gap_instead_of_fixed_18_cols() {
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    let ctx = make_render_ctx(&snap, None, None, &draft, &[], ResolvedTuiTheme::Dark);
+    let mut engine = TuiEngine::new(100, 28);
+
+    for ch in "/n".chars() {
+        engine.handle_key(TuiKey::Char(ch), &snap, None, None, false, 16);
+    }
+    assert!(matches!(
+        engine.popup,
+        Some(TuiPopup::SlashCompletion { .. })
+    ));
+    engine.resize_and_render(100, 28, &ctx);
+
+    let comp = engine.completion_rect();
+    assert!(comp.height >= 3, "expected /new and /name rows + footer");
+
+    let buf = engine.buffer();
+    let read_buf_row = |y: u16| -> String {
+        let mut s = String::new();
+        let mut x = comp.x;
+        while x < comp.right() {
+            let sym = buf[(x, y)].symbol();
+            if !sym.is_empty() {
+                s.push_str(sym);
+                x = x.saturating_add(sym.width().max(1) as u16);
+            } else {
+                x = x.saturating_add(1);
+            }
+        }
+        s
+    };
+
+    let rows: Vec<String> = (comp.y..comp.bottom().saturating_sub(1))
+        .map(read_buf_row)
+        .collect();
+    let new_row = rows
+        .iter()
+        .find(|r| r.contains("/new"))
+        .expect("/new completion row");
+    assert!(
+        new_row.starts_with("  /new  新建空白对话"),
+        "description must follow command after fixed 2-col gap (not padded to 18 cols): {new_row:?}"
+    );
+    let name_row = rows
+        .iter()
+        .find(|r| r.contains("/name"))
+        .expect("/name completion row");
+    assert!(
+        name_row.starts_with("  /name  重命名当前会话"),
+        "description must follow /name after fixed 2-col gap: {name_row:?}"
+    );
+}
+
+#[test]
+fn t30_branding_banner_palette_centralizes_dual_theme_colors_with_identical_render() {
+    let dark = TuiPalette::dark();
+    let light = TuiPalette::light();
+    let dark_banner = dark.branding_banner();
+    let light_banner = light.branding_banner();
+
+    assert_eq!(dark_banner, BrandingBannerPalette::dark());
+    assert_eq!(light_banner, BrandingBannerPalette::light());
+    assert_ne!(dark_banner.solid_stops, light_banner.solid_stops);
+    assert_eq!(dark_banner.solid_stops[0].1, Rgb::from_hex(0x0D47A1));
+    assert_eq!(dark_banner.solid_stops[3].1, Rgb::from_hex(0xF8FBFF));
+    assert_eq!(light_banner.solid_stops[0].1, Rgb::from_hex(0x0C3378));
+    assert_eq!(light_banner.solid_stops[3].1, Rgb::from_hex(0x2563EB));
+    assert_eq!(dark_banner.art_star, Rgb::from_hex(0x22D3EE));
+    assert_eq!(light_banner.art_star, Rgb::from_hex(0x0284C7));
+    assert_eq!(dark_banner.sweep_ramp[0], Rgb::from_hex(0xF8FBFF));
+    assert_eq!(light_banner.sweep_ramp[0], Rgb::from_hex(0x38BDF8));
+
+    for (palette, elapsed) in [
+        (dark, None),
+        (dark, Some(2.6)),
+        (dark, Some(6.0)),
+        (light, None),
+        (light, Some(2.6)),
+        (light, Some(6.0)),
+    ] {
+        let lines = render_branding_header(
+            110,
+            &BrandingHeaderInput {
+                version: "0.9.4",
+                model_label: "cstoa/deepseek-flash",
+                thinking_label: "high",
+                cwd: r"E:\cst-pilot",
+                elapsed_secs: elapsed,
+            },
+            palette,
+        );
+        assert!(lines.len() >= 10);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.spans.iter().any(|s| s.content.contains('█'))),
+            "banner must render ASCII shadow art blocks for {:?} elapsed={elapsed:?}",
+            palette.mode
+        );
+    }
+}
+
+#[test]
+fn t32_compaction_summary_expanded_emits_detail_gap_with_guide_rail() {
+    let session = SessionViewSnapshot::from_http_payload(
+        json!({
+            "id": "s-t32",
+            "entries": [
+                {
+                    "id": "u-1",
+                    "type": "message",
+                    "message": { "role": "user", "content": "排查磁盘" }
+                },
+                {
+                    "id": "c-1",
+                    "type": "message",
+                    "message": {
+                        "role": "compactionSummary",
+                        "summary": "- 已完成 C 盘空间与休眠排查，释放 18.4 GB\n- 待执行：`runbook` 驱动修复",
+                        "tokensBefore": 148_000
+                    }
+                }
+            ]
+        }),
+        1,
+    )
+    .expect("session");
+
+    let empty_runbooks = BTreeMap::new();
+    let mut expanded_folds = std::collections::BTreeSet::new();
+    expanded_folds.insert("compact-c-1".to_owned());
+    let empty_collapsed = std::collections::BTreeSet::new();
+
+    let conv = cst_tui::build_conversation_lines(&cst_tui::ConversationBuildInput {
+        width: 96,
+        palette: TuiPalette::dark(),
+        branding: BrandingHeaderInput {
+            version: "0.9.4",
+            model_label: "cstoa/deepseek-flash",
+            thinking_label: "high",
+            cwd: ".",
+            elapsed_secs: None,
+        },
+        session: Some(&session),
+        outbox_items: &[],
+        pending_echo: None,
+        exported_runbooks: &empty_runbooks,
+        active_copied_key: None,
+        expanded_folds: &expanded_folds,
+        collapsed_active_folds: &empty_collapsed,
+        local_notices: &[],
+        secret_buffer: None,
+        secret_focused: false,
+        spinner_frame: 0,
+    });
+
+    let done_idx = conv
+        .lines
+        .iter()
+        .position(|l| l.line.to_string().contains("Done · 较早对话已整理为摘要"))
+        .expect("compaction Done row");
+    let gap_idx = conv
+        .lines
+        .iter()
+        .position(|l| l.block_id == "compact-c-1-detail-gap")
+        .expect("compaction detail-gap spacer");
+    let body_idx = conv
+        .lines
+        .iter()
+        .position(|l| l.block_id == "compact-c-1-body")
+        .expect("compaction body row");
+
+    assert_eq!(
+        gap_idx,
+        done_idx + 1,
+        "detail-gap spacer must sit immediately after the Done row"
+    );
+    assert_eq!(
+        body_idx,
+        gap_idx + 1,
+        "summary body must follow immediately after the detail-gap spacer"
+    );
+    let gap = &conv.lines[gap_idx];
+    assert!(gap.compact_spacer);
+    assert_eq!(gap.height_units, 1);
+    assert_eq!(
+        gap.guide_rail_col,
+        Some(2),
+        "detail-gap spacer must preserve continuous 1px left guide rail"
+    );
+}
+
+#[test]
+fn t33_tree_panel_active_renders_footer_top_subtle_divider_and_clears_on_close() {
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    let payload = json!({
+        "leafId": "a1",
+        "entries": [
+            { "entry": { "id": "u1", "parentId": null, "type": "message", "message": { "role": "user", "content": "首问" } } },
+            { "entry": { "id": "a1", "parentId": "u1", "type": "message", "message": { "role": "assistant", "content": "首答" } } }
+        ]
+    });
+
+    for mode in [ResolvedTuiTheme::Dark, ResolvedTuiTheme::Light] {
+        let palette = TuiPalette::for_mode(mode);
+        let mut engine = TuiEngine::new(96, 26);
+        engine.editor.insert_str("/tree");
+        engine.handle_key(TuiKey::Enter, &snap, None, Some("s-t33"), false, 16);
+        engine.apply_session_tree("s-t33", &payload);
+
+        let ctx = make_render_ctx(&snap, None, Some("s-t33"), &draft, &[], mode);
+        engine.resize_and_render(96, 26, &ctx);
+
+        let footer = engine.footer_rect();
+        assert_eq!(footer.y, 24);
+        assert_eq!(footer.height, 2);
+        let divider_meta = engine.row_meta(footer.y - 1);
+        assert_eq!(
+            divider_meta.bottom_rule,
+            Some((footer.x, footer.right(), palette.border_subtle)),
+            "active /tree must paint 1px $border-subtle divider above footer_rect in {mode:?}"
+        );
+        assert_eq!(
+            divider_meta.bottom_rule_inset_px, 10,
+            "when gap row exists, footer divider lifts 10px above footer_rect (`r5xMNz` padding top)"
+        );
+
+        // Compact terminal height (h < 12 -> footer_gap_h = 0): divider rests flush with inset 0.
+        engine.resize_and_render(96, 10, &ctx);
+        let compact_footer = engine.footer_rect();
+        assert_eq!(compact_footer.y, 8);
+        let compact_meta = engine.row_meta(compact_footer.y - 1);
+        assert_eq!(
+            compact_meta.bottom_rule,
+            Some((
+                compact_footer.x,
+                compact_footer.right(),
+                palette.border_subtle
+            ))
+        );
+        assert_eq!(compact_meta.bottom_rule_inset_px, 0);
+
+        // Closing `/tree` removes the footer top divider cleanly.
+        engine.handle_key(TuiKey::Escape, &snap, None, Some("s-t33"), false, 16);
+        assert!(!engine.has_tree_panel());
+        engine.resize_and_render(96, 26, &ctx);
+        let closed_meta = engine.row_meta(engine.footer_rect().y - 1);
+        assert!(
+            closed_meta.bottom_rule.is_none(),
+            "closing /tree must clear footer top divider"
+        );
+        assert_eq!(closed_meta.bottom_rule_inset_px, 0);
     }
 }

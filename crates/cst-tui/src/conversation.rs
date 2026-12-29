@@ -73,8 +73,15 @@ pub struct LineHit {
     pub action: HitAction,
 }
 
-fn markdown_line_height_units(heading_level: Option<u8>, is_blank_separator: bool) -> u8 {
-    if is_blank_separator {
+fn markdown_line_height_units(
+    heading_level: Option<u8>,
+    is_blank_separator: bool,
+    is_compact_rule: bool,
+) -> u8 {
+    if is_blank_separator || is_compact_rule {
+        // Reserve 0.5x base cell height (`12px` at 16px font) for blank paragraph separators,
+        // Markdown thematic breaks (`---`, `T-26`), and table border rows (`┌─`/`├─`/`└─`, `T-25`)
+        // so horizontal rules stay compact and table cells gain exact 6px top/bottom padding.
         1
     } else if matches!(heading_level, Some(1..=3)) {
         // Reserve 1.5x base cell height (`36px` at 16px font) so H1 (24px * 1.35 = 32.4px),
@@ -94,6 +101,7 @@ pub struct ConvLine {
     pub copy_slice: Option<CopySlice>,
     pub logical_offset: usize,
     pub heading_level: Option<u8>,
+    pub table_header: bool,
     pub compact_text: bool,
     pub compact_spacer: bool,
     pub height_units: u8,
@@ -117,6 +125,7 @@ impl ConvLine {
             copy_slice: None,
             logical_offset: block_line_idx,
             heading_level: None,
+            table_header: false,
             compact_text: false,
             compact_spacer: false,
             height_units: 2,
@@ -585,6 +594,7 @@ pub(crate) fn build_with_cache(
                                     let mut logical_offset = 0usize;
                                     for (li, mdl) in md_lines.iter().cloned().enumerate() {
                                         let is_blank_separator = mdl.heading_level.is_none()
+                                            && !mdl.compact_rule
                                             && mdl.quote_rail_col.is_none()
                                             && mdl.copy_tag.is_none()
                                             && mdl.copy_slice.is_none()
@@ -601,10 +611,12 @@ pub(crate) fn build_with_cache(
                                             },
                                         );
                                         cl.heading_level = mdl.heading_level;
+                                        cl.table_header = mdl.table_header;
                                         cl.compact_spacer = is_blank_separator;
                                         cl.height_units = markdown_line_height_units(
                                             mdl.heading_level,
                                             is_blank_separator,
+                                            mdl.compact_rule,
                                         );
                                         cl.quote_rail_col =
                                             mdl.quote_rail_col.map(|c| c + inset as u16);
@@ -895,9 +907,30 @@ pub(crate) fn build_with_cache(
             .into_iter()
             .enumerate()
         {
-            let mut cl = ConvLine::plain(bid.clone(), li, mdl.line);
+            let is_blank_separator = mdl.heading_level.is_none()
+                && !mdl.compact_rule
+                && mdl.quote_rail_col.is_none()
+                && mdl.copy_tag.is_none()
+                && mdl.copy_slice.is_none()
+                && mdl
+                    .line
+                    .spans
+                    .iter()
+                    .all(|s| s.content.trim().is_empty() && s.style.bg.is_none());
+            let mut cl = ConvLine::plain(
+                bid.clone(),
+                li,
+                if is_blank_separator {
+                    Line::default()
+                } else {
+                    mdl.line
+                },
+            );
             cl.heading_level = mdl.heading_level;
-            cl.height_units = markdown_line_height_units(mdl.heading_level, false);
+            cl.table_header = mdl.table_header;
+            cl.compact_spacer = is_blank_separator;
+            cl.height_units =
+                markdown_line_height_units(mdl.heading_level, is_blank_separator, mdl.compact_rule);
             cl.quote_rail_col = mdl.quote_rail_col;
             cl.copy_slice = mdl.copy_slice;
             lines.push(cl);
@@ -1523,9 +1556,30 @@ fn render_compaction_summary_fold(
     }
     let mut logical_offset = 0usize;
     for (li, mdl) in md_lines.iter().cloned().enumerate() {
-        let mut cl = ConvLine::plain(body_bid.clone(), li, prepend_indent(mdl.line, body_indent));
+        let is_blank_separator = mdl.heading_level.is_none()
+            && !mdl.compact_rule
+            && mdl.quote_rail_col.is_none()
+            && mdl.copy_tag.is_none()
+            && mdl.copy_slice.is_none()
+            && mdl
+                .line
+                .spans
+                .iter()
+                .all(|s| s.content.trim().is_empty() && s.style.bg.is_none());
+        let mut cl = ConvLine::plain(
+            body_bid.clone(),
+            li,
+            if is_blank_separator {
+                Line::default()
+            } else {
+                prepend_indent(mdl.line, body_indent)
+            },
+        );
         cl.heading_level = mdl.heading_level;
-        cl.height_units = markdown_line_height_units(mdl.heading_level, false);
+        cl.table_header = mdl.table_header;
+        cl.compact_spacer = is_blank_separator;
+        cl.height_units =
+            markdown_line_height_units(mdl.heading_level, is_blank_separator, mdl.compact_rule);
         cl.quote_rail_col = mdl.quote_rail_col.map(|c| c + body_indent as u16);
         cl.guide_rail_col = Some(inset as u16);
         cl.logical_offset = logical_offset;

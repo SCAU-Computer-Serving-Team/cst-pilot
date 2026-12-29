@@ -42,7 +42,7 @@ use crate::selection::{
     CellSelection, HitAction, HitRegion, QueueOperation, strip_tui_chrome_glyphs_verbatim,
     strip_tui_chrome_prefixes,
 };
-use crate::status_bar::{StatusBarData, render_status_bar};
+use crate::status_bar::{StatusBarData, StatusCapacityMeta, render_status_bar_with_meta};
 use crate::theme::{ResolvedTuiTheme, Rgb, TuiPalette};
 use crate::tree::{TreeKeyOutcome, TreeModalState, TuiTreeFilter, TuiTreePanel};
 
@@ -134,6 +134,7 @@ pub struct ContextBarMeta {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RowRenderMeta {
     pub heading_level: Option<u8>,
+    pub table_header: bool,
     pub compact_text: bool,
     pub caption_text: bool,
     pub compact_text_from_col: Option<u16>,
@@ -141,11 +142,15 @@ pub struct RowRenderMeta {
     pub quote_rail_col: Option<u16>,
     pub guide_rail_col: Option<u16>,
     pub bottom_rule: Option<(u16, u16, Rgb)>,
+    /// Optional upward pixel lift for `bottom_rule` (e.g. `10px` top padding above `r5xMNz`
+    /// footer rows when `/tree` is active, `T-33`).
+    pub bottom_rule_inset_px: u8,
     pub active_tab_underline: Option<(u16, u16, Rgb)>,
     pub tree_dot: Option<(u16, Rgb)>,
     pub card_border: Option<CardBorderRow>,
     pub context_bar: Option<ContextBarMeta>,
     pub branding_art: Option<BrandingArtRow>,
+    pub status_capacity: Option<StatusCapacityMeta>,
 }
 
 /// Unified Level 2 BitLocker modal state rendered over the TUI frosted scrim (`IoYJe > oJKiY`).
@@ -548,6 +553,7 @@ pub struct TuiEngine {
     last_editor_rect: Rect,
     last_editor_inner: Rect,
     last_completion_rect: Rect,
+    last_footer_rect: Rect,
     last_popup_rect: Option<Rect>,
     last_popup_input: Option<(Rect, usize)>,
     last_rendered_grid: (u16, u16),
@@ -636,6 +642,7 @@ impl TuiEngine {
             last_editor_rect: Rect::default(),
             last_editor_inner: Rect::default(),
             last_completion_rect: Rect::default(),
+            last_footer_rect: Rect::default(),
             last_popup_rect: None,
             last_popup_input: None,
             last_rendered_grid: (0, 0),
@@ -827,6 +834,10 @@ impl TuiEngine {
 
     pub fn completion_rect(&self) -> Rect {
         self.last_completion_rect
+    }
+
+    pub fn footer_rect(&self) -> Rect {
+        self.last_footer_rect
     }
 
     pub fn conv_visible_rows(&self) -> &[ConvVisibleRow] {
@@ -4360,7 +4371,8 @@ impl TuiEngine {
             &thinking_level,
             spinner_frame,
         );
-        let footer_lines = render_status_bar(width_usize, &status_data, palette);
+        let (footer_lines, status_capacity_meta) =
+            render_status_bar_with_meta(width_usize, &status_data, palette);
 
         let mut new_hits: Vec<HitRegion> = Vec::new();
         let mut new_row_meta: Vec<RowRenderMeta> = vec![RowRenderMeta::default(); h as usize];
@@ -4373,6 +4385,7 @@ impl TuiEngine {
         let mut editor_rect_out = Rect::default();
         let mut editor_inner_out = Rect::default();
         let mut comp_rect_out = Rect::default();
+        let mut footer_rect_out = Rect::default();
         let mut popup_rect_out: Option<Rect> = None;
         let mut popup_input_out = None;
         let mut tree_rect_out: Option<Rect> = None;
@@ -4433,6 +4446,7 @@ impl TuiEngine {
             conv_rect_out = conv_rect;
             editor_rect_out = editor_rect;
             comp_rect_out = comp_rect;
+            footer_rect_out = footer_rect;
             conv_view_rows = conv_rect.height.max(1) as usize;
 
             // Resolve scroll top: keep visual-unit anchor unclamped by logical line count so
@@ -4487,6 +4501,7 @@ impl TuiEngine {
                     let screen_y = conv_rect.y + (rel_y as u16);
                     if let Some(meta) = new_row_meta.get_mut(screen_y as usize) {
                         meta.heading_level = cl.heading_level;
+                        meta.table_header = cl.table_header;
                         meta.compact_text = cl.compact_text;
                         meta.compact_spacer = cl.compact_spacer;
                         meta.quote_rail_col = cl.quote_rail_col;
@@ -4863,13 +4878,24 @@ impl TuiEngine {
                 );
             }
 
-            // Footer 2-line Nerd Font status bar
+            // Footer 2-line Nerd Font status bar (`T-27`, `T-33`)
             if tree_active
                 && footer_rect.y > 0
                 && let Some(meta) = new_row_meta.get_mut((footer_rect.y - 1) as usize)
             {
                 meta.bottom_rule =
                     Some((footer_rect.x, footer_rect.right(), palette.border_subtle));
+                meta.bottom_rule_inset_px = if footer_gap_h > 0 { 10 } else { 0 };
+            }
+            if let Some(mut cap) = status_capacity_meta
+                && let Some(meta) = new_row_meta.get_mut(footer_rect.y as usize)
+            {
+                cap.icon_col = cap.icon_col.saturating_add(footer_rect.x);
+                cap.rail_start_col = cap.rail_start_col.saturating_add(footer_rect.x);
+                cap.rail_end_col = cap.rail_end_col.saturating_add(footer_rect.x);
+                cap.metrics_start_col = cap.metrics_start_col.saturating_add(footer_rect.x);
+                cap.metrics_end_col = cap.metrics_end_col.saturating_add(footer_rect.x);
+                meta.status_capacity = Some(cap);
             }
             frame.render_widget(Paragraph::new(footer_lines.to_vec()), footer_rect);
 
@@ -5073,6 +5099,7 @@ impl TuiEngine {
                     height_units: cl.height_units.max(1),
                     meta: RowRenderMeta {
                         heading_level: cl.heading_level,
+                        table_header: cl.table_header,
                         compact_text: cl.compact_text,
                         compact_spacer: cl.compact_spacer,
                         quote_rail_col: cl.quote_rail_col,
@@ -5118,6 +5145,7 @@ impl TuiEngine {
             self.conv_overflow_buf = obuf_arc;
             self.conv_overflow_meta = RowRenderMeta {
                 heading_level: cl.heading_level,
+                table_header: cl.table_header,
                 compact_text: cl.compact_text,
                 compact_spacer: cl.compact_spacer,
                 quote_rail_col: cl.quote_rail_col,
@@ -5138,6 +5166,7 @@ impl TuiEngine {
         self.last_editor_rect = editor_rect_out;
         self.last_editor_inner = editor_inner_out;
         self.last_completion_rect = comp_rect_out;
+        self.last_footer_rect = footer_rect_out;
         self.last_popup_rect = popup_rect_out;
         self.last_popup_input = popup_input_out;
         self.last_tree_rect = tree_rect_out;
@@ -5367,7 +5396,8 @@ fn render_below_composer_completion(
                 } else {
                     palette.text_secondary
                 };
-                let cmd_col = format!("  {:<18} ", spec.command);
+                // Follow command name with a compact 2-col gap (~16–19px, `IoYJe > c09V6 > LHRQT`, `T-28`).
+                let cmd_col = format!("  {}  ", spec.command);
                 let desc_budget = inner_w.saturating_sub(cmd_col.width());
                 let desc = truncate_to_width_ellipsis(spec.description, desc_budget);
                 let pad = inner_w.saturating_sub(cmd_col.width() + desc.width());
@@ -5661,7 +5691,7 @@ fn render_popup_overlay(
                 .enumerate()
             {
                 let st = if idx == *selected { sel_st } else { normal_st };
-                let row = format!(" {:<18} {}", spec.command, spec.description);
+                let row = format!(" {}  {}", spec.command, spec.description);
                 let cut = truncate_to_width_ellipsis(&row, inner_w);
                 let pad = inner_w.saturating_sub(cut.width());
                 lines.push(Line::from(Span::styled(

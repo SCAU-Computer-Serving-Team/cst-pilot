@@ -66,6 +66,124 @@ pub mod icons {
     pub const COD_CHEVRON_RIGHT: &str = "\u{EAB6}";
 }
 
+/// Named dual-theme gradient and starfield color ramp for the `CST-PILOT` ASCII startup banner
+/// (`branding.rs`), centralized here so `branding.rs` holds zero raw hex literals (`T-30`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BrandingBannerPalette {
+    pub solid_stops: [(f32, Rgb); 4],
+    pub shadow_start: Rgb,
+    pub shadow_end: Rgb,
+    pub wave_peak: Rgb,
+    pub wave_crest: Rgb,
+    pub wave_trough: Rgb,
+    pub wave_abyss: Rgb,
+    pub speckle_glint: Rgb,
+    pub speckle_deep: Rgb,
+    pub speckle_teal: Rgb,
+    pub speckle_bright: Rgb,
+    pub shadow_speckle: Rgb,
+    pub sweep_spark_bright: Rgb,
+    pub sweep_spark_mid: Rgb,
+    pub sweep_spark_soft: Rgb,
+    pub sweep_ramp: [Rgb; 6],
+    pub twinkle_block: Rgb,
+    pub twinkle_dot: Rgb,
+    pub art_star: Rgb,
+    pub art_dot: Rgb,
+    pub starfield_star: Rgb,
+    pub starfield_dot: Rgb,
+    pub night_tint: Rgb,
+}
+
+impl BrandingBannerPalette {
+    pub const fn light() -> Self {
+        Self {
+            solid_stops: [
+                (0.0, Rgb::from_hex(0x0C3378)),
+                (0.25, Rgb::from_hex(0x1E40AF)),
+                (0.65, Rgb::from_hex(0x1E40AF)),
+                (1.0, Rgb::from_hex(0x2563EB)),
+            ],
+            shadow_start: Rgb::from_hex(0x1E3A8A),
+            shadow_end: Rgb::from_hex(0x2563EB),
+            wave_peak: Rgb::from_hex(0x2563EB),
+            wave_crest: Rgb::from_hex(0x1E40AF),
+            wave_trough: Rgb::from_hex(0x1565C0),
+            wave_abyss: Rgb::from_hex(0x0C2F63),
+            speckle_glint: Rgb::from_hex(0x2563EB),
+            speckle_deep: Rgb::from_hex(0x0C2F63),
+            speckle_teal: Rgb::from_hex(0x1E40AF),
+            speckle_bright: Rgb::from_hex(0x2563EB),
+            shadow_speckle: Rgb::from_hex(0x0C4A6E),
+            sweep_spark_bright: Rgb::from_hex(0x93C5FA),
+            sweep_spark_mid: Rgb::from_hex(0x7DD3FC),
+            sweep_spark_soft: Rgb::from_hex(0x60A5FA),
+            sweep_ramp: [
+                Rgb::from_hex(0x38BDF8),
+                Rgb::from_hex(0xBAE6FD),
+                Rgb::from_hex(0x7DD3FC),
+                Rgb::from_hex(0x0EA5E9),
+                Rgb::from_hex(0x1976D2),
+                Rgb::from_hex(0x0D47A1),
+            ],
+            twinkle_block: Rgb::from_hex(0x60A5FA),
+            twinkle_dot: Rgb::from_hex(0x7DD3FC),
+            art_star: Rgb::from_hex(0x0284C7),
+            art_dot: Rgb::from_hex(0x0284C7),
+            starfield_star: Rgb::from_hex(0x0284C7),
+            starfield_dot: Rgb::from_hex(0x0284C7),
+            night_tint: Rgb::from_hex(0x0F172A),
+        }
+    }
+
+    pub const fn dark() -> Self {
+        Self {
+            solid_stops: [
+                (0.0, Rgb::from_hex(0x0D47A1)),
+                (0.2, Rgb::from_hex(0x1976D2)),
+                (0.6, Rgb::from_hex(0x38BDF8)),
+                (1.0, Rgb::from_hex(0xF8FBFF)),
+            ],
+            shadow_start: Rgb::from_hex(0x0D47A1),
+            shadow_end: Rgb::from_hex(0xBAE6FD),
+            wave_peak: Rgb::from_hex(0x93C5FA),
+            wave_crest: Rgb::from_hex(0x60A5FA),
+            wave_trough: Rgb::from_hex(0x1565C0),
+            wave_abyss: Rgb::from_hex(0x0C2F63),
+            speckle_glint: Rgb::from_hex(0xBAE6FD),
+            speckle_deep: Rgb::from_hex(0x0C2F63),
+            speckle_teal: Rgb::from_hex(0x0D9488),
+            speckle_bright: Rgb::from_hex(0x93C5FA),
+            shadow_speckle: Rgb::from_hex(0x0C4A6E),
+            sweep_spark_bright: Rgb::from_hex(0x93C5FA),
+            sweep_spark_mid: Rgb::from_hex(0x7DD3FC),
+            sweep_spark_soft: Rgb::from_hex(0x60A5FA),
+            sweep_ramp: [
+                Rgb::from_hex(0xF8FBFF),
+                Rgb::from_hex(0xBAE6FD),
+                Rgb::from_hex(0x7DD3FC),
+                Rgb::from_hex(0x0EA5E9),
+                Rgb::from_hex(0x1976D2),
+                Rgb::from_hex(0x0D47A1),
+            ],
+            twinkle_block: Rgb::from_hex(0x60A5FA),
+            twinkle_dot: Rgb::from_hex(0x7DD3FC),
+            art_star: Rgb::from_hex(0x22D3EE),
+            art_dot: Rgb::from_hex(0x0EA5E9),
+            starfield_star: Rgb::from_hex(0x155E75),
+            starfield_dot: Rgb::from_hex(0x155E75),
+            night_tint: Rgb::from_hex(0x0F172A),
+        }
+    }
+
+    pub const fn for_mode(mode: ResolvedTuiTheme) -> Self {
+        match mode {
+            ResolvedTuiTheme::Light => Self::light(),
+            ResolvedTuiTheme::Dark => Self::dark(),
+        }
+    }
+}
+
 /// Semantic color palette strictly aligned with `cst-pilot-desktop.pen` (`LKIQI` / `AyvAS` / `IoYJe`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TuiPalette {
@@ -166,6 +284,11 @@ impl TuiPalette {
 
     pub fn over_bg(self, fg: Rgb, alpha: f32) -> Rgb {
         self.bg_workspace.mix(fg, alpha)
+    }
+
+    /// Dual-theme startup ASCII banner gradient & starfield palette (`T-30`).
+    pub const fn branding_banner(self) -> BrandingBannerPalette {
+        BrandingBannerPalette::for_mode(self.mode)
     }
 
     /// 8-segment `/context` bar palette aligned with `cst-pilot-desktop.pen` (`Uu7Wp > FJvL8 > nKRmy`):

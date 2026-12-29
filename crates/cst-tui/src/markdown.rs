@@ -25,6 +25,12 @@ pub struct MarkdownRenderedLine {
     pub copy_slice: Option<CopySlice>,
     pub heading_level: Option<u8>,
     pub quote_rail_col: Option<u16>,
+    /// Compact half-row (`height_units = 1`, `12px` at `16px` base font) horizontal rule for
+    /// Markdown thematic breaks (`---`, `T-26`) and table border rules (`┌─`/`├─`/`└─`, `T-25`)
+    /// so table cells achieve exact `6px` top/bottom vertical padding (`6 + 24 + 6 = 36px`).
+    pub compact_rule: bool,
+    /// Marks Markdown table header rows (`IoYJe > q1nWiN > rKydt`, `600` Semibold).
+    pub table_header: bool,
 }
 
 impl MarkdownRenderedLine {
@@ -35,6 +41,8 @@ impl MarkdownRenderedLine {
             copy_slice: None,
             heading_level: None,
             quote_rail_col: None,
+            compact_rule: false,
+            table_header: false,
         }
     }
 
@@ -45,6 +53,8 @@ impl MarkdownRenderedLine {
             copy_slice: Some(copy_slice),
             heading_level: None,
             quote_rail_col: None,
+            compact_rule: false,
+            table_header: false,
         }
     }
 }
@@ -156,6 +166,8 @@ fn render_block(
                     copy_slice,
                     heading_level: None,
                     quote_rail_col: Some(rail_col),
+                    compact_rule: item.compact_rule,
+                    table_header: item.table_header,
                 });
             }
         }
@@ -224,10 +236,12 @@ fn render_block(
             );
         }
         Node::ThematicBreak(_) => {
-            out.push(MarkdownRenderedLine::plain(Line::from(Span::styled(
+            let mut rule = MarkdownRenderedLine::plain(Line::from(Span::styled(
                 format!("{prefix}{}", "─".repeat(avail)),
                 Style::default().fg(palette.border_subtle.to_ratatui()),
-            ))));
+            )));
+            rule.compact_rule = true;
+            out.push(rule);
         }
         Node::Table(table) => {
             render_table(table, avail, &prefix, palette, out);
@@ -285,6 +299,8 @@ fn render_code_block(
         }),
         heading_level: None,
         quote_rail_col: None,
+        compact_rule: false,
+        table_header: false,
     });
 
     let code_indent = format!("{prefix}  ");
@@ -422,10 +438,22 @@ fn render_table(
         {
             *last += usable - assigned;
         }
-    } else if sum_w < usable
-        && let Some(last) = widths.last_mut()
-    {
-        *last += usable - sum_w;
+    } else if sum_w < usable {
+        let mut extra = usable - sum_w;
+        // Grant non-last columns up to 2 breathing columns (`IoYJe > q1nWiN`) before assigning
+        // remaining slack to the trailing column so short headers/metrics stay balanced.
+        if col_count > 1 {
+            for width in &mut widths[..col_count - 1] {
+                let give = extra.min(2);
+                *width += give;
+                extra -= give;
+            }
+        }
+        if extra > 0
+            && let Some(last) = widths.last_mut()
+        {
+            *last += extra;
+        }
     }
 
     let border_st = Style::default().fg(palette.text_primary.to_ratatui());
@@ -438,15 +466,20 @@ fn render_table(
             s.push_str(&"─".repeat(cw + 2));
         }
         s.push_str(right);
-        MarkdownRenderedLine::plain(Line::from(vec![
+        let mut rule = MarkdownRenderedLine::plain(Line::from(vec![
             Span::raw(prefix.to_owned()),
             Span::styled(s, border_st),
-        ]))
+        ]));
+        // `height_units = 1` (12px at 16px base font) centers the 1px rule at 6px, yielding
+        // exact 6px top & 6px bottom cell padding around 24px content rows (`IoYJe > q1nWiN`).
+        rule.compact_rule = true;
+        rule
     };
 
     out.push(draw_rule("┌", "┬", "┐"));
     for (ri, r) in rows.iter().enumerate() {
-        let cell_st = if ri == 0 {
+        let is_header = ri == 0;
+        let cell_st = if is_header {
             Style::default()
                 .fg(palette.text_primary.to_ratatui())
                 .add_modifier(Modifier::BOLD)
@@ -476,10 +509,14 @@ fn render_table(
             for (ci, &cw) in widths.iter().enumerate() {
                 let txt = wrapped_cols[ci].get(sub).map(String::as_str).unwrap_or("");
                 let pad = cw.saturating_sub(txt.width());
+                // Centered `│` (`0.5 * cw`) + 1 space (`1.0 * cw`) provides ~12–14px horizontal
+                // cell padding (`IoYJe > q1nWiN` `padding: [6, 12]`) on the monospace grid.
                 spans.push(Span::styled(format!(" {txt}{} ", " ".repeat(pad)), cell_st));
                 spans.push(Span::styled("│", border_st));
             }
-            out.push(MarkdownRenderedLine::plain(Line::from(spans)));
+            let mut row_line = MarkdownRenderedLine::plain(Line::from(spans));
+            row_line.table_header = is_header;
+            out.push(row_line);
         }
 
         if ri + 1 < rows.len() {
