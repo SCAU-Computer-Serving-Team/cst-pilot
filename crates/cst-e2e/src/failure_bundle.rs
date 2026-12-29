@@ -110,11 +110,22 @@ impl FailureBundle {
             .collected_events
             .iter()
             .skip(log_skip)
-            .map(|ev| CompactLogEntry {
-                timestamp: ev.timestamp.clone(),
-                level: format!("{:?}", ev.level),
-                event_name: ev.event_name.to_string(),
-                message: truncate_redacted(&ev.message, MAX_STRING_LEN),
+            .map(|ev| {
+                let raw_msg = match &ev.error {
+                    Some(err) => format!(
+                        "{} [error {}: {}]",
+                        ev.message,
+                        err.error_code.as_deref().unwrap_or("-"),
+                        err.error_message
+                    ),
+                    None => ev.message.clone(),
+                };
+                CompactLogEntry {
+                    timestamp: ev.timestamp.clone(),
+                    level: format!("{:?}", ev.level),
+                    event_name: ev.event_name.to_string(),
+                    message: truncate_redacted(&raw_msg, MAX_STRING_LEN),
+                }
             })
             .collect();
 

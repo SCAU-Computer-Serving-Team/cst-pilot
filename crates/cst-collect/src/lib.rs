@@ -181,6 +181,30 @@ mod tests {
         assert!(redacted.contains(r#""status":"ok""#));
         assert!(redacted.contains("HTTPS://example.com/search?view=chat"));
         assert_eq!(redact_hard_credentials(&redacted), redacted);
+
+        // Unquoted KV secrets must never stop at Chinese punctuation, and fullwidth/quoted
+        // secrets adjacent via Chinese punctuation must all be redacted.
+        for (sample, leaked) in [
+            ("password=，ExampleSecret123", "ExampleSecret123"),
+            ("password=abc，ExampleSecret123", "ExampleSecret123"),
+            (
+                "appToken：live_tok_987654，API_KEY：「super secret val」",
+                "live_tok_987654",
+            ),
+            (
+                "appToken：live_tok_987654，API_KEY：「super secret val」",
+                "secret",
+            ),
+            ("token=foo，password=「two word secret」", "two"),
+            ("token=foo，password=「two word secret」", "secret"),
+        ] {
+            let out = redact_hard_credentials(sample);
+            assert!(
+                !out.contains(leaked),
+                "secret `{leaked}` leaked from `{sample}` -> `{out}`"
+            );
+            assert!(out.contains("[REDACTED]"), "{out}");
+        }
     }
 
     #[test]

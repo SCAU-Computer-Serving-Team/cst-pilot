@@ -1527,66 +1527,54 @@ impl Render for ExportView {
                                  disabled: bool| {
                     let selected = current_preset == Some(tier);
                     let ent = entity_for_preset.clone();
-                    let mut btn = apply_scale(
-                        div(),
-                        if selected {
-                            scale::CAPTION_MEDIUM
+                    let mut btn = apply_scale(div(), scale::CAPTION_MEDIUM)
+                        .id(id)
+                        .test_support()
+                        .a11y_tab(
+                            id,
+                            if disabled {
+                                "无损（JPEG 不支持）"
+                            } else {
+                                label
+                            },
+                            selected,
+                        )
+                        .flex_1()
+                        .h(height::CONTROL)
+                        .px(space::XS)
+                        .rounded(radius::CONTROL)
+                        .border_1()
+                        .border_color(if selected {
+                            palette.border_strong
                         } else {
-                            scale::CAPTION
-                        },
-                    )
-                    .id(id)
-                    .test_support()
-                    .a11y_tab(
-                        id,
-                        if disabled {
-                            "无损（JPEG 不支持）"
+                            palette.border_subtle
+                        })
+                        .bg(if selected {
+                            palette.bg_item_active
                         } else {
-                            label
-                        },
-                        selected,
-                    )
-                    .flex_1()
-                    .h(px(26.0))
-                    .px(px(6.0))
-                    .rounded(radius::CONTROL)
-                    .bg(if selected {
-                        palette.bg_elevated
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .text_color(if disabled {
-                        palette.text_muted
-                    } else if selected {
-                        palette.text_primary
-                    } else {
-                        palette.text_secondary
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(cjk_inline_label(label))
-                    .on_prepaint(move |bounds, _, _| {
-                        if interactive {
-                            tr.set(slot, bounds);
-                        }
-                    });
-                    if selected {
-                        btn = btn.shadow(palette.craft_lift_shadows());
-                    }
+                            palette.bg_workspace
+                        })
+                        .text_color(if disabled {
+                            palette.text_muted
+                        } else if selected {
+                            palette.text_primary
+                        } else {
+                            palette.text_secondary
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(cjk_inline_label(label))
+                        .on_prepaint(move |bounds, _, _| {
+                            if interactive {
+                                tr.set(slot, bounds);
+                            }
+                        });
                     if disabled {
                         btn = btn.opacity(0.45);
                     } else if interactive {
-                        btn = btn
-                            .cursor_pointer()
-                            .hover(move |s| {
-                                if selected {
-                                    s
-                                } else {
-                                    s.text_color(palette.text_primary)
-                                }
-                            })
-                            .on_click(move |_, window, cx| {
+                        btn = btn.hover(move |s| s.bg(palette.bg_item_hover)).on_click(
+                            move |_, window, cx| {
                                 ent.update(cx, |this, cx| {
                                     this.user_override_preset = Some(tier);
                                     this.focus_idx = this.focus_idx_of(ExportFocusRow::Preset);
@@ -1594,7 +1582,8 @@ impl Render for ExportView {
                                     this.focus_handle.focus(window, cx);
                                     cx.notify();
                                 });
-                            });
+                            },
+                        );
                     }
                     btn
                 };
@@ -1623,13 +1612,8 @@ impl Render for ExportView {
                         div()
                             .id("export-quality-segmented")
                             .w_full()
-                            .h(px(32.0))
-                            .p(px(3.0))
-                            .gap(px(2.0))
-                            .rounded(radius::ROW)
-                            .bg(palette.bg_track_recess)
                             .flex()
-                            .items_center()
+                            .gap(space::XS)
                             .child(make_tier(
                                 "export-preset-low-btn",
                                 "低",

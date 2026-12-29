@@ -12,9 +12,10 @@ impl Render for AppShell {
         let viewport_size = window.viewport_size();
 
         let sidebar_sessions = self.all_sessions_view.read(cx).visible_sessions();
+        let recent_sidebar = sidebar::filter_recent_sidebar_sessions(&sidebar_sessions, "");
         self.completed_unread.retain_existing(&sidebar_sessions);
         self.sidebar_selected_ids
-            .retain(|id| sidebar_sessions.iter().any(|session| &session.id == id));
+            .retain(|id| recent_sidebar.iter().any(|session| &session.id == id));
         if self
             .sidebar_context_menu
             .as_ref()
@@ -48,6 +49,7 @@ impl Render for AppShell {
             || self.web_switch_confirm.is_some()
             || self.missing_key_modal.is_some()
             || self.missing_voice_pack_modal.is_some()
+            || self.title_failure_modal.is_some()
             || self.rename_modal.is_some()
             || self.update_dialog.open
             || self.update_dialog.handoff_locked
@@ -318,6 +320,7 @@ impl Render for AppShell {
                 || self.update_dialog.open
                 || self.missing_key_modal.is_some()
                 || self.missing_voice_pack_modal.is_some()
+                || self.title_failure_modal.is_some()
                 || self.web_switch_confirm.is_some()
                 || self.command_palette.is_some()
                 || self.account_menu_open

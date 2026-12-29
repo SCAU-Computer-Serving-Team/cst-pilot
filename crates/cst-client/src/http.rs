@@ -549,6 +549,21 @@ impl AppHttpClient {
         .await
     }
 
+    pub async fn reset_session_title(
+        &self,
+        session_id: &str,
+    ) -> Result<crate::state::ResetSessionTitleResultDto, ClientError> {
+        let encoded = encode_segment(session_id);
+        self.request_json(
+            Method::POST,
+            &format!("/api/sessions/{encoded}/reset-title"),
+            Some(&json!({})),
+            None,
+            Some(Duration::from_secs(30)),
+        )
+        .await
+    }
+
     pub async fn delete_session(&self, session_id: &str) -> Result<Value, ClientError> {
         let encoded = encode_segment(session_id);
         let key = uuid::Uuid::new_v4().to_string();
@@ -2461,6 +2476,34 @@ impl AppHttpClient {
             code: "invalid_response".into(),
             message: format!("解析连接测试响应失败：{e}"),
         })
+    }
+
+    pub async fn get_auto_naming_settings(
+        &self,
+    ) -> Result<crate::state::AutoNamingSettingsDto, ClientError> {
+        self.request_json(
+            Method::GET,
+            "/api/settings/auto-naming",
+            None,
+            None,
+            Some(Duration::from_secs(10)),
+        )
+        .await
+    }
+
+    pub async fn patch_auto_naming_settings(
+        &self,
+        model: Option<&crate::state::AutoNamingModelRefDto>,
+    ) -> Result<crate::state::AutoNamingSettingsDto, ClientError> {
+        let key = uuid::Uuid::new_v4().to_string();
+        self.request_json(
+            Method::PATCH,
+            "/api/settings/auto-naming",
+            Some(&json!({ "model": model })),
+            Some(&key),
+            Some(Duration::from_secs(10)),
+        )
+        .await
     }
 
     pub async fn get_web_search_settings(&self) -> Result<WebSearchSettingsDto, ClientError> {

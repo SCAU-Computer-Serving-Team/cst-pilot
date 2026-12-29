@@ -1,9 +1,10 @@
-import { ListChecks, Pencil, Trash2 } from "lucide-react";
+import { ListChecks, Pencil, Sparkles, Trash2 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router";
 import { apiJson } from "../data/api";
 import { SessionRenameDialog } from "./app-dialogs";
+import { resolveBatchMenuTargets } from "./session-ai-rename";
 import { SessionDeleteDialog, SessionDeleteNotice, useSessionManagement } from "./session-management";
 import { useWorkspaceSessions } from "./sessions-context";
 import { usePresenceExit } from "./use-presence-exit";
@@ -69,6 +70,12 @@ export function useSessionActions(
 		setRenaming(null);
 		finishManagement();
 	}, [location.pathname, finishManagement]);
+	// 退出管理态时自动关闭管理态右键菜单。
+	useEffect(() => {
+		if (!management.managing) {
+			setMenu((current) => (current?.managing ? null : current));
+		}
+	}, [management.managing]);
 	// 通道切入软件端待机态时，立刻撤下弹出菜单、重命名框与删除确认弹窗，避免原生 <dialog> 盖在待机遮罩之上。
 	useEffect(() => {
 		if (!shell?.appActive) return;
@@ -124,7 +131,8 @@ export function useSessionActions(
 				event.defaultPrevented ||
 				event.isComposing ||
 				event.keyCode === 229 ||
-				management.targets
+				management.targets ||
+				document.querySelector("dialog[open], .standby-scrim, .palette-scrim")
 			)
 				return;
 			if (menu) {
@@ -141,7 +149,7 @@ export function useSessionActions(
 		return () => window.removeEventListener("keydown", closeOnEscape);
 	}, [menu, management.managing, management.targets, management.busy, finishManagement, focusSession]);
 	function openSessionMenu(session: { id: string; title: string }, x: number, y: number, toggle = false) {
-		if (preview || management.busy || (management.managing && !management.count)) return;
+		if (preview || management.busy) return;
 		if (toggle && menu?.id === session.id) {
 			setMenu(null);
 			return;
@@ -151,6 +159,20 @@ export function useSessionActions(
 	function rename(id: string, current: string) {
 		setMenu(null);
 		setRenaming({ id, title: current });
+	}
+
+	function aiRenameSingle(session: { id: string; title: string }) {
+		setMenu(null);
+		focusSession(session.id);
+		shell?.runAiRename([{ id: session.id, title: session.title }]);
+	}
+
+	function aiRenameBatch(clicked: { id: string; title: string }) {
+		const targets = resolveBatchMenuTargets(sessions, management.selection, clicked);
+		setMenu(null);
+		management.finish();
+		focusSession(clicked.id);
+		shell?.runAiRename(targets);
 	}
 
 	async function submitRename(id: string, nextTitle: string) {
@@ -173,6 +195,12 @@ export function useSessionActions(
 		management.requestDelete(sessions.filter((session) => session.id === id));
 	}
 
+	function removeBatch(clicked: { id: string; title: string }) {
+		const targets = resolveBatchMenuTargets(sessions, management.selection, clicked);
+		setMenu(null);
+		management.requestDelete(targets);
+	}
+
 	return {
 		menu,
 		menuRef,
@@ -185,13 +213,27 @@ export function useSessionActions(
 		management,
 		openSessionMenu,
 		rename,
+		aiRenameSingle,
+		aiRenameBatch,
 		remove,
+		removeBatch,
 		focusSession,
 	};
 }
 
 export function SessionActionsOverlay({ actions }: { actions: ReturnType<typeof useSessionActions> }) {
-	const { menu, menuRef, clampedMenuPosRef, setMenu, management, rename, remove } = actions;
+	const {
+		menu,
+		menuRef,
+		clampedMenuPosRef,
+		setMenu,
+		management,
+		rename,
+		aiRenameSingle,
+		aiRenameBatch,
+		remove,
+		removeBatch,
+	} = actions;
 	const menuPresence = usePresenceExit(menu);
 	const activeMenu = menuPresence.value;
 	const clamped = clampedMenuPosRef.current;
@@ -209,7 +251,7 @@ export function SessionActionsOverlay({ actions }: { actions: ReturnType<typeof 
 				activeMenu &&
 				createPortal(
 					<div
-						className={`tier-2-glass tier-2-menu session-menu-surface${menuPresence.exiting ? "" : " session-menu"}`}
+						className={`tier-2-glass tier-2-menu session-menu-surface${activeMenu.managing ? " session-menu-surface--batch" : ""}${menuPresence.exiting ? "" : " session-menu"}`}
 						ref={(node) => {
 							menuRef.current = node;
 							menuPresence.surfaceRef(node);
@@ -258,19 +300,33 @@ export function SessionActionsOverlay({ actions }: { actions: ReturnType<typeof 
 						}
 					>
 						{activeMenu.managing ? (
-							<button
-								type="button"
-								role="menuitem"
-								className="menu-row danger"
-								onClick={() => {
-									if (menuPresence.exiting) return;
-									setMenu(null);
-									management.requestDelete();
-								}}
-							>
-								<Trash2 size={16} aria-hidden="true" />
-								<span>删除</span>
-							</button>
+							<>
+								<button
+									type="button"
+									role="menuitem"
+									className="menu-row"
+									onClick={() => {
+										if (menuPresence.exiting) return;
+										aiRenameBatch(activeMenu);
+									}}
+								>
+									<Sparkles size={16} aria-hidden="true" />
+									<span>AI 重命名</span>
+								</button>
+								<hr className="menu-sep" />
+								<button
+									type="button"
+									role="menuitem"
+									className="menu-row danger"
+									onClick={() => {
+										if (menuPresence.exiting) return;
+										removeBatch(activeMenu);
+									}}
+								>
+									<Trash2 size={16} aria-hidden="true" />
+									<span>删除</span>
+								</button>
+							</>
 						) : (
 							<>
 								<button
@@ -284,6 +340,18 @@ export function SessionActionsOverlay({ actions }: { actions: ReturnType<typeof 
 								>
 									<Pencil size={16} aria-hidden="true" />
 									<span>重命名</span>
+								</button>
+								<button
+									type="button"
+									role="menuitem"
+									className="menu-row"
+									onClick={() => {
+										if (menuPresence.exiting) return;
+										aiRenameSingle(activeMenu);
+									}}
+								>
+									<Sparkles size={16} aria-hidden="true" />
+									<span>AI 重命名</span>
 								</button>
 								<button
 									type="button"

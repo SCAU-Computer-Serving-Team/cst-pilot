@@ -16,6 +16,7 @@ mod sidebar_search;
 mod sidebar_view;
 mod startup;
 mod surfaces;
+mod title_failure_modal;
 pub mod topbar;
 mod view;
 mod view_events;
@@ -26,6 +27,7 @@ pub use lifecycle::open_url_in_trusted_browser;
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use cst_client::{
@@ -76,6 +78,10 @@ use crate::shell::search_state::{
 use crate::shell::sidebar::{
     CompletedUnreadTracker, ShellRoute, SidebarCallbacks, filter_recent_sidebar_sessions,
     render_sidebar, render_sidebar_exiting,
+};
+use crate::shell::title_failure_modal::{
+    TitleFailureModalState, consume_pending_title_failures, render_title_failure_dialog,
+    render_title_failure_dialog_inert,
 };
 use crate::shell::topbar::{TopbarCallbacks, render_topbar, render_window_caption_controls};
 use crate::shell::window_bounds::{
@@ -168,6 +174,13 @@ enum TopNoticeActionKind {
 }
 
 #[derive(Clone)]
+struct SidebarBatchDeleteModalState {
+    targets: Vec<String>,
+    clear_batch_mode: bool,
+    prior_focus: Option<FocusHandle>,
+}
+
+#[derive(Clone)]
 struct TopNoticeAction {
     label: SharedString,
     kind: TopNoticeActionKind,
@@ -229,6 +242,7 @@ pub struct AppShell {
     recent_exports_task: Option<Task<()>>,
     missing_key_modal: Option<MissingKeyModalState>,
     missing_voice_pack_modal: Option<MissingVoicePackModalState>,
+    title_failure_modal: Option<TitleFailureModalState>,
     pending_return_session_id: Option<Option<String>>,
     startup_missing_key_checked: bool,
     update_dialog: UpdateDialogState,
@@ -252,6 +266,9 @@ pub struct AppShell {
     sidebar_menu_last_pointer: Option<Point<Pixels>>,
     sidebar_menu_tracker: crate::theme::kbd_focus::KbdDynamicBoundsTracker,
     rename_modal: Option<RenameSessionModalState>,
+    sidebar_batch_delete_confirm: Option<SidebarBatchDeleteModalState>,
+    sidebar_batch_delete_trap_focus: FocusHandle,
+    sidebar_batch_delete_cancel_focus: FocusHandle,
     rename_trap_focus: FocusHandle,
     recent_drawer_open: bool,
     recent_drawer_prior_focus: Option<FocusHandle>,
@@ -282,6 +299,10 @@ pub struct AppShell {
     missing_key_cancel_focus: FocusHandle,
     missing_voice_pack_trap_focus: FocusHandle,
     missing_voice_pack_cancel_focus: FocusHandle,
+    title_failure_trap_focus: FocusHandle,
+    title_failure_ok_focus: FocusHandle,
+    title_failure_list_scroll: gpui::ScrollHandle,
+    last_title_failure_seq: u64,
     voice_settings: cst_client::VoiceSettingsDto,
     observed_voice_settings_rev: Option<u64>,
     loading_voice_settings_rev: Option<u64>,
@@ -349,6 +370,11 @@ pub struct AppShell {
     last_rename_title: Option<String>,
     last_missing_key: Option<MissingKeyModalState>,
     last_missing_voice_pack: Option<MissingVoicePackModalState>,
+    last_title_failure: Option<TitleFailureModalState>,
+    last_title_failure_scroll_y: Pixels,
+    ai_rename_in_flight: BTreeSet<String>,
+    ai_rename_semaphore: Arc<tokio::sync::Semaphore>,
+    ai_rename_epoch_tx: tokio::sync::watch::Sender<u64>,
     last_update_dialog: Option<UpdateDialogInertSnapshot>,
     last_exit_dialog: Option<(ExitCheckReport, bool)>,
     banner_presence: TransitionState<f32>,

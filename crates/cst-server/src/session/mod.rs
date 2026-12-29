@@ -1,4 +1,5 @@
 pub mod attachments;
+pub mod auto_title;
 pub mod context_monitor;
 pub mod decorators;
 pub mod events;
@@ -46,7 +47,7 @@ use crate::session::interactions::{BitLockerSessionBridge, ServerUiBridge};
 use crate::session::receipts::MutationReceipts;
 use crate::session::runbook_exec::PlanStepCoordinator;
 use crate::session::search_index::{SearchQueryParams, SessionSearchIndex};
-use crate::session::slot::{SessionLease, SessionSlot};
+use crate::session::slot::{AutoTitleTriggerFn, SessionLease, SessionSlot};
 
 pub(crate) fn normalize_session_title_source(raw: &str) -> String {
     pi_session::session_manager::normalize_session_first_message(raw)
@@ -254,6 +255,7 @@ pub struct SessionPool {
     pub search: SessionSearchIndex,
     search_query_slots: Arc<tokio::sync::Semaphore>,
     runbook_steps: PlanStepCoordinator,
+    auto_title_hook: Arc<Mutex<Option<AutoTitleTriggerFn>>>,
 }
 
 impl SessionPool {
@@ -313,6 +315,7 @@ impl SessionPool {
             search,
             search_query_slots: Arc::new(tokio::sync::Semaphore::new(2)),
             runbook_steps: PlanStepCoordinator::default(),
+            auto_title_hook: Arc::new(Mutex::new(None)),
         };
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let bg = pool.clone();
@@ -331,6 +334,10 @@ impl SessionPool {
     pub fn with_custom_runbook_executor(mut self, has_custom_runbook_executor: bool) -> Self {
         self.has_custom_runbook_executor = has_custom_runbook_executor;
         self
+    }
+
+    pub fn set_auto_title_hook(&self, hook: AutoTitleTriggerFn) {
+        *self.auto_title_hook.lock().expect("auto_title_hook lock") = Some(hook);
     }
 
     pub fn host(&self) -> &KitHost {
@@ -610,6 +617,10 @@ impl SessionPool {
             self.runbook_steps.clone(),
             self.disable_runbook_exec,
             self.has_custom_runbook_executor,
+            self.auto_title_hook
+                .lock()
+                .expect("auto_title_hook lock")
+                .clone(),
         )
         .map_err(SessionPoolError::Conflict)?;
 
@@ -899,7 +910,7 @@ impl SessionPool {
         self.write_unflushed_sync(&snap)
     }
 
-    pub fn rename_session(
+    fn rename_session_inner(
         &self,
         slot: &SessionSlot,
         name: &str,
@@ -918,6 +929,48 @@ impl SessionPool {
         self.global_events
             .publish("state", &json!({"type": "sessions_changed"}));
         Ok(slot.session().session_name())
+    }
+
+    pub fn rename_session(
+        &self,
+        slot: &SessionSlot,
+        name: &str,
+    ) -> Result<Option<String>, SessionPoolError> {
+        let updated = self.rename_session_inner(slot, name)?;
+        slot.mark_manually_named();
+        Ok(updated)
+    }
+
+    /// Writes an automatically generated title only if the session still exists, has not been
+    /// manually renamed since the trigger fired, and still has no explicit title.
+    pub async fn rename_session_automatic(
+        &self,
+        session_id: &str,
+        manual_gen_before: u64,
+        name: &str,
+    ) -> Result<Option<String>, SessionPoolError> {
+        let slot = match self.open_saved(session_id).await {
+            Ok(slot) => slot,
+            Err(SessionPoolError::NotFound(_)) => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        if slot.manual_name_gen() != manual_gen_before || slot.session().session_name().is_some() {
+            return Ok(None);
+        }
+        self.rename_session_inner(&slot, name)
+    }
+
+    /// Returns `true` if an in-flight automatic title run is still relevant (session exists and
+    /// user has neither manually renamed it nor given it an explicit name).
+    pub async fn is_auto_title_still_eligible(
+        &self,
+        session_id: &str,
+        manual_gen_before: u64,
+    ) -> bool {
+        let Ok(slot) = self.open_saved(session_id).await else {
+            return false;
+        };
+        slot.manual_name_gen() == manual_gen_before && slot.session().session_name().is_none()
     }
 
     pub async fn set_session_model(
@@ -1586,6 +1639,7 @@ impl SessionPool {
         for slot in drained {
             slot.close().await;
         }
+        *self.auto_title_hook.lock().expect("auto_title_hook lock") = None;
         self.search.close();
         self.multiplex_hub.close_all();
         self.global_events.close_all();

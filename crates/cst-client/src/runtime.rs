@@ -707,6 +707,26 @@ impl ClientHandle {
             .map_err(|e| ClientError::Disconnected(format!("客户端异步任务异常中止：{e}")))?
     }
 
+    /// Like [`Self::spawn_tokio`], but aborts the spawned Tokio task when the returned future is
+    /// dropped so upstream HTTP requests cancel immediately instead of detaching.
+    pub async fn spawn_tokio_abort_on_drop<F, T>(&self, fut: F) -> Result<T, ClientError>
+    where
+        F: std::future::Future<Output = Result<T, ClientError>> + Send + 'static,
+        T: Send + 'static,
+    {
+        struct AbortOnDrop(tokio::task::AbortHandle);
+        impl Drop for AbortOnDrop {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
+        let handle = self.core.rt_handle.spawn(fut);
+        let _guard = AbortOnDrop(handle.abort_handle());
+        handle
+            .await
+            .map_err(|e| ClientError::Disconnected(format!("客户端异步任务异常中止：{e}")))?
+    }
+
     /// Lock-free (nanosecond `Arc::clone`) read of the latest immutable `ClientSnapshot`.
     pub fn snapshot(&self) -> Arc<ClientSnapshot> {
         Arc::clone(&self.core.snapshot.lock().expect("snapshot lock"))
@@ -1207,6 +1227,15 @@ impl ClientHandle {
     ) -> Result<Value, ClientError> {
         let http = self.core.http.clone();
         self.spawn_tokio(async move { http.rename_session(&session_id, &name).await })
+            .await
+    }
+
+    pub async fn reset_session_title(
+        &self,
+        session_id: String,
+    ) -> Result<crate::state::ResetSessionTitleResultDto, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio_abort_on_drop(async move { http.reset_session_title(&session_id).await })
             .await
     }
 
@@ -2258,6 +2287,23 @@ impl ClientHandle {
             .await
     }
 
+    pub async fn get_auto_naming_settings(
+        &self,
+    ) -> Result<crate::state::AutoNamingSettingsDto, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move { http.get_auto_naming_settings().await })
+            .await
+    }
+
+    pub async fn patch_auto_naming_settings(
+        &self,
+        model: Option<crate::state::AutoNamingModelRefDto>,
+    ) -> Result<crate::state::AutoNamingSettingsDto, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move { http.patch_auto_naming_settings(model.as_ref()).await })
+            .await
+    }
+
     pub async fn get_codemode_settings(
         &self,
     ) -> Result<crate::state::CodemodeSettingsDto, ClientError> {
@@ -2500,6 +2546,7 @@ struct DirtyRefreshFlags {
     tui_settings: bool,
     update_status: bool,
     voice: bool,
+    auto_naming: bool,
 }
 
 impl DirtyRefreshFlags {
@@ -2512,6 +2559,7 @@ impl DirtyRefreshFlags {
             || self.tui_settings
             || self.update_status
             || self.voice
+            || self.auto_naming
     }
 
     fn mark_all(&mut self) {
@@ -2523,6 +2571,7 @@ impl DirtyRefreshFlags {
         self.tui_settings = true;
         self.update_status = true;
         self.voice = true;
+        self.auto_naming = true;
     }
 
     fn mark_config_reconcile(&mut self) {
@@ -3253,6 +3302,8 @@ async fn run_state_reducer_loop(
                                     };
                                     if next.channel_mode != next_mode {
                                         next.channel_mode = next_mode;
+                                        next.channel_mode_revision =
+                                            next.channel_mode_revision.wrapping_add(1);
                                         changed = true;
                                     }
                                 }
@@ -4088,7 +4139,11 @@ async fn run_state_reducer_loop(
                         let res = core.http.open_web().await;
                         if let Ok(ref opened) = res {
                             publish(&core, &revision_tx, &mut |snap| {
-                                snap.channel_mode = opened.mode;
+                                if snap.channel_mode != opened.mode {
+                                    snap.channel_mode = opened.mode;
+                                    snap.channel_mode_revision =
+                                        snap.channel_mode_revision.wrapping_add(1);
+                                }
                             });
                         }
                         let _ = reply.send(res);
@@ -4097,7 +4152,11 @@ async fn run_state_reducer_loop(
                         let res = core.http.close_web().await;
                         if res.is_ok() {
                             publish(&core, &revision_tx, &mut |snap| {
-                                snap.channel_mode = ChannelModeDto::AppActive;
+                                if snap.channel_mode != ChannelModeDto::AppActive {
+                                    snap.channel_mode = ChannelModeDto::AppActive;
+                                    snap.channel_mode_revision =
+                                        snap.channel_mode_revision.wrapping_add(1);
+                                }
                             });
                         }
                         let _ = reply.send(res.map(|_| ()));
@@ -4217,6 +4276,12 @@ async fn run_state_reducer_loop(
                     });
                     tokio::spawn(async move {
                         let _ = client.get_voice_settings().await;
+                    });
+                }
+                if flags.auto_naming {
+                    core.publish(|snapshot| {
+                        snapshot.auto_naming_settings_revision =
+                            snapshot.auto_naming_settings_revision.wrapping_add(1);
                     });
                 }
                 let is_web_active = core.snapshot.lock().expect("snapshot lock").channel_mode == ChannelModeDto::WebActive;
@@ -4340,6 +4405,7 @@ fn handle_global_state_payload(
         }
         "models_changed" => {
             dirty.models = true;
+            dirty.auto_naming = true;
             bump_web_search_rev();
         }
         "usage_changed" => {
@@ -4357,6 +4423,7 @@ fn handle_global_state_payload(
             dirty.auth = true;
             dirty.account = true;
             dirty.models = true;
+            dirty.auto_naming = true;
             bump_web_search_rev();
         }
         "settings_changed" => match payload.get("scope").and_then(Value::as_str) {
@@ -4384,6 +4451,17 @@ fn handle_global_state_payload(
                 drop(guard);
                 notify_revision(revision_tx, r);
             }
+            Some("auto_naming") => {
+                let mut guard = core.snapshot.lock().expect("snapshot lock");
+                let mut next = (**guard).clone();
+                next.auto_naming_settings_revision =
+                    next.auto_naming_settings_revision.wrapping_add(1);
+                next.revision = next.revision.wrapping_add(1);
+                let r = next.revision;
+                *guard = Arc::new(next);
+                drop(guard);
+                notify_revision(revision_tx, r);
+            }
             Some("web") => {}
             _ => {
                 dirty.desktop_settings = true;
@@ -4391,6 +4469,55 @@ fn handle_global_state_payload(
                 dirty.models = true;
             }
         },
+        "title_generation_failed" => {
+            const MAX_TITLE_FAILURES: usize = 16;
+            let session_id = payload
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let title = payload
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let reason = payload
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("自动生成会话标题失败，请稍后重试。")
+                .to_owned();
+            let automatic = payload
+                .get("automatic")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let mut guard = core.snapshot.lock().expect("snapshot lock");
+            // Drop background title failures generated while Web owns the active channel so a
+            // rapid Web -> App transition cannot replay Web errors on Desktop after watch coalescing.
+            if guard.channel_mode == ChannelModeDto::WebActive {
+                return None;
+            }
+            let mut next = (**guard).clone();
+            let seq = next.title_failure_revision.wrapping_add(1);
+            next.title_failure_revision = seq;
+            let mut list = (*next.title_generation_failures).clone();
+            list.push(crate::state::TitleGenerationFailedEventDto {
+                seq,
+                session_id,
+                title,
+                reason,
+                automatic,
+            });
+            if list.len() > MAX_TITLE_FAILURES {
+                let drain = list.len() - MAX_TITLE_FAILURES;
+                list.drain(0..drain);
+            }
+            next.title_generation_failures = Arc::new(list);
+            next.revision = next.revision.wrapping_add(1);
+            let r = next.revision;
+            *guard = Arc::new(next);
+            drop(guard);
+            notify_revision(revision_tx, r);
+        }
         "channel_mode_changed" => {
             let new_mode = match payload.get("mode").and_then(Value::as_str) {
                 Some("web_active") => ChannelModeDto::WebActive,
@@ -4401,6 +4528,12 @@ fn handle_global_state_payload(
             if guard.channel_mode != new_mode {
                 let mut next = (**guard).clone();
                 next.channel_mode = new_mode;
+                next.channel_mode_revision = next.channel_mode_revision.wrapping_add(1);
+                if new_mode == ChannelModeDto::WebActive
+                    && !next.title_generation_failures.is_empty()
+                {
+                    next.title_generation_failures = Arc::new(Vec::new());
+                }
                 next.revision = next.revision.wrapping_add(1);
                 let revision = next.revision;
                 *guard = Arc::new(next);

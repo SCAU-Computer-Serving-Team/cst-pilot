@@ -13,6 +13,7 @@ export type PaletteIcon =
 	| "git-branch"
 	| "minimize-2"
 	| "git-fork"
+	| "sparkles"
 	| "square-pen"
 	| "layout-dashboard"
 	| "history"
@@ -27,6 +28,7 @@ export type PaletteTarget =
 	| { kind: "slash_tree" }
 	| { kind: "slash_compact" }
 	| { kind: "slash_fork" }
+	| { kind: "ai_rename" }
 	| { kind: "new_session" }
 	| { kind: "open_insights" }
 	| { kind: "all_sessions" }
@@ -168,6 +170,14 @@ export function buildCommandEntries(hasActiveSession: boolean): PaletteEntry[] {
 			keywords: ["/fork", "fork", "派生", "分支会话"],
 			icon: "git-fork",
 			target: { kind: "slash_fork" },
+		},
+		{
+			id: "cmd-ai-rename",
+			cmd: "AI 重命名",
+			desc: "根据当前对话重新生成会话标题",
+			keywords: ["ai", "重命名", "标题", "rename", "title", "命名"],
+			icon: "sparkles",
+			target: { kind: "ai_rename" },
 		},
 	];
 
@@ -393,6 +403,7 @@ export function willPaletteTargetChangeRoute(
 			return Boolean(activeSessionId) && currentPathname !== `/s/${encodeURIComponent(activeSessionId!)}/tree`;
 		case "slash_fork":
 		case "slash_compact":
+		case "ai_rename":
 		case "toggle_sidebar":
 		case "open_export":
 			return false;

@@ -259,7 +259,8 @@ async fn general_tab_runtime_logs_row_opens_existing_date_or_logs_root_and_falls
             assert!(window.try_find("settings-open-logs-btn").is_some());
             assert!(window.try_find("settings-logs-fallback-path").is_none());
 
-            // Enter General content from tab bar -> row 0 (Theme), then Down x3 -> row 3 (RuntimeLogs)
+            // Enter General content from tab bar -> row 0 (Theme), then Down x4 -> row 4 (RuntimeLogs)
+            window.press("down", cx);
             window.press("down", cx);
             window.press("down", cx);
             window.press("down", cx);
@@ -270,7 +271,7 @@ async fn general_tab_runtime_logs_row_opens_existing_date_or_logs_root_and_falls
         cx.update(|cx| {
             assert_eq!(
                 app.shell.read(cx).settings_view().read(cx).general_row_index(),
-                3
+                4
             );
         });
 
@@ -321,7 +322,7 @@ async fn general_tab_runtime_logs_row_opens_existing_date_or_logs_root_and_falls
         cx.update(|cx| {
             assert_eq!(
                 app.shell.read(cx).settings_view().read(cx).general_row_index(),
-                4
+                5
             );
             let fb = app.shell
                 .read(cx)

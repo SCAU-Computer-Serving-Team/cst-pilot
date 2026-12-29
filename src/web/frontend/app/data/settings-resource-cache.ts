@@ -4,6 +4,7 @@ export const settingsPaths = [
 	"/api/settings",
 	"/api/auth",
 	"/api/models",
+	"/api/settings/auto-naming",
 	"/api/settings/web-search",
 	"/api/settings/capture",
 	"/api/settings/voice",

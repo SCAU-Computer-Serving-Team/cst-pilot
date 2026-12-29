@@ -21,7 +21,21 @@ use cst_kit::tools::ssrf::{HttpRequest, HttpResponse, HttpTransport};
 use cst_kit::update::service::UpdateOptions;
 use cst_kit::{Kit, KitHost};
 use cst_os::ProcessIdentity;
+use cst_server::aux_llm::{AuxLlmError, AuxLlmExecutor, AuxLlmRequest};
 use cst_server::exports::{ExportDirectoryOpenerFn, ExportRenderer};
+
+struct SilentNoopAutoTitleExecutor;
+
+impl AuxLlmExecutor for SilentNoopAutoTitleExecutor {
+    fn complete<'a>(
+        &'a self,
+        _model: &'a pi_ai::Model,
+        _req: AuxLlmRequest<'a>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, AuxLlmError>> + Send + 'a>>
+    {
+        Box::pin(async { Err(AuxLlmError::cancelled()) })
+    }
+}
 use cst_server::mode::ModeControllerConfig;
 use cst_server::{RunbookExecutorFn, RunningServer, ServerConfig};
 use pi_ai::BoxFuture;
@@ -139,6 +153,7 @@ pub struct ServerHarnessOptions {
     pub pwsh_shell_launcher: Option<cst_server::ShellLauncherFn>,
     pub export_renderer: Option<Arc<dyn ExportRenderer>>,
     pub open_export_directory: Option<ExportDirectoryOpenerFn>,
+    pub auto_title_executor: Option<Arc<dyn AuxLlmExecutor>>,
 }
 
 impl Default for ServerHarnessOptions {
@@ -161,6 +176,7 @@ impl Default for ServerHarnessOptions {
             pwsh_shell_launcher: None,
             export_renderer: None,
             open_export_directory: None,
+            auto_title_executor: None,
         }
     }
 }
@@ -237,6 +253,11 @@ impl E2eServerHarness {
         cfg.pwsh_shell_launcher = options.pwsh_shell_launcher;
         cfg.export_renderer = options.export_renderer;
         cfg.open_export_directory = options.open_export_directory;
+        cfg.auto_title_executor = Some(
+            options
+                .auto_title_executor
+                .unwrap_or_else(|| Arc::new(SilentNoopAutoTitleExecutor)),
+        );
         cfg.port = Some(0);
         cfg.cwd = Some(fixture.root().to_owned());
         cfg.acquire_instance_lock = false;

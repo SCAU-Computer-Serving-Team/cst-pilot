@@ -7,7 +7,7 @@ use super::*;
 
 const PROVIDER_NAME: &str = "input[placeholder='如 本地网关']";
 const CUSTOM_ROW: &str = "[data-provider='web-e2e-gateway'] a";
-const DEFAULT_MODEL: &str = "button[aria-label='选择新会话默认模型']";
+const DEFAULT_MODEL: &str = "button[aria-label='选择默认模型']";
 const PRO_MODEL: &str = "[data-model-id='deepseek/deepseek-v4-pro']";
 
 #[tokio::test]

@@ -1,5 +1,6 @@
 import { PanelLeft } from "lucide-react";
 import { createContext, type ReactNode, type RefObject, useContext, useMemo } from "react";
+import type { AiRenameTarget } from "./session-ai-rename";
 
 export type WorkspaceShellState = {
 	collapsed: boolean;
@@ -8,6 +9,7 @@ export type WorkspaceShellState = {
 	lastWorkspacePath: string;
 	expandSidebar: () => void;
 	expandButtonRef: RefObject<HTMLButtonElement | null>;
+	runAiRename: (targets: readonly AiRenameTarget[]) => void;
 };
 
 export type WorkspaceShellMeta = Omit<WorkspaceShellState, "collapsed">;
@@ -23,8 +25,16 @@ export function WorkspaceShellProvider({ value, children }: { value: WorkspaceSh
 			lastWorkspacePath: value.lastWorkspacePath,
 			expandSidebar: value.expandSidebar,
 			expandButtonRef: value.expandButtonRef,
+			runAiRename: value.runAiRename,
 		}),
-		[value.overlay, value.appActive, value.lastWorkspacePath, value.expandSidebar, value.expandButtonRef],
+		[
+			value.overlay,
+			value.appActive,
+			value.lastWorkspacePath,
+			value.expandSidebar,
+			value.expandButtonRef,
+			value.runAiRename,
+		],
 	);
 	return (
 		<WorkspaceShellContext value={meta}>

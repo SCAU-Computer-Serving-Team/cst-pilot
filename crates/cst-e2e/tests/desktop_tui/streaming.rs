@@ -366,7 +366,7 @@ async fn insights_sidebar_and_popover_flow_with_esc_date_dismiss(cx: &mut TestAp
         app.press(cx, "ctrl-p");
         app.wait_for_element(cx, "command-palette-modal-i70mz", UI)
             .await;
-        app.click(cx, "command-palette-item-5");
+        app.click(cx, "command-palette-item-6");
         app.wait_for_element(cx, "ci-session-detail-loaded", UI)
             .await;
 
@@ -378,7 +378,7 @@ async fn insights_sidebar_and_popover_flow_with_esc_date_dismiss(cx: &mut TestAp
         app.press(cx, "ctrl-p");
         app.wait_for_element(cx, "command-palette-modal-i70mz", UI)
             .await;
-        app.click(cx, "command-palette-item-5");
+        app.click(cx, "command-palette-item-6");
         app.wait_for_element(cx, "insights-view", UI).await;
         app.wait_for(cx, UI, |win, _| {
             win.try_find("insights-view").is_some_and(|n| n.visible())

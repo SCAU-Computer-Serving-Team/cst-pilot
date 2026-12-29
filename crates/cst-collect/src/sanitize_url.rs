@@ -392,28 +392,35 @@ fn skip_ows(text: &str, start: usize) -> usize {
             .count()
 }
 
-fn quoted_value_end(rest: &str, quote: u8) -> usize {
+fn quoted_value_end(rest: &str, closing_quote: char) -> usize {
     let mut escaped = false;
-    for (i, b) in rest.bytes().enumerate() {
-        if matches!(b, b'\r' | b'\n') || (!escaped && b == quote) {
+    for (i, ch) in rest.char_indices() {
+        if matches!(ch, '\r' | '\n') || (!escaped && ch == closing_quote) {
             return i;
         }
-        escaped = !escaped && b == b'\\';
+        escaped = !escaped && ch == '\\';
     }
     rest.len()
 }
 
-fn value_after_key(text: &str, key_end: usize) -> Option<(usize, Option<u8>)> {
+fn value_after_key(text: &str, key_end: usize) -> Option<(usize, Option<char>)> {
     let mut p = skip_ows(text, key_end);
     if matches!(text.as_bytes().get(p), Some(b'"' | b'\'')) {
         p = skip_ows(text, p + 1);
     }
-    if !matches!(text.as_bytes().get(p), Some(b':' | b'=')) {
+    let sep_char = text[p..].chars().next()?;
+    if !matches!(sep_char, ':' | '=' | '：' | '＝') {
         return None;
     }
-    p = skip_ows(text, p + 1);
-    match text.as_bytes().get(p) {
-        Some(&quote @ (b'"' | b'\'')) => Some((p + 1, Some(quote))),
+    p = skip_ows(text, p + sep_char.len_utf8());
+    let quote_char = text[p..].chars().next();
+    match quote_char {
+        Some('"') => Some((p + 1, Some('"'))),
+        Some('\'') => Some((p + 1, Some('\''))),
+        Some('“') => Some((p + '“'.len_utf8(), Some('”'))),
+        Some('‘') => Some((p + '‘'.len_utf8(), Some('’'))),
+        Some('「') => Some((p + '「'.len_utf8(), Some('」'))),
+        Some('『') => Some((p + '『'.len_utf8(), Some('』'))),
         _ => Some((p, None)),
     }
 }
@@ -456,40 +463,49 @@ fn redact_cookie_headers(mut text: String) -> String {
 }
 
 fn redact_sensitive_kv_assignments(mut text: String) -> String {
-    for key in FREE_TEXT_KV_KEYS {
-        let mut cursor = 0usize;
-        while let Some(idx) = find_ascii_case_insensitive(&text, key, cursor) {
-            cursor = idx + key.len();
-            if idx > 0 {
-                let prev = text.as_bytes()[idx - 1];
-                if prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'-' {
+    // Pass 1: redact quoted values first so an earlier unquoted KV token cannot swallow
+    // a subsequent quoted secret separated only by fullwidth punctuation.
+    // Pass 2: redact unquoted values stopping strictly at ASCII whitespace and ASCII delimiters
+    // (never stopping on Chinese punctuation, which could otherwise leave secrets unredacted).
+    for quoted_only in [true, false] {
+        for key in FREE_TEXT_KV_KEYS {
+            let mut cursor = 0usize;
+            while let Some(idx) = find_ascii_case_insensitive(&text, key, cursor) {
+                cursor = idx + key.len();
+                if idx > 0 {
+                    let prev = text.as_bytes()[idx - 1];
+                    if prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'-' {
+                        continue;
+                    }
+                }
+                let Some((p, quote)) = value_after_key(&text, cursor) else {
+                    continue;
+                };
+                if quoted_only != quote.is_some() {
                     continue;
                 }
-            }
-            let Some((p, quote)) = value_after_key(&text, cursor) else {
-                continue;
-            };
-            let rest = &text[p..];
-            if quote.is_none() && rest.starts_with("[REDACTED") {
-                cursor = p + "[REDACTED".len();
-                continue;
-            }
-            let val_len = if let Some(quote) = quote {
-                quoted_value_end(rest, quote)
-            } else {
-                rest.bytes()
-                    .take_while(|b| {
-                        !b.is_ascii_whitespace()
-                            && !matches!(
-                                b,
-                                b'&' | b'"' | b'\'' | b'#' | b',' | b';' | b')' | b']' | b'}'
-                            )
-                    })
-                    .count()
-            };
-            if val_len > 0 {
-                text.replace_range(p..p + val_len, "[REDACTED]");
-                cursor = p + "[REDACTED]".len();
+                let rest = &text[p..];
+                if quote.is_none() && rest.starts_with("[REDACTED") {
+                    cursor = p + "[REDACTED".len();
+                    continue;
+                }
+                let val_len = if let Some(quote) = quote {
+                    quoted_value_end(rest, quote)
+                } else {
+                    rest.bytes()
+                        .take_while(|b| {
+                            !b.is_ascii_whitespace()
+                                && !matches!(
+                                    b,
+                                    b'&' | b'"' | b'\'' | b'#' | b',' | b';' | b')' | b']' | b'}'
+                                )
+                        })
+                        .count()
+                };
+                if val_len > 0 {
+                    text.replace_range(p..p + val_len, "[REDACTED]");
+                    cursor = p + "[REDACTED]".len();
+                }
             }
         }
     }

@@ -7343,7 +7343,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "sidebar": [
       ["布局与行高", "内边距上 0 左右 16 下 12，导航行与会话行统一 32px 高、圆角 4px"],
       ["外观层级", "外壳灰底 $bg-shell，当前激活行铺 $bg-item-active，悬停铺浅底 $bg-hover"],
-      ["多选管理态", "切入多选模式时，会话标题整体右移 24px 平滑露出左侧 16×16 复选框"]
+      ["多选管理态", "切入多选模式时，侧栏组头仅保留「最近」与「全选」，会话标题整体右移 24px 平滑露出左侧 16×16 复选框，批量AI 重命名与删除由右键菜单 fNUa6 承载"]
     ],
     "topbar": [
       ["背景与双态", "通顶外壳底色 $bg-shell；侧栏展开用 GElS8，收起自动切换为全宽 MKlBE"],
@@ -9017,7 +9017,7 @@ const STORIES = [
     },
     contracts: [
       ["后台完成未读", "后台非当前会话由运行中变为完成时，在行右侧 20×20 槽位居中展示 6×6 $accent-solid 蓝点；运行中会话左侧不展示圆点", "切入该会话立即清除；悬停行时 150ms ease-out 淡出蓝点并切换为 ⋯ 菜单钮；进入多选态隐藏"],
-      ["多选移位", "切入 h5AY3 时会话文本右移 24px 露出 16×16 复选框，点击整行翻转勾选而不切路由", "点击新建对话或切往上下文洞察/全部会话时自动清空未提交多选"],
+      ["多选移位", "切入 h5AY3 时侧栏组头仅保留「最近」与「全选」，会话文本右移 24px 露出 16×16 复选框，批量AI 重命名与删除通过右键菜单 fNUa6 触发", "点击新建对话或切往上下文洞察/全部会话时自动清空未提交多选"],
       ["乐观批量删除", "确认后立即平滑移除条目；遇到运行中会话返回 409 时仅回滚冲突行并弹顶部报错条", "不因单条冲突中断其余空闲会话的删除"]
     ]
   },
@@ -11165,11 +11165,12 @@ const STORIES = [
     penIds: ["UWt8w"],
     meta: [
       ["母版尺寸", "宽 200px · 内边距 4px · 间距 2px · 圆角 8px"],
-      ["子项序列", "重命名 (pencil) → 管理 (list-checks) → 分隔线 → 删除 (trash-2)"]
+      ["子项序列", "单选：重命名 (pencil) → AI 重命名 (sparkles) → 管理 (list-checks) → 分隔线 → 删除 (trash-2)；批量管理态 fNUa6：AI 重命名 → 分隔线 → 删除"]
     ],
     thumb: `
       <div class="tier-2-glass" style="width:140px;padding:4px;font-size:11px;display:flex;flex-direction:column;gap:2px;">
         <div style="height:22px;padding:0 6px;display:flex;align-items:center;gap:6px;">${icon("pencil",11)}<span>重命名</span></div>
+        <div style="height:22px;padding:0 6px;display:flex;align-items:center;gap:6px;">${icon("sparkles",11)}<span>AI 重命名</span></div>
         <div style="height:1px;background:var(--border-subtle);margin:1px 2px;"></div>
         <div style="height:22px;padding:0 6px;color:var(--status-danger);display:flex;align-items:center;gap:6px;">${icon("trash-2",11)}<span>删除</span></div>
       </div>
@@ -11179,6 +11180,7 @@ const STORIES = [
       stageEl.innerHTML = `
         <div class="tier-2-glass context-menu" data-pen-id="UWt8w" style="width:200px;">
           <button type="button" class="menu-row" data-cm="重命名"><span class="menu-row-left"><span style="color:var(--text-secondary);display:inline-flex;">${icon("pencil", 16)}</span><span>重命名</span></span></button>
+          <button type="button" class="menu-row" data-cm="AI 重命名"><span class="menu-row-left"><span style="color:var(--text-secondary);display:inline-flex;">${icon("sparkles", 16)}</span><span>AI 重命名</span></span></button>
           <button type="button" class="menu-row" data-cm="管理"><span class="menu-row-left"><span style="color:var(--text-secondary);display:inline-flex;">${icon("list-checks", 16)}</span><span>管理</span></span></button>
           <div style="padding:2px 4px;"><div style="height:1px;background:var(--border-subtle);"></div></div>
           <button type="button" class="menu-row danger" data-cm="删除"><span class="menu-row-left">${icon("trash-2", 16)}<span>删除</span></span></button>
@@ -11189,7 +11191,8 @@ const STORIES = [
       });
     },
     states: [
-      { name: "母版展开态", sub: "UWt8w (200px)", html: `<div class="tier-2-glass context-menu" style="width:180px;"><div class="menu-row"><span class="menu-row-left">${icon("pencil",15)}<span>重命名</span></span></div><div class="menu-row danger"><span class="menu-row-left">${icon("trash-2",15)}<span>删除</span></span></div></div>` }
+      { name: "单选右键菜单", sub: "UWt8w (200px)", html: `<div class="tier-2-glass context-menu" style="width:180px;"><div class="menu-row"><span class="menu-row-left">${icon("pencil",15)}<span>重命名</span></span></div><div class="menu-row"><span class="menu-row-left">${icon("sparkles",15)}<span>AI 重命名</span></span></div><div class="menu-row danger"><span class="menu-row-left">${icon("trash-2",15)}<span>删除</span></span></div></div>` },
+      { name: "管理态右键菜单", sub: "fNUa6 (164px)", html: `<div class="tier-2-glass context-menu" style="width:164px;"><div class="menu-row"><span class="menu-row-left">${icon("sparkles",15)}<span>AI 重命名</span></span></div><div style="padding:2px 4px;"><div style="height:1px;background:var(--border-subtle);"></div></div><div class="menu-row danger"><span class="menu-row-left">${icon("trash-2",15)}<span>删除</span></span></div></div>` }
     ],
     hosts: {
       gpui: { note: "采用 frosted-glass 92% 浮层材质，与列表行右侧「…」按钮共享同一套菜单树。", html: `<span class="mono" style="font-size:12px;">UWt8w · 200px 浮层玻璃</span>` },
@@ -11737,7 +11740,8 @@ const STORIES = [
       web: { note: "与桌面端严格对齐 44px 行高，支持右键菜单与多选勾选。", html: `<span class="mono" style="font-size:12px;">44px 标准行高</span>` }
     },
     contracts: [
-      ["常驻操作入口", "右侧 32×32 更多按钮常驻可点，禁止做成仅鼠标悬停才显现的隐藏入口", "整行无外框描边"]
+      ["常驻操作入口", "右侧 32×32 更多按钮常驻可点，禁止做成仅鼠标悬停才显现的隐藏入口", "整行无外框描边"],
+      ["管理态零纵向跳动", "全部会话 816px 内容列顶部常驻 32px 操作行（非管理态右侧置「管理」，管理态置「已选择 N 个」与「全选 / 删除 / 完成」），页面顶栏不放管理或完成钮", "切入管理态时列表纵坐标保持 0px 位移，仅行内标题向右平移露出复选框，且管理态支持右键呼出 fNUa6 批量菜单"]
     ]
   },
 

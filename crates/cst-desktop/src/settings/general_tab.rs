@@ -2,14 +2,16 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use cst_client::{
-    DefaultViewDto, DesktopSettingsDto, KeyboardFocusStyleDto, ThemeModeDto, UpdateChannelDto,
-    UpdatePhaseDto, UpdateStateDto,
+    AutoNamingModelRefDto, AutoNamingSettingsDto, DefaultViewDto, DesktopSettingsDto,
+    KeyboardFocusStyleDto, ModelChoiceDto, ThemeModeDto, UpdateChannelDto, UpdatePhaseDto,
+    UpdateStateDto,
 };
-use gpui::{FocusHandle, KeyDownEvent, MouseMoveEvent};
+use gpui::{FocusHandle, KeyDownEvent, MouseMoveEvent, ScrollHandle};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::component::Icon;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, TestSupportExt, Window, div, px, relative,
@@ -21,6 +23,7 @@ use crate::theme::kbd_focus::{
     KbdDynamicBoundsTracker, KbdDynamicSpec, KbdRailPlacement, render_gliding_dynamic_indicator,
     render_kbd_style_icon,
 };
+use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
 use crate::theme::{
     DesktopPalette, apply_scale, cjk_inline_label, height, motion, radius, scale, space,
 };
@@ -29,6 +32,8 @@ pub type SelectThemeFn = Rc<dyn Fn(ThemeModeDto, &mut Window, &mut App)>;
 pub type SelectKbdFocusStyleFn = Rc<dyn Fn(KeyboardFocusStyleDto, &mut Window, &mut App)>;
 pub type SelectDefaultViewFn = Rc<dyn Fn(DefaultViewDto, &mut Window, &mut App)>;
 pub type SelectUpdateChannelFn = Rc<dyn Fn(UpdateChannelDto, &mut Window, &mut App)>;
+pub type ToggleAutoNamingDropdownFn = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+pub type SelectAutoNamingModelFn = Rc<dyn Fn(Option<AutoNamingModelRefDto>, &mut Window, &mut App)>;
 pub type UpdateCardActionFn = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type GeneralKeyDownFn = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
 pub type GeneralMouseMoveFn = Rc<dyn Fn(&MouseMoveEvent, &mut Window, &mut App)>;
@@ -38,6 +43,7 @@ pub enum GeneralControlRow {
     Theme,
     KeyboardFocusStyle,
     DefaultView,
+    AutoNamingModel,
     RuntimeLogs,
     CopyLogsPath,
     UpdateChannel,
@@ -54,6 +60,7 @@ pub fn general_focusable_rows(
         GeneralControlRow::Theme,
         GeneralControlRow::KeyboardFocusStyle,
         GeneralControlRow::DefaultView,
+        GeneralControlRow::AutoNamingModel,
         GeneralControlRow::RuntimeLogs,
     ];
     if has_logs_fallback {
@@ -121,6 +128,9 @@ pub fn general_row_track_key(
             };
             (key, KbdRailPlacement::BottomCenter)
         }
+        GeneralControlRow::AutoNamingModel => {
+            ("gen-auto-naming-model", KbdRailPlacement::BottomCenter)
+        }
         GeneralControlRow::RuntimeLogs => ("gen-open-logs", KbdRailPlacement::LeftOutside),
         GeneralControlRow::CopyLogsPath => ("gen-copy-logs", KbdRailPlacement::LeftOutside),
         GeneralControlRow::UpdateChannel => {
@@ -131,6 +141,93 @@ pub fn general_row_track_key(
             (key, KbdRailPlacement::BottomCenter)
         }
         GeneralControlRow::SoftwareUpdate => ("gen-update", KbdRailPlacement::LeftOutside),
+    }
+}
+
+pub struct AutoNamingControlProps<'a> {
+    pub settings: &'a AutoNamingSettingsDto,
+    pub loaded: bool,
+    pub loading: bool,
+    pub load_error: Option<&'a str>,
+    pub available_models: &'a [ModelChoiceDto],
+    pub fallback_default_name: SharedString,
+    pub dropdown_open: bool,
+    pub menu_idx: usize,
+    pub menu_kbd_active: bool,
+    pub menu_tracker: KbdDynamicBoundsTracker,
+    pub menu_scroll: ScrollHandle,
+    pub menu_smooth_scroll: SmoothWheelController,
+    pub on_toggle_dropdown: ToggleAutoNamingDropdownFn,
+    pub on_select_model: SelectAutoNamingModelFn,
+    pub on_menu_mouse_move: GeneralMouseMoveFn,
+}
+
+/// Formats `(primary, secondary)` labels for the `自动命名模型` frameless trigger (`JSaDC`).
+pub fn format_auto_naming_trigger_labels(
+    settings: &AutoNamingSettingsDto,
+    available_models: &[ModelChoiceDto],
+    fallback_default_name: &str,
+) -> (String, String) {
+    match &settings.model {
+        None => {
+            let eff_name = if !settings.effective_model.name.trim().is_empty() {
+                settings.effective_model.name.trim().to_owned()
+            } else if !fallback_default_name.trim().is_empty() {
+                fallback_default_name.trim().to_owned()
+            } else {
+                "未配置".to_owned()
+            };
+            let secondary = if !settings.effective_model.name.trim().is_empty()
+                && !settings.effective_model.available
+            {
+                format!("{eff_name} · 不可用")
+            } else {
+                eff_name
+            };
+            ("跟随默认".to_owned(), secondary)
+        }
+        Some(model_ref) => {
+            if let Some(found) = available_models
+                .iter()
+                .find(|m| m.provider == model_ref.provider && m.id == model_ref.model_id)
+            {
+                let name = if found.name.trim().is_empty() {
+                    found.id.clone()
+                } else {
+                    found.name.clone()
+                };
+                let prov = found
+                    .provider_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(found.provider.as_str())
+                    .to_owned();
+                (name, prov)
+            } else {
+                let eff_matches = settings.effective_model.provider == model_ref.provider
+                    && settings.effective_model.model_id == model_ref.model_id;
+                let name = if eff_matches && !settings.effective_model.name.trim().is_empty() {
+                    settings.effective_model.name.trim().to_owned()
+                } else {
+                    model_ref.model_id.clone()
+                };
+                let prov =
+                    if eff_matches && !settings.effective_model.provider_name.trim().is_empty() {
+                        settings.effective_model.provider_name.trim().to_owned()
+                    } else {
+                        model_ref.provider.clone()
+                    };
+                let secondary = if eff_matches && settings.effective_model.available {
+                    prov
+                } else if !prov.is_empty() {
+                    format!("{prov} · 不可用")
+                } else {
+                    "当前不可用".to_owned()
+                };
+                (name, secondary)
+            }
+        }
     }
 }
 
@@ -145,14 +242,15 @@ pub struct GeneralTabKbdProps {
 
 /// Renders the `常规` settings tab (`cst-pilot-desktop.pen` 「03 · 设置」 `q8TgB`):
 /// Frameless full-width hairline rows (`52px`) with light-chip option groups (`28px` / `4px` radius,
-/// `$bg-surface` + `$border-subtle` active) including `默认启动视图` (`erY7S`), `运行日志` (`lgRw8`),
-/// and `40px` separated `软件更新 当前 vX.Y.Z` hairline status row with `120×4px` progress track.
+/// `$bg-surface` + `$border-subtle` active) including `默认启动视图` (`erY7S`), `自动命名模型` (`JSaDC`),
+/// `运行日志` (`lgRw8`), and `40px` separated `软件更新 当前 vX.Y.Z` hairline status row with `120×4px` progress track.
 #[allow(clippy::too_many_arguments)]
 pub fn render_general_tab(
     desktop_settings: &DesktopSettingsDto,
     current_version: &str,
     update_state: Option<&UpdateStateDto>,
     logs_fallback_path: Option<&str>,
+    auto_naming: AutoNamingControlProps<'_>,
     mono_family: SharedString,
     palette: &DesktopPalette,
     kbd: GeneralTabKbdProps,
@@ -445,7 +543,7 @@ pub fn render_general_tab(
         channel_actionable,
         logs_fallback_path.is_some(),
     );
-    let active_kbd_spec = if kbd.kbd_active {
+    let active_kbd_spec = if kbd.kbd_active && !auto_naming.dropdown_open {
         focusable_rows
             .get(kbd.row_idx)
             .or_else(|| focusable_rows.last())
@@ -456,6 +554,16 @@ pub fn render_general_tab(
     } else {
         None
     };
+
+    let auto_naming_row = render_auto_naming_row(
+        &auto_naming,
+        desktop_settings.keyboard_focus_style,
+        kbd.kbd_active,
+        &kbd.tracker,
+        palette,
+        window,
+        cx,
+    );
 
     let tr_open_logs = kbd.tracker.clone();
     let kbd_active_for_logs = kbd.kbd_active;
@@ -849,6 +957,7 @@ pub fn render_general_tab(
                     },
                 )),
         )
+        .child(auto_naming_row)
         .child(logs_row)
         .children(fallback_path_row)
         // 40px gap -> 软件更新 当前 vX.Y.Z
@@ -1148,4 +1257,570 @@ fn light_chip_text(
         })
         .on_prepaint(move |bounds, _, _| tracker.set(track_key, bounds))
         .child(cjk_inline_label(label))
+}
+
+fn contains_cjk(text: &str) -> bool {
+    text.chars()
+        .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c) || ('\u{3000}'..='\u{303F}').contains(&c))
+}
+
+fn inline_label_aligned(text: String) -> AnyElement {
+    if contains_cjk(&text) {
+        cjk_inline_label(text).into_any_element()
+    } else {
+        SharedString::from(text).into_any_element()
+    }
+}
+
+/// Renders the `52px` hairline `自动命名模型` row (`cst-pilot-desktop.pen` `q8TgB > lFQiH > JSaDC`)
+/// and its deferred frosted-glass model picker dropdown.
+fn render_auto_naming_row(
+    props: &AutoNamingControlProps<'_>,
+    kbd_style: KeyboardFocusStyleDto,
+    kbd_active: bool,
+    row_tracker: &KbdDynamicBoundsTracker,
+    palette: &DesktopPalette,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
+    let has_load_error = props.load_error.is_some();
+    let dropdown_open = props.dropdown_open && props.loaded && !has_load_error;
+    let pop_p = motion::surface_presence(
+        "gen-auto-naming-pop-p",
+        dropdown_open,
+        motion::POPOVER_OPEN,
+        window,
+        cx,
+    );
+    let (primary_label, secondary_label) = if has_load_error {
+        ("读取失败".to_owned(), "点击重试".to_owned())
+    } else if !props.loaded {
+        (
+            if props.loading {
+                "加载中…".to_owned()
+            } else {
+                "未加载".to_owned()
+            },
+            String::new(),
+        )
+    } else {
+        format_auto_naming_trigger_labels(
+            props.settings,
+            props.available_models,
+            props.fallback_default_name.as_ref(),
+        )
+    };
+    let aria_label = if secondary_label.is_empty() {
+        format!("自动命名模型：{primary_label}")
+    } else {
+        format!("自动命名模型：{primary_label} {secondary_label}")
+    };
+    let chev = (!has_load_error && props.loaded).then(|| {
+        motion::animated_chevron(
+            "gen-auto-naming-chev",
+            dropdown_open,
+            true,
+            px(14.0),
+            palette.text_muted,
+            window,
+            cx,
+        )
+    });
+    let tr_trigger = row_tracker.clone();
+    let on_toggle = Rc::clone(&props.on_toggle_dropdown);
+
+    let trigger = div()
+        .id("settings-auto-naming-model-trigger")
+        .test_support()
+        .a11y_toggle_button(
+            "settings-auto-naming-model-trigger",
+            aria_label,
+            dropdown_open,
+        )
+        .h(height::COMPACT)
+        .px(px(10.0))
+        .mr(px(-10.0))
+        .rounded(radius::CONTROL)
+        .bg(if dropdown_open {
+            palette.bg_item_active
+        } else {
+            gpui_kit::transparent_black()
+        })
+        .flex()
+        .items_center()
+        .gap(space::SM)
+        .hover(move |s| {
+            if kbd_active {
+                s
+            } else {
+                s.bg(palette.bg_item_hover)
+            }
+        })
+        .active(|s| s.bg(palette.bg_active_press))
+        .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |ev: &gpui::ClickEvent, w, cx| {
+            let from_kbd = matches!(ev, gpui::ClickEvent::Keyboard(_));
+            (on_toggle)(from_kbd, w, cx);
+            cx.stop_propagation();
+        })
+        .on_prepaint(move |bounds, _, _| tr_trigger.set("gen-auto-naming-model", bounds))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(space::TIGHT)
+                .child(
+                    apply_scale(div(), scale::UI_MEDIUM)
+                        .text_color(if has_load_error {
+                            palette.status_danger
+                        } else if !props.loaded {
+                            palette.text_secondary
+                        } else {
+                            palette.text_primary
+                        })
+                        .child(inline_label_aligned(primary_label)),
+                )
+                .children((!secondary_label.is_empty()).then(|| {
+                    apply_scale(div(), scale::UI)
+                        .text_color(if has_load_error {
+                            palette.accent_ink
+                        } else {
+                            palette.text_secondary
+                        })
+                        .child(inline_label_aligned(secondary_label))
+                })),
+        )
+        .children(chev);
+
+    let dropdown_opt = (dropdown_open || pop_p > 0.001).then(|| {
+        props.menu_tracker.clear();
+        let menu_kbd = dropdown_open && props.menu_kbd_active;
+        let total_items = 1 + props.available_models.len();
+        let active_menu_spec = menu_kbd.then(|| {
+            let idx = props.menu_idx.min(total_items.saturating_sub(1));
+            KbdDynamicSpec::row(format!("an-opt-{idx}"))
+        });
+
+        let follow_selected = props.settings.model.is_none();
+        let default_sub = if !props.fallback_default_name.trim().is_empty() {
+            props.fallback_default_name.trim().to_owned()
+        } else if props.settings.following_default
+            && !props.settings.effective_model.name.trim().is_empty()
+        {
+            props.settings.effective_model.name.trim().to_owned()
+        } else {
+            "未配置".to_owned()
+        };
+
+        let mut list = div()
+            .id(if dropdown_open {
+                "settings-auto-naming-scroll"
+            } else {
+                "settings-auto-naming-scroll-exit"
+            })
+            .w_full()
+            .max_h(px(280.0))
+            .when(dropdown_open, |el| {
+                el.overflow_y_scroll().track_scroll(&props.menu_scroll)
+            })
+            .when(!dropdown_open, |el| el.overflow_hidden())
+            .flex()
+            .flex_col()
+            .gap(space::MICRO);
+
+        // Option 0: 跟随默认
+        {
+            let on_sel = Rc::clone(&props.on_select_model);
+            let tr = props.menu_tracker.clone();
+            let row = apply_scale(div(), scale::UI)
+                .id(if dropdown_open {
+                    "settings-auto-naming-opt-0"
+                } else {
+                    "settings-auto-naming-opt-0-exit"
+                })
+                .w_full()
+                .h(height::CONTROL)
+                .flex_shrink_0()
+                .px(px(10.0))
+                .rounded(radius::CONTROL)
+                .bg(if follow_selected {
+                    palette.bg_item_active
+                } else {
+                    gpui_kit::transparent_black()
+                })
+                .text_color(palette.text_primary)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(space::SM)
+                .child(cjk_inline_label("跟随默认"))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::TIGHT)
+                        .flex_shrink_0()
+                        .child(
+                            apply_scale(div(), scale::CAPTION)
+                                .max_w(px(150.0))
+                                .truncate()
+                                .text_color(palette.text_muted)
+                                .child(inline_label_aligned(default_sub.clone())),
+                        )
+                        .children(follow_selected.then(|| {
+                            Icon::new(IconName::Check)
+                                .size(px(13.0))
+                                .text_color(palette.accent_ink)
+                        })),
+                );
+            list = list.child(if dropdown_open {
+                row.test_support()
+                    .a11y_listitem(
+                        "settings-auto-naming-opt-0",
+                        format!("跟随默认 · {default_sub}"),
+                        follow_selected,
+                    )
+                    .hover(move |s| {
+                        if menu_kbd {
+                            s
+                        } else {
+                            s.bg(palette.bg_item_hover)
+                        }
+                    })
+                    .active(|s| s.bg(palette.bg_active_press))
+                    .on_prepaint(move |bounds, _, _| tr.set("an-opt-0", bounds))
+                    .on_click(move |_, w, cx| {
+                        (on_sel)(None, w, cx);
+                        cx.stop_propagation();
+                    })
+                    .into_any_element()
+            } else {
+                row.into_any_element()
+            });
+        }
+
+        // Divider between "跟随默认" and explicit models
+        list = list.child(
+            div()
+                .w_full()
+                .flex_shrink_0()
+                .px(space::XS)
+                .py(space::MICRO)
+                .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
+        );
+
+        if props.available_models.is_empty() {
+            list = list.child(
+                apply_scale(div(), scale::CAPTION)
+                    .px(px(10.0))
+                    .py(space::SM)
+                    .text_color(palette.text_muted)
+                    .child(cjk_inline_label(
+                        "暂无已配置可用模型，请先在「提供商」中配置",
+                    )),
+            );
+        } else {
+            for (i, model) in props.available_models.iter().enumerate() {
+                let opt_idx = i + 1;
+                let target = AutoNamingModelRefDto {
+                    provider: model.provider.clone(),
+                    model_id: model.id.clone(),
+                };
+                let is_selected = props.settings.model.as_ref() == Some(&target);
+                let display_name = if model.name.trim().is_empty() {
+                    model.id.clone()
+                } else {
+                    model.name.clone()
+                };
+                let provider_label = model
+                    .provider_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(model.provider.as_str())
+                    .to_owned();
+                let opt_id = SharedString::from(if dropdown_open {
+                    format!("settings-auto-naming-opt-{opt_idx}")
+                } else {
+                    format!("settings-auto-naming-opt-{opt_idx}-exit")
+                });
+                let track_key = SharedString::from(format!("an-opt-{opt_idx}"));
+                let opt_aria = SharedString::from(format!("{display_name} · {provider_label}"));
+                let on_sel = Rc::clone(&props.on_select_model);
+                let tr = props.menu_tracker.clone();
+
+                let row = apply_scale(div(), scale::UI)
+                    .id(opt_id.clone())
+                    .w_full()
+                    .h(height::CONTROL)
+                    .flex_shrink_0()
+                    .px(px(10.0))
+                    .rounded(radius::CONTROL)
+                    .bg(if is_selected {
+                        palette.bg_item_active
+                    } else {
+                        gpui_kit::transparent_black()
+                    })
+                    .text_color(palette.text_primary)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(space::SM)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(inline_label_aligned(display_name)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::TIGHT)
+                            .flex_shrink_0()
+                            .child(
+                                apply_scale(div(), scale::CAPTION)
+                                    .text_color(palette.text_muted)
+                                    .child(inline_label_aligned(provider_label)),
+                            )
+                            .children(is_selected.then(|| {
+                                Icon::new(IconName::Check)
+                                    .size(px(13.0))
+                                    .text_color(palette.accent_ink)
+                            })),
+                    );
+
+                list = list.child(if dropdown_open {
+                    row.test_support()
+                        .a11y_listitem(opt_id, opt_aria, is_selected)
+                        .hover(move |s| {
+                            if menu_kbd {
+                                s
+                            } else {
+                                s.bg(palette.bg_item_hover)
+                            }
+                        })
+                        .active(|s| s.bg(palette.bg_active_press))
+                        .on_prepaint(move |bounds, _, _| tr.set(track_key.clone(), bounds))
+                        .on_click(move |_, w, cx| {
+                            (on_sel)(Some(target.clone()), w, cx);
+                            cx.stop_propagation();
+                        })
+                        .into_any_element()
+                } else {
+                    row.into_any_element()
+                });
+            }
+        }
+
+        let scroll_body = if dropdown_open {
+            smooth_wheel_scroll(
+                &props.menu_scroll,
+                &props.menu_smooth_scroll,
+                cx.reduce_motion(),
+                list,
+            )
+            .into_any_element()
+        } else {
+            list.into_any_element()
+        };
+
+        let on_menu_move = Rc::clone(&props.on_menu_mouse_move);
+        let mut pop_card = div()
+            .id(if dropdown_open {
+                "settings-auto-naming-popover"
+            } else {
+                "settings-auto-naming-popover-exit"
+            })
+            .relative()
+            .w(px(320.0))
+            .p(space::XS)
+            .rounded(radius::ROW)
+            .bg(palette.bg_glass)
+            .border_1()
+            .border_color(palette.border_subtle);
+
+        if dropdown_open {
+            pop_card = pop_card
+                .a11y_dialog("settings-auto-naming-popover", "选择自动命名模型")
+                .occlude()
+                .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_move(move |ev, w, cx| (on_menu_move)(ev, w, cx))
+                .child(scroll_body)
+                .child(render_gliding_dynamic_indicator(
+                    "gen-auto-naming-pop",
+                    kbd_style,
+                    active_menu_spec,
+                    props.menu_tracker.clone(),
+                    palette,
+                    window,
+                    cx,
+                ));
+        } else {
+            pop_card = pop_card.child(scroll_body);
+        }
+
+        let animated = motion::apply_popover_motion(
+            pop_card,
+            pop_p,
+            -6.0,
+            window.scale_factor(),
+            palette.flat_popover_shadows(),
+        );
+        let pop_el = if dropdown_open {
+            animated.test_support().into_any_element()
+        } else {
+            animated.into_any_element()
+        };
+
+        gpui::deferred(
+            div()
+                .absolute()
+                .top(px(46.0))
+                .right(px(-10.0))
+                .child(pop_el),
+        )
+        .with_priority(20)
+    });
+
+    div()
+        .id("settings-auto-naming-row-jsadc")
+        .test_support()
+        .a11y_region("settings-auto-naming-row", "自动命名模型")
+        .relative()
+        .w_full()
+        .h(px(52.0))
+        .border_b_1()
+        .border_color(palette.border_subtle)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(space::LG)
+        .child(
+            apply_scale(div(), scale::BODY)
+                .text_color(palette.text_primary)
+                .child(cjk_inline_label("自动命名模型")),
+        )
+        .child(trigger)
+        .children(dropdown_opt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cst_client::AutoNamingEffectiveModelDto;
+
+    fn sample_model(provider: &str, provider_name: &str, id: &str, name: &str) -> ModelChoiceDto {
+        ModelChoiceDto {
+            provider: provider.to_owned(),
+            id: id.to_owned(),
+            name: name.to_owned(),
+            provider_name: Some(provider_name.to_owned()),
+            reasoning: false,
+            credential_ready: true,
+            catalog_present: true,
+            input: Vec::new(),
+            thinking_levels: Vec::new(),
+            thinking_level: None,
+            context_window: None,
+            max_tokens: None,
+        }
+    }
+
+    #[test]
+    fn general_focusable_rows_places_auto_naming_between_default_view_and_runtime_logs() {
+        let base = general_focusable_rows(false, false, false);
+        assert_eq!(
+            base,
+            vec![
+                GeneralControlRow::Theme,
+                GeneralControlRow::KeyboardFocusStyle,
+                GeneralControlRow::DefaultView,
+                GeneralControlRow::AutoNamingModel,
+                GeneralControlRow::RuntimeLogs,
+            ]
+        );
+
+        let full = general_focusable_rows(true, true, true);
+        assert_eq!(
+            full,
+            vec![
+                GeneralControlRow::Theme,
+                GeneralControlRow::KeyboardFocusStyle,
+                GeneralControlRow::DefaultView,
+                GeneralControlRow::AutoNamingModel,
+                GeneralControlRow::RuntimeLogs,
+                GeneralControlRow::CopyLogsPath,
+                GeneralControlRow::UpdateChannel,
+                GeneralControlRow::SoftwareUpdate,
+            ]
+        );
+    }
+
+    #[test]
+    fn auto_naming_trigger_labels_format_follow_default_and_explicit_states() {
+        let models = vec![sample_model(
+            "deepseek",
+            "DeepSeek",
+            "deepseek-chat",
+            "DeepSeek V4.1 Flash",
+        )];
+
+        let follow = AutoNamingSettingsDto {
+            model: None,
+            following_default: true,
+            effective_model: AutoNamingEffectiveModelDto {
+                provider: "deepseek".into(),
+                model_id: "deepseek-chat".into(),
+                name: "DeepSeek V4.1 Flash".into(),
+                provider_name: "DeepSeek".into(),
+                available: true,
+            },
+        };
+        assert_eq!(
+            format_auto_naming_trigger_labels(&follow, &models, ""),
+            ("跟随默认".into(), "DeepSeek V4.1 Flash".into())
+        );
+
+        let follow_fallback = AutoNamingSettingsDto::default();
+        assert_eq!(
+            format_auto_naming_trigger_labels(&follow_fallback, &models, "Qwen 3"),
+            ("跟随默认".into(), "Qwen 3".into())
+        );
+
+        let explicit_ready = AutoNamingSettingsDto {
+            model: Some(AutoNamingModelRefDto {
+                provider: "deepseek".into(),
+                model_id: "deepseek-chat".into(),
+            }),
+            following_default: false,
+            effective_model: AutoNamingEffectiveModelDto::default(),
+        };
+        assert_eq!(
+            format_auto_naming_trigger_labels(&explicit_ready, &models, ""),
+            ("DeepSeek V4.1 Flash".into(), "DeepSeek".into())
+        );
+
+        let explicit_missing = AutoNamingSettingsDto {
+            model: Some(AutoNamingModelRefDto {
+                provider: "openai".into(),
+                model_id: "gpt-4o-mini".into(),
+            }),
+            following_default: false,
+            effective_model: AutoNamingEffectiveModelDto {
+                provider: "openai".into(),
+                model_id: "gpt-4o-mini".into(),
+                name: "GPT-4o mini".into(),
+                provider_name: "OpenAI".into(),
+                available: false,
+            },
+        };
+        assert_eq!(
+            format_auto_naming_trigger_labels(&explicit_missing, &models, ""),
+            ("GPT-4o mini".into(), "OpenAI · 不可用".into())
+        );
+    }
 }

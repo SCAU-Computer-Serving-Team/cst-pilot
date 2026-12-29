@@ -237,6 +237,15 @@ impl From<ReceiptError> for ApiError {
             ),
             ReceiptError::Storage(s) => Self::from(s),
             ReceiptError::Action(m) => Self::new(StatusCode::BAD_REQUEST, "invalid_request", m),
+            ReceiptError::StructuredAction {
+                status,
+                code,
+                message,
+            } => Self::new(
+                StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                code,
+                message,
+            ),
         }
     }
 }

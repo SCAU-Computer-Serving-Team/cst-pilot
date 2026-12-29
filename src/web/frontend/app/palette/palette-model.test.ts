@@ -27,18 +27,19 @@ test("extractActiveSessionId resolves chat, tree, and export session paths", () 
 
 test("buildCommandEntries disables slash commands outside an active session and omits desktop-only OpenWeb", () => {
 	const inactive = buildCommandEntries(false);
-	assert.equal(inactive.length, 9);
+	assert.equal(inactive.length, 10);
 	assert.deepEqual(
-		inactive.slice(0, 4).map((e) => [e.title, e.disabled]),
+		inactive.slice(0, 5).map((e) => [e.title, e.disabled]),
 		[
 			["export", true],
 			["tree", true],
 			["compact", true],
 			["fork", true],
+			["AI 重命名", true],
 		],
 	);
 	assert.deepEqual(
-		inactive.slice(4).map((e) => [e.title, e.trailingKbd ?? null, e.disabled]),
+		inactive.slice(5).map((e) => [e.title, e.trailingKbd ?? null, e.disabled]),
 		[
 			["新建对话", "Alt+N", false],
 			["打开上下文洞察", null, false],
@@ -47,9 +48,17 @@ test("buildCommandEntries disables slash commands outside an active session and 
 			["打开设置", "Ctrl+,", false],
 		],
 	);
+	const aiRename = inactive[4];
+	assert.equal(aiRename?.group, "当前会话命令");
+	assert.equal(aiRename?.icon, "sparkles");
+	assert.equal(aiRename?.commandCol, true);
+	assert.equal(aiRename?.subtitle, "根据当前对话重新生成会话标题");
+	assert.deepEqual(aiRename?.target, { kind: "ai_rename" });
+
 	assert.equal(willPaletteTargetChangeRoute({ kind: "open_insights" }, "/", undefined), true);
 	assert.equal(willPaletteTargetChangeRoute({ kind: "open_insights" }, "/insights", undefined), false);
 	assert.equal(willPaletteTargetChangeRoute({ kind: "open_insights" }, "/s/abc-123", "abc-123"), true);
+	assert.equal(willPaletteTargetChangeRoute({ kind: "ai_rename" }, "/s/abc-123", "abc-123"), false);
 	assert.equal(insightsHrefForSession("abc-123"), "/insights?tab=session&sessionId=abc-123");
 	assert.equal(insightsHrefForSession("session 1"), "/insights?tab=session&sessionId=session%201");
 	assert.equal(insightsHrefForSession(undefined), "/insights");
@@ -130,11 +139,11 @@ test("formatExportBytes and formatPaletteTime handle edge values", () => {
 
 test("filterPaletteEntries and stepEnabledIndex skip disabled items and wrap around", () => {
 	const entries = buildCommandEntries(false);
-	assert.equal(findFirstEnabledIndex(entries), 4);
-	assert.equal(findLastEnabledIndex(entries), 8);
-	assert.equal(stepEnabledIndex(entries, 8, 1), 4);
-	assert.equal(stepEnabledIndex(entries, 4, -1), 8);
-	assert.equal(stepEnabledIndex(entries, 4, 1), 5);
+	assert.equal(findFirstEnabledIndex(entries), 5);
+	assert.equal(findLastEnabledIndex(entries), 9);
+	assert.equal(stepEnabledIndex(entries, 9, 1), 5);
+	assert.equal(stepEnabledIndex(entries, 5, -1), 9);
+	assert.equal(stepEnabledIndex(entries, 5, 1), 6);
 
 	const filtered = filterPaletteEntries(entries, "侧边栏 ctrl+b");
 	assert.equal(filtered.length, 1);
@@ -144,6 +153,16 @@ test("filterPaletteEntries and stepEnabledIndex skip disabled items and wrap aro
 	assert.equal(disabledOnly.length, 1);
 	assert.equal(findFirstEnabledIndex(disabledOnly), -1);
 	assert.equal(stepEnabledIndex(disabledOnly, 0, 1), -1);
+
+	const activeEntries = buildCommandEntries(true);
+	for (const query of ["ai", "重命名", "标题", "rename"]) {
+		const hits = filterPaletteEntries(activeEntries, query);
+		assert.equal(
+			hits.some((entry) => entry.target.kind === "ai_rename" && !entry.disabled),
+			true,
+			`query "${query}" should match enabled AI 重命名`,
+		);
+	}
 });
 
 test("resolveActiveIndex keeps selection by ID across background reorders and falls back when removed", () => {

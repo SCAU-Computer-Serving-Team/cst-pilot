@@ -11106,6 +11106,26 @@
                           }
                         },
                         {
+                          "id": "H2bmh",
+                          "type": "ref",
+                          "ref": "UyJBj",
+                          "name": "菜单项 · AI 重命名",
+                          "width": "fill_container",
+                          "layout": "horizontal",
+                          "descendants": {
+                            "c4kHX": {
+                              "icon": "sparkles",
+                              "fill": "$text-secondary"
+                            },
+                            "cru2C": {
+                              "content": "AI 重命名"
+                            },
+                            "QbMDc": {
+                              "enabled": false
+                            }
+                          }
+                        },
+                        {
                           "id": "u3Z1dj",
                           "type": "ref",
                           "ref": "UyJBj",
@@ -11129,6 +11149,7 @@
                           "id": "ALrkv",
                           "name": "菜单分隔容器",
                           "width": "fill_container",
+                          "layout": "vertical",
                           "padding": [
                             "$space-micro",
                             "$space-tight"
@@ -37331,6 +37352,86 @@
                                               ]
                                             }
                                           ]
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "FBodb",
+                                          "name": "条目 · AI 重命名",
+                                          "width": "fill_container",
+                                          "height": 40,
+                                          "cornerRadius": "$radius-control",
+                                          "padding": [
+                                            0,
+                                            "$space-component"
+                                          ],
+                                          "justifyContent": "space_between",
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "frame",
+                                              "id": "NMfZe",
+                                              "name": "左侧图文",
+                                              "gap": "$space-inline",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "icon",
+                                                  "id": "MO3zd",
+                                                  "name": "条目图标",
+                                                  "width": 14,
+                                                  "height": 14,
+                                                  "library": "lucide",
+                                                  "icon": "sparkles",
+                                                  "fill": "$text-secondary"
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "v6Qz8",
+                                                  "name": "命令列",
+                                                  "width": 72,
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "text",
+                                                      "id": "JrfLq",
+                                                      "name": "命令名",
+                                                      "fill": "$text-primary",
+                                                      "fontFamily": "Source Han Sans CN",
+                                                      "fontSize": "$font-ui",
+                                                      "fontWeight": "normal",
+                                                      "lineHeight": 1.4286,
+                                                      "content": "AI 重命名"
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "VhBF2",
+                                                  "name": "命令描述对齐槽",
+                                                  "padding": [
+                                                    0,
+                                                    0,
+                                                    "$space-micro",
+                                                    0
+                                                  ],
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "text",
+                                                      "id": "TcdLv",
+                                                      "name": "命令描述",
+                                                      "fill": "$text-secondary",
+                                                      "fontFamily": "Source Han Sans CN",
+                                                      "fontSize": "$font-caption",
+                                                      "fontWeight": "normal",
+                                                      "lineHeight": 1.3333,
+                                                      "content": "根据当前对话重新生成会话标题"
+                                                    }
+                                                  ]
+                                                }
+                                              ]
+                                            }
+                                          ]
                                         }
                                       ]
                                     },
@@ -47648,17 +47749,6 @@
                                               ]
                                             }
                                           ]
-                                        },
-                                        {
-                                          "id": "lw9J6",
-                                          "type": "ref",
-                                          "ref": "PP59g",
-                                          "name": "按钮 · 管理",
-                                          "descendants": {
-                                            "wkufn": {
-                                              "content": "管理"
-                                            }
-                                          }
                                         }
                                       ]
                                     },
@@ -47680,6 +47770,37 @@
                                           "layout": "vertical",
                                           "gap": "$space-group",
                                           "children": [
+                                            {
+                                              "type": "frame",
+                                              "id": "T8gyY",
+                                              "name": "列表操作工具栏",
+                                              "width": "fill_container",
+                                              "height": 32,
+                                              "padding": [
+                                                0,
+                                                "$space-component"
+                                              ],
+                                              "justifyContent": "end",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "id": "T5LHS",
+                                                  "type": "ref",
+                                                  "ref": "PP59g",
+                                                  "name": "按钮 · 管理",
+                                                  "descendants": {
+                                                    "QB2pH": {
+                                                      "icon": "list-checks",
+                                                      "fill": "$text-secondary"
+                                                    },
+                                                    "wkufn": {
+                                                      "content": "管理",
+                                                      "fill": "$text-secondary"
+                                                    }
+                                                  }
+                                                }
+                                              ]
+                                            },
                                             {
                                               "type": "frame",
                                               "id": "A1VGn",
@@ -47920,7 +48041,7 @@
                                   "name": "会话右键菜单浮层",
                                   "layoutPosition": "absolute",
                                   "x": 728,
-                                  "y": 190,
+                                  "y": 246,
                                   "width": 200,
                                   "padding": 6,
                                   "children": [
@@ -47985,6 +48106,57 @@
                                         },
                                         {
                                           "type": "frame",
+                                          "id": "L8P6S",
+                                          "name": "菜单项 · AI 重命名",
+                                          "width": "fill_container",
+                                          "height": 32,
+                                          "cornerRadius": "$radius-control",
+                                          "gap": "$space-inline",
+                                          "padding": [
+                                            0,
+                                            "$space-inline"
+                                          ],
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "icon",
+                                              "id": "CI3k8",
+                                              "name": "菜单图标",
+                                              "width": 16,
+                                              "height": 16,
+                                              "library": "lucide",
+                                              "icon": "sparkles",
+                                              "fill": "$text-secondary"
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "HkNhv",
+                                              "name": "菜单文字对齐槽",
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "eTXVK",
+                                                  "name": "菜单文字",
+                                                  "fill": "$text-primary",
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-ui",
+                                                  "fontWeight": "normal",
+                                                  "lineHeight": 1.4286,
+                                                  "content": "AI 重命名"
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "frame",
                                           "id": "snLCl",
                                           "name": "菜单项 · 管理",
                                           "width": "fill_container",
@@ -48039,6 +48211,7 @@
                                           "id": "WKmIp",
                                           "name": "菜单分隔容器",
                                           "width": "fill_container",
+                                          "layout": "vertical",
                                           "padding": [
                                             2,
                                             "$space-inline"
@@ -48290,22 +48463,6 @@
                                               ]
                                             }
                                           ]
-                                        },
-                                        {
-                                          "id": "fdslM",
-                                          "type": "ref",
-                                          "ref": "PP59g",
-                                          "name": "按钮 · 管理激活态",
-                                          "fill": "$bg-item-active",
-                                          "descendants": {
-                                            "QB2pH": {
-                                              "fill": "$text-primary"
-                                            },
-                                            "wkufn": {
-                                              "content": "管理",
-                                              "fill": "$text-primary"
-                                            }
-                                          }
                                         }
                                       ]
                                     },
@@ -48400,6 +48557,21 @@
                                                         "wkufn": {
                                                           "content": "删除",
                                                           "fill": "$status-danger"
+                                                        }
+                                                      }
+                                                    },
+                                                    {
+                                                      "id": "s6wXN",
+                                                      "type": "ref",
+                                                      "ref": "PP59g",
+                                                      "name": "按钮 · 完成",
+                                                      "descendants": {
+                                                        "QB2pH": {
+                                                          "enabled": false
+                                                        },
+                                                        "wkufn": {
+                                                          "content": "完成",
+                                                          "fill": "$text-primary"
                                                         }
                                                       }
                                                     }
@@ -48817,6 +48989,153 @@
                                       ]
                                     }
                                   ]
+                                },
+                                {
+                                  "id": "bWKtm",
+                                  "type": "ref",
+                                  "ref": "H2p2z",
+                                  "name": "批量会话右键菜单浮层",
+                                  "width": 164,
+                                  "x": 560,
+                                  "y": 246,
+                                  "layoutPosition": "absolute",
+                                  "padding": 6,
+                                  "height": "fit_content",
+                                  "children": [
+                                    {
+                                      "type": "frame",
+                                      "id": "xOc4w",
+                                      "name": "内容容器",
+                                      "width": "fill_container",
+                                      "layout": "vertical",
+                                      "gap": "$space-micro",
+                                      "children": [
+                                        {
+                                          "type": "frame",
+                                          "id": "WLinI",
+                                          "name": "菜单项 · AI 重命名",
+                                          "width": "fill_container",
+                                          "height": 32,
+                                          "cornerRadius": "$radius-control",
+                                          "gap": "$space-inline",
+                                          "padding": [
+                                            0,
+                                            "$space-inline"
+                                          ],
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "icon",
+                                              "id": "N31PE",
+                                              "name": "菜单图标",
+                                              "width": 16,
+                                              "height": 16,
+                                              "library": "lucide",
+                                              "icon": "sparkles",
+                                              "fill": "$text-secondary"
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "yasdT",
+                                              "name": "菜单文字对齐槽",
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "S1wi2",
+                                                  "name": "菜单文字",
+                                                  "fill": "$text-primary",
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-ui",
+                                                  "fontWeight": "normal",
+                                                  "lineHeight": 1.4286,
+                                                  "content": "AI 重命名"
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "eKW86",
+                                          "name": "菜单分隔容器",
+                                          "width": "fill_container",
+                                          "layout": "vertical",
+                                          "padding": [
+                                            2,
+                                            "$space-inline"
+                                          ],
+                                          "children": [
+                                            {
+                                              "type": "rectangle",
+                                              "id": "FQ7Bd",
+                                              "name": "分隔线",
+                                              "width": "fill_container",
+                                              "height": 1,
+                                              "fill": "$border-subtle"
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "T0LkzO",
+                                          "name": "菜单项 · 删除",
+                                          "width": "fill_container",
+                                          "height": 32,
+                                          "cornerRadius": "$radius-control",
+                                          "gap": "$space-inline",
+                                          "padding": [
+                                            0,
+                                            "$space-inline"
+                                          ],
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "icon",
+                                              "id": "L47izM",
+                                              "name": "删除图标",
+                                              "width": 16,
+                                              "height": 16,
+                                              "library": "lucide",
+                                              "icon": "trash-2",
+                                              "fill": "$status-danger"
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "Mvkdm",
+                                              "name": "文字对齐槽",
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "pfR3C",
+                                                  "name": "删除文字",
+                                                  "fill": "$status-danger",
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-ui",
+                                                  "fontWeight": "500",
+                                                  "lineHeight": 1.4286,
+                                                  "content": "删除"
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
                                 }
                               ]
                             }
@@ -48999,22 +49318,6 @@
                                               ]
                                             }
                                           ]
-                                        },
-                                        {
-                                          "id": "Ikbvh",
-                                          "type": "ref",
-                                          "ref": "PP59g",
-                                          "name": "按钮 · 管理激活态",
-                                          "fill": "$bg-item-active",
-                                          "descendants": {
-                                            "QB2pH": {
-                                              "fill": "$text-primary"
-                                            },
-                                            "wkufn": {
-                                              "content": "管理",
-                                              "fill": "$text-primary"
-                                            }
-                                          }
                                         }
                                       ]
                                     },
@@ -49109,6 +49412,21 @@
                                                         "wkufn": {
                                                           "content": "删除",
                                                           "fill": "$status-danger"
+                                                        }
+                                                      }
+                                                    },
+                                                    {
+                                                      "id": "J8zniL",
+                                                      "type": "ref",
+                                                      "ref": "PP59g",
+                                                      "name": "按钮 · 完成",
+                                                      "descendants": {
+                                                        "QB2pH": {
+                                                          "enabled": false
+                                                        },
+                                                        "wkufn": {
+                                                          "content": "完成",
+                                                          "fill": "$text-primary"
                                                         }
                                                       }
                                                     }
@@ -50337,8 +50655,9 @@
                       "layoutPosition": "absolute",
                       "x": 156,
                       "y": 312,
-                      "width": 156,
+                      "width": 164,
                       "padding": 6,
+                      "height": "fit_content",
                       "children": [
                         {
                           "type": "frame",
@@ -50346,7 +50665,80 @@
                           "name": "内容容器",
                           "width": "fill_container",
                           "layout": "vertical",
+                          "gap": "$space-micro",
                           "children": [
+                            {
+                              "type": "frame",
+                              "id": "T99vB",
+                              "name": "菜单项 · AI 重命名",
+                              "width": "fill_container",
+                              "height": 32,
+                              "cornerRadius": "$radius-control",
+                              "gap": "$space-inline",
+                              "padding": [
+                                0,
+                                "$space-inline"
+                              ],
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "icon",
+                                  "id": "cBsHD",
+                                  "name": "菜单图标",
+                                  "width": 16,
+                                  "height": 16,
+                                  "library": "lucide",
+                                  "icon": "sparkles",
+                                  "fill": "$text-secondary"
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "hiyJC",
+                                  "name": "菜单文字对齐槽",
+                                  "padding": [
+                                    0,
+                                    0,
+                                    "$space-micro",
+                                    0
+                                  ],
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "VBSk5",
+                                      "name": "菜单文字",
+                                      "fill": "$text-primary",
+                                      "fontFamily": "Source Han Sans CN",
+                                      "fontSize": "$font-ui",
+                                      "fontWeight": "normal",
+                                      "lineHeight": 1.4286,
+                                      "content": "AI 重命名"
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "fmmjE",
+                              "name": "菜单分隔容器",
+                              "width": "fill_container",
+                              "layout": "vertical",
+                              "padding": [
+                                2,
+                                "$space-inline"
+                              ],
+                              "children": [
+                                {
+                                  "type": "rectangle",
+                                  "id": "f2jtaS",
+                                  "name": "分隔线",
+                                  "width": "fill_container",
+                                  "height": 1,
+                                  "fill": "$border-subtle"
+                                }
+                              ]
+                            },
                             {
                               "type": "frame",
                               "id": "hm5Ni",
@@ -50577,17 +50969,6 @@
                                               ]
                                             }
                                           ]
-                                        },
-                                        {
-                                          "id": "eW5yS",
-                                          "type": "ref",
-                                          "ref": "PP59g",
-                                          "name": "按钮 · 管理",
-                                          "descendants": {
-                                            "wkufn": {
-                                              "content": "管理"
-                                            }
-                                          }
                                         }
                                       ]
                                     },
@@ -50609,6 +50990,37 @@
                                           "layout": "vertical",
                                           "gap": "$space-group",
                                           "children": [
+                                            {
+                                              "type": "frame",
+                                              "id": "gbw6u",
+                                              "name": "列表操作工具栏",
+                                              "width": "fill_container",
+                                              "height": 32,
+                                              "padding": [
+                                                0,
+                                                "$space-component"
+                                              ],
+                                              "justifyContent": "end",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "id": "wFZ8D",
+                                                  "type": "ref",
+                                                  "ref": "PP59g",
+                                                  "name": "按钮 · 管理",
+                                                  "descendants": {
+                                                    "QB2pH": {
+                                                      "icon": "list-checks",
+                                                      "fill": "$text-secondary"
+                                                    },
+                                                    "wkufn": {
+                                                      "content": "管理",
+                                                      "fill": "$text-secondary"
+                                                    }
+                                                  }
+                                                }
+                                              ]
+                                            },
                                             {
                                               "type": "frame",
                                               "id": "V87zW",
@@ -59607,7 +60019,7 @@
                                           "name": "格式选择组",
                                           "width": "fill_container",
                                           "layout": "vertical",
-                                          "gap": "$space-inline",
+                                          "gap": "$space-tight",
                                           "children": [
                                             {
                                               "type": "frame",
@@ -59625,26 +60037,205 @@
                                                   "type": "text",
                                                   "id": "p70uC",
                                                   "name": "标签",
-                                                  "fill": "$text-primary",
+                                                  "fill": "$text-secondary",
                                                   "fontFamily": "Source Han Sans CN",
-                                                  "fontSize": "$font-ui",
-                                                  "fontWeight": "normal",
-                                                  "lineHeight": 1.4286,
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "500",
+                                                  "lineHeight": 1.3333,
                                                   "content": "格式"
                                                 }
                                               ]
                                             },
                                             {
-                                              "id": "YRV2I",
-                                              "type": "ref",
-                                              "ref": "PHFud",
-                                              "name": "格式选择器",
+                                              "type": "frame",
+                                              "id": "xPcLC",
+                                              "name": "格式选项组",
                                               "width": "fill_container",
-                                              "descendants": {
-                                                "i8VJQh": {
-                                                  "content": "PNG 图片"
+                                              "height": 32,
+                                              "gap": "$space-tight",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "frame",
+                                                  "id": "u1Iwig",
+                                                  "name": "选项 · PNG",
+                                                  "width": "fill_container",
+                                                  "height": 32,
+                                                  "stroke": "$border-strong",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-item-active",
+                                                  "cornerRadius": "$radius-control",
+                                                  "padding": [
+                                                    0,
+                                                    "$space-tight"
+                                                  ],
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "lxIIN",
+                                                      "name": "字槽",
+                                                      "padding": [
+                                                        0,
+                                                        0,
+                                                        "$space-micro",
+                                                        0
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "Lzy9h",
+                                                          "name": "字",
+                                                          "fill": "$text-primary",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-caption",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
+                                                          "content": "PNG"
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "byvRm",
+                                                  "name": "选项 · WebP",
+                                                  "width": "fill_container",
+                                                  "height": 32,
+                                                  "stroke": "$border-subtle",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-workspace",
+                                                  "cornerRadius": "$radius-control",
+                                                  "padding": [
+                                                    0,
+                                                    "$space-tight"
+                                                  ],
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "UE0HN",
+                                                      "name": "字槽",
+                                                      "padding": [
+                                                        0,
+                                                        0,
+                                                        "$space-micro",
+                                                        0
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "tqZrl",
+                                                          "name": "字",
+                                                          "fill": "$text-secondary",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-caption",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
+                                                          "content": "WebP"
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "BWL9q",
+                                                  "name": "选项 · JPEG",
+                                                  "width": "fill_container",
+                                                  "height": 32,
+                                                  "stroke": "$border-subtle",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-workspace",
+                                                  "cornerRadius": "$radius-control",
+                                                  "padding": [
+                                                    0,
+                                                    "$space-tight"
+                                                  ],
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "V9Wp2v",
+                                                      "name": "字槽",
+                                                      "padding": [
+                                                        0,
+                                                        0,
+                                                        "$space-micro",
+                                                        0
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "z0z0Bm",
+                                                          "name": "字",
+                                                          "fill": "$text-secondary",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-caption",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
+                                                          "content": "JPEG"
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "Yo7oL",
+                                                  "name": "选项 · HTML",
+                                                  "width": "fill_container",
+                                                  "height": 32,
+                                                  "stroke": "$border-subtle",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-workspace",
+                                                  "cornerRadius": "$radius-control",
+                                                  "padding": [
+                                                    0,
+                                                    "$space-tight"
+                                                  ],
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "cuXai",
+                                                      "name": "字槽",
+                                                      "padding": [
+                                                        0,
+                                                        0,
+                                                        "$space-micro",
+                                                        0
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "Jd2LA",
+                                                          "name": "字",
+                                                          "fill": "$text-secondary",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-caption",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
+                                                          "content": "HTML"
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
                                                 }
-                                              }
+                                              ]
                                             }
                                           ]
                                         },
@@ -59654,7 +60245,7 @@
                                           "name": "图像质量选择组",
                                           "width": "fill_container",
                                           "layout": "vertical",
-                                          "gap": "$space-inline",
+                                          "gap": "$space-tight",
                                           "children": [
                                             {
                                               "type": "frame",
@@ -59672,11 +60263,11 @@
                                                   "type": "text",
                                                   "id": "iFq8n",
                                                   "name": "标签",
-                                                  "fill": "$text-primary",
+                                                  "fill": "$text-secondary",
                                                   "fontFamily": "Source Han Sans CN",
-                                                  "fontSize": "$font-ui",
-                                                  "fontWeight": "normal",
-                                                  "lineHeight": 1.4286,
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "500",
+                                                  "lineHeight": 1.3333,
                                                   "content": "图像质量"
                                                 }
                                               ]
@@ -59684,33 +60275,34 @@
                                             {
                                               "type": "frame",
                                               "id": "ve2gd",
-                                              "name": "图像质量分段",
+                                              "name": "图像质量选项组",
                                               "width": "fill_container",
                                               "height": 32,
-                                              "fill": "$bg-track-recess",
-                                              "cornerRadius": "$radius-row",
-                                              "gap": 2,
-                                              "padding": 3,
+                                              "fill": "#00000000",
+                                              "gap": "$space-tight",
                                               "alignItems": "center",
                                               "children": [
                                                 {
                                                   "type": "frame",
-                                                  "id": "MhWMd",
+                                                  "id": "y6FaOg",
                                                   "name": "选项 · 低",
                                                   "width": "fill_container",
-                                                  "height": 26,
-                                                  "fill": "#00000000",
+                                                  "height": 32,
+                                                  "stroke": "$border-subtle",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-workspace",
                                                   "cornerRadius": "$radius-control",
                                                   "padding": [
                                                     0,
-                                                    6
+                                                    "$space-tight"
                                                   ],
                                                   "justifyContent": "center",
                                                   "alignItems": "center",
                                                   "children": [
                                                     {
                                                       "type": "frame",
-                                                      "id": "U6kbt9",
+                                                      "id": "K15I8s",
                                                       "name": "字槽",
                                                       "padding": [
                                                         0,
@@ -59722,12 +60314,13 @@
                                                       "children": [
                                                         {
                                                           "type": "text",
-                                                          "id": "Y4Nfer",
+                                                          "id": "LlgF3",
                                                           "name": "字",
                                                           "fill": "$text-secondary",
                                                           "fontFamily": "Source Han Sans CN",
                                                           "fontSize": "$font-caption",
-                                                          "fontWeight": "400",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
                                                           "content": "低"
                                                         }
                                                       ]
@@ -59736,32 +60329,25 @@
                                                 },
                                                 {
                                                   "type": "frame",
-                                                  "id": "SiWf3",
+                                                  "id": "rryeu",
                                                   "name": "选项 · 中",
                                                   "width": "fill_container",
-                                                  "height": 26,
-                                                  "effect": {
-                                                    "type": "shadow",
-                                                    "shadowType": "outer",
-                                                    "color": "$shadow-thumb",
-                                                    "offset": {
-                                                      "x": 0,
-                                                      "y": 1
-                                                    },
-                                                    "blur": 3
-                                                  },
-                                                  "fill": "$bg-elevated",
+                                                  "height": 32,
+                                                  "stroke": "$border-strong",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-item-active",
                                                   "cornerRadius": "$radius-control",
                                                   "padding": [
                                                     0,
-                                                    6
+                                                    "$space-tight"
                                                   ],
                                                   "justifyContent": "center",
                                                   "alignItems": "center",
                                                   "children": [
                                                     {
                                                       "type": "frame",
-                                                      "id": "QdAQF",
+                                                      "id": "KAKpS",
                                                       "name": "字槽",
                                                       "padding": [
                                                         0,
@@ -59773,12 +60359,13 @@
                                                       "children": [
                                                         {
                                                           "type": "text",
-                                                          "id": "jzljB",
+                                                          "id": "g4sOJ",
                                                           "name": "字",
                                                           "fill": "$text-primary",
                                                           "fontFamily": "Source Han Sans CN",
                                                           "fontSize": "$font-caption",
                                                           "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
                                                           "content": "中"
                                                         }
                                                       ]
@@ -59787,22 +60374,25 @@
                                                 },
                                                 {
                                                   "type": "frame",
-                                                  "id": "Zc4Xv",
+                                                  "id": "XhEoI",
                                                   "name": "选项 · 高",
                                                   "width": "fill_container",
-                                                  "height": 26,
-                                                  "fill": "#00000000",
+                                                  "height": 32,
+                                                  "stroke": "$border-subtle",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-workspace",
                                                   "cornerRadius": "$radius-control",
                                                   "padding": [
                                                     0,
-                                                    6
+                                                    "$space-tight"
                                                   ],
                                                   "justifyContent": "center",
                                                   "alignItems": "center",
                                                   "children": [
                                                     {
                                                       "type": "frame",
-                                                      "id": "hs2Hx",
+                                                      "id": "mqsu9",
                                                       "name": "字槽",
                                                       "padding": [
                                                         0,
@@ -59814,12 +60404,13 @@
                                                       "children": [
                                                         {
                                                           "type": "text",
-                                                          "id": "gyodx",
+                                                          "id": "kl6hL",
                                                           "name": "字",
                                                           "fill": "$text-secondary",
                                                           "fontFamily": "Source Han Sans CN",
                                                           "fontSize": "$font-caption",
-                                                          "fontWeight": "400",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
                                                           "content": "高"
                                                         }
                                                       ]
@@ -59828,22 +60419,25 @@
                                                 },
                                                 {
                                                   "type": "frame",
-                                                  "id": "hKz7N",
+                                                  "id": "VGeBC",
                                                   "name": "选项 · 无损",
                                                   "width": "fill_container",
-                                                  "height": 26,
-                                                  "fill": "#00000000",
+                                                  "height": 32,
+                                                  "stroke": "$border-subtle",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-workspace",
                                                   "cornerRadius": "$radius-control",
                                                   "padding": [
                                                     0,
-                                                    6
+                                                    "$space-tight"
                                                   ],
                                                   "justifyContent": "center",
                                                   "alignItems": "center",
                                                   "children": [
                                                     {
                                                       "type": "frame",
-                                                      "id": "szYot",
+                                                      "id": "wLT9x",
                                                       "name": "字槽",
                                                       "padding": [
                                                         0,
@@ -59855,12 +60449,13 @@
                                                       "children": [
                                                         {
                                                           "type": "text",
-                                                          "id": "JZBAn",
+                                                          "id": "X1nWW",
                                                           "name": "字",
                                                           "fill": "$text-secondary",
                                                           "fontFamily": "Source Han Sans CN",
                                                           "fontSize": "$font-caption",
-                                                          "fontWeight": "400",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
                                                           "content": "无损"
                                                         }
                                                       ]
@@ -59877,7 +60472,7 @@
                                           "name": "主题选择组",
                                           "width": "fill_container",
                                           "layout": "vertical",
-                                          "gap": "$space-inline",
+                                          "gap": "$space-tight",
                                           "children": [
                                             {
                                               "type": "frame",
@@ -59895,26 +60490,115 @@
                                                   "type": "text",
                                                   "id": "RRUdY",
                                                   "name": "标签",
-                                                  "fill": "$text-primary",
+                                                  "fill": "$text-secondary",
                                                   "fontFamily": "Source Han Sans CN",
-                                                  "fontSize": "$font-ui",
-                                                  "fontWeight": "normal",
-                                                  "lineHeight": 1.4286,
-                                                  "content": "主题"
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "500",
+                                                  "lineHeight": 1.3333,
+                                                  "content": "文档主题"
                                                 }
                                               ]
                                             },
                                             {
-                                              "id": "y4wAad",
-                                              "type": "ref",
-                                              "ref": "PHFud",
-                                              "name": "主题选择器",
+                                              "type": "frame",
+                                              "id": "Clmcg",
+                                              "name": "文档主题选项组",
                                               "width": "fill_container",
-                                              "descendants": {
-                                                "i8VJQh": {
-                                                  "content": "日间"
+                                              "height": 32,
+                                              "gap": "$space-tight",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "frame",
+                                                  "id": "BhTXI",
+                                                  "name": "选项 · 日间",
+                                                  "width": "fill_container",
+                                                  "height": 32,
+                                                  "stroke": "$border-strong",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-item-active",
+                                                  "cornerRadius": "$radius-control",
+                                                  "padding": [
+                                                    0,
+                                                    "$space-tight"
+                                                  ],
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "u3Njh",
+                                                      "name": "字槽",
+                                                      "padding": [
+                                                        0,
+                                                        0,
+                                                        "$space-micro",
+                                                        0
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "d4eAm",
+                                                          "name": "字",
+                                                          "fill": "$text-primary",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-caption",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
+                                                          "content": "日间"
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "S0iPg7",
+                                                  "name": "选项 · 夜间",
+                                                  "width": "fill_container",
+                                                  "height": 32,
+                                                  "stroke": "$border-subtle",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-workspace",
+                                                  "cornerRadius": "$radius-control",
+                                                  "padding": [
+                                                    0,
+                                                    "$space-tight"
+                                                  ],
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "GNNo2",
+                                                      "name": "字槽",
+                                                      "padding": [
+                                                        0,
+                                                        0,
+                                                        "$space-micro",
+                                                        0
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "F0BUv",
+                                                          "name": "字",
+                                                          "fill": "$text-secondary",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-caption",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
+                                                          "content": "夜间"
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
                                                 }
-                                              }
+                                              ]
                                             }
                                           ]
                                         },
@@ -60637,7 +61321,7 @@
                                           "name": "格式选择组",
                                           "width": "fill_container",
                                           "layout": "vertical",
-                                          "gap": "$space-inline",
+                                          "gap": "$space-tight",
                                           "children": [
                                             {
                                               "type": "frame",
@@ -60655,26 +61339,205 @@
                                                   "type": "text",
                                                   "id": "piTG7",
                                                   "name": "标签",
-                                                  "fill": "$text-primary",
+                                                  "fill": "$text-secondary",
                                                   "fontFamily": "Source Han Sans CN",
-                                                  "fontSize": "$font-ui",
-                                                  "fontWeight": "normal",
-                                                  "lineHeight": 1.4286,
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "500",
+                                                  "lineHeight": 1.3333,
                                                   "content": "格式"
                                                 }
                                               ]
                                             },
                                             {
-                                              "id": "m3kfM",
-                                              "type": "ref",
-                                              "ref": "PHFud",
-                                              "name": "格式选择器",
+                                              "type": "frame",
+                                              "id": "QWmwO",
+                                              "name": "格式选项组",
                                               "width": "fill_container",
-                                              "descendants": {
-                                                "i8VJQh": {
-                                                  "content": "PNG 图片"
+                                              "height": 32,
+                                              "gap": "$space-tight",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "frame",
+                                                  "id": "nmo6y",
+                                                  "name": "选项 · PNG",
+                                                  "width": "fill_container",
+                                                  "height": 32,
+                                                  "stroke": "$border-strong",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-item-active",
+                                                  "cornerRadius": "$radius-control",
+                                                  "padding": [
+                                                    0,
+                                                    "$space-tight"
+                                                  ],
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "R9HMG",
+                                                      "name": "字槽",
+                                                      "padding": [
+                                                        0,
+                                                        0,
+                                                        "$space-micro",
+                                                        0
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "C8XU9",
+                                                          "name": "字",
+                                                          "fill": "$text-primary",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-caption",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
+                                                          "content": "PNG"
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "Nb2sh",
+                                                  "name": "选项 · WebP",
+                                                  "width": "fill_container",
+                                                  "height": 32,
+                                                  "stroke": "$border-subtle",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-workspace",
+                                                  "cornerRadius": "$radius-control",
+                                                  "padding": [
+                                                    0,
+                                                    "$space-tight"
+                                                  ],
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "CvEAH",
+                                                      "name": "字槽",
+                                                      "padding": [
+                                                        0,
+                                                        0,
+                                                        "$space-micro",
+                                                        0
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "KbM8y",
+                                                          "name": "字",
+                                                          "fill": "$text-secondary",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-caption",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
+                                                          "content": "WebP"
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "NjUWR",
+                                                  "name": "选项 · JPEG",
+                                                  "width": "fill_container",
+                                                  "height": 32,
+                                                  "stroke": "$border-subtle",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-workspace",
+                                                  "cornerRadius": "$radius-control",
+                                                  "padding": [
+                                                    0,
+                                                    "$space-tight"
+                                                  ],
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "TwpRi",
+                                                      "name": "字槽",
+                                                      "padding": [
+                                                        0,
+                                                        0,
+                                                        "$space-micro",
+                                                        0
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "S3GPM",
+                                                          "name": "字",
+                                                          "fill": "$text-secondary",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-caption",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
+                                                          "content": "JPEG"
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "QHf8m",
+                                                  "name": "选项 · HTML",
+                                                  "width": "fill_container",
+                                                  "height": 32,
+                                                  "stroke": "$border-subtle",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-workspace",
+                                                  "cornerRadius": "$radius-control",
+                                                  "padding": [
+                                                    0,
+                                                    "$space-tight"
+                                                  ],
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "TMHkd",
+                                                      "name": "字槽",
+                                                      "padding": [
+                                                        0,
+                                                        0,
+                                                        "$space-micro",
+                                                        0
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "qnSC2",
+                                                          "name": "字",
+                                                          "fill": "$text-secondary",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-caption",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
+                                                          "content": "HTML"
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
                                                 }
-                                              }
+                                              ]
                                             }
                                           ]
                                         },
@@ -60684,7 +61547,7 @@
                                           "name": "图像质量选择组",
                                           "width": "fill_container",
                                           "layout": "vertical",
-                                          "gap": "$space-inline",
+                                          "gap": "$space-tight",
                                           "children": [
                                             {
                                               "type": "frame",
@@ -60702,11 +61565,11 @@
                                                   "type": "text",
                                                   "id": "rfRci",
                                                   "name": "标签",
-                                                  "fill": "$text-primary",
+                                                  "fill": "$text-secondary",
                                                   "fontFamily": "Source Han Sans CN",
-                                                  "fontSize": "$font-ui",
-                                                  "fontWeight": "normal",
-                                                  "lineHeight": 1.4286,
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "500",
+                                                  "lineHeight": 1.3333,
                                                   "content": "图像质量"
                                                 }
                                               ]
@@ -60714,33 +61577,34 @@
                                             {
                                               "type": "frame",
                                               "id": "DAMp0",
-                                              "name": "图像质量分段",
+                                              "name": "图像质量选项组",
                                               "width": "fill_container",
                                               "height": 32,
-                                              "fill": "$bg-track-recess",
-                                              "cornerRadius": "$radius-row",
-                                              "gap": 2,
-                                              "padding": 3,
+                                              "fill": "#00000000",
+                                              "gap": "$space-tight",
                                               "alignItems": "center",
                                               "children": [
                                                 {
                                                   "type": "frame",
-                                                  "id": "GySgD",
+                                                  "id": "NFfBN",
                                                   "name": "选项 · 低",
                                                   "width": "fill_container",
-                                                  "height": 26,
-                                                  "fill": "#00000000",
+                                                  "height": 32,
+                                                  "stroke": "$border-subtle",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-workspace",
                                                   "cornerRadius": "$radius-control",
                                                   "padding": [
                                                     0,
-                                                    6
+                                                    "$space-tight"
                                                   ],
                                                   "justifyContent": "center",
                                                   "alignItems": "center",
                                                   "children": [
                                                     {
                                                       "type": "frame",
-                                                      "id": "o6D8zt",
+                                                      "id": "f27lG5",
                                                       "name": "字槽",
                                                       "padding": [
                                                         0,
@@ -60752,12 +61616,13 @@
                                                       "children": [
                                                         {
                                                           "type": "text",
-                                                          "id": "m0y1lp",
+                                                          "id": "SHqSR",
                                                           "name": "字",
                                                           "fill": "$text-secondary",
                                                           "fontFamily": "Source Han Sans CN",
                                                           "fontSize": "$font-caption",
-                                                          "fontWeight": "400",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
                                                           "content": "低"
                                                         }
                                                       ]
@@ -60766,32 +61631,25 @@
                                                 },
                                                 {
                                                   "type": "frame",
-                                                  "id": "y2jafM",
+                                                  "id": "UrQYA",
                                                   "name": "选项 · 中",
                                                   "width": "fill_container",
-                                                  "height": 26,
-                                                  "effect": {
-                                                    "type": "shadow",
-                                                    "shadowType": "outer",
-                                                    "color": "$shadow-thumb",
-                                                    "offset": {
-                                                      "x": 0,
-                                                      "y": 1
-                                                    },
-                                                    "blur": 3
-                                                  },
-                                                  "fill": "$bg-elevated",
+                                                  "height": 32,
+                                                  "stroke": "$border-strong",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-item-active",
                                                   "cornerRadius": "$radius-control",
                                                   "padding": [
                                                     0,
-                                                    6
+                                                    "$space-tight"
                                                   ],
                                                   "justifyContent": "center",
                                                   "alignItems": "center",
                                                   "children": [
                                                     {
                                                       "type": "frame",
-                                                      "id": "FLJHL",
+                                                      "id": "CJWrV",
                                                       "name": "字槽",
                                                       "padding": [
                                                         0,
@@ -60803,12 +61661,13 @@
                                                       "children": [
                                                         {
                                                           "type": "text",
-                                                          "id": "NAC91",
+                                                          "id": "wtff8",
                                                           "name": "字",
                                                           "fill": "$text-primary",
                                                           "fontFamily": "Source Han Sans CN",
                                                           "fontSize": "$font-caption",
                                                           "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
                                                           "content": "中"
                                                         }
                                                       ]
@@ -60817,22 +61676,25 @@
                                                 },
                                                 {
                                                   "type": "frame",
-                                                  "id": "fOtBZ",
+                                                  "id": "ExEHU",
                                                   "name": "选项 · 高",
                                                   "width": "fill_container",
-                                                  "height": 26,
-                                                  "fill": "#00000000",
+                                                  "height": 32,
+                                                  "stroke": "$border-subtle",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-workspace",
                                                   "cornerRadius": "$radius-control",
                                                   "padding": [
                                                     0,
-                                                    6
+                                                    "$space-tight"
                                                   ],
                                                   "justifyContent": "center",
                                                   "alignItems": "center",
                                                   "children": [
                                                     {
                                                       "type": "frame",
-                                                      "id": "LFKnC",
+                                                      "id": "mRfZC",
                                                       "name": "字槽",
                                                       "padding": [
                                                         0,
@@ -60844,12 +61706,13 @@
                                                       "children": [
                                                         {
                                                           "type": "text",
-                                                          "id": "BPada",
+                                                          "id": "MLz9w",
                                                           "name": "字",
                                                           "fill": "$text-secondary",
                                                           "fontFamily": "Source Han Sans CN",
                                                           "fontSize": "$font-caption",
-                                                          "fontWeight": "400",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
                                                           "content": "高"
                                                         }
                                                       ]
@@ -60858,22 +61721,25 @@
                                                 },
                                                 {
                                                   "type": "frame",
-                                                  "id": "lXpNQ",
+                                                  "id": "c0YcE",
                                                   "name": "选项 · 无损",
                                                   "width": "fill_container",
-                                                  "height": 26,
-                                                  "fill": "#00000000",
+                                                  "height": 32,
+                                                  "stroke": "$border-subtle",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-workspace",
                                                   "cornerRadius": "$radius-control",
                                                   "padding": [
                                                     0,
-                                                    6
+                                                    "$space-tight"
                                                   ],
                                                   "justifyContent": "center",
                                                   "alignItems": "center",
                                                   "children": [
                                                     {
                                                       "type": "frame",
-                                                      "id": "b5VaKr",
+                                                      "id": "qP35n",
                                                       "name": "字槽",
                                                       "padding": [
                                                         0,
@@ -60885,12 +61751,13 @@
                                                       "children": [
                                                         {
                                                           "type": "text",
-                                                          "id": "vCBYa",
+                                                          "id": "XxAQU",
                                                           "name": "字",
                                                           "fill": "$text-secondary",
                                                           "fontFamily": "Source Han Sans CN",
                                                           "fontSize": "$font-caption",
-                                                          "fontWeight": "400",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
                                                           "content": "无损"
                                                         }
                                                       ]
@@ -60907,7 +61774,7 @@
                                           "name": "主题选择组",
                                           "width": "fill_container",
                                           "layout": "vertical",
-                                          "gap": "$space-inline",
+                                          "gap": "$space-tight",
                                           "children": [
                                             {
                                               "type": "frame",
@@ -60925,26 +61792,115 @@
                                                   "type": "text",
                                                   "id": "XukyA",
                                                   "name": "标签",
-                                                  "fill": "$text-primary",
+                                                  "fill": "$text-secondary",
                                                   "fontFamily": "Source Han Sans CN",
-                                                  "fontSize": "$font-ui",
-                                                  "fontWeight": "normal",
-                                                  "lineHeight": 1.4286,
-                                                  "content": "主题"
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "500",
+                                                  "lineHeight": 1.3333,
+                                                  "content": "文档主题"
                                                 }
                                               ]
                                             },
                                             {
-                                              "id": "qp7D2",
-                                              "type": "ref",
-                                              "ref": "PHFud",
-                                              "name": "主题选择器",
+                                              "type": "frame",
+                                              "id": "tej9O",
+                                              "name": "文档主题选项组",
                                               "width": "fill_container",
-                                              "descendants": {
-                                                "i8VJQh": {
-                                                  "content": "日间"
+                                              "height": 32,
+                                              "gap": "$space-tight",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "frame",
+                                                  "id": "xQK6n",
+                                                  "name": "选项 · 日间",
+                                                  "width": "fill_container",
+                                                  "height": 32,
+                                                  "stroke": "$border-strong",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-item-active",
+                                                  "cornerRadius": "$radius-control",
+                                                  "padding": [
+                                                    0,
+                                                    "$space-tight"
+                                                  ],
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "TadNG",
+                                                      "name": "字槽",
+                                                      "padding": [
+                                                        0,
+                                                        0,
+                                                        "$space-micro",
+                                                        0
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "ueirh",
+                                                          "name": "字",
+                                                          "fill": "$text-primary",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-caption",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
+                                                          "content": "日间"
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "ISfPe",
+                                                  "name": "选项 · 夜间",
+                                                  "width": "fill_container",
+                                                  "height": 32,
+                                                  "stroke": "$border-subtle",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-workspace",
+                                                  "cornerRadius": "$radius-control",
+                                                  "padding": [
+                                                    0,
+                                                    "$space-tight"
+                                                  ],
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "C0TDW",
+                                                      "name": "字槽",
+                                                      "padding": [
+                                                        0,
+                                                        0,
+                                                        "$space-micro",
+                                                        0
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "h8tyF3",
+                                                          "name": "字",
+                                                          "fill": "$text-secondary",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-caption",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
+                                                          "content": "夜间"
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
                                                 }
-                                              }
+                                              ]
                                             }
                                           ]
                                         },
@@ -61726,7 +62682,7 @@
                                           "name": "格式选择组",
                                           "width": "fill_container",
                                           "layout": "vertical",
-                                          "gap": "$space-inline",
+                                          "gap": "$space-tight",
                                           "children": [
                                             {
                                               "type": "frame",
@@ -61744,26 +62700,205 @@
                                                   "type": "text",
                                                   "id": "RjSJQ",
                                                   "name": "标签",
-                                                  "fill": "$text-primary",
+                                                  "fill": "$text-secondary",
                                                   "fontFamily": "Source Han Sans CN",
-                                                  "fontSize": "$font-ui",
-                                                  "fontWeight": "normal",
-                                                  "lineHeight": 1.4286,
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "500",
+                                                  "lineHeight": 1.3333,
                                                   "content": "格式"
                                                 }
                                               ]
                                             },
                                             {
-                                              "id": "m6SXuR",
-                                              "type": "ref",
-                                              "ref": "PHFud",
-                                              "name": "格式选择器",
+                                              "type": "frame",
+                                              "id": "eVZfu",
+                                              "name": "格式选项组",
                                               "width": "fill_container",
-                                              "descendants": {
-                                                "i8VJQh": {
-                                                  "content": "PNG 图片"
+                                              "height": 32,
+                                              "gap": "$space-tight",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "frame",
+                                                  "id": "FGOVB",
+                                                  "name": "选项 · PNG",
+                                                  "width": "fill_container",
+                                                  "height": 32,
+                                                  "stroke": "$border-strong",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-item-active",
+                                                  "cornerRadius": "$radius-control",
+                                                  "padding": [
+                                                    0,
+                                                    "$space-tight"
+                                                  ],
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "Qgw2l",
+                                                      "name": "字槽",
+                                                      "padding": [
+                                                        0,
+                                                        0,
+                                                        "$space-micro",
+                                                        0
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "UVw0x",
+                                                          "name": "字",
+                                                          "fill": "$text-primary",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-caption",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
+                                                          "content": "PNG"
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "S5ACG",
+                                                  "name": "选项 · WebP",
+                                                  "width": "fill_container",
+                                                  "height": 32,
+                                                  "stroke": "$border-subtle",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-workspace",
+                                                  "cornerRadius": "$radius-control",
+                                                  "padding": [
+                                                    0,
+                                                    "$space-tight"
+                                                  ],
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "U3Qyuo",
+                                                      "name": "字槽",
+                                                      "padding": [
+                                                        0,
+                                                        0,
+                                                        "$space-micro",
+                                                        0
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "Q0BU5P",
+                                                          "name": "字",
+                                                          "fill": "$text-secondary",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-caption",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
+                                                          "content": "WebP"
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "m8gCYc",
+                                                  "name": "选项 · JPEG",
+                                                  "width": "fill_container",
+                                                  "height": 32,
+                                                  "stroke": "$border-subtle",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-workspace",
+                                                  "cornerRadius": "$radius-control",
+                                                  "padding": [
+                                                    0,
+                                                    "$space-tight"
+                                                  ],
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "KK1ka",
+                                                      "name": "字槽",
+                                                      "padding": [
+                                                        0,
+                                                        0,
+                                                        "$space-micro",
+                                                        0
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "ryg8a",
+                                                          "name": "字",
+                                                          "fill": "$text-secondary",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-caption",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
+                                                          "content": "JPEG"
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "qBMPC",
+                                                  "name": "选项 · HTML",
+                                                  "width": "fill_container",
+                                                  "height": 32,
+                                                  "stroke": "$border-subtle",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-workspace",
+                                                  "cornerRadius": "$radius-control",
+                                                  "padding": [
+                                                    0,
+                                                    "$space-tight"
+                                                  ],
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "iI3a4",
+                                                      "name": "字槽",
+                                                      "padding": [
+                                                        0,
+                                                        0,
+                                                        "$space-micro",
+                                                        0
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "P1WAt",
+                                                          "name": "字",
+                                                          "fill": "$text-secondary",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-caption",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
+                                                          "content": "HTML"
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
                                                 }
-                                              }
+                                              ]
                                             }
                                           ]
                                         },
@@ -61773,7 +62908,7 @@
                                           "name": "图像质量选择组",
                                           "width": "fill_container",
                                           "layout": "vertical",
-                                          "gap": "$space-inline",
+                                          "gap": "$space-tight",
                                           "children": [
                                             {
                                               "type": "frame",
@@ -61791,11 +62926,11 @@
                                                   "type": "text",
                                                   "id": "ai5Of",
                                                   "name": "标签",
-                                                  "fill": "$text-primary",
+                                                  "fill": "$text-secondary",
                                                   "fontFamily": "Source Han Sans CN",
-                                                  "fontSize": "$font-ui",
-                                                  "fontWeight": "normal",
-                                                  "lineHeight": 1.4286,
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "500",
+                                                  "lineHeight": 1.3333,
                                                   "content": "图像质量"
                                                 }
                                               ]
@@ -61803,33 +62938,34 @@
                                             {
                                               "type": "frame",
                                               "id": "z4nTdA",
-                                              "name": "图像质量分段",
+                                              "name": "图像质量选项组",
                                               "width": "fill_container",
                                               "height": 32,
-                                              "fill": "$bg-track-recess",
-                                              "cornerRadius": "$radius-row",
-                                              "gap": 2,
-                                              "padding": 3,
+                                              "fill": "#00000000",
+                                              "gap": "$space-tight",
                                               "alignItems": "center",
                                               "children": [
                                                 {
                                                   "type": "frame",
-                                                  "id": "g3zq3L",
+                                                  "id": "o3K9a4",
                                                   "name": "选项 · 低",
                                                   "width": "fill_container",
-                                                  "height": 26,
-                                                  "fill": "#00000000",
+                                                  "height": 32,
+                                                  "stroke": "$border-subtle",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-workspace",
                                                   "cornerRadius": "$radius-control",
                                                   "padding": [
                                                     0,
-                                                    6
+                                                    "$space-tight"
                                                   ],
                                                   "justifyContent": "center",
                                                   "alignItems": "center",
                                                   "children": [
                                                     {
                                                       "type": "frame",
-                                                      "id": "NI7fd",
+                                                      "id": "Nkn2s",
                                                       "name": "字槽",
                                                       "padding": [
                                                         0,
@@ -61841,12 +62977,13 @@
                                                       "children": [
                                                         {
                                                           "type": "text",
-                                                          "id": "K1oGzm",
+                                                          "id": "wamLz",
                                                           "name": "字",
                                                           "fill": "$text-secondary",
                                                           "fontFamily": "Source Han Sans CN",
                                                           "fontSize": "$font-caption",
-                                                          "fontWeight": "400",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
                                                           "content": "低"
                                                         }
                                                       ]
@@ -61855,32 +62992,25 @@
                                                 },
                                                 {
                                                   "type": "frame",
-                                                  "id": "GaXCs",
+                                                  "id": "IwWLQ",
                                                   "name": "选项 · 中",
                                                   "width": "fill_container",
-                                                  "height": 26,
-                                                  "effect": {
-                                                    "type": "shadow",
-                                                    "shadowType": "outer",
-                                                    "color": "$shadow-thumb",
-                                                    "offset": {
-                                                      "x": 0,
-                                                      "y": 1
-                                                    },
-                                                    "blur": 3
-                                                  },
-                                                  "fill": "$bg-elevated",
+                                                  "height": 32,
+                                                  "stroke": "$border-strong",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-item-active",
                                                   "cornerRadius": "$radius-control",
                                                   "padding": [
                                                     0,
-                                                    6
+                                                    "$space-tight"
                                                   ],
                                                   "justifyContent": "center",
                                                   "alignItems": "center",
                                                   "children": [
                                                     {
                                                       "type": "frame",
-                                                      "id": "bRZk5",
+                                                      "id": "oVLUo",
                                                       "name": "字槽",
                                                       "padding": [
                                                         0,
@@ -61892,12 +63022,13 @@
                                                       "children": [
                                                         {
                                                           "type": "text",
-                                                          "id": "uAMBL",
+                                                          "id": "GJwpk",
                                                           "name": "字",
                                                           "fill": "$text-primary",
                                                           "fontFamily": "Source Han Sans CN",
                                                           "fontSize": "$font-caption",
                                                           "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
                                                           "content": "中"
                                                         }
                                                       ]
@@ -61906,22 +63037,25 @@
                                                 },
                                                 {
                                                   "type": "frame",
-                                                  "id": "T4Vck",
+                                                  "id": "mWD3z",
                                                   "name": "选项 · 高",
                                                   "width": "fill_container",
-                                                  "height": 26,
-                                                  "fill": "#00000000",
+                                                  "height": 32,
+                                                  "stroke": "$border-subtle",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-workspace",
                                                   "cornerRadius": "$radius-control",
                                                   "padding": [
                                                     0,
-                                                    6
+                                                    "$space-tight"
                                                   ],
                                                   "justifyContent": "center",
                                                   "alignItems": "center",
                                                   "children": [
                                                     {
                                                       "type": "frame",
-                                                      "id": "qi6g9",
+                                                      "id": "L9MvC",
                                                       "name": "字槽",
                                                       "padding": [
                                                         0,
@@ -61933,12 +63067,13 @@
                                                       "children": [
                                                         {
                                                           "type": "text",
-                                                          "id": "r41E3u",
+                                                          "id": "gXWR8",
                                                           "name": "字",
                                                           "fill": "$text-secondary",
                                                           "fontFamily": "Source Han Sans CN",
                                                           "fontSize": "$font-caption",
-                                                          "fontWeight": "400",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
                                                           "content": "高"
                                                         }
                                                       ]
@@ -61947,22 +63082,25 @@
                                                 },
                                                 {
                                                   "type": "frame",
-                                                  "id": "TGxiG",
+                                                  "id": "IAvNT",
                                                   "name": "选项 · 无损",
                                                   "width": "fill_container",
-                                                  "height": 26,
-                                                  "fill": "#00000000",
+                                                  "height": 32,
+                                                  "stroke": "$border-subtle",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-workspace",
                                                   "cornerRadius": "$radius-control",
                                                   "padding": [
                                                     0,
-                                                    6
+                                                    "$space-tight"
                                                   ],
                                                   "justifyContent": "center",
                                                   "alignItems": "center",
                                                   "children": [
                                                     {
                                                       "type": "frame",
-                                                      "id": "GVOjz",
+                                                      "id": "lx5fJ",
                                                       "name": "字槽",
                                                       "padding": [
                                                         0,
@@ -61974,12 +63112,13 @@
                                                       "children": [
                                                         {
                                                           "type": "text",
-                                                          "id": "lZ4YB",
+                                                          "id": "Pnv1n",
                                                           "name": "字",
                                                           "fill": "$text-secondary",
                                                           "fontFamily": "Source Han Sans CN",
                                                           "fontSize": "$font-caption",
-                                                          "fontWeight": "400",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
                                                           "content": "无损"
                                                         }
                                                       ]
@@ -61996,7 +63135,7 @@
                                           "name": "主题选择组",
                                           "width": "fill_container",
                                           "layout": "vertical",
-                                          "gap": "$space-inline",
+                                          "gap": "$space-tight",
                                           "children": [
                                             {
                                               "type": "frame",
@@ -62014,26 +63153,115 @@
                                                   "type": "text",
                                                   "id": "QsG3r",
                                                   "name": "标签",
-                                                  "fill": "$text-primary",
+                                                  "fill": "$text-secondary",
                                                   "fontFamily": "Source Han Sans CN",
-                                                  "fontSize": "$font-ui",
-                                                  "fontWeight": "normal",
-                                                  "lineHeight": 1.4286,
-                                                  "content": "主题"
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "500",
+                                                  "lineHeight": 1.3333,
+                                                  "content": "文档主题"
                                                 }
                                               ]
                                             },
                                             {
-                                              "id": "g9XLV",
-                                              "type": "ref",
-                                              "ref": "PHFud",
-                                              "name": "主题选择器",
+                                              "type": "frame",
+                                              "id": "umF9p",
+                                              "name": "文档主题选项组",
                                               "width": "fill_container",
-                                              "descendants": {
-                                                "i8VJQh": {
-                                                  "content": "日间"
+                                              "height": 32,
+                                              "gap": "$space-tight",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "frame",
+                                                  "id": "CXDmy",
+                                                  "name": "选项 · 日间",
+                                                  "width": "fill_container",
+                                                  "height": 32,
+                                                  "stroke": "$border-strong",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-item-active",
+                                                  "cornerRadius": "$radius-control",
+                                                  "padding": [
+                                                    0,
+                                                    "$space-tight"
+                                                  ],
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "whFpo",
+                                                      "name": "字槽",
+                                                      "padding": [
+                                                        0,
+                                                        0,
+                                                        "$space-micro",
+                                                        0
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "WGx7M",
+                                                          "name": "字",
+                                                          "fill": "$text-primary",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-caption",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
+                                                          "content": "日间"
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "v92JF",
+                                                  "name": "选项 · 夜间",
+                                                  "width": "fill_container",
+                                                  "height": 32,
+                                                  "stroke": "$border-subtle",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "fill": "$bg-workspace",
+                                                  "cornerRadius": "$radius-control",
+                                                  "padding": [
+                                                    0,
+                                                    "$space-tight"
+                                                  ],
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "hxo1u",
+                                                      "name": "字槽",
+                                                      "padding": [
+                                                        0,
+                                                        0,
+                                                        "$space-micro",
+                                                        0
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "jH3Ig",
+                                                          "name": "字",
+                                                          "fill": "$text-secondary",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-caption",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.3333,
+                                                          "content": "夜间"
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
                                                 }
-                                              }
+                                              ]
                                             }
                                           ]
                                         },
@@ -67306,6 +68534,97 @@
                                                           "content": "终端"
                                                         }
                                                       }
+                                                    }
+                                                  ]
+                                                }
+                                              ]
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "JSaDC",
+                                              "name": "行 · 自动命名模型",
+                                              "width": "fill_container",
+                                              "height": 52,
+                                              "stroke": "$border-subtle",
+                                              "strokeWidth": {
+                                                "bottom": 1
+                                              },
+                                              "justifyContent": "space_between",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "frame",
+                                                  "id": "BqSvE",
+                                                  "name": "设置项标题对齐槽",
+                                                  "padding": [
+                                                    0,
+                                                    0,
+                                                    "$space-micro",
+                                                    0
+                                                  ],
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "text",
+                                                      "id": "lm88G",
+                                                      "name": "设置项标题",
+                                                      "fill": "$text-primary",
+                                                      "fontFamily": "Source Han Sans CN",
+                                                      "fontSize": "$font-body",
+                                                      "fontWeight": "normal",
+                                                      "lineHeight": 1.5,
+                                                      "content": "自动命名模型"
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "Zvx93",
+                                                  "name": "无框自动命名模型触发器",
+                                                  "height": 28,
+                                                  "gap": "$space-inline",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "oiq06",
+                                                      "name": "自动命名模型名组",
+                                                      "gap": "$space-detail",
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "RtGYz",
+                                                          "name": "自动命名策略",
+                                                          "fill": "$text-primary",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-ui",
+                                                          "fontWeight": "500",
+                                                          "lineHeight": 1.4286,
+                                                          "content": "跟随默认"
+                                                        },
+                                                        {
+                                                          "type": "text",
+                                                          "id": "ZgOC6",
+                                                          "name": "生效模型名",
+                                                          "fill": "$text-secondary",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-ui",
+                                                          "fontWeight": "normal",
+                                                          "lineHeight": 1.4286,
+                                                          "content": "DeepSeek V4.1 Flash"
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "type": "icon",
+                                                      "id": "O7C2sv",
+                                                      "name": "自动命名模型下拉箭头",
+                                                      "width": 14,
+                                                      "height": 14,
+                                                      "library": "lucide",
+                                                      "icon": "chevron-down",
+                                                      "fill": "$text-muted"
                                                     }
                                                   ]
                                                 }
@@ -74664,7 +75983,7 @@
                                         {
                                           "type": "frame",
                                           "id": "TYlpN",
-                                          "name": "区块 1 · 新会话默认模型",
+                                          "name": "区块 1 · 默认模型",
                                           "width": "fill_container",
                                           "stroke": "$border-subtle",
                                           "layout": "vertical",
@@ -74709,7 +76028,7 @@
                                                       "fontSize": "$font-body",
                                                       "fontWeight": "600",
                                                       "lineHeight": 1.5,
-                                                      "content": "新会话默认模型"
+                                                      "content": "默认模型"
                                                     }
                                                   ]
                                                 },
@@ -75995,7 +77314,7 @@
                                         {
                                           "type": "frame",
                                           "id": "XuU3q",
-                                          "name": "区块 1 · 新会话默认模型",
+                                          "name": "区块 1 · 默认模型",
                                           "width": "fill_container",
                                           "stroke": "$border-subtle",
                                           "layout": "vertical",
@@ -76040,7 +77359,7 @@
                                                       "fontSize": "$font-body",
                                                       "fontWeight": "600",
                                                       "lineHeight": 1.5,
-                                                      "content": "新会话默认模型"
+                                                      "content": "默认模型"
                                                     }
                                                   ]
                                                 },
@@ -89267,6 +90586,7 @@
                                           "id": "xogEM",
                                           "name": "菜单分隔容器",
                                           "width": "fill_container",
+                                          "layout": "vertical",
                                           "padding": [
                                             "$space-micro",
                                             "$space-tight"
@@ -125825,17 +127145,6 @@
                                               ]
                                             }
                                           ]
-                                        },
-                                        {
-                                          "id": "fLepE",
-                                          "type": "ref",
-                                          "ref": "PP59g",
-                                          "name": "按钮 · 管理",
-                                          "descendants": {
-                                            "wkufn": {
-                                              "content": "管理"
-                                            }
-                                          }
                                         }
                                       ]
                                     },
@@ -125857,6 +127166,37 @@
                                           "layout": "vertical",
                                           "gap": "$space-group",
                                           "children": [
+                                            {
+                                              "type": "frame",
+                                              "id": "WZZAg",
+                                              "name": "列表操作工具栏",
+                                              "width": "fill_container",
+                                              "height": 32,
+                                              "padding": [
+                                                0,
+                                                "$space-component"
+                                              ],
+                                              "justifyContent": "end",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "id": "i4VFX",
+                                                  "type": "ref",
+                                                  "ref": "PP59g",
+                                                  "name": "按钮 · 管理",
+                                                  "descendants": {
+                                                    "QB2pH": {
+                                                      "icon": "list-checks",
+                                                      "fill": "$text-secondary"
+                                                    },
+                                                    "wkufn": {
+                                                      "content": "管理",
+                                                      "fill": "$text-secondary"
+                                                    }
+                                                  }
+                                                }
+                                              ]
+                                            },
                                             {
                                               "type": "frame",
                                               "id": "TRZBU",
@@ -126097,7 +127437,7 @@
                                   "name": "会话右键菜单浮层",
                                   "width": 200,
                                   "x": 728,
-                                  "y": 190,
+                                  "y": 246,
                                   "layoutPosition": "absolute",
                                   "padding": 6,
                                   "children": [
@@ -126162,6 +127502,57 @@
                                         },
                                         {
                                           "type": "frame",
+                                          "id": "t4E24",
+                                          "name": "菜单项 · AI 重命名",
+                                          "width": "fill_container",
+                                          "height": 32,
+                                          "cornerRadius": "$radius-control",
+                                          "gap": "$space-inline",
+                                          "padding": [
+                                            0,
+                                            "$space-inline"
+                                          ],
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "icon",
+                                              "id": "HM1A5",
+                                              "name": "菜单图标",
+                                              "width": 16,
+                                              "height": 16,
+                                              "library": "lucide",
+                                              "icon": "sparkles",
+                                              "fill": "$text-secondary"
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "q7hYU7",
+                                              "name": "菜单文字对齐槽",
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "fLHAq",
+                                                  "name": "菜单文字",
+                                                  "fill": "$text-primary",
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-ui",
+                                                  "fontWeight": "normal",
+                                                  "lineHeight": 1.4286,
+                                                  "content": "AI 重命名"
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "frame",
                                           "id": "J7K2wU",
                                           "name": "菜单项 · 管理",
                                           "width": "fill_container",
@@ -126216,6 +127607,7 @@
                                           "id": "fsraI",
                                           "name": "菜单分隔容器",
                                           "width": "fill_container",
+                                          "layout": "vertical",
                                           "padding": [
                                             2,
                                             "$space-inline"

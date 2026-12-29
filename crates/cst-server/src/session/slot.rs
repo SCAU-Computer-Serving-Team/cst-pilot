@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
@@ -340,6 +340,50 @@ pub struct AutoRetrySnapshot {
     pub in_flight: bool,
 }
 
+fn display_title_for_session(session: &AgentSession) -> String {
+    if let Some(name) = session.session_name() {
+        let trimmed = name.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
+        }
+    }
+    let first_text = session.with_session_manager(|sm| {
+        sm.get_entries().into_iter().find_map(|entry| {
+            let pi_session::SessionEntry::Message(m) = entry else {
+                return None;
+            };
+            let AgentMessage::User(u) = m.message else {
+                return None;
+            };
+            let raw = match u.content {
+                pi_ai::UserContent::Text(s) => s,
+                pi_ai::UserContent::Blocks(blocks) => blocks
+                    .into_iter()
+                    .filter_map(|b| match b {
+                        pi_ai::UserContentBlock::Text(tc) => Some(tc.text),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            };
+            let cleaned = super::normalize_session_title_source(&raw);
+            (!cleaned.is_empty()).then(|| cleaned.chars().take(160).collect::<String>())
+        })
+    });
+    first_text.unwrap_or_else(|| "新对话".to_owned())
+}
+
+/// Payload passed to the server-level automatic session naming hook on the first normal `AgentEnd`.
+#[derive(Debug, Clone)]
+pub struct AutoTitleTrigger {
+    pub session_id: String,
+    pub manual_gen_before: u64,
+    pub branch: Vec<SessionEntry>,
+    pub fallback_title: String,
+}
+
+pub type AutoTitleTriggerFn = Arc<dyn Fn(AutoTitleTrigger) + Send + Sync>;
+
 /// Single active session instance inside `SessionPool`.
 pub struct SessionSlot {
     pub id: String,
@@ -356,6 +400,8 @@ pub struct SessionSlot {
     disable_runbook_exec: bool,
     has_custom_runbook_executor: bool,
     auto_retry: Arc<Mutex<Option<AutoRetrySnapshot>>>,
+    manual_name_gen: Arc<AtomicU64>,
+    auto_title_claimed: Arc<AtomicBool>,
     last_touched: AtomicU64,
     active_leases: AtomicUsize,
     unsubscribers: Mutex<Vec<UnsubscribeFn>>,
@@ -381,6 +427,7 @@ impl SessionSlot {
         runbook_steps: PlanStepCoordinator,
         disable_runbook_exec: bool,
         has_custom_runbook_executor: bool,
+        on_auto_title: Option<AutoTitleTriggerFn>,
     ) -> Result<Arc<Self>, String> {
         let session = hosted.session().clone();
         bitlocker.bind_session(session.clone());
@@ -445,6 +492,15 @@ impl SessionSlot {
         let search_for_session = search_index;
         let auto_retry: Arc<Mutex<Option<AutoRetrySnapshot>>> = Arc::new(Mutex::new(None));
         let auto_retry_for_session = auto_retry.clone();
+        let manual_name_gen = Arc::new(AtomicU64::new(0));
+        let manual_name_gen_for_session = manual_name_gen.clone();
+        let initially_claimed = session.session_name().is_some()
+            || session.with_session_manager(|sm| {
+                crate::session::auto_title::session_has_completed_turn(&sm.get_entries())
+            });
+        let auto_title_claimed = Arc::new(AtomicBool::new(initially_claimed));
+        let auto_title_claimed_for_session = auto_title_claimed.clone();
+        let on_auto_title_for_session = on_auto_title;
         let context_monitor =
             ContextMonitor::new(id.clone(), &session, kit_root.join("app").join("skills"));
         let context_monitor_for_session = context_monitor.clone();
@@ -593,6 +649,41 @@ impl SessionSlot {
                     }),
                 );
             }
+
+            if let AgentSessionEvent::AgentEnd {
+                messages,
+                will_retry,
+            } = &event
+                && !*will_retry
+                && let Some(ref trigger_fn) = on_auto_title_for_session
+            {
+                let ended_normally = messages
+                    .iter()
+                    .rev()
+                    .find_map(|m| match m {
+                        AgentMessage::Assistant(a) => Some(a.stop_reason == StopReason::Stop),
+                        _ => None,
+                    })
+                    .unwrap_or(false);
+                if ended_normally
+                    && hosted_for_session.session().session_name().is_none()
+                    && auto_title_claimed_for_session
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                {
+                    let sess = hosted_for_session.session();
+                    let branch = sess.with_session_manager(|sm| sm.get_branch(None));
+                    let fallback_title =
+                        crate::aux_llm::redact_sensitive_text(&display_title_for_session(sess));
+                    let manual_gen_before = manual_name_gen_for_session.load(Ordering::Acquire);
+                    trigger_fn(AutoTitleTrigger {
+                        session_id: id_for_session.clone(),
+                        manual_gen_before,
+                        branch,
+                        fallback_title,
+                    });
+                }
+            }
         }));
 
         Ok(Arc::new(Self {
@@ -610,10 +701,21 @@ impl SessionSlot {
             disable_runbook_exec,
             has_custom_runbook_executor,
             auto_retry,
+            manual_name_gen,
+            auto_title_claimed,
             last_touched: AtomicU64::new(initial_touch),
             active_leases: AtomicUsize::new(0),
             unsubscribers: Mutex::new(vec![unsub]),
         }))
+    }
+
+    pub fn mark_manually_named(&self) {
+        self.manual_name_gen.fetch_add(1, Ordering::AcqRel);
+        self.auto_title_claimed.store(true, Ordering::Release);
+    }
+
+    pub fn manual_name_gen(&self) -> u64 {
+        self.manual_name_gen.load(Ordering::Acquire)
     }
 
     pub fn session(&self) -> &AgentSession {
@@ -647,37 +749,7 @@ impl SessionSlot {
     /// Computes this session's canonical display title matching `SessionPool::list()`:
     /// explicit trimmed `SessionInfo.name` -> chronological first user message across all JSONL entries -> `"新对话"`.
     pub fn display_title(&self) -> String {
-        let session = self.session();
-        if let Some(name) = session.session_name() {
-            let trimmed = name.trim();
-            if !trimmed.is_empty() {
-                return trimmed.to_owned();
-            }
-        }
-        let first_text = session.with_session_manager(|sm| {
-            sm.get_entries().into_iter().find_map(|entry| {
-                let pi_session::SessionEntry::Message(m) = entry else {
-                    return None;
-                };
-                let AgentMessage::User(u) = m.message else {
-                    return None;
-                };
-                let raw = match u.content {
-                    pi_ai::UserContent::Text(s) => s,
-                    pi_ai::UserContent::Blocks(blocks) => blocks
-                        .into_iter()
-                        .filter_map(|b| match b {
-                            pi_ai::UserContentBlock::Text(tc) => Some(tc.text),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                };
-                let cleaned = super::normalize_session_title_source(&raw);
-                (!cleaned.is_empty()).then(|| cleaned.chars().take(160).collect::<String>())
-            })
-        });
-        first_text.unwrap_or_else(|| "新对话".to_owned())
+        display_title_for_session(self.session())
     }
 
     /// A retained session handle or any of these four conditions prevents LRU eviction:

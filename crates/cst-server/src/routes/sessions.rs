@@ -17,6 +17,7 @@ use crate::runbook::{
     resolve_or_find_exported_runbook_file, resolve_runbook_card, validate_and_open_runbook,
 };
 use crate::session::attachments::{is_valid_session_id_key, is_valid_sha256_hex};
+use crate::session::auto_title::TitleGenerationMode;
 use crate::session::events::browser_json_value;
 use crate::session::inbox::{Delivery, QueueEdit};
 use crate::session::interactions::UiRespondError;
@@ -1011,6 +1012,167 @@ pub async fn handle_sessions_route(
             )
             .await?;
         return Ok(Some(json_response(StatusCode::OK, &result, method)));
+    }
+
+    if suffix == "reset-title" && *method == Method::POST {
+        if !raw_body.iter().all(|b| b.is_ascii_whitespace()) {
+            let body = read_json_body(raw_body, 16 * 1024)?;
+            let Some(obj) = body.as_object() else {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "请求参数无效",
+                ));
+            };
+            if !obj.is_empty() {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "AI 重命名接口不接受额外参数",
+                ));
+            }
+        }
+        let idem_key = match headers.get("idempotency-key").and_then(|v| v.to_str().ok()) {
+            Some(raw) if is_valid_idempotency_key(raw) => Some(raw.to_owned()),
+            Some(_) => {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "缺少有效的去重键",
+                ));
+            }
+            None => None,
+        };
+
+        let initial_admission = state
+            .mode
+            .admit_write(caller, Some(state.host.kit().activity_gate()))
+            .await
+            .map_err(ApiError::from)?;
+        let initial_epoch = initial_admission.channel_epoch();
+        let (mode_guard, _activity_lease) = initial_admission.into_parts();
+
+        let id_owned = id.to_owned();
+        let run_reset = async |acceptance: Option<
+            tokio::sync::OwnedRwLockReadGuard<crate::mode::ModeState>,
+        >|
+               -> Result<Value, ApiError> {
+            drop(acceptance);
+            let slot = state
+                .pool
+                .open_saved(&id_owned)
+                .await
+                .map_err(ApiError::from)?;
+            let branch = slot
+                .session()
+                .with_session_manager(|sm| sm.get_branch(None));
+            drop(slot);
+
+            let settings_mgr = state
+                .pool
+                .refresh_services()
+                .await
+                .map_err(ApiError::from)?;
+            let invalid = state
+                .pool
+                .invalid_auth
+                .lock()
+                .expect("invalid_auth lock")
+                .clone();
+
+            let cancel = state.server_stop.child_token();
+            let _cancel_guard = cancel.clone().drop_guard();
+            let (gen_result, invoked_provider) = tokio::select! {
+                biased;
+                _ = conn_cancel.cancelled() => {
+                    cancel.cancel();
+                    return Err(ApiError::new(
+                        StatusCode::CONFLICT,
+                        "cancelled",
+                        "已取消本次生成。",
+                    ));
+                }
+                res = state.auto_title.generate_for_branch(
+                    &branch,
+                    TitleGenerationMode::Manual,
+                    &settings_mgr,
+                    &invalid,
+                    cancel.clone(),
+                ) => res,
+            };
+
+            if invoked_provider.as_deref() == Some("cstoa")
+                && state.host.auth().invalidate_provider_account("cstoa")
+            {
+                state.pool.global_events.publish(
+                    "state",
+                    &json!({
+                        "type": "quota_changed",
+                        "providerId": "cstoa",
+                    }),
+                );
+            }
+
+            let output = gen_result.map_err(|err| {
+                ApiError::new(err.http_status(), err.code(), err.user_facing_reason())
+            })?;
+
+            let _guard = state.locks.lock(format!("session:{id_owned}")).await;
+            let _commit_admission = state
+                .mode
+                .admit_write_at_epoch(
+                    caller,
+                    Some(state.host.kit().activity_gate()),
+                    initial_epoch,
+                )
+                .await
+                .map_err(ApiError::from)?;
+            let live_slot = state
+                .pool
+                .open_saved(&id_owned)
+                .await
+                .map_err(ApiError::from)?;
+            let updated_name = state
+                .pool
+                .rename_session(&live_slot, &output.title)
+                .map_err(ApiError::from)?;
+            Ok(json!({
+                "id": id_owned,
+                "name": updated_name,
+                "retried": output.retried,
+                "truncated": output.truncated,
+            }))
+        };
+
+        let payload = if let Some(key) = idem_key {
+            let signature = crate::session::receipts::compute_request_signature(
+                method.as_str(),
+                pathname,
+                &json!({}),
+            );
+            state
+                .pool
+                .receipts
+                .once_value_with_acceptance_clearing_on_err(
+                    &key,
+                    &signature,
+                    mode_guard,
+                    || async move {
+                        run_reset(None).await.map_err(|api_err| {
+                            crate::session::receipts::ReceiptError::StructuredAction {
+                                status: api_err.status.as_u16(),
+                                code: api_err.code,
+                                message: api_err.message,
+                            }
+                        })
+                    },
+                )
+                .await
+                .map_err(ApiError::from)?
+        } else {
+            run_reset(Some(mode_guard)).await?
+        };
+        return Ok(Some(json_response(StatusCode::OK, &payload, method)));
     }
 
     if suffix == "fork" && *method == Method::POST {

@@ -11,6 +11,7 @@ import {
 	PanelLeft,
 	Search,
 	Settings,
+	Sparkles,
 	SquarePen,
 } from "lucide-react";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -40,6 +41,7 @@ const ICONS: Record<PaletteIcon, typeof Search> = {
 	"git-branch": GitBranch,
 	"minimize-2": Minimize2,
 	"git-fork": GitFork,
+	sparkles: Sparkles,
 	"square-pen": SquarePen,
 	"layout-dashboard": LayoutDashboard,
 	history: History,

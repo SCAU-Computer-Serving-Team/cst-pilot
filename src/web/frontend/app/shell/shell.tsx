@@ -895,15 +895,8 @@ export function Sidebar({
 										active={management.managing}
 										allSelected={management.allSelected}
 										hasItems={sessions.length > 0}
-										selectedCount={management.count}
 										busy={management.busy}
 										onToggleAll={management.toggleAll}
-										onDelete={management.count > 0 ? () => management.requestDelete() : undefined}
-										onFinish={() => {
-											setMenu(null);
-											management.finish();
-											topRef.current?.querySelector<HTMLElement>(".sidebar-new")?.focus();
-										}}
 									/>
 								</div>
 								<div

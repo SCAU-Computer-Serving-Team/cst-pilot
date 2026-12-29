@@ -157,6 +157,9 @@ impl AppShell {
                     .detach();
                 }
             }
+            AllSessionsEvent::AiRenameSessions(ids) => {
+                self.trigger_ai_rename_sessions(ids.clone(), window, cx);
+            }
             AllSessionsEvent::Notice(msg) => {
                 self.show_top_notice(msg.clone(), cx);
             }

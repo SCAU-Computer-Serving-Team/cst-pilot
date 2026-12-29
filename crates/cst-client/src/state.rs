@@ -953,6 +953,67 @@ pub struct VoiceStreamChunkDto {
     pub is_final: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoNamingModelRefDto {
+    pub provider: String,
+    pub model_id: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoNamingEffectiveModelDto {
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub model_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub provider_name: String,
+    #[serde(default)]
+    pub available: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoNamingSettingsDto {
+    #[serde(default)]
+    pub model: Option<AutoNamingModelRefDto>,
+    #[serde(default)]
+    pub following_default: bool,
+    #[serde(default)]
+    pub effective_model: AutoNamingEffectiveModelDto,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetSessionTitleResultDto {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub retried: bool,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TitleGenerationFailedEventDto {
+    #[serde(default)]
+    pub seq: u64,
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub automatic: bool,
+}
+
 /// Immutable, `Arc`-shared client state snapshot published by the background Tokio reducer.
 #[derive(Debug, Clone)]
 pub struct ClientSnapshot {
@@ -960,12 +1021,15 @@ pub struct ClientSnapshot {
     pub web_search_revision: u64,
     pub capture_settings_revision: u64,
     pub voice_settings_revision: u64,
+    pub auto_naming_settings_revision: u64,
+    pub title_failure_revision: u64,
     pub voice_package_revision: u64,
     pub voice_package_status: Option<Arc<VoicePackageStatusDto>>,
     pub capture_revision: u64,
     pub connected: bool,
     pub reconnecting: bool,
     pub channel_mode: ChannelModeDto,
+    pub channel_mode_revision: u64,
     pub version: String,
     pub elevated: Option<bool>,
     pub commands: Arc<Vec<String>>,
@@ -985,6 +1049,8 @@ pub struct ClientSnapshot {
     /// dual-Ctrl shots never overwrite each other before the UI loop wakes (`P1-16`).
     pub capture_events: Arc<Vec<(u64, Arc<Value>)>>,
     pub last_capture_event: Option<Arc<Value>>,
+    /// Bounded FIFO queue of background `title_generation_failed` SSE notifications.
+    pub title_generation_failures: Arc<Vec<TitleGenerationFailedEventDto>>,
 }
 
 impl Default for ClientSnapshot {
@@ -994,12 +1060,15 @@ impl Default for ClientSnapshot {
             web_search_revision: 0,
             capture_settings_revision: 0,
             voice_settings_revision: 0,
+            auto_naming_settings_revision: 0,
+            title_failure_revision: 0,
             voice_package_revision: 0,
             voice_package_status: None,
             capture_revision: 0,
             connected: false,
             reconnecting: false,
             channel_mode: ChannelModeDto::AppActive,
+            channel_mode_revision: 0,
             version: String::new(),
             elevated: None,
             commands: Arc::new(Vec::new()),
@@ -1017,6 +1086,7 @@ impl Default for ClientSnapshot {
             last_oauth_event: None,
             capture_events: Arc::new(Vec::new()),
             last_capture_event: None,
+            title_generation_failures: Arc::new(Vec::new()),
         }
     }
 }

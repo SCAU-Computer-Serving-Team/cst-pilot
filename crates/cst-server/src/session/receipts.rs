@@ -35,6 +35,11 @@ pub enum ReceiptError {
     Corrupted(String),
     Storage(StorageError),
     Action(String),
+    StructuredAction {
+        status: u16,
+        code: &'static str,
+        message: String,
+    },
 }
 
 impl ReceiptError {
@@ -49,7 +54,8 @@ impl std::fmt::Display for ReceiptError {
             Self::InvalidKey(msg)
             | Self::Conflict(msg)
             | Self::Corrupted(msg)
-            | Self::Action(msg) => f.write_str(msg),
+            | Self::Action(msg)
+            | Self::StructuredAction { message: msg, .. } => f.write_str(msg),
             Self::Storage(err) => write!(f, "{err}"),
         }
     }
@@ -181,6 +187,40 @@ impl MutationReceipts {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<Value, ReceiptError>>,
     {
+        self.once_value_inner(key, signature, acceptance, false, action)
+            .await
+    }
+
+    /// Like [`Self::once_value_with_acceptance`], but removes the `started` receipt file when
+    /// `action` returns an explicit pre-commit `Err`, allowing safe retry with the same key while
+    /// preserving uncertain-state conflict protection on abrupt cancellation/crash.
+    pub(crate) async fn once_value_with_acceptance_clearing_on_err<G, F, Fut>(
+        &self,
+        key: &str,
+        signature: &str,
+        acceptance: G,
+        action: F,
+    ) -> Result<Value, ReceiptError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<Value, ReceiptError>>,
+    {
+        self.once_value_inner(key, signature, acceptance, true, action)
+            .await
+    }
+
+    async fn once_value_inner<G, F, Fut>(
+        &self,
+        key: &str,
+        signature: &str,
+        acceptance: G,
+        clear_started_on_err: bool,
+        action: F,
+    ) -> Result<Value, ReceiptError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<Value, ReceiptError>>,
+    {
         if !is_valid_idempotency_key(key) {
             return Err(ReceiptError::InvalidKey("缺少有效的去重键".to_owned()));
         }
@@ -252,7 +292,21 @@ impl MutationReceipts {
                 .map_err(ReceiptError::Storage)?;
 
             drop(acceptance);
-            let result = action().await?;
+            let result = match action().await {
+                Ok(val) => val,
+                Err(err) => {
+                    if clear_started_on_err {
+                        let path = file.clone();
+                        let _ = tokio::task::spawn_blocking(move || match fs::remove_file(&path) {
+                            Ok(()) => Ok(()),
+                            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                            Err(e) => Err(e),
+                        })
+                        .await;
+                    }
+                    return Err(err);
+                }
+            };
             let done = ReceiptRecord::<Value> {
                 signature: signature.to_owned(),
                 status: ReceiptStatus::Done,

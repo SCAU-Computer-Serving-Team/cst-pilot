@@ -1,7 +1,7 @@
 import { type RefObject, useEffect, useRef } from "react";
 
 const overlays =
-	".composer-popover, .sidebar-account-popover, .chat-more-popover, .login-provider-popover, .export-select-popover, .tree-filter-popover, .settings-default-popover, .settings-provider-popover, .settings-protocol-popover, .context-panel, .command-suggestions, .palette-modal";
+	".composer-popover, .sidebar-account-popover, .chat-more-popover, .login-provider-popover, .export-select-popover, .tree-filter-popover, .settings-default-popover, .settings-provider-popover, .settings-protocol-popover, .settings-autonaming-menu, .context-panel, .command-suggestions, .palette-modal";
 
 type DismissEntry = {
 	id: symbol;
@@ -49,7 +49,8 @@ export function handleEscapeDismiss(
 		event.defaultPrevented ||
 		event.isComposing ||
 		event.keyCode === 229 ||
-		!dismissStack.length
+		!dismissStack.length ||
+		(typeof document !== "undefined" && document.querySelector("dialog[open]"))
 	) {
 		return false;
 	}
