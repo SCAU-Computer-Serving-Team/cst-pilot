@@ -213,8 +213,12 @@ impl AppShell {
                     self.login_return_route = self.route;
                 }
                 self.sidebar_presence = TransitionState::default();
-                self.set_banner_hovered(true, self.error_banner_timer.generation(), false, cx);
-                self.set_banner_hovered(false, self.notice_banner_timer.generation(), false, cx);
+                let err_gen = self.error_banner_timer.generation();
+                let notice_gen = self.notice_banner_timer.generation();
+                self.set_banner_hovered(true, err_gen, false, cx);
+                self.set_banner_focused(true, err_gen, false, cx);
+                self.set_banner_hovered(false, notice_gen, false, cx);
+                self.set_banner_focused(false, notice_gen, false, cx);
                 self.login_view.update(cx, |view, cx| {
                     view.set_active(route == ShellRoute::Login, cx)
                 });

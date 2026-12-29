@@ -412,17 +412,28 @@ pub(crate) fn render_selectable_tool_notice_line(
         )
 }
 
-/// Computes label column width (`72px` when <= 4 chars, or scaled up to `180px`, matching `.pen`).
+/// Estimates display width of a `12px` (`$font-caption`) field label in logical pixels.
+fn estimate_caption_label_px(label: &str) -> f32 {
+    label
+        .chars()
+        .map(|c| if c.is_ascii() { 6.0 } else { 12.2 })
+        .sum()
+}
+
+/// Computes aligned label column width matching `cst-pilot-desktop.pen`:
+/// `72px` for `<= 3` CJK chars (`E9dWo9`), `84px` for `4` CJK chars (`VM8ko`/`VwO1J`),
+/// and bounded up to `112px` (`100px` for `C:\pagefile.sys` in `cvs70 > BMZLr`).
 pub(crate) fn aligned_label_col_px<'a>(rows: impl IntoIterator<Item = &'a FieldRow>) -> f32 {
-    let max_chars = rows
+    let max_w = rows
         .into_iter()
-        .map(|r| r.label.chars().count())
-        .max()
-        .unwrap_or(4);
-    if max_chars <= 4 {
+        .map(|r| estimate_caption_label_px(r.label.trim()))
+        .fold(0.0_f32, f32::max);
+    if max_w <= 38.0 {
         72.0
+    } else if max_w <= 54.0 {
+        84.0
     } else {
-        ((max_chars as f32) * 13.5 + 16.0).clamp(84.0, 180.0)
+        (max_w + 10.0).ceil().clamp(84.0, 112.0)
     }
 }
 
@@ -504,7 +515,8 @@ pub(crate) fn render_special_details_section_with_kbd<V: 'static>(
     let fields = fields
         .iter()
         .filter(|row| !row.label.trim().is_empty() && !row.value.trim().is_empty());
-    let has_details = fields.clone().next().is_some() || !errors.is_empty() || has_raw;
+    let has_details =
+        call_capsule.is_some() || fields.clone().next().is_some() || !errors.is_empty() || has_raw;
     if left_footer.is_none() && !has_details {
         return None;
     }
@@ -610,7 +622,8 @@ pub(crate) fn render_special_details_section_with_kbd<V: 'static>(
 
                 if fields.clone().next().is_some() {
                     let label_w = aligned_label_col_px(fields.clone());
-                    let mut rows_col = div().w_full().flex().flex_col().gap(space::TIGHT);
+                    let tabular = motion::tabular_nums_features();
+                    let mut rows_col = div().w_full().flex().flex_col().gap(space::XS);
                     for (row_idx, row) in fields.enumerate() {
                         let label_div = apply_scale(div(), scale::CAPTION)
                             .w(px(label_w))
@@ -620,7 +633,7 @@ pub(crate) fn render_special_details_section_with_kbd<V: 'static>(
                             .flex_1()
                             .min_w_0()
                             .pb(space::MICRO)
-                            .font_family(mono_family.clone())
+                            .font_features(tabular.clone())
                             .text_color(palette.text_primary);
                         rows_col = rows_col.child(
                             div()

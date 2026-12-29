@@ -152,14 +152,13 @@ pub struct QueueBarMotionProps<'a> {
 }
 
 /// Exact outer height (px) of the queue container + its `space::MD` bottom spacer
-/// inside the composer reveal slot (`24px` header + `32px * n` rows + `4px` pb + `1px` border + `12px` spacer).
+/// inside the composer reveal slot (`24px` header + `32px * n` rows + `1px` border + `12px` spacer).
 pub fn expected_queue_slot_height(item_count: usize) -> f32 {
     if item_count == 0 {
         0.0
     } else {
         f32::from(height::INLINE)
             + f32::from(height::CONTROL) * item_count as f32
-            + f32::from(space::XS)
             + 1.0
             + f32::from(space::MD)
     }
@@ -414,7 +413,6 @@ pub fn render_queue_bar(
         .test_support()
         .a11y_region("composer-queue-bar-rneha", "排队消息栏")
         .relative()
-        .pb(space::XS)
         .border_b_1()
         .border_color(palette.border_subtle)
         .flex()
@@ -429,6 +427,7 @@ pub fn render_queue_bar(
 
     let mut header_row = apply_scale(div(), scale::CAPTION_MEDIUM)
         .h(height::INLINE)
+        .px(space::XS)
         .flex()
         .items_center()
         .justify_between()
@@ -912,7 +911,7 @@ pub fn render_queue_bar(
                 .justify_center()
                 .child(
                     Icon::new(IconName::GripVertical)
-                        .size(px(13.0))
+                        .size(px(14.0))
                         .text_color(palette.text_muted),
                 )
         } else {
@@ -932,7 +931,7 @@ pub fn render_queue_bar(
                         .opacity(grip_op)
                         .child(
                             Icon::new(IconName::GripVertical)
-                                .size(px(13.0))
+                                .size(px(14.0))
                                 .text_color(palette.text_muted)
                                 .transform(Transformation::scale(size(grip_s, grip_s))),
                         ),
@@ -1015,6 +1014,8 @@ pub fn render_queue_bar(
                 .top(flip_y + enter_dy)
                 .opacity(row_opacity)
                 .h(height::CONTROL)
+                .pl(space::XS)
+                .pr(space::MICRO)
                 .border_t_1()
                 .border_color(palette.border_subtle)
                 .flex()

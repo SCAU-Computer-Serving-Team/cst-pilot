@@ -6,9 +6,10 @@ use std::time::{Duration, Instant};
 
 use cst_client::SharedImageHandle;
 use gpui::{
-    Bounds, ClipboardItem, CursorStyle, Entity, FontWeight, Image, ImageFormat, ImageSource,
-    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    Pixels, Point, RenderImage, ScrollDelta, ScrollEvent, Size, StyledImage as _,
+    Bounds, BoxShadow, ClipboardItem, CursorStyle, Entity, FontWeight, Image, ImageFormat,
+    ImageSource, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ObjectFit, Pixels, Point, RenderImage, ScrollDelta, ScrollEvent, Size,
+    StyledImage as _, point,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::FocusTrapElement;
@@ -23,7 +24,9 @@ use serde_json::Value;
 
 use crate::accessibility::A11yElementExt as _;
 use crate::background::{FrostedGlassSpec, render_frosted_scrim};
-use crate::theme::{DesktopPalette, apply_scale, cjk_inline_label, motion, radius, scale, space};
+use crate::theme::{
+    DesktopPalette, apply_scale, cjk_inline_label, height, motion, radius, scale, space,
+};
 
 pub type LightboxActionCb = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -863,7 +866,7 @@ fn render_kv_row(
         .w_full()
         .flex()
         .items_start()
-        .gap(px(8.0))
+        .gap(px(10.0))
         .child(
             apply_scale(div(), scale::CAPTION)
                 .w(px(36.0))
@@ -912,7 +915,7 @@ fn render_env_context_card(
     }
 
     // Header (`ZK1jD`: left `[Layers] 附带环境信息`, right `[Copy 26×26]` + `[移出文本]`)
-    let mut right_actions = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
+    let mut right_actions = div().flex().items_center().gap(space::SM).flex_shrink_0();
     if ctx_opt.is_some() {
         if inert {
             right_actions = right_actions.child(
@@ -921,8 +924,6 @@ fn render_env_context_card(
                     .h(px(26.0))
                     .rounded(radius::CONTROL)
                     .bg(palette.bg_surface)
-                    .border_1()
-                    .border_color(palette.border_subtle)
                     .flex()
                     .items_center()
                     .justify_center()
@@ -974,13 +975,10 @@ fn render_env_context_card(
                         .test_support()
                         .a11y_button("lightbox-copy-env-btn", "复制附带环境文本")
                         .tab_index(0)
-                        .cursor_pointer()
                         .w(px(26.0))
                         .h(px(26.0))
                         .rounded(radius::CONTROL)
                         .bg(palette.bg_surface)
-                        .border_1()
-                        .border_color(palette.border_subtle)
                         .flex()
                         .items_center()
                         .justify_center()
@@ -1000,7 +998,6 @@ fn render_env_context_card(
                         .test_support()
                         .a11y_button("lightbox-strip-env-btn", "移出附带环境文本")
                         .tab_index(0)
-                        .cursor_pointer()
                         .h(px(26.0))
                         .px(px(8.0))
                         .rounded(radius::CONTROL)
@@ -1043,7 +1040,8 @@ fn render_env_context_card(
                         .text_color(palette.accent_ink),
                 )
                 .child(
-                    apply_scale(div(), scale::UI_MEDIUM)
+                    apply_scale(div(), scale::UI)
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(palette.text_primary)
                         .child(cjk_inline_label("附带环境信息")),
                 ),
@@ -1121,10 +1119,6 @@ fn render_env_context_card(
         .unwrap_or_default();
 
     let sys = ctx_val.get("systemState");
-    let os_summary = sys
-        .and_then(|v| v.get("osSummary"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
     let cpu_pct = sys
         .and_then(|v| v.get("cpuUsedPercent"))
         .and_then(Value::as_u64);
@@ -1152,14 +1146,15 @@ fn render_env_context_card(
     // Section 1: 前台窗口 (4-row KV table)
     let scale_pct = ((win_dpi as f64 / 96.0) * 100.0).round() as u32;
     let mut sec1 = div()
-        .pb(px(12.0))
+        .pb(px(10.0))
         .border_b_1()
         .border_color(palette.border_subtle)
         .flex()
         .flex_col()
         .gap(px(6.0))
         .child(
-            apply_scale(div(), scale::CAPTION_MEDIUM)
+            apply_scale(div(), scale::CAPTION)
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(palette.text_secondary)
                 .child(cjk_inline_label("前台窗口")),
         )
@@ -1185,13 +1180,12 @@ fn render_env_context_card(
     }
     body = body.child(sec1);
 
-    // Section 2: 无障碍文本摘要 (rounded `$bg-surface` box matching `BMALi`)
+    // Section 2: 无障碍文本摘要 (borderless `$bg-surface` box matching `xMH1G`)
     let mut ui_box = div()
         .w_full()
-        .p(px(10.0))
+        .px(px(10.0))
+        .py(space::SM)
         .rounded(radius::CONTROL)
-        .border_1()
-        .border_color(palette.border_subtle)
         .bg(palette.bg_surface)
         .flex()
         .flex_col()
@@ -1213,23 +1207,25 @@ fn render_env_context_card(
         }
     }
     let sec2 = div()
-        .pb(px(12.0))
+        .pb(px(10.0))
         .border_b_1()
         .border_color(palette.border_subtle)
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(6.0))
         .child(
-            apply_scale(div(), scale::CAPTION_MEDIUM)
+            apply_scale(div(), scale::CAPTION)
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(palette.text_secondary)
                 .child(cjk_inline_label("无障碍文本摘要")),
         )
         .child(ui_box);
     body = body.child(sec2);
 
-    // Section 3: 系统瞬时状态 (structured KV rows matching `BMALi` / `dEfYg`)
+    // Section 3: 系统瞬时状态 (3 structured KV rows matching `BMALi` / `dEfYg`: 负载 / 网络 / 屏幕)
     let mut sec3 = div().flex().flex_col().gap(px(6.0)).child(
-        apply_scale(div(), scale::CAPTION_MEDIUM)
+        apply_scale(div(), scale::CAPTION)
+            .font_weight(FontWeight::SEMIBOLD)
             .text_color(palette.text_secondary)
             .child(cjk_inline_label("系统瞬时状态")),
     );
@@ -1252,9 +1248,6 @@ fn render_env_context_card(
     }
     if !monitors.is_empty() {
         sec3 = sec3.child(render_kv_row("屏幕", monitors.join(" / "), true, palette));
-    }
-    if !os_summary.is_empty() {
-        sec3 = sec3.child(render_kv_row("系统", os_summary.to_owned(), false, palette));
     }
     body = body.child(sec3);
 
@@ -1588,6 +1581,8 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
     let close_cb: LightboxActionCb = Rc::new(on_close);
     let close_scrim = Rc::clone(&close_cb);
     let close_key = Rc::clone(&close_cb);
+    let close_btn_click = Rc::clone(&close_cb);
+    let close_btn_key = Rc::clone(&close_cb);
 
     let ui_scrim_click = ui_state.clone();
     let ui_scrim_move = ui_state.clone();
@@ -1772,13 +1767,13 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
             .child(SharedString::from(format!("{} / {total}", cur_index + 1)))
     });
 
-    // Left card: image canvas + floating `<` / `>` arrows + bottom toolbar (`RrXJk` / `zTG0b`)
+    // Left card: image canvas + floating `<` / `>` arrows + bottom toolbar (`ywDxv` / `AdSBr` / `zTG0b`)
     let stage_h = (f32::from(viewport_size.height) - if total > 1 { 126.0 } else { 88.0 })
         .clamp(240.0, 680.0);
     let drawer_reserve = if drawer_w > 1.0 { drawer_w + 16.0 } else { 0.0 };
     let fallback_stage_w =
         (f32::from(viewport_size.width) - 112.0 - drawer_reserve).clamp(180.0, 1080.0);
-    let fallback_stage_h = (stage_h - 66.0).clamp(160.0, 620.0);
+    let fallback_stage_h = (stage_h - 80.0).clamp(160.0, 600.0);
     let (stage_w, stage_h_inner) = match state_snap.stage_bounds.get() {
         Some(b) if f32::from(b.size.width) > 32.0 && f32::from(b.size.height) > 32.0 => {
             (f32::from(b.size.width), f32::from(b.size.height))
@@ -1964,7 +1959,6 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
                             .test_support()
                             .a11y_button("image-lightbox-retry-btn", "重新加载图片")
                             .tab_index(0)
-                            .cursor_pointer()
                             .h(px(28.0))
                             .px(space::MD)
                             .rounded(radius::CONTROL)
@@ -2036,7 +2030,9 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
         .min_h_0()
         .w_full()
         .rounded(radius::CONTROL)
-        .bg(palette.bg_workspace)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .bg(palette.bg_surface)
         .overflow_hidden()
         .cursor(stage_cursor)
         .flex()
@@ -2166,7 +2162,7 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
         let nav_cursor = if state_snap.dragging {
             CursorStyle::ClosedHand
         } else {
-            CursorStyle::PointingHand
+            CursorStyle::Arrow
         };
         let can_prev = on_prev.is_some();
         let prev_cb = on_prev.clone();
@@ -2180,8 +2176,8 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
                 .cursor(nav_cursor)
                 .absolute()
                 .left(px(12.0))
-                .w(px(34.0))
-                .h(px(34.0))
+                .w(height::CONTROL)
+                .h(height::CONTROL)
                 .rounded(radius::FULL)
                 .bg(palette.bg_elevated)
                 .border_1()
@@ -2227,8 +2223,8 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
                 .cursor(nav_cursor)
                 .absolute()
                 .right(px(12.0))
-                .w(px(34.0))
-                .h(px(34.0))
+                .w(height::CONTROL)
+                .h(height::CONTROL)
                 .rounded(radius::FULL)
                 .bg(palette.bg_elevated)
                 .border_1()
@@ -2289,7 +2285,6 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
             .test_support()
             .a11y_button("image-lightbox-zoom-fit-btn", "适应窗口")
             .tab_index(0)
-            .cursor_pointer()
             .h(px(28.0))
             .px(px(10.0))
             .rounded(radius::CONTROL)
@@ -2330,7 +2325,6 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
             .test_support()
             .a11y_button("image-lightbox-copy-btn", "复制图片")
             .tab_index(0)
-            .cursor_pointer()
             .h(px(28.0))
             .px(px(10.0))
             .rounded(radius::CONTROL)
@@ -2375,7 +2369,6 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
                 .test_support()
                 .a11y_button("image-lightbox-delete-btn", "删除当前图片")
                 .tab_index(0)
-                .cursor_pointer()
                 .h(px(28.0))
                 .px(px(10.0))
                 .rounded(radius::CONTROL)
@@ -2419,7 +2412,6 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
                 .test_support()
                 .a11y_button("image-lightbox-env-toggle-btn", "切换附带环境信息面板")
                 .tab_index(0)
-                .cursor_pointer()
                 .h(px(28.0))
                 .px(px(10.0))
                 .rounded(radius::CONTROL)
@@ -2472,15 +2464,15 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
         .rounded(radius::ROW)
         .border_1()
         .border_color(palette.border_subtle)
-        .bg(palette.bg_elevated)
+        .bg(palette.bg_workspace)
         .shadow(motion::scale_shadows(
             palette.craft_lift_shadows(),
             shadow_scale,
         ))
-        .p(px(12.0))
+        .p(space::LG)
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(space::LG)
         .overflow_hidden()
         .on_click(|_, _, cx| cx.stop_propagation())
         .child(image_stage)
@@ -2665,7 +2657,63 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
             scrim_progress,
             scale_factor,
             Vec::new(),
-        ));
+        ))
+        .child(
+            div()
+                .id("image-lightbox-close-btn")
+                .test_support()
+                .a11y_button("image-lightbox-close-btn", "关闭图片预览")
+                .tab_index(0)
+                .absolute()
+                .top(space::GROUP)
+                .right(space::GROUP)
+                .w(height::FIELD)
+                .h(height::FIELD)
+                .rounded(radius::FULL)
+                .bg(palette.bg_elevated)
+                .border_1()
+                .border_color(palette.border_subtle)
+                .shadow(motion::scale_shadows(
+                    vec![BoxShadow {
+                        color: palette.shadow_panel_sm,
+                        offset: point(px(0.0), px(2.0)),
+                        blur_radius: px(8.0),
+                        spread_radius: px(0.0),
+                        inset: false,
+                    }],
+                    shadow_scale,
+                ))
+                .opacity(0.01 + 0.99 * scrim_progress.clamp(0.0, 1.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(|s| s.bg(palette.bg_surface))
+                .active(|s| s.bg(palette.bg_workspace))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(move |_, w, cx| {
+                    cx.stop_propagation();
+                    close_btn_click(w, cx);
+                })
+                .on_key_down(move |ev: &KeyDownEvent, w, cx| {
+                    let mods = ev.keystroke.modifiers;
+                    if !mods.control
+                        && !mods.alt
+                        && !mods.platform
+                        && ev.keystroke.key.as_str() == "enter"
+                    {
+                        cx.stop_propagation();
+                        w.prevent_default();
+                        close_btn_key(w, cx);
+                    }
+                })
+                .child(
+                    Icon::new(IconName::X)
+                        .size(px(22.0))
+                        .text_color(palette.text_secondary),
+                ),
+        );
 
     scrim = scrim.child(card.focus_trap("image-lightbox-focus-trap", trap_focus));
     if state_snap.dragging {
@@ -2718,8 +2766,8 @@ pub fn render_image_lightbox_modal(
 
 /// Visual-only inert exit snapshot for [`render_image_lightbox_modal`] during `150ms` close fade-out.
 /// Preserves the exact visual tree of the last open frame (`counter_pill`, zoomed/panned image stage,
-/// `<`/`>` arrows, `28px` bottom toolbar, and full env drawer at its frozen `drawer_p`) so closing
-/// glides smoothly without jumping or flashing blank panels.
+/// `<`/`>` arrows, `32px` bottom toolbar, `40×40` close button, and full env drawer at its frozen
+/// `drawer_p`) so closing glides smoothly without jumping or flashing blank panels.
 #[allow(clippy::too_many_arguments)]
 pub fn render_image_lightbox_modal_inert(
     scrim_progress: f32,
@@ -2807,7 +2855,7 @@ pub fn render_image_lightbox_modal_inert(
     let drawer_reserve = if drawer_w > 1.0 { drawer_w + 16.0 } else { 0.0 };
     let fallback_stage_w =
         (f32::from(viewport_size.width) - 112.0 - drawer_reserve).clamp(180.0, 1080.0);
-    let fallback_stage_h = (stage_h - 66.0).clamp(160.0, 620.0);
+    let fallback_stage_h = (stage_h - 80.0).clamp(160.0, 600.0);
     let (stage_w, stage_h_inner) = match state_snap.stage_bounds.get() {
         Some(b) if f32::from(b.size.width) > 32.0 && f32::from(b.size.height) > 32.0 => {
             (f32::from(b.size.width), f32::from(b.size.height))
@@ -2856,7 +2904,9 @@ pub fn render_image_lightbox_modal_inert(
         .min_h_0()
         .w_full()
         .rounded(radius::CONTROL)
-        .bg(palette.bg_workspace)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .bg(palette.bg_surface)
         .overflow_hidden()
         .flex()
         .items_center()
@@ -2892,8 +2942,8 @@ pub fn render_image_lightbox_modal_inert(
                 div()
                     .absolute()
                     .left(px(12.0))
-                    .w(px(34.0))
-                    .h(px(34.0))
+                    .w(height::CONTROL)
+                    .h(height::CONTROL)
                     .rounded(radius::FULL)
                     .bg(palette.bg_elevated)
                     .border_1()
@@ -2916,8 +2966,8 @@ pub fn render_image_lightbox_modal_inert(
                 div()
                     .absolute()
                     .right(px(12.0))
-                    .w(px(34.0))
-                    .h(px(34.0))
+                    .w(height::CONTROL)
+                    .h(height::CONTROL)
                     .rounded(radius::FULL)
                     .bg(palette.bg_elevated)
                     .border_1()
@@ -2947,7 +2997,7 @@ pub fn render_image_lightbox_modal_inert(
         .border_color(palette.border_subtle)
         .bg(palette.bg_surface)
         .font_family(crate::theme::typography::MONO_FONT_FAMILY)
-        .text_color(palette.text_secondary)
+        .text_color(palette.text_primary)
         .flex()
         .items_center()
         .child(SharedString::from(file_size_text));
@@ -2974,20 +3024,8 @@ pub fn render_image_lightbox_modal_inert(
         .px(px(10.0))
         .rounded(radius::CONTROL)
         .border_1()
-        .border_color(if copied_image {
-            palette.status_success
-        } else if copy_image_failed {
-            palette.status_danger
-        } else {
-            palette.border_subtle
-        })
-        .bg(if copied_image {
-            palette.status_success_subtle
-        } else if copy_image_failed {
-            palette.status_danger_subtle
-        } else {
-            palette.bg_surface
-        })
+        .border_color(palette.border_subtle)
+        .bg(palette.bg_surface)
         .text_color(if copied_image {
             palette.status_success
         } else if copy_image_failed {
@@ -3007,10 +3045,8 @@ pub fn render_image_lightbox_modal_inert(
             .size(px(13.0))
             .text_color(if copied_image {
                 palette.status_success
-            } else if copy_image_failed {
-                palette.status_danger
             } else {
-                palette.text_secondary
+                palette.text_primary
             }),
         )
         .child(cjk_inline_label(if copied_image {
@@ -3053,7 +3089,8 @@ pub fn render_image_lightbox_modal_inert(
 
     let mut bottom_bar = div()
         .w_full()
-        .h(px(28.0))
+        .h(px(32.0))
+        .flex_shrink_0()
         .flex()
         .items_center()
         .justify_between()
@@ -3084,7 +3121,7 @@ pub fn render_image_lightbox_modal_inert(
                 })
                 .flex()
                 .items_center()
-                .gap(px(5.0))
+                .gap(px(6.0))
                 .child(
                     Icon::new(IconName::Layers)
                         .size(px(13.0))
@@ -3106,15 +3143,15 @@ pub fn render_image_lightbox_modal_inert(
         .rounded(radius::ROW)
         .border_1()
         .border_color(palette.border_subtle)
-        .bg(palette.bg_elevated)
+        .bg(palette.bg_workspace)
         .shadow(motion::scale_shadows(
             palette.craft_lift_shadows(),
             shadow_scale,
         ))
-        .p(px(12.0))
+        .p(space::LG)
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(space::LG)
         .overflow_hidden()
         .child(image_stage)
         .child(bottom_bar);
@@ -3194,7 +3231,38 @@ pub fn render_image_lightbox_modal_inert(
                 scrim_progress,
                 scale_factor,
                 Vec::new(),
-            )),
+            ))
+            .child(
+                div()
+                    .absolute()
+                    .top(space::GROUP)
+                    .right(space::GROUP)
+                    .w(height::FIELD)
+                    .h(height::FIELD)
+                    .rounded(radius::FULL)
+                    .bg(palette.bg_elevated)
+                    .border_1()
+                    .border_color(palette.border_subtle)
+                    .shadow(motion::scale_shadows(
+                        vec![BoxShadow {
+                            color: palette.shadow_panel_sm,
+                            offset: point(px(0.0), px(2.0)),
+                            blur_radius: px(8.0),
+                            spread_radius: px(0.0),
+                            inset: false,
+                        }],
+                        shadow_scale,
+                    ))
+                    .opacity(0.01 + 0.99 * scrim_progress.clamp(0.0, 1.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Icon::new(IconName::X)
+                            .size(px(22.0))
+                            .text_color(palette.text_secondary),
+                    ),
+            ),
     )
 }
 
@@ -3203,7 +3271,7 @@ mod tests {
     use super::*;
     use gpui::{
         AppContext as _, Context, CursorHideMode, InputEvent as _, Keystroke, Modifiers, Render,
-        TestAppContext, point,
+        TestAppContext,
     };
     use gpui_kit::test::TestWindowExt as _;
 

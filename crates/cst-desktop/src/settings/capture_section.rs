@@ -16,10 +16,13 @@ use gpui_kit::{
 use serde_json::{Value, json};
 
 use crate::accessibility::A11yElementExt as _;
+use crate::background::{FrostedGlassSpec, render_frosted_surface};
 use crate::theme::kbd_focus::{
     KbdDynamicBoundsTracker, KbdDynamicSpec, KbdRailPlacement, render_gliding_dynamic_indicator,
 };
-use crate::theme::{DesktopPalette, apply_scale, cjk_inline_label, motion, radius, scale, space};
+use crate::theme::{
+    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, motion, radius, scale, space,
+};
 
 pub type CapturePatchFn = Rc<dyn Fn(Value, &mut Window, &mut App)>;
 pub type CaptureRecordToggleFn = Rc<dyn Fn(&'static str, &mut Window, &mut App)>;
@@ -970,21 +973,25 @@ fn render_format_dropdown(
     let mut wrap = div().relative().child(trigger);
 
     if pop_p > 0.01 {
-        let mut menu = div()
-            .id("capture-format-menu")
-            .relative()
-            .occlude()
-            .w(px(156.0))
-            .p(px(4.0))
-            .rounded(radius::ROW)
-            .border_1()
-            .border_color(palette.border_subtle)
-            .bg(palette.bg_elevated)
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let transparency_enabled = DesktopThemeGlobal::current(cx).transparency_enabled;
+        let mut menu = render_frosted_surface(
+            "capture-format-menu",
+            FrostedGlassSpec::popover(palette).with_opacity(pop_p),
+            palette.bg_glass,
+            transparency_enabled,
+            window.scale_factor(),
+        )
+        .occlude()
+        .w(px(156.0))
+        .p(px(4.0))
+        .rounded(radius::ROW)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
         const FORMAT_ITEMS: [(&str, ImageFormat, &str); 3] = [
             ("png", ImageFormat::Png, "PNG"),
@@ -1064,7 +1071,7 @@ fn render_format_dropdown(
             pop_p,
             -6.0,
             window.scale_factor(),
-            palette.craft_lift_shadows(),
+            Vec::new(),
         );
         wrap = wrap.child(
             gpui::deferred(div().absolute().top(px(32.0)).right_0().child(pop_el))

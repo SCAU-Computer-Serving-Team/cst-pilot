@@ -63,7 +63,32 @@ impl AppShell {
         }
         if let Some(deadline) = timer.set_hovered(hovered, cx.background_executor().now()) {
             self.schedule_banner_dismiss(is_error, deadline, cx);
-        } else if timer.is_hovered() {
+        } else if timer.is_paused() {
+            *task = None;
+        }
+    }
+
+    pub(super) fn set_banner_focused(
+        &mut self,
+        is_error: bool,
+        generation: u64,
+        focused: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !is_error && self.workspace_error.is_some() {
+            return;
+        }
+        let (timer, task) = if is_error {
+            (&mut self.error_banner_timer, &mut self.error_dismiss_task)
+        } else {
+            (&mut self.notice_banner_timer, &mut self.notice_dismiss_task)
+        };
+        if timer.generation() != generation || timer.is_focused() == focused {
+            return;
+        }
+        if let Some(deadline) = timer.set_focused(focused, cx.background_executor().now()) {
+            self.schedule_banner_dismiss(is_error, deadline, cx);
+        } else if timer.is_paused() {
             *task = None;
         }
     }
@@ -74,7 +99,9 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         // The error replaces the notice hitbox. Unmounting it emits no leave.
-        self.set_banner_hovered(false, self.notice_banner_timer.generation(), false, cx);
+        let notice_gen = self.notice_banner_timer.generation();
+        self.set_banner_hovered(false, notice_gen, false, cx);
+        self.set_banner_focused(false, notice_gen, false, cx);
         self.workspace_error = Some(message.into());
         let deadline = self
             .error_banner_timer
@@ -201,6 +228,7 @@ impl AppShell {
                     palette,
                     transparency_enabled,
                     scale_factor,
+                    is_open.then_some(&self.error_banner_focus),
                     move |hovered, _, cx| {
                         ent_hover.update(cx, |this, cx| {
                             this.set_banner_hovered(true, generation, *hovered, cx)
@@ -210,11 +238,20 @@ impl AppShell {
                 .into_any_element(),
             )
         } else {
-            let actions: Vec<(SharedString, Option<overlays::NoticeActionFn>)> = if is_open {
+            while self.notice_action_focuses.len() < self.top_notice_actions.len() {
+                self.notice_action_focuses
+                    .push(cx.focus_handle().tab_stop(true));
+            }
+            let actions: Vec<(
+                SharedString,
+                Option<overlays::NoticeActionFn>,
+                Option<FocusHandle>,
+            )> = if is_open {
                 self.top_notice_actions
                     .iter()
-                    .cloned()
-                    .map(|act| {
+                    .enumerate()
+                    .map(|(idx, act)| {
+                        let act = act.clone();
                         let ent_act = entity.clone();
                         let cb: overlays::NoticeActionFn = match act.kind {
                             TopNoticeActionKind::UndoBranchSwitch {
@@ -303,14 +340,15 @@ impl AppShell {
                                 })
                             }
                         };
-                        (act.label, Some(cb))
+                        let action_focus = self.notice_action_focuses.get(idx).cloned();
+                        (act.label, Some(cb), action_focus)
                     })
                     .collect()
             } else {
                 cached_action_labels
                     .unwrap_or_default()
                     .into_iter()
-                    .map(|label| (label, None))
+                    .map(|label| (label, None, None))
                     .collect()
             };
             Some(
@@ -323,6 +361,8 @@ impl AppShell {
                     palette,
                     transparency_enabled,
                     scale_factor,
+                    is_open.then_some(&self.notice_banner_focus),
+                    window,
                     move |hovered, _, cx| {
                         ent_hover.update(cx, |this, cx| {
                             this.set_banner_hovered(false, generation, *hovered, cx)

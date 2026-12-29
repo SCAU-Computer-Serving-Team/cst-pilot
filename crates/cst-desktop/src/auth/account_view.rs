@@ -18,9 +18,40 @@ use crate::theme::kbd_focus::{KbdTone, use_dialog_action_nav};
 use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
 use crate::theme::{
     DesktopThemeGlobal, apply_scale, cjk_inline_label, height, layout, motion, radius,
-    render_subpage_header_xwjof, scale, space,
+    render_subpage_header_xwjof_optional_icon, scale, space,
 };
-use crate::workbench::model_picker::format_quota_balance;
+
+fn format_thousands_u64(n: u64) -> String {
+    let raw = n.to_string();
+    let mut out = String::with_capacity(raw.len() + raw.len() / 3);
+    for (idx, ch) in raw.chars().rev().enumerate() {
+        if idx > 0 && idx % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out.chars().rev().collect()
+}
+
+fn format_cstoa_credits(quota: &serde_json::Value) -> Option<String> {
+    if !quota
+        .get("supported")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    let balance = quota.get("balance").and_then(serde_json::Value::as_f64)?;
+    if !balance.is_finite() || balance < 0.0 {
+        return None;
+    }
+    if quota.get("provider").and_then(serde_json::Value::as_str) != Some("cstoa")
+        || quota.get("unit").and_then(serde_json::Value::as_str) != Some("credit")
+    {
+        return None;
+    }
+    Some(format!("{} 积分", format_thousands_u64(balance.round() as u64)))
+}
 
 #[derive(Debug, Clone)]
 pub enum AccountViewEvent {
@@ -143,13 +174,29 @@ impl AccountView {
         self.quota_task = Some(cx.spawn(async move |weak, cx| {
             // The account and quota endpoints share the upstream profile cache.
             let account = client.refresh_account().await;
-            let res = client.get_provider_quota("cstoa".into(), false).await;
+            let signed_in = client
+                .snapshot()
+                .account
+                .as_ref()
+                .is_some_and(|a| a.signed_in);
+            let res = if signed_in {
+                Some(client.get_provider_quota("cstoa".into(), false).await)
+            } else {
+                None
+            };
             let _ = weak.update(cx, |this, cx| {
                 this.quota_loading = false;
+                if !signed_in {
+                    this.profile_error = None;
+                    this.quota_text = None;
+                    this.quota_error = None;
+                    cx.notify();
+                    return;
+                }
                 this.profile_error = account.err().map(|err| err.to_string().into());
                 match res {
-                    Ok(val) => {
-                        this.quota_text = format_quota_balance(&val).map(SharedString::from);
+                    Some(Ok(val)) => {
+                        this.quota_text = format_cstoa_credits(&val).map(SharedString::from);
                         if this.quota_text.is_none() {
                             this.quota_error = val
                                 .get("reason")
@@ -157,9 +204,10 @@ impl AccountView {
                                 .map(SharedString::from);
                         }
                     }
-                    Err(err) => {
+                    Some(Err(err)) => {
                         this.quota_error = Some(SharedString::from(err.to_string()));
                     }
+                    None => {}
                 }
                 cx.notify();
             });
@@ -203,23 +251,32 @@ impl Render for AccountView {
 
         let snap = self.client.snapshot();
         let account = snap.account.as_ref();
-        let name = account
-            .and_then(|a| a.profile.name.as_deref())
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or(if self.quota_loading {
-                "查询中…"
-            } else {
-                "未提供姓名"
-            });
-        let student_id = account
-            .and_then(|a| a.profile.student_id.as_deref())
-            .filter(|id| !id.trim().is_empty())
-            .unwrap_or(if self.quota_loading {
-                "查询中…"
-            } else {
-                "未提供学号"
-            });
-        let profile_error = (!self.quota_loading)
+        let signed_in = account.is_some_and(|a| a.signed_in);
+        let name = if !signed_in {
+            "登录后查看"
+        } else {
+            account
+                .and_then(|a| a.profile.name.as_deref())
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or(if self.quota_loading {
+                    "查询中…"
+                } else {
+                    "未提供姓名"
+                })
+        };
+        let student_id = if !signed_in {
+            "登录后查看"
+        } else {
+            account
+                .and_then(|a| a.profile.student_id.as_deref())
+                .filter(|id| !id.trim().is_empty())
+                .unwrap_or(if self.quota_loading {
+                    "查询中…"
+                } else {
+                    "未提供学号"
+                })
+        };
+        let profile_error = (signed_in && !self.quota_loading)
             .then(|| {
                 self.profile_error
                     .clone()
@@ -233,7 +290,9 @@ impl Render for AccountView {
             })
             .flatten();
 
-        let quota_display = if self.quota_loading {
+        let quota_display = if !signed_in {
+            SharedString::from("登录后查看")
+        } else if self.quota_loading {
             SharedString::from("查询中…")
         } else if let Some(ref err) = self.quota_error {
             err.clone()
@@ -241,6 +300,12 @@ impl Render for AccountView {
             q.clone()
         } else {
             SharedString::from("--")
+        };
+
+        let value_color = if signed_in {
+            palette.text_primary
+        } else {
+            palette.text_muted
         };
 
         let info_card = div()
@@ -268,7 +333,8 @@ impl Render for AccountView {
                     )
                     .child(
                         apply_scale(div(), scale::BODY)
-                            .text_color(palette.text_primary)
+                            .font_features(motion::tabular_nums_features())
+                            .text_color(value_color)
                             .child(SharedString::from(student_id.to_owned())),
                     ),
             )
@@ -291,11 +357,11 @@ impl Render for AccountView {
                     )
                     .child(
                         apply_scale(div(), scale::BODY)
-                            .text_color(palette.text_primary)
+                            .text_color(value_color)
                             .child(SharedString::from(name.to_owned())),
                     ),
             )
-            // Row 3: 剩余额度点 (`56px` `c4PWw`)
+            // Row 3: 剩余积分 (`56px` `c4PWw`)
             .child(
                 div()
                     .w_full()
@@ -310,47 +376,17 @@ impl Render for AccountView {
                     .child(
                         apply_scale(div(), scale::BODY)
                             .text_color(palette.text_secondary)
-                            .child(cjk_inline_label("剩余额度点")),
+                            .child(cjk_inline_label("剩余积分")),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::SM)
-                            .child(
-                                apply_scale(div(), scale::BODY)
-                                    .text_color(if self.quota_error.is_some() {
-                                        palette.status_danger
-                                    } else {
-                                        palette.text_primary
-                                    })
-                                    .child(quota_display),
-                            )
-                            .child(
-                                div()
-                                    .id("account-quota-refresh-btn")
-                                    .test_support()
-                                    .a11y_button("account-quota-refresh-btn", "刷新剩余额度")
-                                    .w(height::CONTROL)
-                                    .h(height::CONTROL)
-                                    .rounded(radius::CONTROL)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .hover(|s| s.bg(palette.bg_item_hover))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.refresh_cstoa_quota(cx);
-                                    }))
-                                    .child(motion::animated_spin_icon(
-                                        "account-quota-refresh",
-                                        IconName::RefreshCw,
-                                        px(14.0),
-                                        palette.text_secondary,
-                                        self.quota_loading,
-                                        window,
-                                        cx,
-                                    )),
-                            ),
+                        apply_scale(div(), scale::BODY)
+                            .font_features(motion::tabular_nums_features())
+                            .text_color(if signed_in && self.quota_error.is_some() {
+                                palette.status_danger
+                            } else {
+                                value_color
+                            })
+                            .child(quota_display),
                     ),
             );
 
@@ -436,7 +472,6 @@ impl Render for AccountView {
                 .rounded(radius::ROW)
                 .border_1()
                 .border_color(palette.border_subtle)
-                .shadow(palette.craft_stack_shadows())
                 .flex()
                 .flex_col()
                 .gap(space::MD)
@@ -447,7 +482,7 @@ impl Render for AccountView {
                         .items_center()
                         .gap(space::SM)
                         .child(
-                            Icon::new(IconName::CircleAlert)
+                            Icon::new(IconName::TriangleAlert)
                                 .size(px(16.0))
                                 .text_color(palette.status_danger),
                         )
@@ -472,7 +507,7 @@ impl Render for AccountView {
                         .justify_end()
                         .gap(space::SM)
                         .child(
-                            apply_scale(div(), scale::UI_MEDIUM)
+                            apply_scale(div(), scale::UI)
                                 .id("account-logout-cancel-btn")
                                 .test_support()
                                 .a11y_button("account-logout-cancel-btn", "取消")
@@ -598,7 +633,7 @@ impl Render for AccountView {
                             .items_center()
                             .gap(space::SM)
                             .child(
-                                Icon::new(IconName::CircleAlert)
+                                Icon::new(IconName::TriangleAlert)
                                     .size(px(16.0))
                                     .text_color(palette.status_danger),
                             )
@@ -625,7 +660,7 @@ impl Render for AccountView {
                             .justify_end()
                             .gap(space::SM)
                             .child(
-                                apply_scale(div(), scale::UI_MEDIUM)
+                                apply_scale(div(), scale::UI)
                                     .h(height::CONTROL)
                                     .px(space::MD)
                                     .rounded(radius::CONTROL)
@@ -674,6 +709,12 @@ impl Render for AccountView {
                 })
             });
 
+        let qr_action_label = if signed_in {
+            "重新扫码登录"
+        } else {
+            "扫码登录"
+        };
+
         div()
             .id("account-view")
             .test_support()
@@ -682,9 +723,9 @@ impl Render for AccountView {
             .size_full()
             .flex()
             .flex_col()
-            .child(render_subpage_header_xwjof(
+            .child(render_subpage_header_xwjof_optional_icon(
                 "account-subpage-header",
-                IconName::User,
+                None,
                 "账号信息",
                 None,
                 Some(std::rc::Rc::new({
@@ -721,20 +762,14 @@ impl Render for AccountView {
                             .test_support()
                             .flex()
                             .flex_col()
-                            .gap(space::GROUP)
+                            .gap(space::LG)
                             .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(space::SM)
-                                    .child(
-                                        apply_scale(div(), scale::BODY_SEMIBOLD)
-                                            .text_color(palette.text_primary)
-                                            .child(cjk_inline_label("CSTOA 账号")),
-                                    )
-                                    .child(info_card),
+                                apply_scale(div(), scale::BODY_SEMIBOLD)
+                                    .text_color(palette.text_primary)
+                                    .child(cjk_inline_label("CSTOA 账号")),
                             )
-                            // `GOWKl`: action button row (`重新扫码登录` · `APIKEY 登录` · `退出 CSTOA`)
+                            .child(info_card)
+                            // `GOWKl` / `mXKXu`: action button row
                             .child(
                                 div()
                                     .flex()
@@ -746,7 +781,7 @@ impl Render for AccountView {
                                         apply_scale(div(), scale::UI)
                                             .id("account-relogin-qr-btn")
                                             .test_support()
-                                            .a11y_button("account-relogin-qr-btn", "重新扫码登录")
+                                            .a11y_button("account-relogin-qr-btn", qr_action_label)
                                             .h(height::CONTROL)
                                             .px(space::MD)
                                             .rounded(radius::CONTROL)
@@ -756,6 +791,7 @@ impl Render for AccountView {
                                             .text_color(palette.text_primary)
                                             .flex()
                                             .items_center()
+                                            .gap(space::SM)
                                             .hover(|s| s.bg(palette.bg_surface))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 if !this.blocks_workspace_shortcuts() {
@@ -764,7 +800,12 @@ impl Render for AccountView {
                                                     ));
                                                 }
                                             }))
-                                            .child(cjk_inline_label("重新扫码登录")),
+                                            .child(
+                                                Icon::new(IconName::ScanQrCode)
+                                                    .size(px(16.0))
+                                                    .text_color(palette.text_secondary),
+                                            )
+                                            .child(cjk_inline_label(qr_action_label)),
                                     )
                                     .child(
                                         apply_scale(div(), scale::UI)
@@ -783,17 +824,23 @@ impl Render for AccountView {
                                             .text_color(palette.text_primary)
                                             .flex()
                                             .items_center()
+                                            .gap(space::SM)
                                             .hover(|s| s.bg(palette.bg_surface))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 if !this.blocks_workspace_shortcuts() {
                                                     cx.emit(AccountViewEvent::OpenLoginTab(
-                                                        LoginMethodTab::ApiKey,
+                                                        LoginMethodTab::CstoaApiKey,
                                                     ));
                                                 }
                                             }))
+                                            .child(
+                                                Icon::new(IconName::KeyRound)
+                                                    .size(px(16.0))
+                                                    .text_color(palette.text_secondary),
+                                            )
                                             .child(cjk_inline_label("APIKEY 登录")),
                                     )
-                                    .child(
+                                    .children(signed_in.then(|| {
                                         apply_scale(div(), scale::UI)
                                             .id("account-cstoa-logout-btn")
                                             .test_support()
@@ -838,8 +885,8 @@ impl Render for AccountView {
                                                 "正在退出…"
                                             } else {
                                                 "退出 CSTOA"
-                                            })),
-                                    ),
+                                            }))
+                                    })),
                             ),
                     ),
             ))

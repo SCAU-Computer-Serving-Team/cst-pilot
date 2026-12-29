@@ -67,17 +67,10 @@ pub fn render_missing_key_dialog(
 
     let clean_prov = state.provider_label.as_deref().filter(|s| !s.is_empty());
     let title_text = match clean_prov {
-        Some(prov) => SharedString::from(format!("缺少 {prov} 凭据")),
-        None => SharedString::from("缺少提供商凭据"),
+        Some(prov) => SharedString::from(format!("未配置 {prov} 密钥")),
+        None => SharedString::from("未配置提供商密钥"),
     };
-    let body_text = match clean_prov {
-        Some(prov) => SharedString::from(format!(
-            "当前所选模型所属的 {prov} 尚未配置有效凭据。已保留输入框内的草稿与附图，配置完成后可返回原会话继续发送。"
-        )),
-        None => SharedString::from(
-            "当前尚未配置任何可用的提供商凭据。前往「设置 · 提供商」或登录页完成配置即可开始诊断。",
-        ),
-    };
+    let body_text = SharedString::from("配置 API Key 后即可发送当前草稿。");
 
     let click_cancel = Rc::clone(&on_cancel);
     let click_cfg = Rc::clone(&on_configure);
@@ -141,7 +134,7 @@ pub fn render_missing_key_dialog(
                         .items_center()
                         .gap(space::SM)
                         .child(
-                            Icon::new(IconName::TriangleAlert)
+                            Icon::new(IconName::KeyRound)
                                 .size(px(16.0))
                                 .text_color(palette.status_warning),
                         )
@@ -166,7 +159,7 @@ pub fn render_missing_key_dialog(
                         .justify_end()
                         .gap(space::SM)
                         .child(
-                            apply_scale(div(), scale::UI_MEDIUM)
+                            apply_scale(div(), scale::UI)
                                 .id("missing-key-cancel-btn")
                                 .test_support()
                                 .tab_index(0)
@@ -181,7 +174,7 @@ pub fn render_missing_key_dialog(
                                 .text_color(palette.text_primary)
                                 .flex()
                                 .items_center()
-                                .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_hover)))
+                                .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_surface)))
                                 .on_click(move |_, w, cx| {
                                     nav_click_cancel.clear_keyboard(w, cx);
                                     click_cancel(w, cx);
@@ -230,17 +223,10 @@ pub fn render_missing_key_dialog_inert(
 ) -> impl IntoElement {
     let clean_prov = state.provider_label.as_deref().filter(|s| !s.is_empty());
     let title_text = match clean_prov {
-        Some(prov) => SharedString::from(format!("缺少 {prov} 凭据")),
-        None => SharedString::from("缺少提供商凭据"),
+        Some(prov) => SharedString::from(format!("未配置 {prov} 密钥")),
+        None => SharedString::from("未配置提供商密钥"),
     };
-    let body_text = match clean_prov {
-        Some(prov) => SharedString::from(format!(
-            "当前所选模型所属的 {prov} 尚未配置有效凭据。已保留输入框内的草稿与附图，配置完成后可返回原会话继续发送。"
-        )),
-        None => SharedString::from(
-            "当前尚未配置任何可用的提供商凭据。前往「设置 · 提供商」或登录页完成配置即可开始诊断。",
-        ),
-    };
+    let body_text = SharedString::from("配置 API Key 后即可发送当前草稿。");
 
     let card = render_frosted_surface(
         "missing-key-dialog-e7fety-exit",
@@ -264,7 +250,7 @@ pub fn render_missing_key_dialog_inert(
             .items_center()
             .gap(space::SM)
             .child(
-                Icon::new(IconName::TriangleAlert)
+                Icon::new(IconName::KeyRound)
                     .size(px(16.0))
                     .text_color(palette.status_warning),
             )
@@ -289,7 +275,7 @@ pub fn render_missing_key_dialog_inert(
             .justify_end()
             .gap(space::SM)
             .child(
-                apply_scale(div(), scale::UI_MEDIUM)
+                apply_scale(div(), scale::UI)
                     .h(height::CONTROL)
                     .px(space::MD)
                     .rounded(radius::CONTROL)

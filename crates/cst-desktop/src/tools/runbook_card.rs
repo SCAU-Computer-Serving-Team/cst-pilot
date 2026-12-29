@@ -9,8 +9,8 @@ use cst_client::tool_presenter::{
 };
 use cst_client::{KeyboardFocusStyleDto, RunbookExecutionDto};
 use gpui::{
-    CursorStyle, FocusHandle, Hsla, KeyDownEvent, Modifiers, MouseMoveEvent, PathBuilder, Point,
-    Transformation, canvas, point, rgba, size,
+    BoxShadow, CursorStyle, FocusHandle, Hsla, KeyDownEvent, Modifiers, MouseMoveEvent,
+    PathBuilder, Point, Transformation, canvas, point, size,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt as _;
@@ -209,11 +209,11 @@ fn format_local_time(iso: &str) -> String {
 }
 
 fn danger_border_color(palette: &DesktopPalette) -> Hsla {
-    if palette.mode.is_dark() {
-        rgba(0xE5484D99).into()
+    palette.status_danger.opacity(if palette.mode.is_dark() {
+        0.60
     } else {
-        rgba(0xDC262688).into()
-    }
+        0.55
+    })
 }
 
 /// Emits exact corner-aware points along a rounded rectangle's centerline perimeter for `s in [s0, s1]`
@@ -812,7 +812,7 @@ pub fn render_runbook_card<V: 'static>(
             parts.push(format!("{blocked_count} 拦截"));
         }
         let (ico, col) = if failed_count > 0 {
-            (IconName::CircleAlert, palette.status_danger)
+            (IconName::CircleX, palette.status_danger)
         } else if blocked_count > 0 {
             (IconName::ShieldAlert, palette.status_danger)
         } else {
@@ -887,6 +887,17 @@ pub fn render_runbook_card<V: 'static>(
     } else {
         palette.border_subtle
     };
+    let card_shadows = if deprecated {
+        vec![BoxShadow {
+            color: palette.shadow_panel_sm,
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(2.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }]
+    } else {
+        palette.craft_stack_shadows()
+    };
     let mut card = div()
         .id(SharedString::from(format!(
             "special-runbook-card-{}",
@@ -904,7 +915,7 @@ pub fn render_runbook_card<V: 'static>(
         .border_1()
         .border_color(card_border)
         .bg(card_bg)
-        .shadow(palette.craft_stack_shadows())
+        .shadow(card_shadows)
         .flex()
         .flex_col()
         .gap(space::LG);
@@ -1170,6 +1181,8 @@ pub fn render_runbook_card<V: 'static>(
                     (IconName::X, palette.text_secondary)
                 } else if copied {
                     (IconName::Check, palette.status_success)
+                } else if deprecated {
+                    (IconName::Copy, palette.text_muted)
                 } else {
                     (IconName::Copy, palette.text_secondary)
                 };
@@ -1634,6 +1647,7 @@ pub fn render_runbook_card<V: 'static>(
                     static_blocked_reason,
                     step_ui.output_expanded || props.export_mode,
                     props.export_mode,
+                    deprecated,
                     props.running_light_allowed && !deprecated,
                     mono_family.clone(),
                     palette,
@@ -1673,71 +1687,6 @@ pub fn render_runbook_card<V: 'static>(
         None
     } else {
         get_kbd_focus(footer_file_key.as_ref(), cx)
-    };
-    let shell_footer_btn = |kbd_state: &Option<gpui::Entity<RunbookCardKbdState>>,
-                            kbd_tracker: &Option<KbdDynamicBoundsTracker>,
-                            active_kbd_spec: &mut Option<KbdDynamicSpec>,
-                            window: &mut Window,
-                            cx: &mut Context<V>|
-     -> gpui_kit::AnyElement {
-        let footer_shell_key = SharedString::from("footer-shell");
-        let footer_shell_fh = get_kbd_focus(footer_shell_key.as_ref(), cx);
-        if kbd_active
-            && footer_shell_fh
-                .as_ref()
-                .is_some_and(|fh| fh.is_focused(window))
-        {
-            *active_kbd_spec = Some(KbdDynamicSpec::row(footer_shell_key.clone()).with_radius(4.0));
-        }
-        let open_shell_click = Rc::clone(&callbacks.on_open_pwsh_shell);
-        let open_shell_key = Rc::clone(&callbacks.on_open_pwsh_shell);
-        let st_c = kbd_state.clone();
-        let st_k = kbd_state.clone();
-        let shell_btn_id = SharedString::from(format!("runbook-open-shell-btn-{}", props.call_id));
-        let mut btn = apply_scale(div(), scale::CAPTION)
-            .id(shell_btn_id.clone())
-            .test_support()
-            .a11y_button(shell_btn_id, "打开内置Pwsh7 终端")
-            .h(height::INLINE)
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .gap(space::XS)
-            .text_color(palette.text_secondary)
-            .hover(|s| s.text_color(palette.text_primary))
-            .on_click(move |_, w, cx| {
-                if let Some(ref st) = st_c {
-                    st.update(cx, |s, _| s.kbd_active = false);
-                }
-                (open_shell_click)(w, cx);
-            })
-            .on_key_down(move |ev: &KeyDownEvent, w, cx| {
-                if ev.keystroke.modifiers == Modifiers::default()
-                    && !ev.is_held
-                    && matches!(ev.keystroke.key.as_str(), "enter" | "space")
-                {
-                    cx.stop_propagation();
-                    if let Some(ref st) = st_k {
-                        st.update(cx, |s, _| s.kbd_active = true);
-                    }
-                    (open_shell_key)(w, cx);
-                }
-            });
-        if let Some(ref fh) = footer_shell_fh {
-            btn = btn.track_focus(fh).tab_index(0);
-        }
-        if let Some(tr) = kbd_tracker {
-            let tr_s = tr.clone();
-            let k_s = footer_shell_key.clone();
-            btn = btn.on_prepaint(move |b, _, _| tr_s.set(k_s.clone(), b));
-        }
-        btn.child(
-            Icon::new(IconName::SquareTerminal)
-                .size(px(14.0))
-                .text_color(palette.text_secondary),
-        )
-        .child(cjk_inline_label("打开内置Pwsh7 终端"))
-        .into_any_element()
     };
 
     let left_footer: Option<gpui_kit::AnyElement> = if deprecated {
@@ -1865,18 +1814,13 @@ pub fn render_runbook_card<V: 'static>(
                     .size(px(12.0))
                     .text_color(palette.accent_ink),
             );
-        let shell_btn =
-            shell_footer_btn(&kbd_state, &kbd_tracker, &mut active_kbd_spec, window, cx);
         Some(
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .items_center()
-                .flex_wrap()
-                .gap(space::MD)
                 .child(file_btn)
-                .child(shell_btn)
                 .into_any_element(),
         )
     } else if props.status == SpecialStatus::Success {
@@ -1906,7 +1850,6 @@ pub fn render_runbook_card<V: 'static>(
             .test_support()
             .a11y_button(export_btn_id, "导出 .txt")
             .h(height::INLINE)
-            .cursor(CursorStyle::PointingHand)
             .flex()
             .items_center()
             .gap(space::XS)
@@ -1950,18 +1893,13 @@ pub fn render_runbook_card<V: 'static>(
                     .size(px(12.0))
                     .text_color(palette.accent_ink),
             );
-        let shell_btn =
-            shell_footer_btn(&kbd_state, &kbd_tracker, &mut active_kbd_spec, window, cx);
         Some(
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .items_center()
-                .flex_wrap()
-                .gap(space::MD)
                 .child(export_btn)
-                .child(shell_btn)
                 .into_any_element(),
         )
     } else {
@@ -2061,6 +1999,7 @@ fn render_step_execution_block<V: 'static>(
     static_blocked_reason: Option<&str>,
     expanded: bool,
     export_mode: bool,
+    deprecated: bool,
     running_light_allowed: bool,
     mono_family: SharedString,
     palette: &DesktopPalette,
@@ -2131,6 +2070,22 @@ fn render_step_execution_block<V: 'static>(
         }
     };
 
+    let icon_color = if deprecated {
+        palette.text_muted
+    } else {
+        icon_color
+    };
+    let step_title_color = if deprecated {
+        palette.text_muted
+    } else {
+        palette.text_secondary
+    };
+    let step_chev_color = if deprecated {
+        palette.text_muted
+    } else {
+        palette.text_secondary
+    };
+
     let toggle_id =
         SharedString::from(format!("runbook-step-output-toggle-{call_id}-{step_index}"));
     let cid_toggle = call_id.to_owned();
@@ -2162,7 +2117,11 @@ fn render_step_execution_block<V: 'static>(
                     .child(scalar_row(
                         "状态",
                         "已拦截（未执行）".to_owned(),
-                        palette.status_danger,
+                        if deprecated {
+                            palette.text_secondary
+                        } else {
+                            palette.status_danger
+                        },
                         palette,
                     ))
                     .child(scalar_row(
@@ -2175,7 +2134,9 @@ fn render_step_execution_block<V: 'static>(
         } else if !is_running {
             let mut fields_col = div().w_full().flex().flex_col().gap(space::XS);
             if let Some(code) = exec.and_then(|e| e.exit_code) {
-                let code_color = if status == "succeeded" {
+                let code_color = if deprecated {
+                    palette.text_secondary
+                } else if status == "succeeded" {
                     palette.text_primary
                 } else {
                     palette.status_danger
@@ -2203,6 +2164,11 @@ fn render_step_execution_block<V: 'static>(
             } else {
                 IconName::CircleX
             };
+            let alert_color = if deprecated {
+                palette.text_muted
+            } else {
+                palette.status_danger
+            };
             body_col = body_col.child(
                 div()
                     .id(SharedString::from(format!(
@@ -2213,7 +2179,7 @@ fn render_step_execution_block<V: 'static>(
                     .child(render_selectable_tool_notice_line(
                         format!("runbook-step-reason-{call_id}-{step_index}"),
                         alert_icon,
-                        palette.status_danger,
+                        alert_color,
                         reason.to_owned(),
                         palette,
                     )),
@@ -2356,7 +2322,7 @@ fn render_step_execution_block<V: 'static>(
             expanded,
             false,
             px(14.0),
-            palette.text_secondary,
+            step_chev_color,
             window,
             cx,
         ));
@@ -2418,7 +2384,7 @@ fn render_step_execution_block<V: 'static>(
                         apply_scale(div(), scale::CAPTION)
                             .pb(px(1.0))
                             .truncate()
-                            .text_color(palette.text_secondary)
+                            .text_color(step_title_color)
                             .child(SharedString::from(header_title)),
                     ),
             )
@@ -2438,7 +2404,7 @@ fn render_step_execution_block<V: 'static>(
                     apply_scale(div(), scale::CAPTION)
                         .pb(px(1.0))
                         .truncate()
-                        .text_color(palette.text_secondary)
+                        .text_color(step_title_color)
                         .child(SharedString::from(header_title)),
                 )
                 .child(header_right),
@@ -2495,7 +2461,8 @@ fn scalar_row(
                 .child(SharedString::from(key)),
         )
         .child(
-            apply_scale(div(), scale::CAPTION)
+            apply_scale(div(), scale::CAPTION_MEDIUM)
+                .font_features(motion::tabular_nums_features())
                 .text_color(val_color)
                 .child(SharedString::from(val)),
         )

@@ -15,7 +15,7 @@ use cst_client::{
     SessionViewSnapshot,
 };
 use gpui::{
-    EntityInputHandler as _, FontWeight, HighlightStyle, Hsla, Image, ImageSource, KeyDownEvent,
+    EntityInputHandler as _, HighlightStyle, Hsla, Image, ImageSource, KeyDownEvent,
     ListAlignment, ListOffset, ListState, ObjectFit, Pixels, StyledImage as _, StyledText, TextRun,
 };
 use gpui_kit::assets::IconName;
@@ -212,6 +212,8 @@ fn render_located_text(
     let Some(matched) = cst_search::match_query(text, query) else {
         return SharedString::from(text.to_owned()).into_any_element();
     };
+    // `palette.accent_subtle` maps to `$accent-tint` (`#EEF2FF` light / `#1D284B` dark);
+    // keep paragraph regular weight (`400`) without forcing bold (`02 > AFwRb`).
     let mut tint = palette.accent_subtle;
     tint.a *= alpha;
     let ink = motion::lerp_hsla(base_color, palette.accent_ink, alpha);
@@ -223,7 +225,6 @@ fn render_located_text(
                 HighlightStyle {
                     color: Some(ink),
                     background_color: Some(tint),
-                    font_weight: Some(FontWeight::MEDIUM),
                     ..Default::default()
                 },
             )
@@ -273,8 +274,8 @@ const USER_BUBBLE_MIN_CONTENT_W: f32 = 40.0;
 const USER_BUBBLE_H_CHROME: f32 = 34.0; // 16px * 2 padding + 1px * 2 border
 const USER_BUBBLE_V_CHROME: f32 = 26.0; // 12px * 2 padding + 1px * 2 border
 const USER_BUBBLE_GAP: f32 = 8.0;
-const USER_BUBBLE_IMG_W: f32 = 120.0;
-const USER_BUBBLE_IMG_H: f32 = 88.0;
+const USER_BUBBLE_IMG_W: f32 = 88.0;
+const USER_BUBBLE_IMG_H: f32 = 68.0;
 const USER_BUBBLE_TEXT_OPTICAL_PB: f32 = 2.0; // space::MICRO (`OHKyz` / `nFDt9`)
 const USER_BUBBLE_CARET_HEADROOM: f32 = 4.0;
 
@@ -707,6 +708,51 @@ enum MessageListRowKind {
     BranchSummarizing,
 }
 
+/// Minimum TTFT window before mounting the `"工作中"` waiting row (`@story:motion-first-turn`).
+/// When the first token or a process block arrives before `300ms`, the waiting row is skipped.
+const WORKING_WAIT_GATE_MS: u64 = 300;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorkingWaitGateState {
+    /// Inside the `< 300ms` TTFT window with no content yet; waiting row stays unmounted.
+    Pending { started_ms: u64 },
+    /// Waited `>= 300ms` with no arrived content; waiting row is mounted and stays mounted.
+    Shown,
+    /// First token or process block arrived `< 300ms`; waiting row permanently skipped for this turn.
+    Skipped,
+}
+
+fn advance_working_wait_gate(
+    current: Option<WorkingWaitGateState>,
+    started_ms: u64,
+    now_ms: u64,
+    has_arrived_content: bool,
+) -> WorkingWaitGateState {
+    match current {
+        Some(WorkingWaitGateState::Shown) => WorkingWaitGateState::Shown,
+        Some(WorkingWaitGateState::Skipped) => WorkingWaitGateState::Skipped,
+        Some(WorkingWaitGateState::Pending { started_ms: prev }) => {
+            let origin = prev.min(started_ms);
+            if now_ms.saturating_sub(origin) >= WORKING_WAIT_GATE_MS {
+                WorkingWaitGateState::Shown
+            } else if has_arrived_content {
+                WorkingWaitGateState::Skipped
+            } else {
+                WorkingWaitGateState::Pending { started_ms: origin }
+            }
+        }
+        None => {
+            if now_ms.saturating_sub(started_ms) >= WORKING_WAIT_GATE_MS {
+                WorkingWaitGateState::Shown
+            } else if has_arrived_content {
+                WorkingWaitGateState::Skipped
+            } else {
+                WorkingWaitGateState::Pending { started_ms }
+            }
+        }
+    }
+}
+
 fn next_live_second_delay_ms(started_ms: Option<u64>, now_ms: u64) -> u64 {
     let Some(start) = started_ms else {
         return 1000;
@@ -1059,6 +1105,7 @@ pub struct MessageListView {
     known_user_keys: BTreeSet<String>,
     animated_outbox_ids: BTreeSet<String>,
     active_working_enter_key: Option<(String, String)>,
+    working_wait_gate: Option<(String, Option<String>, WorkingWaitGateState)>,
     attachment_cache: BTreeMap<String, Arc<Image>>,
     attachment_loading: BTreeSet<String>,
     attachment_generation: u64,
@@ -1124,6 +1171,7 @@ impl MessageListView {
             known_user_keys: BTreeSet::new(),
             animated_outbox_ids: BTreeSet::new(),
             active_working_enter_key: None,
+            working_wait_gate: None,
             attachment_cache: BTreeMap::new(),
             attachment_loading: BTreeSet::new(),
             attachment_generation: 0,
@@ -1306,6 +1354,7 @@ impl MessageListView {
         self.known_user_keys.clear();
         self.animated_outbox_ids.clear();
         self.active_working_enter_key = None;
+        self.working_wait_gate = None;
         self.markdown_store.clear();
         self.turn_started_instants.clear();
         self.live_elapsed_timer_task = None;
@@ -1959,7 +2008,7 @@ impl MessageListView {
                             .relative()
                             .w(px(USER_BUBBLE_IMG_W))
                             .h(px(USER_BUBBLE_IMG_H))
-                            .rounded(radius::ROW)
+                            .rounded(radius::CONTROL)
                             .border_1()
                             .border_color(if has_env {
                                 palette.accent_ink
@@ -1985,7 +2034,7 @@ impl MessageListView {
                             .child(
                                 img(ImageSource::Image(img_arc))
                                     .size_full()
-                                    .rounded(radius::ROW)
+                                    .rounded(radius::CONTROL)
                                     .object_fit(ObjectFit::Cover),
                             )
                             .children(has_env.then(|| render_env_corner_badge(palette))),
@@ -2669,9 +2718,9 @@ impl MessageListView {
                         .test_support()
                         .a11y_button(ob_img_id, "预览待发消息附图")
                         .relative()
-                        .w(px(80.0))
-                        .h(px(64.0))
-                        .rounded(radius::ROW)
+                        .w(px(USER_BUBBLE_IMG_W))
+                        .h(px(USER_BUBBLE_IMG_H))
+                        .rounded(radius::CONTROL)
                         .border_1()
                         .border_color(if has_env {
                             palette.accent_ink
@@ -2696,7 +2745,7 @@ impl MessageListView {
                         .child(
                             img(ImageSource::Image(gpui_img))
                                 .size_full()
-                                .rounded(radius::ROW)
+                                .rounded(radius::CONTROL)
                                 .object_fit(ObjectFit::Cover),
                         )
                         .children(has_env.then(|| render_env_corner_badge(palette))),
@@ -3815,6 +3864,7 @@ impl MessageListView {
         active_locate: Option<&(usize, String, String, f32)>,
         outbox_items: &[OutboxItem],
         optimistic_working_started_ms: Option<u64>,
+        show_waiting_row: bool,
     ) -> Vec<MessageListRow> {
         let tool_results = all_tool_results.by_call_id();
         let mut rows = Vec::with_capacity(turns.len().saturating_sub(window_start) * 4 + 4);
@@ -3937,15 +3987,21 @@ impl MessageListView {
                 for (seg_idx, segment) in segments.iter().enumerate() {
                     match segment.kind {
                         TurnSegmentKind::Process => {
-                            if Self::resolve_process_segment_sub_label(
+                            let Some(sub_label) = Self::resolve_process_segment_sub_label(
                                 session,
                                 split,
                                 segment,
                                 seg_idx,
                                 tool_results,
                                 is_live_turn,
-                            )
-                            .is_none()
+                            ) else {
+                                continue;
+                            };
+                            if is_live_turn
+                                && seg_idx == 0
+                                && segment.parts.is_empty()
+                                && sub_label.is_none()
+                                && !show_waiting_row
                             {
                                 continue;
                             }
@@ -4236,6 +4292,7 @@ impl MessageListView {
         }
 
         if !session.running
+            && show_waiting_row
             && let Some(started_ms) = optimistic_working_started_ms
         {
             rows.push(MessageListRow {
@@ -5305,7 +5362,21 @@ impl MessageListView {
                                 this.client
                                     .with_outbox(|ob| ob.optimistic_turn_started_ms(sid))
                             });
-                        Some(next_live_second_delay_ms(started_ms, now_epoch_ms()))
+                        let now_ms = now_epoch_ms();
+                        let mut delay = next_live_second_delay_ms(started_ms, now_ms);
+                        if let Some((
+                            _,
+                            _,
+                            WorkingWaitGateState::Pending {
+                                started_ms: gate_start,
+                            },
+                        )) = this.working_wait_gate.as_ref()
+                        {
+                            let rem = WORKING_WAIT_GATE_MS
+                                .saturating_sub(now_ms.saturating_sub(*gate_start));
+                            delay = delay.min(rem.clamp(16, WORKING_WAIT_GATE_MS) + 8);
+                        }
+                        Some(delay)
                     })
                     .ok()
                     .flatten()
@@ -6781,6 +6852,23 @@ impl Render for MessageListView {
                     .size_full()
                     .into_any_element();
             }
+            let show_optimistic_row = if let Some(started_ms) = optimistic_working_started_ms {
+                let prev = self
+                    .working_wait_gate
+                    .as_ref()
+                    .filter(|(s, _, _)| s == sid)
+                    .map(|(_, _, st)| *st);
+                let gate = advance_working_wait_gate(prev, started_ms, now_epoch_ms(), false);
+                if prev.is_none() && matches!(gate, WorkingWaitGateState::Pending { .. }) {
+                    self.live_elapsed_timer_task = None;
+                }
+                self.working_wait_gate = Some((sid.clone(), None, gate));
+                gate == WorkingWaitGateState::Shown
+            } else {
+                self.working_wait_gate = None;
+                self.active_working_enter_key = None;
+                false
+            };
             self.ensure_live_elapsed_timer(optimistic_working_started_ms.is_some(), window, cx);
             let entity = cx.entity();
             let mut col = div()
@@ -6797,7 +6885,9 @@ impl Render for MessageListView {
                         self.render_outbox_bubble(sid, item, &palette, &entity, window, cx),
                     ));
             }
-            if let Some(started_ms) = optimistic_working_started_ms {
+            if show_optimistic_row
+                && let Some(started_ms) = optimistic_working_started_ms
+            {
                 col = col.child(div().w_full().pt(space::LG).child(
                     self.render_optimistic_working_row(
                         sid,
@@ -6877,6 +6967,7 @@ impl Render for MessageListView {
         }
         if !session.running && optimistic_working_started_ms.is_none() {
             self.active_working_enter_key = None;
+            self.working_wait_gate = None;
         }
         if self.entrance_seeded_session_id.as_deref() != Some(sid.as_str()) {
             self.entrance_seeded_session_id = Some(sid.clone());
@@ -7008,6 +7099,67 @@ impl Render for MessageListView {
         }
 
         let live_turn_idx = active_prepared_turn_index(turns, session.running);
+        let live_turn_key = live_turn_idx.map(|idx| turn_stable_key(&turns[idx].turn, idx));
+        let live_has_arrived_content = live_turn_idx
+            .and_then(|idx| turns.get(idx))
+            .is_some_and(|pt| {
+                let Some(ref split) = pt.split else {
+                    return false;
+                };
+                !split.final_text.trim().is_empty()
+                    || pt.segments.iter().any(|seg| !seg.parts.is_empty())
+                    || split.assistant_error.is_some()
+                    || split.was_aborted
+                    || split.was_steered
+                    || session.auto_retry.is_some()
+            });
+        let active_turn_start_ms = if live_turn_idx.is_some() {
+            session
+                .active_turn_started_ms
+                .or(optimistic_working_started_ms)
+                .or_else(|| Some(now_epoch_ms()))
+        } else if !session.running {
+            optimistic_working_started_ms
+        } else {
+            None
+        };
+        let show_waiting_row = if let Some(start_ms) = active_turn_start_ms {
+            let same_turn = self.working_wait_gate.as_ref().is_some_and(|(s, prev_k, _)| {
+                s == &session.id
+                    && (prev_k.is_none() || prev_k.as_deref() == live_turn_key.as_deref())
+            });
+            let (prev_k, prev_state) = if same_turn {
+                self.working_wait_gate
+                    .as_ref()
+                    .map(|(_, k, st)| (k.clone(), Some(*st)))
+                    .unwrap_or((None, None))
+            } else {
+                if self.working_wait_gate.is_some() {
+                    self.active_working_enter_key = None;
+                    self.live_elapsed_timer_task = None;
+                }
+                (None, None)
+            };
+            let next_state = advance_working_wait_gate(
+                prev_state,
+                start_ms,
+                now_epoch_ms(),
+                live_has_arrived_content,
+            );
+            if prev_state.is_none() && matches!(next_state, WorkingWaitGateState::Pending { .. }) {
+                self.live_elapsed_timer_task = None;
+            }
+            self.working_wait_gate = Some((
+                session.id.clone(),
+                live_turn_key.or(prev_k),
+                next_state,
+            ));
+            next_state == WorkingWaitGateState::Shown
+        } else {
+            self.working_wait_gate = None;
+            self.active_working_enter_key = None;
+            false
+        };
         let has_running_runbook = session
             .runbook_executions
             .iter()
@@ -7043,6 +7195,7 @@ impl Render for MessageListView {
             active_locate.as_ref(),
             &outbox_items,
             optimistic_working_started_ms,
+            show_waiting_row,
         );
         let list_session_changed = sync_virtual_list_state(
             &self.list_state,
@@ -8115,6 +8268,29 @@ mod tests {
     }
 
     #[test]
+    fn working_wait_gate_skips_fast_ttft_and_mounts_after_300ms() {
+        // 1. Sub-300ms with no content stays Pending (hidden).
+        let pending = advance_working_wait_gate(None, 10_000, 10_120, false);
+        assert_eq!(pending, WorkingWaitGateState::Pending { started_ms: 10_000 });
+
+        // 2. First token or process block arriving before 300ms permanently skips waiting state.
+        let skipped = advance_working_wait_gate(Some(pending), 10_050, 10_250, true);
+        assert_eq!(skipped, WorkingWaitGateState::Skipped);
+        assert_eq!(
+            advance_working_wait_gate(Some(skipped), 10_050, 12_000, true),
+            WorkingWaitGateState::Skipped
+        );
+
+        // 3. Passing 300ms with no content mounts the waiting row and keeps it mounted.
+        let shown = advance_working_wait_gate(Some(pending), 10_050, 10_300, false);
+        assert_eq!(shown, WorkingWaitGateState::Shown);
+        assert_eq!(
+            advance_working_wait_gate(Some(shown), 10_050, 10_500, true),
+            WorkingWaitGateState::Shown
+        );
+    }
+
+    #[test]
     fn user_bubble_metrics_handle_single_multiline_and_attached_images() {
         // 1. Short single-line text in edit mode keeps 40px min content + 34px chrome = 74px,
         //    and exact 24px body + 2px optical pb + 26px chrome = 52px height.
@@ -8129,37 +8305,37 @@ mod tests {
         assert_eq!(long.target_w, 640.0);
         assert_eq!(long.target_h, 3.0 * 24.0 + 2.0 + 26.0);
 
-        // 3. Two attached images + short text expand width to 2*120 + 8 + 34 = 282px,
-        //    and height to 88 + 8 + (24 + 2) + 26 = 148px.
+        // 3. Two attached images (88×68) + short text expand width to 2*88 + 8 + 34 = 218px,
+        //    and height to 68 + 8 + (24 + 2) + 26 = 128px.
         let two_img_edit = compute_user_bubble_metrics(32.0, 1, true, 2, true, 816.0, 24.0, 1.0);
-        assert_eq!(two_img_edit.images_w, 248.0);
-        assert_eq!(two_img_edit.images_h, 88.0);
-        assert_eq!(two_img_edit.target_w, 282.0);
-        assert_eq!(two_img_edit.target_h, 148.0);
+        assert_eq!(two_img_edit.images_w, 184.0);
+        assert_eq!(two_img_edit.images_h, 68.0);
+        assert_eq!(two_img_edit.target_w, 218.0);
+        assert_eq!(two_img_edit.target_h, 128.0);
 
         // 4. Pure-image resting bubble (no text, not editing) omits text row & 8px gap:
-        //    height = 88 + 26 = 114px; entering edit mode smoothly expands 114 -> 148px.
+        //    height = 68 + 26 = 94px; entering edit mode smoothly expands 94 -> 128px.
         let pure_img_view = compute_user_bubble_metrics(0.0, 0, false, 2, false, 816.0, 24.0, 1.0);
-        assert_eq!(pure_img_view.target_w, 282.0);
-        assert_eq!(pure_img_view.target_h, 114.0);
+        assert_eq!(pure_img_view.target_w, 218.0);
+        assert_eq!(pure_img_view.target_h, 94.0);
         let pure_img_edit = compute_user_bubble_metrics(0.0, 1, false, 2, true, 816.0, 24.0, 1.0);
-        assert_eq!(pure_img_edit.target_w, 282.0);
-        assert_eq!(pure_img_edit.target_h, 148.0);
+        assert_eq!(pure_img_edit.target_w, 218.0);
+        assert_eq!(pure_img_edit.target_h, 128.0);
 
-        // 5. Five images wrap across 2 rows (4 + 1 inside 606px content width):
-        //    images_w = 4*120 + 3*8 = 504px, images_h = 2*88 + 8 = 184px.
-        let five_img = compute_user_bubble_metrics(32.0, 1, true, 5, true, 816.0, 24.0, 1.0);
-        assert_eq!(five_img.images_w, 504.0);
-        assert_eq!(five_img.images_h, 184.0);
-        assert_eq!(five_img.target_w, 538.0);
-        assert_eq!(five_img.target_h, 184.0 + 8.0 + 26.0 + 26.0);
+        // 5. Seven images wrap across 2 rows (6 + 1 inside 606px content width):
+        //    images_w = 6*88 + 5*8 = 568px, images_h = 2*68 + 8 = 144px.
+        let seven_img = compute_user_bubble_metrics(32.0, 1, true, 7, true, 816.0, 24.0, 1.0);
+        assert_eq!(seven_img.images_w, 568.0);
+        assert_eq!(seven_img.images_h, 144.0);
+        assert_eq!(seven_img.target_w, 602.0);
+        assert_eq!(seven_img.target_h, 144.0 + 8.0 + 26.0 + 26.0);
 
-        // 6. Narrow viewport clamps bubble width to available row width and wraps 3 images to 2 per row.
-        let narrow = compute_user_bubble_metrics(400.0, 2, true, 3, true, 360.0, 24.0, 1.0);
+        // 6. Narrow viewport clamps bubble width to available row width and wraps 4 images to 3 per row.
+        let narrow = compute_user_bubble_metrics(400.0, 2, true, 4, true, 360.0, 24.0, 1.0);
         assert_eq!(narrow.max_bubble_w, 360.0);
         assert_eq!(narrow.target_w, 360.0);
-        assert_eq!(narrow.images_w, 248.0);
-        assert_eq!(narrow.images_h, 184.0);
+        assert_eq!(narrow.images_w, 280.0);
+        assert_eq!(narrow.images_h, 144.0);
     }
 
     #[gpui::test]

@@ -33,9 +33,20 @@ impl AppShell {
             scale_factor,
         } = chrome;
         // `384px` Sidebar Batch Delete Confirmation Dialog (`KvvVJ`)
+        let sidebar_delete_open = self.sidebar_batch_delete_confirm.is_some();
+        if let Some(ref confirm_state) = self.sidebar_batch_delete_confirm {
+            self.last_sidebar_batch_delete_count = Some(confirm_state.targets.len().max(1));
+        }
+        let sidebar_delete_p = motion::surface_presence(
+            "sidebar-batch-delete-scrim-p",
+            sidebar_delete_open,
+            motion::MODAL_OPEN,
+            window,
+            cx,
+        );
         let sidebar_delete_nav = crate::theme::kbd_focus::use_dialog_action_nav(
             "sidebar-batch-delete",
-            self.sidebar_batch_delete_confirm.is_some(),
+            sidebar_delete_open,
             0,
             window,
             cx,
@@ -104,7 +115,7 @@ impl AppShell {
 
             let card = render_frosted_surface(
                 "sidebar-batch-delete-modal",
-                FrostedGlassSpec::modal(&palette, 8.0),
+                FrostedGlassSpec::modal(&palette, 8.0).with_opacity(sidebar_delete_p),
                 palette.bg_modal,
                 transparency_enabled,
                 scale_factor,
@@ -139,29 +150,24 @@ impl AppShell {
                 div()
                     .relative()
                     .flex()
-                    .flex_col()
+                    .items_center()
                     .gap(space::SM)
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::SM)
-                            .child(
-                                Icon::new(IconName::CircleAlert)
-                                    .size(px(16.0))
-                                    .text_color(palette.status_danger),
-                            )
-                            .child(
-                                apply_scale(div(), scale::BODY_SEMIBOLD)
-                                    .text_color(palette.text_primary)
-                                    .child(cjk_inline_label(format!("删除 {count} 个会话？"))),
-                            ),
+                        Icon::new(IconName::Trash)
+                            .size(px(16.0))
+                            .text_color(palette.status_danger),
                     )
                     .child(
-                        apply_scale(div(), scale::UI)
-                            .text_color(palette.text_secondary)
-                            .child("删除后无法恢复。"),
+                        apply_scale(div(), scale::BODY_SEMIBOLD)
+                            .text_color(palette.text_primary)
+                            .child(cjk_inline_label(format!("删除 {count} 个会话？"))),
                     ),
+            )
+            .child(
+                apply_scale(div(), scale::UI)
+                    .relative()
+                    .text_color(palette.text_secondary)
+                    .child("删除后无法恢复。"),
             )
             .child(
                 div()
@@ -171,7 +177,7 @@ impl AppShell {
                     .justify_end()
                     .gap(space::SM)
                     .child(
-                        apply_scale(div(), scale::UI_MEDIUM)
+                        apply_scale(div(), scale::UI)
                             .id("sidebar-cancel-batch-delete-btn")
                             .test_support()
                             .track_focus(&self.sidebar_batch_delete_cancel_focus)
@@ -182,12 +188,12 @@ impl AppShell {
                             .rounded(radius::CONTROL)
                             .border_1()
                             .border_color(palette.border_strong)
-                            .bg(palette.bg_elevated)
+                            .bg(palette.bg_workspace)
                             .text_color(palette.text_primary)
                             .flex()
                             .items_center()
                             .justify_center()
-                            .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_hover)))
+                            .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_surface)))
                             .on_click(move |_, w, cx| {
                                 nav_click_cancel.clear_keyboard(w, cx);
                                 click_cancel(w, cx);
@@ -205,14 +211,14 @@ impl AppShell {
                             .tab_index(0)
                             .a11y_button("sidebar-confirm-batch-delete-btn", "确认删除")
                             .h(height::CONTROL)
-                            .px(space::LG)
+                            .px(space::MD)
                             .rounded(radius::CONTROL)
                             .bg(palette.status_danger)
                             .text_color(palette.text_on_accent)
                             .flex()
                             .items_center()
                             .justify_center()
-                            .when(!kbd_active, |el| el.hover(|s| s.opacity(0.9)))
+                            .when(!kbd_active, |el| el.hover(|s| s.bg(palette.status_danger_hover)))
                             .on_click(move |_, w, cx| {
                                 nav_click_confirm.clear_keyboard(w, cx);
                                 click_confirm(w, cx);
@@ -227,7 +233,7 @@ impl AppShell {
             root = root.child(
                 render_frosted_scrim(
                     "sidebar-batch-delete-scrim",
-                    FrostedGlassSpec::scrim(&palette),
+                    FrostedGlassSpec::scrim(&palette).with_opacity(sidebar_delete_p),
                     palette.bg_scrim,
                     transparency_enabled,
                     scale_factor,
@@ -251,12 +257,116 @@ impl AppShell {
                 .child(
                     div()
                         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(card.focus_trap(
-                            "sidebar-batch-delete-focus-trap",
-                            &self.sidebar_batch_delete_trap_focus,
+                        .child(motion::apply_modal_motion(
+                            card.focus_trap(
+                                "sidebar-batch-delete-focus-trap",
+                                &self.sidebar_batch_delete_trap_focus,
+                            ),
+                            sidebar_delete_p,
+                            scale_factor,
+                            Vec::new(),
                         )),
                 ),
             );
+        } else if sidebar_delete_p > 0.001 {
+            let count = self.last_sidebar_batch_delete_count.unwrap_or(1);
+            let inert_card = render_frosted_surface(
+                "sidebar-batch-delete-modal-exit",
+                FrostedGlassSpec::modal(&palette, 8.0).with_opacity(sidebar_delete_p),
+                palette.bg_modal,
+                transparency_enabled,
+                scale_factor,
+            )
+            .w(layout::MODAL_STANDARD_WIDTH)
+            .rounded(radius::ROW)
+            .border_1()
+            .border_color(palette.border_subtle)
+            .p(px(20.0))
+            .flex()
+            .flex_col()
+            .gap(space::MD)
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(
+                        Icon::new(IconName::Trash)
+                            .size(px(16.0))
+                            .text_color(palette.status_danger),
+                    )
+                    .child(
+                        apply_scale(div(), scale::BODY_SEMIBOLD)
+                            .text_color(palette.text_primary)
+                            .child(cjk_inline_label(format!("删除 {count} 个会话？"))),
+                    ),
+            )
+            .child(
+                apply_scale(div(), scale::UI)
+                    .relative()
+                    .text_color(palette.text_secondary)
+                    .child("删除后无法恢复。"),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(space::SM)
+                    .child(
+                        apply_scale(div(), scale::UI)
+                            .h(height::CONTROL)
+                            .px(space::MD)
+                            .rounded(radius::CONTROL)
+                            .border_1()
+                            .border_color(palette.border_strong)
+                            .bg(palette.bg_workspace)
+                            .text_color(palette.text_primary)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(cjk_inline_label("取消")),
+                    )
+                    .child(
+                        apply_scale(div(), scale::UI_MEDIUM)
+                            .h(height::CONTROL)
+                            .px(space::MD)
+                            .rounded(radius::CONTROL)
+                            .bg(palette.status_danger)
+                            .text_color(palette.text_on_accent)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(cjk_inline_label("确认删除")),
+                    ),
+            );
+            root = root.child(
+                render_frosted_scrim(
+                    "sidebar-batch-delete-scrim-exit",
+                    FrostedGlassSpec::scrim(&palette).with_opacity(sidebar_delete_p),
+                    palette.bg_scrim,
+                    transparency_enabled,
+                    scale_factor,
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(motion::apply_modal_motion(
+                    inert_card,
+                    sidebar_delete_p,
+                    scale_factor,
+                    Vec::new(),
+                )),
+            );
+        } else {
+            self.last_sidebar_batch_delete_count = None;
         }
 
         // `384px` Title Generation / AI Rename Failure Dialog (`K3x72`)
@@ -649,7 +759,7 @@ impl AppShell {
                             .justify_end()
                             .gap(space::SM)
                             .child(
-                                apply_scale(div(), scale::UI_MEDIUM)
+                                apply_scale(div(), scale::UI)
                                     .id("web-switch-cancel-btn")
                                     .test_support()
                                     .a11y_button("web-switch-cancel-btn", "取消")
@@ -660,12 +770,12 @@ impl AppShell {
                                     .rounded(radius::CONTROL)
                                     .border_1()
                                     .border_color(palette.border_strong)
-                                    .bg(palette.bg_elevated)
+                                    .bg(palette.bg_workspace)
                                     .text_color(palette.text_primary)
                                     .flex()
                                     .items_center()
                                     .when(!kbd_active, |el| {
-                                        el.hover(|s| s.bg(palette.bg_item_hover))
+                                        el.hover(|s| s.bg(palette.bg_surface))
                                     })
                                     .on_click(move |_, w, cx| {
                                         nav_click_cancel.clear_keyboard(w, cx);
@@ -749,13 +859,13 @@ impl AppShell {
                     .justify_end()
                     .gap(space::SM)
                     .child(
-                        apply_scale(div(), scale::UI_MEDIUM)
+                        apply_scale(div(), scale::UI)
                             .h(height::CONTROL)
                             .px(space::MD)
                             .rounded(radius::CONTROL)
                             .border_1()
                             .border_color(palette.border_strong)
-                            .bg(palette.bg_elevated)
+                            .bg(palette.bg_workspace)
                             .text_color(palette.text_primary)
                             .flex()
                             .items_center()

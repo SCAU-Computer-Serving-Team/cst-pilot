@@ -36,11 +36,11 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt, Window, div, img, px,
-    rgba,
 };
 use serde_json::Value;
 
 use crate::accessibility::A11yElementExt as _;
+use crate::background::{FrostedGlassSpec, render_frosted_surface};
 use crate::theme::kbd_focus::{
     DialogNavStep, KbdDynamicBoundsTracker, KbdDynamicSpec, KbdMenuStep, KbdRailPlacement, KbdTone,
     pointer_moved_past_threshold, render_gliding_dynamic_indicator, resolve_dialog_nav_key,
@@ -210,6 +210,13 @@ pub const SLASH_CATALOG: &[SlashEntrySpec] = &[
         nav_target: None,
     },
     SlashEntrySpec {
+        command: "/context",
+        short_label: "context",
+        description: "查看当前会话的上下文容量与明细",
+        is_skill_or_token: false,
+        nav_target: None,
+    },
+    SlashEntrySpec {
         command: "/tree",
         short_label: "tree",
         description: "打开会话分支树视图",
@@ -240,6 +247,14 @@ fn shell_submission(draft: &ComposerDraft) -> Option<bool> {
     Some(words.next().is_none() && draft.images.is_empty() && draft.tokens.is_empty())
 }
 
+fn context_submission(draft: &ComposerDraft) -> Option<bool> {
+    let mut words = draft.text.split_whitespace();
+    if !words.next()?.eq_ignore_ascii_case("/context") {
+        return None;
+    }
+    Some(words.next().is_none() && draft.images.is_empty() && draft.tokens.is_empty())
+}
+
 fn icon_for_token_key(key: &str) -> IconName {
     if key.starts_with("file:") {
         return IconName::FileText;
@@ -251,16 +266,17 @@ fn icon_for_token_key(key: &str) -> IconName {
     match normalized {
         "disk" => IconName::HardDrive,
         "ls" => IconName::FolderOpen,
-        "sys" => IconName::Cpu,
+        "sys" => IconName::Activity,
         "startup" => IconName::Play,
-        "eventlog" => IconName::FileText,
+        "eventlog" => IconName::FileClock,
         "driver" => IconName::Settings2,
         "pwsh" => IconName::FileTerminal,
-        "runbook" => IconName::FileTerminal,
+        "runbook" => IconName::FileText,
         "shell" => IconName::SquareTerminal,
-        "bitlocker" => IconName::LockKeyhole,
+        "context" => IconName::Activity,
+        "bitlocker" => IconName::Shield,
         "tree" => IconName::GitBranch,
-        "export" => IconName::FileText,
+        "export" => IconName::FileDown,
         "fork" => IconName::GitFork,
         _ => IconName::Layers,
     }
@@ -275,9 +291,33 @@ enum CompletionPopupState {
     },
     Files {
         replace_range: Range<usize>,
+        query: String,
         paths: Vec<String>,
         selected_idx: usize,
     },
+}
+
+fn icon_for_workspace_path(path: &str) -> IconName {
+    if path.ends_with('/') || path.ends_with('\\') {
+        return IconName::Folder;
+    }
+    let ext = path
+        .rsplit('.')
+        .next()
+        .filter(|e| *e != path)
+        .map(str::to_ascii_lowercase);
+    match ext.as_deref() {
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "ico" | "avif") => {
+            IconName::Image
+        }
+        Some(
+            "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "go" | "java" | "kt"
+            | "c" | "h" | "cpp" | "hpp" | "cs" | "ps1" | "psm1" | "sh" | "bash" | "bat" | "cmd"
+            | "json" | "jsonc" | "toml" | "yaml" | "yml" | "xml" | "html" | "css" | "scss"
+            | "sql" | "glsl" | "hlsl" | "wgsl" | "lua" | "rb" | "php" | "swift",
+        ) => IconName::FileCode,
+        _ => IconName::FileText,
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -1490,7 +1530,7 @@ impl ComposerView {
             let client = self.client.clone();
             self.completion_source = Some((content, caret));
             self.file_search_task = Some(cx.spawn(async move |weak, cx| {
-                let result = client.search_files(sid, query).await;
+                let result = client.search_files(sid, query.clone()).await;
                 let _ = weak.update(cx, |this, cx| {
                     this.file_search_task = None;
                     if let Ok(paths) = result
@@ -1500,6 +1540,7 @@ impl ComposerView {
                         this.completion_scroll = ScrollHandle::new();
                         this.completion = Some(CompletionPopupState::Files {
                             replace_range: at..caret,
+                            query,
                             paths,
                             selected_idx: 0,
                         });
@@ -1531,6 +1572,25 @@ impl ComposerView {
                 let Some(spec) = items.get(selected_idx).cloned() else {
                     return;
                 };
+                if spec.command == "/context" {
+                    // Clear `/context` trigger text and navigate directly to current session insights detail (`10 > V26ECG`)
+                    self.textarea.update(cx, |st, cx| {
+                        let cur = st.value().to_string();
+                        let end = replace_range.end.min(cur.len());
+                        let start = replace_range.start.min(end);
+                        let mut next = cur;
+                        next.replace_range(start..end, "");
+                        st.set_value(next, window, cx);
+                    });
+                    self.push_to_workspace(cx);
+                    let sid = match &self.draft_key {
+                        DraftKey::Session(sid) if !sid.is_empty() => Some(sid.clone()),
+                        _ => None,
+                    };
+                    cx.emit(ComposerHostEvent::OpenSessionInsights(sid));
+                    cx.notify();
+                    return;
+                }
                 if let Some(nav) = spec.nav_target {
                     // Clear the `/tree` / `/export` / `/fork` trigger text and emit navigation
                     self.textarea.update(cx, |st, cx| {
@@ -1796,6 +1856,32 @@ impl ComposerView {
             cx.emit(ComposerHostEvent::NavigateSlashRoute(
                 SlashNavigationTarget::OpenPwshShell,
             ));
+            cx.notify();
+            return;
+        }
+
+        // Handle direct `/context` submission (typed or pasted without selecting from slash popup)
+        let context_cmd = self
+            .client
+            .with_workspace(|ws| ws.draft(&self.draft_key).and_then(context_submission));
+        if let Some(valid) = context_cmd {
+            if !valid {
+                cx.emit(ComposerHostEvent::ErrorMessage(
+                    "`/context` 不接受参数，请直接输入 `/context` 查看当前会话上下文洞察。".into(),
+                ));
+                return;
+            }
+            let key = self.draft_key.clone();
+            self.cancel_voice_all_inner(cx);
+            self.client.with_workspace_mut(|ws| {
+                let _ = ws.take_draft(&key);
+            });
+            self.pull_from_workspace(window, cx);
+            let sid = match &key {
+                DraftKey::Session(sid) if !sid.is_empty() => Some(sid.clone()),
+                _ => None,
+            };
+            cx.emit(ComposerHostEvent::OpenSessionInsights(sid));
             cx.notify();
             return;
         }
@@ -3675,8 +3761,19 @@ impl ComposerView {
             active_slots.push((1, &self.capture_btn_focus));
         }
         active_slots.push((2, &self.voice_btn_focus));
-        active_slots.push((3, &self.context_btn_focus));
-        active_slots.push((4, &self.model_btn_focus));
+        let narrow_recording = self.is_voice_recording() && {
+            let measured = self.composer_card_width.get();
+            let eff_w = if measured > 0.0 {
+                measured
+            } else {
+                f32::from(window.viewport_size().width)
+            };
+            eff_w < 520.0
+        };
+        if !narrow_recording {
+            active_slots.push((3, &self.context_btn_focus));
+            active_slots.push((4, &self.model_btn_focus));
+        }
         if !self.is_voice_blocking_input() {
             active_slots.push((5, &self.send_btn_focus));
         }
@@ -3915,7 +4012,7 @@ impl ComposerView {
         _mono_family: SharedString,
         palette: &DesktopPalette,
         kbd_style: KeyboardFocusStyleDto,
-        _transparency_enabled: bool,
+        transparency_enabled: bool,
         scale_factor: f32,
         entity: &Entity<Self>,
         window: &mut Window,
@@ -3942,23 +4039,28 @@ impl ComposerView {
             self.comp_tracker.clear();
         }
         let kbd_active = interactive && self.comp_kbd_active;
+        let is_files = matches!(comp, CompletionPopupState::Files { .. });
         let ent_move = entity.clone();
-        let mut pop = div()
-            .id(if interactive {
+        let mut pop = render_frosted_surface(
+            if interactive {
                 "composer-completion-popover-p2bit"
             } else {
                 "composer-completion-popover-p2bit-exit"
-            })
-            .relative()
-            .w_full()
-            .p(space::XS)
-            .rounded(radius::ROW)
-            .bg(palette.bg_glass)
-            .border_1()
-            .border_color(palette.border_subtle)
-            .flex()
-            .flex_col()
-            .gap(space::MICRO);
+            },
+            FrostedGlassSpec::popover(palette).with_opacity(comp_p),
+            palette.bg_glass,
+            transparency_enabled,
+            scale_factor,
+        )
+        .w_full()
+        .when(is_files, |el| el.py(space::TIGHT).px(space::SM))
+        .when(!is_files, |el| el.p(space::XS))
+        .rounded(radius::ROW)
+        .border_1()
+        .border_color(palette.border_hairline)
+        .flex()
+        .flex_col()
+        .gap(space::MICRO);
         if interactive {
             pop = pop
                 .occlude()
@@ -4062,15 +4164,13 @@ impl ComposerView {
                                     palette.text_secondary
                                 }))
                                 .child(
-                                    apply_scale(div(), scale::CAPTION_MEDIUM)
+                                    apply_scale(div(), scale::CAPTION)
                                         .text_color(palette.text_primary)
                                         .child(item.short_label),
                                 ),
                         )
                         .child(
-                            div()
-                                .text_size(px(11.0))
-                                .line_height(px(16.0))
+                            apply_scale(div(), scale::CAPTION)
                                 .text_color(if is_sel {
                                     palette.text_primary
                                 } else {
@@ -4107,19 +4207,22 @@ impl ComposerView {
                         row.into_any_element()
                     });
                 }
-                pop = pop.child(if interactive {
-                    smooth_wheel_scroll(
-                        &self.completion_scroll,
-                        &self.completion_smooth_scroll,
-                        cx.reduce_motion(),
-                        scroll,
-                    )
-                    .into_any_element()
-                } else {
-                    scroll.into_any_element()
-                });
+                pop = pop.child(
+                    div().relative().w_full().child(if interactive {
+                        smooth_wheel_scroll(
+                            &self.completion_scroll,
+                            &self.completion_smooth_scroll,
+                            cx.reduce_motion(),
+                            scroll,
+                        )
+                        .into_any_element()
+                    } else {
+                        scroll.into_any_element()
+                    }),
+                );
             }
             CompletionPopupState::Files {
+                query,
                 paths,
                 selected_idx,
                 ..
@@ -4130,6 +4233,36 @@ impl ComposerView {
                         (*selected_idx).min(paths.len() - 1)
                     )));
                 }
+                let match_label = if query.is_empty() {
+                    SharedString::from("工作目录文件 · 匹配 \"@\"")
+                } else {
+                    SharedString::from(format!("工作目录文件 · 匹配 \"@{query}\""))
+                };
+                pop = pop.child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .h(px(22.0))
+                        .px(space::SM)
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(space::SM)
+                        .child(
+                            apply_scale(div(), scale::CAPTION)
+                                .min_w_0()
+                                .truncate()
+                                .text_color(palette.text_muted)
+                                .child(cjk_inline_label(match_label)),
+                        )
+                        .child(
+                            apply_scale(div(), scale::CAPTION)
+                                .flex_shrink_0()
+                                .text_color(palette.text_muted)
+                                .child(cjk_inline_label("↑↓ 选择 · Tab 引用 · Esc 关闭")),
+                        ),
+                );
                 let mut scroll = div()
                     .id(if interactive {
                         "composer-files-list"
@@ -4153,7 +4286,8 @@ impl ComposerView {
                     let tr = self.comp_tracker.clone();
                     let row_key = SharedString::from(format!("comp-{idx}"));
                     let file_id = SharedString::from(format!("file-completion-item-{idx}"));
-                    let row = apply_scale(div(), scale::CAPTION_MEDIUM)
+                    let file_icon = icon_for_workspace_path(path);
+                    let row = apply_scale(div(), scale::CAPTION)
                         .id(if interactive {
                             file_id.clone()
                         } else {
@@ -4163,7 +4297,7 @@ impl ComposerView {
                         .px(space::SM)
                         .rounded(radius::CONTROL)
                         .bg(if is_sel && !kbd_active {
-                            palette.bg_item_active
+                            palette.bg_track_recess
                         } else {
                             gpui_kit::transparent_black()
                         })
@@ -4172,9 +4306,13 @@ impl ComposerView {
                         .items_center()
                         .gap(space::SM)
                         .child(
-                            Icon::new(IconName::FileText)
-                                .size(px(13.0))
-                                .text_color(palette.text_secondary),
+                            Icon::new(file_icon)
+                                .size(px(14.0))
+                                .text_color(if is_sel {
+                                    palette.accent_ink
+                                } else {
+                                    palette.text_secondary
+                                }),
                         )
                         .child(div().flex_1().min_w_0().truncate().child(path.clone()));
                     scroll = scroll.child(if interactive {
@@ -4205,17 +4343,19 @@ impl ComposerView {
                         row.into_any_element()
                     });
                 }
-                pop = pop.child(if interactive {
-                    smooth_wheel_scroll(
-                        &self.completion_scroll,
-                        &self.completion_smooth_scroll,
-                        cx.reduce_motion(),
-                        scroll,
-                    )
-                    .into_any_element()
-                } else {
-                    scroll.into_any_element()
-                });
+                pop = pop.child(
+                    div().relative().w_full().child(if interactive {
+                        smooth_wheel_scroll(
+                            &self.completion_scroll,
+                            &self.completion_smooth_scroll,
+                            cx.reduce_motion(),
+                            scroll,
+                        )
+                        .into_any_element()
+                    } else {
+                        scroll.into_any_element()
+                    }),
+                );
             }
         }
 
@@ -4236,7 +4376,7 @@ impl ComposerView {
             comp_p,
             6.0,
             scale_factor,
-            palette.flat_popover_shadows(),
+            Vec::new(),
         );
         let pop_el = if interactive {
             animated_pop.test_support().into_any_element()
@@ -4599,7 +4739,7 @@ impl Render for ComposerView {
             None
         };
 
-        // 2. Optional `80×64px` draft image thumbnails row
+        // 2. Optional `88×68px` draft image thumbnails row (`08 > p8p2YG`)
         let thumbs_element = (!draft_images.is_empty()).then(|| {
             let mut row = div()
                 .id("composer-draft-thumbs-row")
@@ -4607,7 +4747,7 @@ impl Render for ComposerView {
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap(space::SM);
+                .gap(space::MD);
 
             for (idx, handle) in draft_images.iter().enumerate() {
                 let gpui_img = gpui_image_from_handle(handle);
@@ -4631,8 +4771,8 @@ impl Render for ComposerView {
                         .a11y_button(thumb_id, thumb_label)
                         .tab_index(0)
                         .relative()
-                        .w(px(80.0))
-                        .h(px(64.0))
+                        .w(px(88.0))
+                        .h(px(68.0))
                         .rounded(radius::CONTROL)
                         .border_1()
                         .border_color(if has_env {
@@ -4661,7 +4801,7 @@ impl Render for ComposerView {
                         .child(
                             img(ImageSource::Image(gpui_img))
                                 .size_full()
-                                .rounded(radius::ROW)
+                                .rounded(radius::CONTROL)
                                 .object_fit(ObjectFit::Cover),
                         )
                         .children(has_env.then(|| render_env_corner_badge(&palette)))
@@ -4677,11 +4817,13 @@ impl Render for ComposerView {
                                 .w(px(20.0))
                                 .h(px(20.0))
                                 .rounded(radius::FULL)
-                                .bg(rgba(0x1111_14BF))
+                                .bg(palette.bg_elevated)
+                                .border_1()
+                                .border_color(palette.border_subtle)
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .hover(|s| s.bg(palette.status_danger))
+                                .hover(|s| s.bg(palette.bg_surface))
                                 .on_click(move |_, _, cx| {
                                     cx.stop_propagation();
                                     ent_rm.update(cx, |this, cx| {
@@ -4690,8 +4832,8 @@ impl Render for ComposerView {
                                 })
                                 .child(
                                     Icon::new(IconName::X)
-                                        .size(px(11.0))
-                                        .text_color(palette.text_on_accent),
+                                        .size(px(12.0))
+                                        .text_color(palette.text_primary),
                                 ),
                         ),
                 );
@@ -4702,7 +4844,6 @@ impl Render for ComposerView {
         // 3. `Textarea` with `28px` `InlineToken` (`MkfFr`) renderer & clipboard image paste hook
         let has_inline_tokens = !self.textarea.read(cx).content().tokens().is_empty();
         let make_textarea = |state: &Entity<TextareaState>| {
-            let ent_tok = entity.clone();
             let ent_paste = entity.clone();
             Textarea::new(state)
                 .xsmall()
@@ -4721,21 +4862,22 @@ impl Render for ComposerView {
                     let label = tok.label().clone();
                     let has_non_ascii = !label.is_ascii();
                     let token_icon = icon_for_token_key(tok.id().as_ref());
-                    let span_range = tok_ctx.range();
-                    let ent_click = ent_tok.clone();
-                    let rm_id = SharedString::from(format!("inline-token-rm-{}", span_range.start));
-                    let rm_label = SharedString::from(format!("移除标记：{label}"));
-                    let chip_shadow = vec![gpui::BoxShadow {
-                        color: if palette.mode.is_dark() {
-                            rgba(0x0000_0038).into()
-                        } else {
-                            rgba(0x1A20_240D).into()
+                    let chip_shadow = vec![
+                        gpui::BoxShadow {
+                            color: palette.highlight_top,
+                            offset: gpui::point(px(0.0), px(1.0)),
+                            blur_radius: px(0.0),
+                            spread_radius: px(0.0),
+                            inset: true,
                         },
-                        offset: gpui::point(px(0.0), px(1.0)),
-                        blur_radius: px(2.0),
-                        spread_radius: px(0.0),
-                        inset: false,
-                    }];
+                        gpui::BoxShadow {
+                            color: palette.shadow_panel_sm,
+                            offset: gpui::point(px(0.0), px(1.0)),
+                            blur_radius: px(2.0),
+                            spread_radius: px(0.0),
+                            inset: false,
+                        },
+                    ];
 
                     div()
                         .h(height::COMPACT)
@@ -4754,6 +4896,7 @@ impl Render for ComposerView {
                                 .w(px(20.0))
                                 .h(px(20.0))
                                 .rounded(radius::CONTROL)
+                                // `$accent-tint` (`#EEF2FF` light / `#1D284B` dark)
                                 .bg(palette.accent_subtle)
                                 .flex()
                                 .items_center()
@@ -4776,35 +4919,6 @@ impl Render for ComposerView {
                                 .child(label)
                                 .into_any_element()
                         })
-                        .child(
-                            div()
-                                .id(rm_id.clone())
-                                .test_support()
-                                .a11y_button(rm_id, rm_label)
-                                .w(px(18.0))
-                                .h(px(18.0))
-                                .ml(px(-2.0))
-                                .mr(px(-4.0))
-                                .rounded(radius::CONTROL)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .hover(|s| s.bg(palette.bg_item_hover))
-                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation();
-                                })
-                                .on_click(move |_, w, cx| {
-                                    cx.stop_propagation();
-                                    ent_click.update(cx, |this, cx| {
-                                        this.remove_inline_token_span(span_range.clone(), w, cx);
-                                    });
-                                })
-                                .child(
-                                    Icon::new(IconName::X)
-                                        .size(px(11.0))
-                                        .text_color(palette.text_muted),
-                                ),
-                        )
                 })
                 .on_paste(move |clip: &ClipboardItem, _window, cx| {
                     let mut consumed = false;
@@ -4896,7 +5010,7 @@ impl Render for ComposerView {
                 "composer-attach-btn",
                 attach_pressed,
                 Icon::new(IconName::Plus)
-                    .size(px(15.0))
+                    .size(px(16.0))
                     .text_color(palette.text_secondary),
                 window,
                 cx,
@@ -4913,6 +5027,7 @@ impl Render for ComposerView {
             .child(render_context_ring_button(
                 session_scope,
                 percent_opt,
+                self.context_popover_open,
                 &self.context_btn_focus,
                 &palette,
                 window,
@@ -4926,6 +5041,12 @@ impl Render for ComposerView {
             ));
 
         let ent_picker_btn = entity.clone();
+        let picker_open_btn = self.picker_open;
+        let model_hover_bg = if picker_open_btn {
+            palette.bg_surface
+        } else {
+            palette.bg_item_hover
+        };
         let model_btn = apply_scale(div(), scale::CAPTION)
             .id("composer-model-picker-btn")
             .test_support()
@@ -4936,17 +5057,28 @@ impl Render for ComposerView {
                     cur_model_label,
                     thinking_level_label(&cur_thinking)
                 ),
-                self.picker_open,
+                picker_open_btn,
             )
             .track_focus(&self.model_btn_focus)
             .tab_index(0)
             .h(height::COMPACT)
             .px(space::TIGHT)
             .rounded(radius::CONTROL)
+            .bg(if picker_open_btn {
+                palette.bg_surface
+            } else {
+                gpui_kit::transparent_black()
+            })
+            .border_1()
+            .border_color(if picker_open_btn {
+                palette.border_subtle
+            } else {
+                gpui_kit::transparent_black()
+            })
             .flex()
             .items_center()
             .gap(space::XS)
-            .hover(|s| s.bg(palette.bg_item_hover))
+            .hover(move |s| s.bg(model_hover_bg))
             .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
@@ -5232,24 +5364,37 @@ impl Render for ComposerView {
             .with_priority(20)
         });
 
+        let is_recording = self.is_voice_recording();
+        let eff_composer_w = {
+            let measured = self.composer_card_width.get();
+            if measured > 0.0 {
+                measured
+            } else {
+                f32::from(window.viewport_size().width)
+            }
+        };
+        let narrow_recording = is_recording && eff_composer_w < 520.0;
+
         let right_cluster = div()
             .relative()
             .flex()
             .items_center()
             .gap(space::SM)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::XS)
-                    .child(context_ring)
-                    .child(
-                        div()
-                            .relative()
-                            .child(model_btn)
-                            .children(picker_popover_opt),
-                    ),
-            )
+            .when(!narrow_recording, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::XS)
+                        .child(context_ring)
+                        .child(
+                            div()
+                                .relative()
+                                .child(model_btn)
+                                .children(picker_popover_opt),
+                        ),
+                )
+            })
             .child(send_btn)
             .children(ctx_popover_opt);
 
@@ -5293,12 +5438,11 @@ impl Render for ComposerView {
             .on_prepaint(move |bounds, _, _| tr_capture.set("footer-1", bounds))
             .child(
                 Icon::new(IconName::Scissors)
-                    .size(px(14.0))
+                    .size(px(16.0))
                     .text_color(palette.text_secondary)
-                    .rotate(gpui::percentage(0.75)),
+                    .rotate(gpui::percentage(0.25)),
             );
 
-        let is_recording = self.is_voice_recording();
         let is_flushing = self.is_voice_flushing();
         let is_polishing = self.is_voice_polishing();
         let show_mic_loader = is_flushing || is_polishing;
@@ -5346,7 +5490,7 @@ impl Render for ComposerView {
         };
         let voice_btn_icon: gpui::AnyElement = if mic_loader_op <= 0.005 {
             Icon::new(IconName::Mic)
-                .size(px(14.0))
+                .size(px(16.0))
                 .text_color(palette.text_secondary)
                 .into_any_element()
         } else if mic_loader_op >= 0.995 && (mic_loader_raw - 1.0).abs() < 0.005 {
@@ -5368,7 +5512,7 @@ impl Render for ComposerView {
             let loader_angle = -28.0_f32.to_radians() * (1.0 - mic_loader_raw);
             div()
                 .relative()
-                .size(px(14.0))
+                .size(px(16.0))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -5382,7 +5526,7 @@ impl Render for ComposerView {
                         .opacity(1.0 - mic_loader_op)
                         .child(
                             Icon::new(IconName::Mic)
-                                .size(px(14.0))
+                                .size(px(16.0))
                                 .text_color(palette.text_secondary)
                                 .transform(Transformation::scale(size(mic_s, mic_s))),
                         ),
@@ -5435,15 +5579,6 @@ impl Render for ComposerView {
             .on_prepaint(move |bounds, _, _| tr_voice.set("footer-2", bounds))
             .child(voice_btn_icon);
 
-        let eff_composer_w = {
-            let measured = self.composer_card_width.get();
-            if measured > 0.0 {
-                measured
-            } else {
-                f32::from(window.viewport_size().width)
-            }
-        };
-
         // Staggered 3-button exit/enter (`voiceRailSwap`: idx 2 -> 1 -> 0 out, 0 -> 1 -> 2 back).
         let tool_p = |offset: f32| -> f32 { ((voice_rail_t - offset) / 0.72).clamp(0.0, 1.0) };
         let p0 = tool_p(0.16);
@@ -5468,7 +5603,7 @@ impl Render for ComposerView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icon.size(px(14.0)).text_color(palette.text_secondary))
+                    .child(icon.size(px(16.0)).text_color(palette.text_secondary))
                     .into_any_element()
             };
             let attach_btn = if is_recording {
@@ -5477,7 +5612,7 @@ impl Render for ComposerView {
                 attach_btn.into_any_element()
             };
             let capture_btn = if is_recording {
-                outgoing(Icon::new(IconName::Scissors).rotate(gpui::percentage(0.75)))
+                outgoing(Icon::new(IconName::Scissors).rotate(gpui::percentage(0.25)))
             } else {
                 capture_btn.into_any_element()
             };
@@ -5545,7 +5680,7 @@ impl Render for ComposerView {
             let full_wave_w = (visible_bars.len() as f32) * 5.0 - 3.0;
             let wave_reveal = ((voice_rail_t - 0.15) / 0.85).clamp(0.0, 1.0);
             let wave_clip_w = (full_wave_w * wave_reveal).max(0.0);
-            let mid_bar_color = motion::lerp_hsla(palette.border_strong, palette.accent_ink, 0.54);
+            let mid_bar_color = palette.accent_ink.opacity(0.56);
             let mut wave = div()
                 .flex()
                 .items_center()
@@ -5582,7 +5717,7 @@ impl Render for ComposerView {
                 .max_w_full()
                 .flex()
                 .items_center()
-                .gap(space::MD)
+                .gap(if compact_wave { space::SM } else { space::MD })
                 .opacity(voice_rail_t.clamp(0.01, 1.0))
                 .child(
                     div()
@@ -5749,8 +5884,13 @@ impl Render for ComposerView {
                         Some(crate::shell::floating_capture::FloatingDropTarget::Composer)
                     )
             });
+        let is_home_composer = matches!(self.draft_key, DraftKey::NewSession);
+        let mut home_idle_border = palette.border_focus;
+        home_idle_border.a = 0.0;
         let card_border_color = if capture_drop_hovered {
             palette.accent_ink
+        } else if is_home_composer {
+            motion::lerp_hsla(home_idle_border, palette.border_focus, focus_t)
         } else {
             motion::lerp_hsla(palette.border_strong, palette.border_focus, focus_t)
         };
@@ -6286,6 +6426,31 @@ mod tests {
             display_name: "note".into(),
         });
         assert_eq!(shell_submission(&draft), Some(false));
+    }
+
+    #[test]
+    fn context_slash_command_is_registered_and_rejects_extra_args() {
+        let spec = SLASH_CATALOG
+            .iter()
+            .find(|s| s.command == "/context")
+            .expect("/context must be registered in SLASH_CATALOG");
+        assert_eq!(spec.short_label, "context");
+        assert!(!spec.is_skill_or_token);
+        assert_eq!(icon_for_token_key("context"), IconName::Activity);
+        assert_eq!(icon_for_token_key("sys"), IconName::Activity);
+        assert_eq!(icon_for_token_key("bitlocker"), IconName::Shield);
+        assert_eq!(icon_for_token_key("runbook"), IconName::FileText);
+        assert_eq!(icon_for_token_key("eventlog"), IconName::FileClock);
+
+        let mut draft = ComposerDraft {
+            text: " /CONTEXT ".into(),
+            ..Default::default()
+        };
+        assert_eq!(context_submission(&draft), Some(true));
+        draft.text = "/context extra".into();
+        assert_eq!(context_submission(&draft), Some(false));
+        draft.text = "/contextual".into();
+        assert_eq!(context_submission(&draft), None);
     }
 
     #[test]

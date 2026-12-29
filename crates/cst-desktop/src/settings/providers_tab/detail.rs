@@ -308,6 +308,11 @@ impl ProvidersTabView {
                 "detail-hdr-refresh",
                 KbdRailPlacement::BottomCenter,
             ))
+        } else if self.hdr_add_model_btn_focus.is_focused(window) {
+            Some(KbdDynamicSpec::control(
+                "detail-hdr-add",
+                KbdRailPlacement::BottomCenter,
+            ))
         } else if self.remove_trigger_focus.is_focused(window) && !self.confirm_remove {
             Some(
                 KbdDynamicSpec::control("rm-trigger", KbdRailPlacement::LeftOutside)
@@ -362,6 +367,12 @@ impl ProvidersTabView {
             has_saved_api_key,
         };
 
+        let refresh_failed_state = window.use_keyed_state(
+            SharedString::from(format!("providers-detail-refresh-failed-{pid_owned}")),
+            cx,
+            |_, _| false,
+        );
+        let refresh_failed_for_key = refresh_failed_state.clone();
         let model_rows = self.render_detail_model_rows(models_frame, window, cx);
         div()
             .id("settings-providers-tab")
@@ -392,7 +403,14 @@ impl ProvidersTabView {
                 }
             }))
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, w, cx| {
-                this.handle_detail_key(&detail_stops, key_state, ev, w, cx);
+                this.handle_detail_key(
+                    &detail_stops,
+                    key_state,
+                    &refresh_failed_for_key,
+                    ev,
+                    w,
+                    cx,
+                );
             }))
             .flex()
             .flex_col()
@@ -421,7 +439,7 @@ impl ProvidersTabView {
                             )
                             .children(is_configured.then(|| {
                                 div()
-                                    .pb(px(3.0))
+                                    .pb(px(1.0))
                                     .flex()
                                     .items_center()
                                     .gap(space::TIGHT)
@@ -433,7 +451,7 @@ impl ProvidersTabView {
                                             .bg(palette.status_success),
                                     )
                                     .child(
-                                        apply_scale(div(), scale::CAPTION)
+                                        apply_scale(div(), scale::UI)
                                             .text_color(palette.text_secondary)
                                             .child(cjk_inline_label("已连接")),
                                     )
@@ -472,13 +490,18 @@ impl ProvidersTabView {
                 self.render_api_credentials(&detail, credentials, readonly_url_text, cx)
             })
             // 40px gap -> 可用模型
-            .child(self.render_detail_models(models_frame, model_rows, window, cx))
+            .child(self.render_detail_models(
+                models_frame,
+                model_rows,
+                refresh_failed_state,
+                window,
+                cx,
+            ))
             .children(can_remove.then(|| {
                 div()
                     .mt(px(40.0))
                     .w_full()
-                    .child(self.render_remove_credentials_section(
-                        Some(self.detail_tracker.clone()),
+                    .child(self.render_detail_remove_bar(
                         detail_kbd,
                         &palette,
                         kbd_style,
@@ -496,10 +519,207 @@ impl ProvidersTabView {
                 cx,
             ))
     }
+    fn render_detail_remove_bar(
+        &self,
+        parent_kbd_active: bool,
+        palette: &DesktopPalette,
+        kbd_style: cst_client::KeyboardFocusStyleDto,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        self.remove_confirm_tracker.clear();
+        let cancel_focused = self.remove_cancel_focus.is_focused(window);
+        let confirm_focused = self.remove_confirm_focus.is_focused(window);
+        let confirm_kbd_active = self.confirm_remove
+            && self.remove_confirm_kbd_active
+            && (cancel_focused || confirm_focused);
+        let active_spec = confirm_kbd_active.then(|| {
+            if confirm_focused {
+                KbdDynamicSpec::control("rm-confirm", KbdRailPlacement::BottomCenter)
+                    .with_tone(KbdTone::Danger)
+            } else {
+                KbdDynamicSpec::control("rm-cancel", KbdRailPlacement::BottomCenter)
+            }
+        });
+        let right_el = if self.confirm_remove {
+            let tr_cancel = self.remove_confirm_tracker.clone();
+            let tr_confirm = self.remove_confirm_tracker.clone();
+            div()
+                .relative()
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .flex_shrink_0()
+                .on_key_down(cx.listener(|this, ev: &KeyDownEvent, w, cx| {
+                    let cur = usize::from(this.remove_confirm_focus.is_focused(w));
+                    match resolve_dialog_nav_key(
+                        ev.keystroke.key.as_str(),
+                        ev.keystroke.modifiers,
+                        ev.is_held,
+                        cur,
+                        2,
+                    ) {
+                        DialogNavStep::Move(next) => {
+                            this.remove_confirm_kbd_active = true;
+                            this.remove_confirm_last_pointer = Some(w.mouse_position());
+                            if next == 0 {
+                                this.remove_cancel_focus.focus(w, cx);
+                            } else {
+                                this.remove_confirm_focus.focus(w, cx);
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                        DialogNavStep::Activate(_) => {}
+                        DialogNavStep::TabActivated => {
+                            this.remove_confirm_kbd_active = true;
+                            this.remove_confirm_last_pointer = Some(w.mouse_position());
+                            cx.notify();
+                        }
+                        DialogNavStep::Ignore => {}
+                    }
+                }))
+                .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _w, cx| {
+                    if this.remove_confirm_kbd_active
+                        && pointer_moved_past_threshold(
+                            &mut this.remove_confirm_last_pointer,
+                            ev.position,
+                        )
+                    {
+                        this.remove_confirm_kbd_active = false;
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    apply_scale(div(), scale::UI)
+                        .id("providers-remove-cancel-btn")
+                        .test_support()
+                        .a11y_button("providers-remove-cancel-btn", "取消移除")
+                        .track_focus(&self.remove_cancel_focus)
+                        .tab_index(0)
+                        .h(height::COMPACT)
+                        .px(space::SM)
+                        .rounded(radius::CONTROL)
+                        .text_color(palette.text_secondary)
+                        .flex()
+                        .items_center()
+                        .hover(move |s| {
+                            if confirm_kbd_active {
+                                s
+                            } else {
+                                s.bg(palette.bg_item_hover).text_color(palette.text_primary)
+                            }
+                        })
+                        .active(|s| s.bg(palette.bg_active_press))
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.cancel_remove_confirm(w, cx);
+                        }))
+                        .on_prepaint(move |bounds, _, _| tr_cancel.set("rm-cancel", bounds))
+                        .child(cjk_inline_label("取消")),
+                )
+                .child(
+                    apply_scale(div(), scale::UI_MEDIUM)
+                        .id("providers-remove-confirm-btn")
+                        .test_support()
+                        .a11y_button("providers-remove-confirm-btn", "确认移除")
+                        .track_focus(&self.remove_confirm_focus)
+                        .tab_index(0)
+                        .mr(px(-8.0))
+                        .h(height::COMPACT)
+                        .px(space::SM)
+                        .rounded(radius::CONTROL)
+                        .text_color(palette.status_danger)
+                        .flex()
+                        .items_center()
+                        .hover(move |s| {
+                            if confirm_kbd_active {
+                                s
+                            } else {
+                                s.bg(palette.status_danger_subtle)
+                            }
+                        })
+                        .active(|s| s.bg(palette.status_danger_subtle).opacity(0.85))
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.remove_active_provider_credentials(w, cx);
+                        }))
+                        .on_prepaint(move |bounds, _, _| tr_confirm.set("rm-confirm", bounds))
+                        .child(cjk_inline_label(if self.saving {
+                            "移除中…"
+                        } else {
+                            "确认移除"
+                        })),
+                )
+                .child(render_gliding_dynamic_indicator(
+                    "providers-remove-confirm",
+                    kbd_style,
+                    active_spec,
+                    self.remove_confirm_tracker.clone(),
+                    palette,
+                    window,
+                    cx,
+                ))
+                .into_any_element()
+        } else {
+            let tr = self.detail_tracker.clone();
+            apply_scale(div(), scale::UI_MEDIUM)
+                .id("providers-remove-cred-btn")
+                .test_support()
+                .a11y_button("providers-remove-cred-btn", "移除")
+                .track_focus(&self.remove_trigger_focus)
+                .mr(px(-8.0))
+                .h(height::COMPACT)
+                .px(space::SM)
+                .rounded(radius::CONTROL)
+                .text_color(palette.status_danger)
+                .flex()
+                .items_center()
+                .gap(space::TIGHT)
+                .flex_shrink_0()
+                .hover(move |s| {
+                    if parent_kbd_active {
+                        s
+                    } else {
+                        s.bg(palette.status_danger_subtle)
+                    }
+                })
+                .active(|s| s.bg(palette.status_danger_subtle).opacity(0.85))
+                .on_click(cx.listener(|this, _, w, cx| {
+                    this.open_remove_confirm(w, cx);
+                }))
+                .on_prepaint(move |bounds, _, _| tr.set("rm-trigger", bounds))
+                .child(
+                    Icon::new(IconName::Trash)
+                        .size(px(14.0))
+                        .text_color(palette.status_danger),
+                )
+                .child(cjk_inline_label("移除"))
+                .into_any_element()
+        };
+
+        div()
+            .id("providers-remove-credentials-card-gawme")
+            .test_support()
+            .w_full()
+            .h(px(44.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(space::LG)
+            .child(
+                apply_scale(div(), scale::UI)
+                    .min_w_0()
+                    .truncate()
+                    .text_color(palette.text_secondary)
+                    .child(cjk_inline_label("移除后将隐藏该服务下的关联模型")),
+            )
+            .child(right_el)
+    }
+
     fn handle_detail_key(
         &mut self,
         detail_stops: &[(usize, DetailTarget)],
         key_state: DetailKeyState,
+        refresh_failed_state: &Entity<bool>,
         ev: &KeyDownEvent,
         w: &mut Window,
         cx: &mut Context<Self>,
@@ -633,6 +853,12 @@ impl ProvidersTabView {
                         cx.notify();
                     }
                     cx.stop_propagation();
+                } else if matches!(cur_target, DetailTarget::ModelRefreshBtn) {
+                    this.detail_kbd_active = true;
+                    this.detail_last_pointer = Some(w.mouse_position());
+                    this.hdr_add_model_btn_focus.focus(w, cx);
+                    cx.stop_propagation();
+                    cx.notify();
                 } else if cur + 1 < detail_stops.len() && detail_stops[cur + 1].0 == cur_group {
                     move_to(this, cur + 1, w, cx);
                 }
@@ -742,7 +968,7 @@ impl ProvidersTabView {
                         cx.notify();
                     }
                     DetailTarget::ModelRefreshBtn => {
-                        this.trigger_refresh_models(cx);
+                        this.trigger_detail_refresh_models(refresh_failed_state.clone(), cx);
                     }
                     DetailTarget::ModelSearchInput if is_enter => {
                         this.detail_kbd_active = false;

@@ -397,15 +397,13 @@ impl CommandPaletteModal {
     }
 
     fn render_kbd_chip(label: &'static str, palette: &DesktopPalette) -> impl IntoElement {
-        div()
+        apply_scale(div(), scale::CAPTION)
             .h(px(20.0))
             .px(space::TIGHT)
             .rounded(radius::CONTROL)
             .bg(palette.bg_surface)
             .border_1()
             .border_color(palette.border_subtle)
-            .text_size(px(11.0))
-            .line_height(px(16.0))
             .text_color(palette.text_secondary)
             .flex()
             .items_center()
@@ -461,7 +459,7 @@ fn build_command_palette_entries(has_active_session: bool) -> Vec<PaletteEntry> 
             title_is_cjk: false,
             desc: "导出当前诊断报告",
             kws: &["/export", "export", "导出", "png", "html"],
-            icon: IconName::Download,
+            icon: IconName::FileDown,
             target: PaletteCommandTarget::SlashExport,
         },
         CommandSpec {
@@ -743,7 +741,7 @@ impl Render for CommandPaletteModal {
             .p(space::SM)
             .flex()
             .flex_col()
-            .gap(space::XS);
+            .gap(space::MICRO);
 
         if entries.is_empty() {
             list = list.child(
@@ -833,7 +831,7 @@ impl Render for CommandPaletteModal {
                     .test_support()
                     .a11y_listitem(row_id, entry.title.clone(), is_sel)
                     .w_full()
-                    .h(height::FIELD)
+                    .h(px(34.0))
                     .flex_shrink_0()
                     .px(space::MD)
                     .rounded(radius::CONTROL)

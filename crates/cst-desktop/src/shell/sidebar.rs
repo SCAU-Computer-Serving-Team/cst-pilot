@@ -476,7 +476,7 @@ pub fn render_sidebar(
                         .text_color(palette.accent_ink)
                         .child("松开插入")
                 }))
-                .child(
+                .children((!batch_mode).then(|| {
                     div()
                         .id(menu_btn_id.clone())
                         .test_support()
@@ -523,8 +523,8 @@ pub fn render_sidebar(
                                         .size(px(14.0))
                                         .text_color(palette.text_muted),
                                 ),
-                        ),
-                );
+                        )
+                }));
 
             recent_list = recent_list.child(row);
         }
@@ -559,7 +559,7 @@ pub fn render_sidebar(
             })
             .child(
                 Icon::new(IconName::X)
-                    .size(px(13.0))
+                    .size(px(14.0))
                     .text_color(palette.text_muted),
             )
     });
@@ -570,7 +570,8 @@ pub fn render_sidebar(
         .id("sidebar-search-box")
         .test_support()
         .h(row_height)
-        .px(space::MD)
+        .pl(space::MD)
+        .pr(space::XS)
         .rounded(radius::CONTROL)
         .border_1()
         .border_color(if has_search_query {
@@ -1491,11 +1492,7 @@ fn sidebar_nav_item(
     } else {
         gpui_kit::transparent_black()
     })
-    .text_color(if active {
-        palette.text_primary
-    } else {
-        palette.text_secondary
-    })
+    .text_color(palette.text_primary)
     .flex()
     .items_center()
     .gap(space::MD)
@@ -1643,11 +1640,11 @@ fn render_sidebar_search_body(
                     .items_center()
                     .justify_center()
                     .gap(space::SM)
-                    .hover(|s| s.bg(palette.bg_item_hover))
+                    .hover(|s| s.bg(palette.bg_surface))
                     .on_click(move |_, w, cx| (on_clear)(w, cx))
                     .child(
                         Icon::new(IconName::Close)
-                            .size(px(14.0))
+                            .size(px(16.0))
                             .text_color(palette.text_secondary),
                     )
                     .child(cjk_inline_label("清空搜索")),

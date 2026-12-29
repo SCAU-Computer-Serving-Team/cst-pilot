@@ -665,7 +665,8 @@ impl WorkbenchView {
                 cx.emit(WorkbenchEvent::OpenAccountPage);
             }
             ComposerHostEvent::OpenSessionInsights(sid) => {
-                cx.emit(WorkbenchEvent::OpenSessionInsights(sid.clone()));
+                let resolved_sid = sid.clone().or_else(|| self.active_session_id.clone());
+                cx.emit(WorkbenchEvent::OpenSessionInsights(resolved_sid));
             }
             ComposerHostEvent::VoicePackNotInstalled => {
                 cx.emit(WorkbenchEvent::VoicePackNotInstalled);
@@ -957,21 +958,25 @@ impl Render for WorkbenchView {
                 let ent_tree = entity.clone();
                 let ent_exp = entity.clone();
 
-                let mut menu_card = div()
-                    .id(if header_menu_open {
+                let mut menu_card = render_frosted_surface(
+                    if header_menu_open {
                         "session-header-more-menu"
                     } else {
                         "session-header-more-menu-exit"
-                    })
-                    .w(px(200.0))
-                    .p(space::XS)
-                    .rounded(radius::ROW)
-                    .bg(palette.bg_glass)
-                    .border_1()
-                    .border_color(palette.border_subtle)
-                    .flex()
-                    .flex_col()
-                    .gap(space::MICRO);
+                    },
+                    FrostedGlassSpec::popover(&palette).with_opacity(header_menu_p),
+                    palette.bg_glass,
+                    transparency_enabled,
+                    scale_factor,
+                )
+                .w(px(200.0))
+                .p(space::XS)
+                .rounded(radius::ROW)
+                .border_1()
+                .border_color(palette.border_hairline)
+                .flex()
+                .flex_col()
+                .gap(space::MICRO);
                 if header_menu_open {
                     menu_card = menu_card
                         .role(gpui::Role::Menu)
@@ -997,7 +1002,7 @@ impl Render for WorkbenchView {
                     .text_color(palette.text_primary)
                     .child(
                         Icon::new(IconName::GitBranch)
-                            .size(px(15.0))
+                            .size(px(16.0))
                             .text_color(palette.text_secondary),
                     )
                     .child(cjk_inline_label("分支树"));
@@ -1016,8 +1021,8 @@ impl Render for WorkbenchView {
                     .gap(space::SM)
                     .text_color(palette.text_primary)
                     .child(
-                        Icon::new(IconName::FileText)
-                            .size(px(15.0))
+                        Icon::new(IconName::FileDown)
+                            .size(px(16.0))
                             .text_color(palette.text_secondary),
                     )
                     .child(cjk_inline_label("导出会话"));
@@ -1038,7 +1043,7 @@ impl Render for WorkbenchView {
                     .text_color(palette.text_secondary)
                     .child(
                         Icon::new(IconName::ExternalLink)
-                            .size(px(15.0))
+                            .size(px(16.0))
                             .text_color(palette.text_secondary),
                     )
                     .child(cjk_inline_label("分享"));
@@ -1086,9 +1091,9 @@ impl Render for WorkbenchView {
                         div()
                             .relative()
                             .w_full()
-                            .my(space::MICRO)
-                            .h(px(1.0))
-                            .bg(palette.border_subtle),
+                            .py(space::MICRO)
+                            .px(space::XS)
+                            .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
                     )
                     .child(if header_menu_open {
                         share_row.test_support().into_any_element()
@@ -1117,7 +1122,7 @@ impl Render for WorkbenchView {
                     header_menu_p,
                     -6.0,
                     scale_factor,
-                    palette.flat_popover_shadows(),
+                    Vec::new(),
                 );
                 let menu_el = if header_menu_open {
                     animated_menu.test_support().into_any_element()
@@ -1252,8 +1257,10 @@ impl Render for WorkbenchView {
                                                 .opacity(title_op)
                                                 .flex()
                                                 .justify_center()
-                                                .text_color(palette.text_welcome)
-                                                .child("我该如何协助您？"),
+                                                .child(render_welcome_hero_text(
+                                                    "我该如何协助您？",
+                                                    &palette,
+                                                )),
                                         ),
                                 )
                                 .child({
@@ -2116,8 +2123,50 @@ impl WorkbenchView {
     }
 }
 
+/// Renders the welcome hero headline (`dsIkP` / `ojxTC`) with a soft `6.9px` outer glyph shadow
+/// (`offset: (0, 2)`, `$shadow-panel-lg`) approximated via a 9-tap Gaussian kernel behind crisp text.
+fn render_welcome_hero_text(
+    text: &'static str,
+    palette: &crate::theme::DesktopPalette,
+) -> impl IntoElement {
+    const SHADOW_TAPS: [(f32, f32, f32); 9] = [
+        (0.0, 2.0, 0.24),
+        (-1.6, 2.0, 0.11),
+        (1.6, 2.0, 0.11),
+        (0.0, 0.4, 0.11),
+        (0.0, 3.6, 0.11),
+        (-2.5, -0.5, 0.08),
+        (2.5, -0.5, 0.08),
+        (-2.5, 4.5, 0.08),
+        (2.5, 4.5, 0.08),
+    ];
+
+    let mut stack = div().relative();
+    for (dx, dy, weight) in SHADOW_TAPS {
+        let mut color = palette.shadow_panel_lg;
+        color.a *= weight;
+        stack = stack.child(
+            div()
+                .absolute()
+                .left(px(dx))
+                .top(px(dy))
+                .whitespace_nowrap()
+                .text_color(color)
+                .child(text),
+        );
+    }
+    stack.child(
+        div()
+            .relative()
+            .whitespace_nowrap()
+            .text_color(palette.text_welcome)
+            .child(text),
+    )
+}
+
 /// Renders the `280×280` concentric brand arc graphic (`cst-pilot-desktop.pen` 「01 · 工作台」 `lbYEI`:
-/// outer `280×280` `tnt5a` & inner `244×244` `Nc5f1`, `3.5px` stroke, `45°..315°` sweep, white vertical fade).
+/// outer `280×280` `tnt5a` & inner `244×244` `Nc5f1`, `3.5px` stroke, `45°..315°` sweep,
+/// 3-stop vertical white fade `0.0: #FFFFFF00 -> 0.55: #FFFFFF1F -> 1.0: #FFFFFFFF`).
 pub(crate) fn render_home_brand_arcs() -> impl IntoElement {
     div()
         .absolute()
@@ -2133,9 +2182,14 @@ pub(crate) fn render_home_brand_arcs() -> impl IntoElement {
                 |bounds, _, window, _cx| {
                     let cx_f = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
                     let cy_f = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
-                    let stroke_bg = linear_gradient(
+                    let lower_bg = linear_gradient(
                         0.0,
-                        linear_color_stop(rgba(0xFFFF_FF00), 0.49),
+                        linear_color_stop(rgba(0xFFFF_FF00), 0.0),
+                        linear_color_stop(rgba(0xFFFF_FF1F), 0.55),
+                    );
+                    let upper_bg = linear_gradient(
+                        0.0,
+                        linear_color_stop(rgba(0xFFFF_FF1F), 0.55),
                         linear_color_stop(rgba(0xFFFF_FFFF), 1.0),
                     );
                     let start_rad = 45.0_f32.to_radians();
@@ -2155,7 +2209,26 @@ pub(crate) fn render_home_brand_arcs() -> impl IntoElement {
                             }
                         }
                         if let Ok(path) = builder.build() {
-                            window.paint_path(path, stroke_bg);
+                            let pb = path.bounds;
+                            let y_mid = pb.bottom() - pb.size.height * 0.55;
+                            let lower_mask = gpui::ContentMask {
+                                bounds: Bounds::from_corners(
+                                    point(bounds.left(), y_mid),
+                                    point(bounds.right(), bounds.bottom()),
+                                ),
+                            };
+                            let upper_mask = gpui::ContentMask {
+                                bounds: Bounds::from_corners(
+                                    point(bounds.left(), bounds.top()),
+                                    point(bounds.right(), y_mid),
+                                ),
+                            };
+                            window.with_content_mask(Some(lower_mask), |window| {
+                                window.paint_path(path.clone(), lower_bg);
+                            });
+                            window.with_content_mask(Some(upper_mask), |window| {
+                                window.paint_path(path, upper_bg);
+                            });
                         }
                     }
                 },

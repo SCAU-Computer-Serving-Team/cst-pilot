@@ -104,7 +104,7 @@ impl FrostedGlassSpec {
         Self {
             blur_px: 10.0,
             refract_px: 0.0,
-            vibrancy: 1.06,
+            vibrancy: 1.04,
             grain: 0.0,
             tint_rgb: palette.bg_glass_rgb,
             tint_opacity: 0.95,
@@ -124,9 +124,9 @@ impl FrostedGlassSpec {
     /// Full-window blurred modal backdrop scrim (`DZ0Fp`).
     pub fn scrim(palette: &DesktopPalette) -> Self {
         Self {
-            blur_px: 20.0,
+            blur_px: 14.0,
             refract_px: 0.0,
-            vibrancy: 1.04,
+            vibrancy: 1.02,
             grain: 0.0,
             tint_rgb: palette.bg_scrim_rgb,
             tint_opacity: palette.bg_scrim_opacity,
@@ -261,5 +261,18 @@ mod tests {
             assert_eq!(rgb.a, 1.0);
             assert!(1.05 / (luminance + 0.05) >= 4.5);
         }
+    }
+
+    #[test]
+    fn frosted_glass_presets_match_design_tokens() {
+        let light = DesktopPalette::light();
+        let scrim = FrostedGlassSpec::scrim(&light);
+        assert_eq!(scrim.blur_px, 14.0);
+        assert_eq!(scrim.vibrancy, 1.02);
+
+        let modal = FrostedGlassSpec::modal(&light, 8.0);
+        assert_eq!(modal.blur_px, 10.0);
+        assert_eq!(modal.vibrancy, 1.04);
+        assert_eq!(modal.tint_opacity, 0.95);
     }
 }

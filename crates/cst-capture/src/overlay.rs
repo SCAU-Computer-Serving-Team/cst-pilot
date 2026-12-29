@@ -243,7 +243,7 @@ mod win_overlay {
     use windows::Win32::UI::WindowsAndMessaging::{
         CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EN_CHANGE,
         ES_AUTOHSCROLL, ES_LEFT, GWLP_USERDATA, GetCursorPos, GetMessageW, GetWindowLongPtrW,
-        GetWindowTextW, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW,
+        GetWindowTextW, IDC_ARROW, IDC_CROSS, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW,
         IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, LoadCursorW, MSG, MoveWindow, PostQuitMessage,
         RegisterClassW, SW_SHOW, SWP_SHOWWINDOW, SendMessageW, SetCursor, SetForegroundWindow,
         SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE,
@@ -3105,7 +3105,7 @@ mod win_overlay {
                     let x = st.cursor_x;
                     let y = st.cursor_y;
                     if st.hit_button_at(x, y).is_some() {
-                        return IDC_HAND;
+                        return IDC_ARROW;
                     }
                     if let Some(sel) = st.selection {
                         if let Some(handle) = st.hit_handle(sel, x, y) {

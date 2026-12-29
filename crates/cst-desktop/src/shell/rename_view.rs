@@ -159,11 +159,11 @@ impl AppShell {
                             .relative()
                             .w_full()
                             .h(height::FIELD)
-                            .px(space::MD)
+                            .px(space::LG)
                             .rounded(radius::CONTROL)
-                            .border_1()
+                            .border(if rename_focused { px(1.5) } else { px(1.0) })
                             .border_color(if rename_focused {
-                                palette.border_focus
+                                palette.accent_solid
                             } else {
                                 palette.border_strong
                             })
@@ -216,7 +216,7 @@ impl AppShell {
                             .justify_end()
                             .gap(space::SM)
                             .child(
-                                apply_scale(div(), scale::UI_MEDIUM)
+                                apply_scale(div(), scale::UI)
                                     .id("rename-session-cancel-btn")
                                     .test_support()
                                     .a11y_button("rename-session-cancel-btn", "取消")
@@ -227,11 +227,12 @@ impl AppShell {
                                     .rounded(radius::CONTROL)
                                     .border_1()
                                     .border_color(palette.border_strong)
-                                    .bg(palette.bg_elevated)
+                                    .bg(palette.bg_workspace)
+                                    .text_color(palette.text_primary)
                                     .flex()
                                     .items_center()
                                     .when(!kbd_active, |el| {
-                                        el.hover(|s| s.bg(palette.bg_item_hover))
+                                        el.hover(|s| s.bg(palette.bg_surface))
                                     })
                                     .on_click(move |_, w, cx| {
                                         nav_click_cancel.clear_keyboard(w, cx);
@@ -305,7 +306,7 @@ impl AppShell {
                     .relative()
                     .w_full()
                     .h(height::FIELD)
-                    .px(space::MD)
+                    .px(space::LG)
                     .rounded(radius::CONTROL)
                     .border_1()
                     .border_color(palette.border_strong)
@@ -327,13 +328,14 @@ impl AppShell {
                     .justify_end()
                     .gap(space::SM)
                     .child(
-                        apply_scale(div(), scale::UI_MEDIUM)
+                        apply_scale(div(), scale::UI)
                             .h(height::CONTROL)
                             .px(space::MD)
                             .rounded(radius::CONTROL)
                             .border_1()
                             .border_color(palette.border_strong)
-                            .bg(palette.bg_elevated)
+                            .bg(palette.bg_workspace)
+                            .text_color(palette.text_primary)
                             .flex()
                             .items_center()
                             .child(cjk_inline_label("取消")),

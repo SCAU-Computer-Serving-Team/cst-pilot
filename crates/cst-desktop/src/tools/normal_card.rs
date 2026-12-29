@@ -218,25 +218,29 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
     let is_running = !has_result && live;
     let (status_icon, status_color, status_word) = if !has_result {
         if live {
-            (IconName::LoaderCircle, palette.accent_ink, "运行中")
+            (IconName::LoaderCircle, palette.text_secondary, "运行中")
         } else {
             (IconName::TriangleAlert, palette.status_warning, "已中断")
         }
     } else if is_error_result || card_status == Some(CardStatus::Error) {
-        (IconName::CircleAlert, palette.status_danger, "执行失败")
+        (IconName::CircleX, palette.status_danger, "执行失败")
     } else if card_status == Some(CardStatus::Degraded) {
-        (IconName::TriangleAlert, palette.status_warning, "部分降级")
+        (IconName::TriangleAlert, palette.status_warning, "部分结果")
     } else {
         (IconName::CircleCheck, palette.status_success, "已完成")
     };
 
     let scope_opt = call_scope(tool_name, call_args);
-    let summary_text = match scope_opt {
-        Some(sc) => format!("{tool_name}({sc}) · {status_word}"),
-        None => format!(
-            "{tool_name} · {} · {status_word}",
-            localized_normal_tool_title(tool_name)
-        ),
+    let summary_text = if is_running {
+        format!("正在调用 {tool_name} 工具")
+    } else {
+        match scope_opt {
+            Some(sc) => format!("{tool_name}({sc}) · {status_word}"),
+            None => format!(
+                "{tool_name} · {} · {status_word}",
+                localized_normal_tool_title(tool_name)
+            ),
+        }
     };
 
     let card_key = format!("tool-card-{call_id}");
@@ -244,7 +248,7 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
 
     let duration_badge = duration_ms.filter(|&ms| ms > 0).map(|ms| {
         apply_scale(div(), scale::CAPTION)
-            .font_family(mono_family.clone())
+            .font_features(motion::tabular_nums_features())
             .text_color(palette.text_muted)
             .child(SharedString::from(format_duration_en_sec(ms)))
     });
@@ -263,17 +267,29 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
         window,
         cx,
     );
-    let hdr_fg = motion::lerp_hsla(palette.text_secondary, palette.text_primary, hdr_hover_t);
+    let hdr_fg = if is_running {
+        palette.text_primary
+    } else {
+        motion::lerp_hsla(palette.text_secondary, palette.text_primary, hdr_hover_t)
+    };
 
     let status_icon_el = if is_running {
-        motion::animated_spinner(
-            format!("normal-tool-spin-{call_id}"),
-            px(16.0),
-            status_color,
-            running_light_allowed,
-            window,
-            cx,
-        )
+        div()
+            .w(px(16.0))
+            .h(px(16.0))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(motion::animated_spinner(
+                format!("normal-tool-spin-{call_id}"),
+                px(14.0),
+                status_color,
+                running_light_allowed,
+                window,
+                cx,
+            ))
+            .into_any_element()
     } else {
         Icon::new(status_icon)
             .size(px(16.0))
@@ -293,8 +309,8 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
             &summary_text,
             true,
             stable_started_at,
-            hdr_fg,
             palette.text_primary,
+            palette.text_secondary,
             scale::UI,
             window,
             cx,
@@ -381,12 +397,6 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
         window,
         cx,
         |interactive, window, cx| {
-            let call_capsule_copy_id = SharedString::from(format!("norm-cmd-call-{call_id}"));
-            let call_copied = is_copied_fn(call_capsule_copy_id.as_ref());
-            let call_capsule_for_copy = call_capsule_str.clone();
-            let call_mark_cb = on_mark_copied.clone();
-            let call_cid_click = call_capsule_copy_id.clone();
-            let call_motion_id = call_capsule_copy_id.clone();
             let call_capsule_row = div()
                 .id(SharedString::from(format!("normal-tool-capsule-{call_id}")))
                 .test_support()
@@ -396,8 +406,7 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                 .child(
                     apply_scale(div(), scale::CAPTION)
                         .min_h(height::INLINE)
-                        .pl(space::SM)
-                        .pr(if interactive { space::XS } else { space::SM })
+                        .px(space::SM)
                         .py(px(2.0))
                         .rounded(radius::CONTROL)
                         .bg(palette.bg_surface)
@@ -406,7 +415,6 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                         .max_w_full()
                         .flex()
                         .items_center()
-                        .gap(space::XS)
                         .child(if interactive {
                             div()
                                 .min_w_0()
@@ -421,40 +429,7 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                                 .min_w_0()
                                 .truncate()
                                 .child(SharedString::from(call_capsule_str))
-                        })
-                        .children(interactive.then(|| {
-                            div()
-                                .id(call_capsule_copy_id.clone())
-                                .test_support()
-                                .a11y_button(call_capsule_copy_id, "复制调用命令")
-                                .w(px(20.0))
-                                .h(px(20.0))
-                                .flex_shrink_0()
-                                .rounded(radius::CONTROL)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .hover(|s| s.bg(palette.bg_item_hover))
-                                .on_click(cx.listener(move |view, _, w, cx| {
-                                    cx.stop_propagation();
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        call_capsule_for_copy.clone(),
-                                    ));
-                                    call_mark_cb(view, call_cid_click.clone(), w, cx);
-                                }))
-                                .child(motion::animated_copy_icon(
-                                    call_motion_id,
-                                    call_copied,
-                                    px(12.0),
-                                    if call_copied {
-                                        palette.status_success
-                                    } else {
-                                        palette.text_muted
-                                    },
-                                    window,
-                                    cx,
-                                ))
-                        })),
+                        }),
                 );
 
             let mut right_col = div()
@@ -464,7 +439,7 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                 .pb(space::MICRO)
                 .flex()
                 .flex_col()
-                .gap(space::SM)
+                .gap(space::MD)
                 .child(call_capsule_row);
 
             if let Some(card_view) = card_view {
@@ -544,7 +519,7 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                                 }
                             }
                             ToolBlock::Fields { title, rows, .. } => {
-                                let mut group = div().w_full().flex().flex_col().gap(space::MICRO);
+                                let mut group = div().w_full().flex().flex_col().gap(space::XS);
                                 if let Some(t) = title.as_deref().filter(|s| !s.is_empty()) {
                                     group = group.child(
                                         apply_scale(div(), scale::CAPTION_MEDIUM)
@@ -571,7 +546,6 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                             ToolBlock::Listing { items, .. } => {
                                 right_col = right_col.child(render_listing_table(
                                     items,
-                                    mono_family.clone(),
                                     palette,
                                     Some(&format!("norm-list-{call_id}-{blk_idx}")),
                                 ));
@@ -592,7 +566,7 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                             ToolBlock::Notice { text, status, .. } => {
                                 let (icon, color) = match status {
                                     NoticeStatus::Danger => {
-                                        (IconName::CircleAlert, palette.status_danger)
+                                        (IconName::CircleX, palette.status_danger)
                                     }
                                     NoticeStatus::Warning => {
                                         (IconName::TriangleAlert, palette.status_warning)
@@ -635,7 +609,6 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                                                 .flex_1()
                                                 .min_w_0()
                                                 .cursor_text()
-                                                .font_family(mono_family.clone())
                                                 .text_color(palette.text_secondary)
                                                 .child(super::selectable_tool_text(
                                                     format!("norm-text-body-{call_id}-{blk_idx}"),
@@ -863,7 +836,7 @@ fn append_normal_tool_card_inert_blocks(
                 }
             }
             ToolBlock::Fields { title, rows, .. } => {
-                let mut group = div().w_full().flex().flex_col().gap(space::MICRO);
+                let mut group = div().w_full().flex().flex_col().gap(space::XS);
                 if let Some(t) = title.as_deref().filter(|s| !s.is_empty()) {
                     group = group.child(
                         apply_scale(div(), scale::CAPTION_MEDIUM)
@@ -883,12 +856,7 @@ fn append_normal_tool_card_inert_blocks(
                 right_col = right_col.child(group);
             }
             ToolBlock::Listing { items, .. } => {
-                right_col = right_col.child(render_listing_table(
-                    items,
-                    mono_family.clone(),
-                    palette,
-                    None,
-                ));
+                right_col = right_col.child(render_listing_table(items, palette, None));
             }
             ToolBlock::Commands { items, .. } => {
                 right_col = right_col.child(render_inline_commands_list_inert(
@@ -899,7 +867,7 @@ fn append_normal_tool_card_inert_blocks(
             }
             ToolBlock::Notice { text, status, .. } => {
                 let (icon, color) = match status {
-                    NoticeStatus::Danger => (IconName::CircleAlert, palette.status_danger),
+                    NoticeStatus::Danger => (IconName::CircleX, palette.status_danger),
                     NoticeStatus::Warning => (IconName::TriangleAlert, palette.status_warning),
                     NoticeStatus::Default => (IconName::Info, palette.text_secondary),
                 };
@@ -913,7 +881,7 @@ fn append_normal_tool_card_inert_blocks(
             ToolBlock::Text { text, .. } => {
                 right_col = right_col.child(render_copyable_text_block_inert(
                     text.clone(),
-                    true,
+                    false,
                     mono_family.clone(),
                     palette,
                 ));
@@ -982,33 +950,63 @@ pub fn render_normal_tool_row_inert(
     mono_family: SharedString,
     palette: &DesktopPalette,
 ) -> gpui_kit::AnyElement {
+    let card_view = has_result.then_some(card_view).flatten();
+    let card_status = card_view.map(|view| view.status);
+    let is_running = !has_result && live;
     let (status_icon, status_color, status_word) = if !has_result {
         if live {
-            (IconName::LoaderCircle, palette.accent_ink, "运行中")
+            (IconName::LoaderCircle, palette.text_secondary, "运行中")
         } else {
             (IconName::TriangleAlert, palette.status_warning, "已中断")
         }
-    } else if is_error_result {
-        (IconName::CircleAlert, palette.status_danger, "执行失败")
+    } else if is_error_result || card_status == Some(CardStatus::Error) {
+        (IconName::CircleX, palette.status_danger, "执行失败")
+    } else if card_status == Some(CardStatus::Degraded) {
+        (IconName::TriangleAlert, palette.status_warning, "部分结果")
     } else {
         (IconName::CircleCheck, palette.status_success, "已完成")
     };
 
     let scope_opt = call_scope(tool_name, call_args);
-    let summary_text = match scope_opt {
-        Some(sc) => format!("{tool_name}({sc}) · {status_word}"),
-        None => format!(
-            "{tool_name} · {} · {status_word}",
-            localized_normal_tool_title(tool_name)
-        ),
+    let summary_text = if is_running {
+        format!("正在调用 {tool_name} 工具")
+    } else {
+        match scope_opt {
+            Some(sc) => format!("{tool_name}({sc}) · {status_word}"),
+            None => format!(
+                "{tool_name} · {} · {status_word}",
+                localized_normal_tool_title(tool_name)
+            ),
+        }
     };
 
     let duration_badge = duration_ms.filter(|&ms| ms > 0).map(|ms| {
         apply_scale(div(), scale::CAPTION)
-            .font_family(mono_family.clone())
+            .font_features(motion::tabular_nums_features())
             .text_color(palette.text_muted)
             .child(SharedString::from(format_duration_en_sec(ms)))
     });
+
+    let status_icon_el = if is_running {
+        div()
+            .w(px(16.0))
+            .h(px(16.0))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                Icon::new(status_icon)
+                    .size(px(14.0))
+                    .text_color(status_color),
+            )
+            .into_any_element()
+    } else {
+        Icon::new(status_icon)
+            .size(px(16.0))
+            .text_color(status_color)
+            .into_any_element()
+    };
 
     let header_row = apply_scale(div(), scale::UI)
         .w_full()
@@ -1018,18 +1016,18 @@ pub fn render_normal_tool_row_inert(
         .items_center()
         .justify_between()
         .gap(space::SM)
-        .text_color(palette.text_secondary)
+        .text_color(if is_running {
+            palette.text_primary
+        } else {
+            palette.text_secondary
+        })
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap(space::SM)
                 .min_w_0()
-                .child(
-                    Icon::new(status_icon)
-                        .size(px(16.0))
-                        .text_color(status_color),
-                )
+                .child(status_icon_el)
                 .child(
                     div()
                         .min_w_0()
@@ -1096,7 +1094,7 @@ pub fn render_normal_tool_row_inert(
         .pb(space::MICRO)
         .flex()
         .flex_col()
-        .gap(space::SM)
+        .gap(space::MD)
         .child(call_capsule_row);
 
     if let Some(view) = card_view {
@@ -1141,6 +1139,20 @@ pub fn render_normal_tool_row_inert(
         .into_any_element()
 }
 
+fn is_monospace_path_value(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| !c.is_ascii()) {
+        return false;
+    }
+    let bytes = trimmed.as_bytes();
+    (bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/'))
+        || trimmed.starts_with("\\\\")
+        || trimmed.starts_with('/')
+}
+
 fn render_aligned_field_row(
     row: &FieldRow,
     label_col_px: f32,
@@ -1148,16 +1160,12 @@ fn render_aligned_field_row(
     palette: &DesktopPalette,
     selectable_prefix: Option<&str>,
 ) -> impl IntoElement {
-    let looks_numeric = row
-        .value
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_ascii_digit() || matches!(c, 'C' | 'D' | 'E' | 'F' | '/' | '\\'));
     let mut val_div = apply_scale(div(), scale::CAPTION)
         .flex_1()
         .min_w_0()
-        .text_color(palette.text_secondary);
-    if looks_numeric {
+        .font_features(motion::tabular_nums_features())
+        .text_color(palette.text_primary);
+    if is_monospace_path_value(&row.value) {
         val_div = val_div.font_family(mono_family);
     }
 
@@ -1188,10 +1196,10 @@ fn render_aligned_field_row(
 
     div()
         .w_full()
-        .min_h(px(18.0))
+        .min_h(px(20.0))
         .flex()
         .items_center()
-        .gap(space::SM)
+        .gap(space::MD)
         .child(label_el)
         .child(val_el)
 }
@@ -1199,11 +1207,11 @@ fn render_aligned_field_row(
 /// Frameless transparent aligned ranking/listing rows (`VM8ko` — no outer card border or surface background).
 fn render_listing_table(
     items: &[ListingItem],
-    mono_family: SharedString,
     palette: &DesktopPalette,
     selectable_prefix: Option<&str>,
 ) -> impl IntoElement {
-    let mut table = div().w_full().flex().flex_col().gap(space::MICRO);
+    let tabular = motion::tabular_nums_features();
+    let mut table = div().w_full().flex().flex_col().gap(space::XS);
 
     for (idx, item) in items.iter().enumerate() {
         let mut metrics_parts: Vec<String> = Vec::with_capacity(item.metrics.len());
@@ -1217,15 +1225,15 @@ fn render_listing_table(
         let metrics_text = metrics_parts.join(" · ");
 
         let name_div = apply_scale(div(), scale::CAPTION)
-            .w(px(160.0))
+            .w(px(200.0))
             .flex_shrink_0()
             .overflow_x_hidden()
             .whitespace_nowrap()
-            .text_color(palette.text_secondary);
+            .text_color(palette.text_primary);
         let metrics_div = apply_scale(div(), scale::CAPTION)
             .flex_1()
             .min_w_0()
-            .font_family(mono_family.clone())
+            .font_features(tabular.clone())
             .text_color(palette.text_secondary);
 
         let (name_el, metrics_el) = if let Some(prefix) = selectable_prefix {
@@ -1253,10 +1261,10 @@ fn render_listing_table(
         table = table.child(
             div()
                 .w_full()
-                .min_h(px(18.0))
+                .min_h(height::INLINE)
                 .flex()
                 .items_center()
-                .gap(space::SM)
+                .gap(space::MD)
                 .child(name_el)
                 .child(metrics_el),
         );

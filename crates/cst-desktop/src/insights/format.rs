@@ -245,7 +245,10 @@ pub enum InsightsViewEvent {
 pub(super) fn parse_valid_ymd_date(raw: &str) -> Option<NaiveDate> {
     let trimmed = raw.trim();
     let bytes = trimmed.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+    if bytes.len() != 10
+        || !matches!(bytes[4], b'/' | b'-')
+        || bytes[4] != bytes[7]
+    {
         return None;
     }
     if !bytes[..4].iter().all(u8::is_ascii_digit)
@@ -265,6 +268,10 @@ pub(super) fn parse_valid_ymd_date(raw: &str) -> Option<NaiveDate> {
 
 pub(super) fn parse_valid_ymd(raw: &str) -> Option<String> {
     parse_valid_ymd_date(raw).map(|d| d.format("%Y-%m-%d").to_string())
+}
+
+pub(super) fn fmt_ymd_slash(ymd: &str) -> String {
+    ymd.replace('-', "/")
 }
 
 pub(super) fn shift_calendar_month(year: i32, month: u32, delta: i32) -> (i32, u32) {
@@ -429,9 +436,9 @@ pub(super) fn fmt_md(ymd: &str) -> String {
 
 pub(super) fn fmt_span(from: &str, to: &str) -> String {
     if from.get(0..4) == to.get(0..4) {
-        format!("{} – {}", from.replace('-', "/"), fmt_md(to))
+        format!("{} – {}", fmt_ymd_slash(from), fmt_md(to))
     } else {
-        format!("{} – {}", from.replace('-', "/"), to.replace('-', "/"))
+        format!("{} – {}", fmt_ymd_slash(from), fmt_ymd_slash(to))
     }
 }
 

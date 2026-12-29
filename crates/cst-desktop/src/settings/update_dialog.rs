@@ -96,6 +96,50 @@ pub fn format_megabytes(bytes: u64) -> String {
     format!("{:.1} MB", (bytes as f64) / (1024.0 * 1024.0))
 }
 
+fn format_version_display(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "新版本" {
+        "新版本".to_owned()
+    } else if trimmed.starts_with('v') || trimmed.starts_with('V') {
+        trimmed.to_owned()
+    } else {
+        format!("v{trimmed}")
+    }
+}
+
+fn format_update_header_badge(
+    is_preparing: bool,
+    downloaded_bytes: Option<u64>,
+    archive_bytes: Option<u64>,
+) -> Option<String> {
+    if is_preparing {
+        match (downloaded_bytes, archive_bytes) {
+            (Some(dl), Some(tot)) => Some(format!(
+                "{:.1} / {}",
+                (dl as f64) / (1024.0 * 1024.0),
+                format_megabytes(tot)
+            )),
+            (None, Some(tot)) => Some(format_megabytes(tot)),
+            _ => None,
+        }
+    } else {
+        archive_bytes.map(format_megabytes)
+    }
+}
+
+fn compute_download_pct(
+    downloaded_bytes: Option<u64>,
+    archive_bytes: Option<u64>,
+    fallback_ratio: f32,
+) -> u32 {
+    match (downloaded_bytes, archive_bytes) {
+        (Some(dl), Some(tot)) if tot > 0 => {
+            ((dl as f64 / tot as f64) * 100.0).round().clamp(0.0, 99.0) as u32
+        }
+        _ => (fallback_ratio * 100.0).round().clamp(0.0, 99.0) as u32,
+    }
+}
+
 pub fn compute_update_progress_ratio(update_state: Option<&UpdateStateDto>) -> Option<f32> {
     let st = &update_state?.status;
     match st.phase {
@@ -244,16 +288,16 @@ pub fn render_update_dialog(
         "update-available-dialog-kom7j"
     };
 
+    let ver_display = format_version_display(target_ver);
     let header_title = if is_checking {
         "正在检查更新…".to_owned()
     } else if is_preparing {
-        format!("正在下载更新 {target_ver}")
-    } else if is_ready {
-        format!("更新包 {target_ver} 已就绪")
+        format!("正在更新至 {ver_display}")
     } else {
-        format!("发现新版本 {target_ver}")
+        format!("更新至 {ver_display}")
     };
-    let right_size_badge = archive_bytes.map(format_megabytes);
+    let right_size_badge = format_update_header_badge(is_preparing, downloaded_bytes, archive_bytes);
+    let tabular = motion::tabular_nums_features();
 
     let mut card = render_frosted_surface(
         card_id,
@@ -300,33 +344,26 @@ pub fn render_update_dialog(
             )
             .children(right_size_badge.map(|sz| {
                 apply_scale(div(), scale::CAPTION)
-                    .text_color(palette.text_secondary)
+                    .font_features(tabular.clone())
+                    .text_color(palette.text_muted)
                     .flex_shrink_0()
                     .child(SharedString::from(sz))
             })),
     );
 
+    let preparing_ratio = if is_checking {
+        0.35
+    } else {
+        compute_update_progress_ratio(update_state).unwrap_or(0.5)
+    };
+    let download_pct = compute_download_pct(downloaded_bytes, archive_bytes, preparing_ratio);
+
     if is_busy_progress {
-        let target_ratio = if is_checking {
-            0.35
-        } else {
-            compute_update_progress_ratio(update_state).unwrap_or(0.5)
-        };
-        let ratio = motion::animated_progress_ratio("update-dialog", target_ratio, window, cx);
+        let ratio = motion::animated_progress_ratio("update-dialog", preparing_ratio, window, cx);
         let dl_label = if is_checking {
-            "正在检查官方更新清单…".to_owned()
+            "正在检查官方更新清单…"
         } else {
-            match (downloaded_bytes, archive_bytes) {
-                (Some(dl), Some(tot)) => {
-                    format!(
-                        "已下载 {} / {}",
-                        format_megabytes(dl),
-                        format_megabytes(tot)
-                    )
-                }
-                (None, Some(tot)) => format!("正在下载签名在线包（共 {}）…", format_megabytes(tot)),
-                _ => "正在下载并校验签名清单…".to_owned(),
-            }
+            "正在下载更新包并校验签名，完成后将提示重启。"
         };
 
         card = card.child(
@@ -334,7 +371,7 @@ pub fn render_update_dialog(
                 .relative()
                 .flex()
                 .flex_col()
-                .gap(space::XS)
+                .gap(space::SM)
                 .child(
                     div()
                         .w_full()
@@ -351,9 +388,9 @@ pub fn render_update_dialog(
                         ),
                 )
                 .child(
-                    apply_scale(div(), scale::CAPTION)
+                    apply_scale(div(), scale::UI)
                         .text_color(palette.text_secondary)
-                        .child(SharedString::from(dl_label)),
+                        .child(dl_label),
                 ),
         );
     } else {
@@ -403,7 +440,7 @@ pub fn render_update_dialog(
         Rc::new(on_launch_restart);
 
     let secondary_focus = nav.fallback_focus(1, cx);
-    let focuses = if is_checking {
+    let focuses = if is_checking || is_preparing {
         [dismiss_focus.clone(), dismiss_focus.clone()]
     } else {
         [dismiss_focus.clone(), secondary_focus.clone()]
@@ -412,36 +449,43 @@ pub fn render_update_dialog(
     let kbd_active = nav.is_keyboard_active(cx);
     let tracker_left = nav.tracker(cx);
     let tracker_right = nav.tracker(cx);
-    let (tones, on_right): ([KbdTone; 2], crate::theme::kbd_focus::DialogActionCallback) =
-        if is_checking {
-            (
-                [KbdTone::Neutral, KbdTone::Neutral],
-                Rc::clone(&on_dismiss_later),
-            )
-        } else if is_preparing {
-            (
-                [KbdTone::Neutral, KbdTone::Neutral],
-                Rc::clone(&on_cancel_prepare),
-            )
-        } else if is_ready {
-            (
-                [KbdTone::Neutral, KbdTone::Accent],
-                Rc::clone(&on_launch_restart),
-            )
-        } else {
-            (
-                [KbdTone::Neutral, KbdTone::Accent],
-                Rc::clone(&on_start_prepare),
-            )
-        };
+    let (tones, on_left, on_right): (
+        [KbdTone; 2],
+        crate::theme::kbd_focus::DialogActionCallback,
+        crate::theme::kbd_focus::DialogActionCallback,
+    ) = if is_checking {
+        (
+            [KbdTone::Neutral, KbdTone::Neutral],
+            Rc::clone(&on_dismiss_later),
+            Rc::clone(&on_dismiss_later),
+        )
+    } else if is_preparing {
+        (
+            [KbdTone::Neutral, KbdTone::Neutral],
+            Rc::clone(&on_cancel_prepare),
+            Rc::clone(&on_cancel_prepare),
+        )
+    } else if is_ready {
+        (
+            [KbdTone::Neutral, KbdTone::Accent],
+            Rc::clone(&on_dismiss_later),
+            Rc::clone(&on_launch_restart),
+        )
+    } else {
+        (
+            [KbdTone::Neutral, KbdTone::Accent],
+            Rc::clone(&on_dismiss_later),
+            Rc::clone(&on_start_prepare),
+        )
+    };
     let kbd_overlay = nav.render_overlay(kbd_style, &focuses, tones, false, palette, window, cx);
     let nav_move = nav.clone();
     let nav_key = nav.clone();
     let nav_click_left = nav.clone();
     let nav_click_right = nav.clone();
-    let click_left = Rc::clone(&on_dismiss_later);
+    let click_left = Rc::clone(&on_left);
     let click_right = Rc::clone(&on_right);
-    let key_left = Rc::clone(&on_dismiss_later);
+    let key_left = Rc::clone(&on_left);
     let key_right = Rc::clone(&on_right);
 
     let footer = if is_checking {
@@ -479,18 +523,19 @@ pub fn render_update_dialog(
             )
             .child(kbd_overlay)
     } else if is_preparing {
+        let _ = (nav_click_right, click_right);
         div()
             .relative()
             .flex()
             .justify_end()
             .gap(space::SM)
             .child(
-                apply_scale(div(), scale::UI_MEDIUM)
-                    .id("update-dialog-background-btn")
+                apply_scale(div(), scale::UI)
+                    .id("update-dialog-cancel-prepare-btn")
                     .test_support()
-                    .tab_index(0)
                     .track_focus(dismiss_focus)
-                    .a11y_button("update-dialog-background-btn", "后台继续下载")
+                    .tab_index(0)
+                    .a11y_button("update-dialog-cancel-prepare-btn", "取消")
                     .h(height::CONTROL)
                     .px(space::MD)
                     .rounded(radius::CONTROL)
@@ -500,37 +545,31 @@ pub fn render_update_dialog(
                     .text_color(palette.text_primary)
                     .flex()
                     .items_center()
-                    .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_hover)))
+                    .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_surface)))
                     .on_click(move |_, w, cx| {
                         nav_click_left.clear_keyboard(w, cx);
                         click_left(w, cx);
                     })
-                    .child(cjk_inline_label("稍后"))
-                    .on_prepaint(move |bounds, _, _| tracker_left.set(0, bounds)),
+                    .child(cjk_inline_label("取消"))
+                    .on_prepaint(move |bounds, _, _| {
+                        tracker_left.set(0, bounds);
+                        tracker_right.set(1, bounds);
+                    }),
             )
             .child(
                 apply_scale(div(), scale::UI_MEDIUM)
-                    .id("update-dialog-cancel-prepare-btn")
+                    .id("update-dialog-downloading-btn")
                     .test_support()
-                    .track_focus(&secondary_focus)
-                    .tab_index(0)
-                    .a11y_button("update-dialog-cancel-prepare-btn", "取消下载更新")
+                    .font_features(tabular.clone())
                     .h(height::CONTROL)
-                    .px(space::MD)
+                    .px(space::LG)
                     .rounded(radius::CONTROL)
-                    .border_1()
-                    .border_color(palette.border_strong)
-                    .bg(palette.bg_workspace)
-                    .text_color(palette.text_primary)
+                    .bg(palette.accent_solid)
+                    .text_color(palette.text_on_accent)
+                    .opacity(0.5)
                     .flex()
                     .items_center()
-                    .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_hover)))
-                    .on_click(move |_, w, cx| {
-                        nav_click_right.clear_keyboard(w, cx);
-                        click_right(w, cx);
-                    })
-                    .child(cjk_inline_label("取消"))
-                    .on_prepaint(move |bounds, _, _| tracker_right.set(1, bounds)),
+                    .child(cjk_inline_label(format!("下载中 · {download_pct}%"))),
             )
             .child(kbd_overlay)
     } else if is_ready {
@@ -764,17 +803,22 @@ pub fn render_update_dialog_inert(
     let is_preparing = snapshot.phase == UpdatePhaseDto::Preparing;
     let is_busy_progress = is_checking || is_preparing;
     let is_ready = snapshot.phase == UpdatePhaseDto::Ready;
-    let target_ver = snapshot.target_version.as_str();
+    let target_ver = format_version_display(snapshot.target_version.as_str());
     let header_title = if is_checking {
         "正在检查更新…".to_owned()
     } else if is_preparing {
-        format!("正在下载更新 {target_ver}")
-    } else if is_ready {
-        format!("更新包 {target_ver} 已就绪")
+        format!("正在更新至 {target_ver}")
     } else {
-        format!("发现新版本 {target_ver}")
+        format!("更新至 {target_ver}")
     };
-    let right_size_badge = snapshot.archive_bytes.map(format_megabytes);
+    let right_size_badge =
+        format_update_header_badge(is_preparing, snapshot.downloaded_bytes, snapshot.archive_bytes);
+    let download_pct = compute_download_pct(
+        snapshot.downloaded_bytes,
+        snapshot.archive_bytes,
+        snapshot.progress_ratio,
+    );
+    let tabular = motion::tabular_nums_features();
 
     let mut card = render_frosted_surface(
         "update-dialog-card-exit",
@@ -819,7 +863,8 @@ pub fn render_update_dialog_inert(
             )
             .children(right_size_badge.map(|sz| {
                 apply_scale(div(), scale::CAPTION)
-                    .text_color(palette.text_secondary)
+                    .font_features(tabular.clone())
+                    .text_color(palette.text_muted)
                     .flex_shrink_0()
                     .child(SharedString::from(sz))
             })),
@@ -827,26 +872,16 @@ pub fn render_update_dialog_inert(
 
     if is_busy_progress {
         let dl_label = if is_checking {
-            "正在检查官方更新清单…".to_owned()
+            "正在检查官方更新清单…"
         } else {
-            match (snapshot.downloaded_bytes, snapshot.archive_bytes) {
-                (Some(dl), Some(tot)) => {
-                    format!(
-                        "已下载 {} / {}",
-                        format_megabytes(dl),
-                        format_megabytes(tot)
-                    )
-                }
-                (None, Some(tot)) => format!("正在下载签名在线包（共 {}）…", format_megabytes(tot)),
-                _ => "正在下载并校验签名清单…".to_owned(),
-            }
+            "正在下载更新包并校验签名，完成后将提示重启。"
         };
         card = card.child(
             div()
                 .relative()
                 .flex()
                 .flex_col()
-                .gap(space::XS)
+                .gap(space::SM)
                 .child(
                     div()
                         .w_full()
@@ -863,9 +898,9 @@ pub fn render_update_dialog_inert(
                         ),
                 )
                 .child(
-                    apply_scale(div(), scale::CAPTION)
+                    apply_scale(div(), scale::UI)
                         .text_color(palette.text_secondary)
-                        .child(SharedString::from(dl_label)),
+                        .child(dl_label),
                 ),
         );
     } else {
@@ -894,52 +929,76 @@ pub fn render_update_dialog_inert(
         );
     }
 
-    let primary_label = if is_checking {
-        None
-    } else if is_preparing {
-        Some(("取消", false))
-    } else if is_ready {
-        Some(("立即重启更新", true))
-    } else {
-        Some(("更新并重启", true))
-    };
-    let footer = div()
-        .relative()
-        .flex()
-        .justify_end()
-        .gap(space::SM)
-        .child(
-            apply_scale(div(), scale::UI_MEDIUM)
-                .h(height::CONTROL)
-                .px(space::MD)
-                .rounded(radius::CONTROL)
-                .border_1()
-                .border_color(palette.border_strong)
-                .bg(palette.bg_workspace)
-                .text_color(palette.text_primary)
-                .flex()
-                .items_center()
-                .child(cjk_inline_label("稍后")),
-        )
-        .children(primary_label.map(|(text, accent)| {
-            let btn = apply_scale(div(), scale::UI_MEDIUM)
-                .h(height::CONTROL)
-                .rounded(radius::CONTROL)
-                .flex()
-                .items_center()
-                .child(cjk_inline_label(text));
-            if accent {
-                btn.px(space::LG)
-                    .bg(palette.accent_solid)
-                    .text_color(palette.text_on_accent)
-            } else {
-                btn.px(space::MD)
+    let footer = if is_preparing {
+        div()
+            .relative()
+            .flex()
+            .justify_end()
+            .gap(space::SM)
+            .child(
+                apply_scale(div(), scale::UI)
+                    .h(height::CONTROL)
+                    .px(space::MD)
+                    .rounded(radius::CONTROL)
                     .border_1()
                     .border_color(palette.border_strong)
                     .bg(palette.bg_workspace)
                     .text_color(palette.text_primary)
-            }
-        }));
+                    .flex()
+                    .items_center()
+                    .child(cjk_inline_label("取消")),
+            )
+            .child(
+                apply_scale(div(), scale::UI_MEDIUM)
+                    .font_features(tabular)
+                    .h(height::CONTROL)
+                    .px(space::LG)
+                    .rounded(radius::CONTROL)
+                    .bg(palette.accent_solid)
+                    .text_color(palette.text_on_accent)
+                    .opacity(0.5)
+                    .flex()
+                    .items_center()
+                    .child(cjk_inline_label(format!("下载中 · {download_pct}%"))),
+            )
+    } else {
+        let primary_label = if is_checking {
+            None
+        } else if is_ready {
+            Some("立即重启更新")
+        } else {
+            Some("更新并重启")
+        };
+        div()
+            .relative()
+            .flex()
+            .justify_end()
+            .gap(space::SM)
+            .child(
+                apply_scale(div(), scale::UI)
+                    .h(height::CONTROL)
+                    .px(space::MD)
+                    .rounded(radius::CONTROL)
+                    .border_1()
+                    .border_color(palette.border_strong)
+                    .bg(palette.bg_workspace)
+                    .text_color(palette.text_primary)
+                    .flex()
+                    .items_center()
+                    .child(cjk_inline_label("稍后")),
+            )
+            .children(primary_label.map(|text| {
+                apply_scale(div(), scale::UI_MEDIUM)
+                    .h(height::CONTROL)
+                    .px(space::LG)
+                    .rounded(radius::CONTROL)
+                    .bg(palette.accent_solid)
+                    .text_color(palette.text_on_accent)
+                    .flex()
+                    .items_center()
+                    .child(cjk_inline_label(text))
+            }))
+    };
 
     render_frosted_scrim(
         "update-dialog-scrim-exit",

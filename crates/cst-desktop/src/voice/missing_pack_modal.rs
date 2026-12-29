@@ -22,7 +22,7 @@ pub struct MissingVoicePackModalState {
     pub prior_focus: Option<FocusHandle>,
 }
 
-/// Renders the `440px` Missing Voice Pack guidance modal (`cst-pilot-desktop.pen` 「01 · 工作台」 `bmY2O`).
+/// Renders the `384px` Missing Voice Pack guidance modal (`cst-pilot-desktop.pen` 「01 · 工作台」 `bmY2O` -> `nr3mF`).
 /// Preserves the current composer draft and offers direct navigation to `设置 · 语音输入`.
 #[allow(clippy::too_many_arguments)]
 pub fn render_missing_voice_pack_dialog(
@@ -62,9 +62,8 @@ pub fn render_missing_voice_pack_dialog(
     );
 
     let title_text = SharedString::from("未安装语音输入包");
-    let body_text = SharedString::from(
-        "离线语音识别需要先下载语音输入包（约 140 MB），下载并安全校验通过后即可本地使用。当前输入框内的草稿内容已保留。",
-    );
+    let body_text =
+        SharedString::from("下载离线语音包（约 140 MB）后即可使用语音输入，当前草稿会保留。");
 
     let click_cancel = Rc::clone(&on_cancel);
     let click_go = Rc::clone(&on_open_settings);
@@ -114,7 +113,7 @@ pub fn render_missing_voice_pack_dialog(
                 )
                 .test_support()
                 .a11y_dialog("missing-voice-pack-dialog", title_text.clone())
-                .w(px(440.0))
+                .w(px(384.0))
                 .p(px(20.0))
                 .rounded(radius::ROW)
                 .border_1()
@@ -149,13 +148,12 @@ pub fn render_missing_voice_pack_dialog(
                 .child(
                     div()
                         .relative()
-                        .pt(space::XS)
                         .flex()
                         .items_center()
                         .justify_end()
                         .gap(space::SM)
                         .child(
-                            apply_scale(div(), scale::UI_MEDIUM)
+                            apply_scale(div(), scale::UI)
                                 .id("missing-voice-pack-cancel-btn")
                                 .test_support()
                                 .a11y_button("missing-voice-pack-cancel-btn", "取消")
@@ -170,7 +168,7 @@ pub fn render_missing_voice_pack_dialog(
                                 .text_color(palette.text_primary)
                                 .flex()
                                 .items_center()
-                                .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_hover)))
+                                .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_surface)))
                                 .active(|s| s.bg(palette.bg_active_press))
                                 .on_prepaint(move |bounds, _, _| {
                                     tracker_cancel.set(0, bounds);
@@ -227,7 +225,7 @@ pub fn render_missing_voice_pack_dialog_inert(
         transparency_enabled,
         scale_factor,
     )
-    .w(px(440.0))
+    .w(px(384.0))
     .p(px(20.0))
     .rounded(radius::ROW)
     .border_1()
@@ -256,18 +254,17 @@ pub fn render_missing_voice_pack_dialog_inert(
         apply_scale(div(), scale::UI)
             .relative()
             .text_color(palette.text_secondary)
-            .child("离线语音识别需要先下载语音输入包（约 140 MB），下载并安全校验通过后即可本地使用。当前输入框内的草稿内容已保留。"),
+            .child("下载离线语音包（约 140 MB）后即可使用语音输入，当前草稿会保留。"),
     )
     .child(
         div()
             .relative()
-            .pt(space::XS)
             .flex()
             .items_center()
             .justify_end()
             .gap(space::SM)
             .child(
-                apply_scale(div(), scale::UI_MEDIUM)
+                apply_scale(div(), scale::UI)
                     .h(height::CONTROL)
                     .px(space::MD)
                     .rounded(radius::CONTROL)

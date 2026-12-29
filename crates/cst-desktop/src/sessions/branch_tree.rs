@@ -2,12 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Local};
 use cst_client::{ClientHandle, ComposerDraft, DraftKey, WorkspaceState};
-use gpui::{KeyDownEvent, MouseMoveEvent, Pixels, Point, ScrollHandle};
+use gpui::{ClipboardItem, KeyDownEvent, MouseMoveEvent, Pixels, Point, ScrollHandle};
 use gpui_kit::assets::IconName;
-use gpui_kit::base::FocusTrapElement as _;
+use gpui_kit::base::{ElementExt as _, FocusTrapElement as _};
 use gpui_kit::component::Icon;
-use gpui_kit::component::input::{Escape, Input, InputState};
+use gpui_kit::component::input::{Enter, Escape, Input, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
@@ -19,8 +20,10 @@ use serde_json::{Map, Value, json};
 use crate::accessibility::A11yElementExt as _;
 use crate::background::{FrostedGlassSpec, render_frosted_scrim, render_frosted_surface};
 use crate::theme::kbd_focus::{
-    KbdRowTarget, pointer_moved_past_threshold, render_gliding_row_indicator,
+    DialogActionNav, KbdRowTarget, KbdTone, pointer_moved_past_threshold,
+    render_gliding_row_indicator, use_dialog_action_nav,
 };
+use crate::theme::motion::DesktopTooltipExt as _;
 use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
 use crate::theme::{
     DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, motion, radius,
@@ -218,19 +221,19 @@ pub fn build_visible_tree_nodes(
         let branches = kids.len() > 1;
 
         if keep {
-            let text = extract_message_text(msg);
-            let clean_line = text
-                .lines()
-                .map(str::trim)
-                .find(|l| !l.is_empty())
-                .unwrap_or(match role.as_str() {
+            let text = strip_markdown_summary(&extract_message_text(msg));
+            let clean_line = if text.is_empty() {
+                match role.as_str() {
                     "user" => "用户消息",
                     "assistant" => "助手回复",
                     "toolResult" => "工具结果",
                     "branchSummary" | "branch_summary" => "分支总结",
                     "compaction" | "compactionSummary" => "上下文压缩",
                     _ => entry_type,
-                });
+                }
+            } else {
+                text.as_str()
+            };
             let truncated: String = clean_line.chars().take(72).collect();
 
             out.push(TreeNodeDisplay {
@@ -261,6 +264,30 @@ pub fn build_visible_tree_nodes(
             )
         }));
     }
+    if let Some(raw_leaf) = leaf_id
+        && !out.iter().any(|n| n.is_active_leaf)
+    {
+        let mut cur = by_id
+            .get(raw_leaf)
+            .and_then(|e| e.get("parentId"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let mut seen = BTreeSet::new();
+        while let Some(pid) = cur {
+            if !seen.insert(pid) {
+                break;
+            }
+            if let Some(found) = out.iter_mut().find(|n| n.id == pid) {
+                found.is_active_leaf = true;
+                break;
+            }
+            cur = by_id
+                .get(pid)
+                .and_then(|e| e.get("parentId"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
+        }
+    }
     out
 }
 
@@ -272,12 +299,34 @@ struct RawTreeNode {
     timestamp: String,
     entry: Value,
     label: Option<String>,
+    label_timestamp: Option<String>,
 }
 
 type TreeNodes = Vec<Rc<RawTreeNode>>;
 
+fn format_label_hhmm(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return Some(dt.with_timezone(&Local).format("%H:%M").to_string());
+    }
+    if let Ok(ms) = trimmed.parse::<i64>()
+        && ms > 0
+    {
+        return DateTime::from_timestamp_millis(ms)
+            .map(|dt| dt.with_timezone(&Local).format("%H:%M").to_string());
+    }
+    None
+}
+
 impl RawTreeNode {
-    fn new(entry: Value, label: Option<&str>) -> Option<Rc<Self>> {
+    fn new(
+        entry: Value,
+        label: Option<&str>,
+        label_timestamp: Option<&str>,
+    ) -> Option<Rc<Self>> {
         let id = entry.get("id").and_then(Value::as_str)?;
         if id.is_empty() {
             return None;
@@ -286,6 +335,9 @@ impl RawTreeNode {
             .or_else(|| entry.get("label").and_then(Value::as_str))
             .filter(|s| !s.trim().is_empty())
             .map(str::to_owned);
+        let label_timestamp = label
+            .as_ref()
+            .and_then(|_| label_timestamp.and_then(format_label_hhmm));
         let timestamp = entry
             .get("timestamp")
             .and_then(|ts| {
@@ -304,6 +356,7 @@ impl RawTreeNode {
             timestamp,
             entry,
             label,
+            label_timestamp,
         }))
     }
 
@@ -355,7 +408,7 @@ impl RawTreeNode {
                 })
             };
 
-            Self::new(normalized, None)
+            Self::new(normalized, None, None)
         }).collect()
     }
 }
@@ -369,6 +422,38 @@ fn parse_flat_tree(mut payload: Value) -> Option<(TreeNodes, Option<String>)> {
     let Value::Array(entries) = payload.get_mut("entries")?.take() else {
         return None;
     };
+    let mut label_timestamps: BTreeMap<String, String> = BTreeMap::new();
+    for row in &entries {
+        let Some(entry) = row.get("entry") else {
+            continue;
+        };
+        if entry.get("type").and_then(Value::as_str) == Some("label")
+            && let Some(target_id) = entry
+                .get("targetId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        {
+            let has_label = entry
+                .get("label")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
+            if has_label {
+                if let Some(ts) = entry
+                    .get("timestamp")
+                    .and_then(|t| {
+                        t.as_str()
+                            .map(str::to_owned)
+                            .or_else(|| t.as_u64().map(|n| n.to_string()))
+                    })
+                    .filter(|s| !s.is_empty())
+                {
+                    label_timestamps.insert(target_id.to_owned(), ts);
+                }
+            } else {
+                label_timestamps.remove(target_id);
+            }
+        }
+    }
     let mut ids = BTreeSet::new();
     let mut nodes = Vec::with_capacity(entries.len());
     for mut row in entries {
@@ -379,7 +464,12 @@ fn parse_flat_tree(mut payload: Value) -> Option<(TreeNodes, Option<String>)> {
             _ => return None,
         };
         entry.get("type")?.as_str()?;
-        let node = RawTreeNode::new(entry, label)?;
+        let label_ts = entry
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| label_timestamps.get(id))
+            .map(String::as_str);
+        let node = RawTreeNode::new(entry, label, label_ts)?;
         if !ids.insert(node.id.clone()) {
             return None;
         }
@@ -713,8 +803,193 @@ struct TreeRowPresentation {
     text: String,
 }
 
+/// Resolves `raw_leaf_id` to itself when visible, or walks up `parentId` to the closest visible ancestor
+/// when the active leaf is hidden by the current filter (e.g. `thinking_level_change` / `label` / empty assistant).
+fn resolve_visible_leaf_id(
+    nodes: &[Rc<RawTreeNode>],
+    visible_rows: &[LayoutTreeRow],
+    raw_leaf_id: Option<&str>,
+) -> Option<String> {
+    let raw_leaf = raw_leaf_id?;
+    let visible_ids: BTreeSet<&str> = visible_rows
+        .iter()
+        .map(|row| row.node.id.as_str())
+        .collect();
+    if visible_ids.contains(raw_leaf) {
+        return Some(raw_leaf.to_owned());
+    }
+    let by_id: BTreeMap<&str, &RawTreeNode> = nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node.as_ref()))
+        .collect();
+    let mut visited = BTreeSet::new();
+    let mut cur = by_id
+        .get(raw_leaf)
+        .and_then(|node| node.entry.get("parentId").and_then(Value::as_str))
+        .filter(|pid| !pid.is_empty());
+    while let Some(id) = cur {
+        if !visited.insert(id) {
+            break;
+        }
+        if visible_ids.contains(id) {
+            return Some(id.to_owned());
+        }
+        cur = by_id
+            .get(id)
+            .and_then(|node| node.entry.get("parentId").and_then(Value::as_str))
+            .filter(|pid| !pid.is_empty());
+    }
+    None
+}
+
+fn strip_markdown_inline(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let chars: Vec<char> = line.chars().collect();
+    let len = chars.len();
+    let mut i = 0;
+    while i < len {
+        // Image `![alt](url)` or link `[label](url)`
+        if chars[i] == '[' || (chars[i] == '!' && i + 1 < len && chars[i + 1] == '[') {
+            let link_start = if chars[i] == '!' { i + 1 } else { i };
+            if let Some(close_bracket) = ((link_start + 1)..len).find(|&j| chars[j] == ']')
+                && close_bracket + 1 < len
+                && chars[close_bracket + 1] == '('
+                && let Some(close_paren) = ((close_bracket + 2)..len).find(|&j| chars[j] == ')')
+            {
+                let inner: String = chars[link_start + 1..close_bracket].iter().collect();
+                out.push_str(&strip_markdown_inline(&inner));
+                i = close_paren + 1;
+                continue;
+            }
+        }
+        // Inline code backticks
+        if chars[i] == '`' {
+            i += 1;
+            continue;
+        }
+        // Double emphasis / strikethrough (`**`, `__`, `~~`)
+        if i + 1 < len
+            && ((chars[i] == '*' && chars[i + 1] == '*')
+                || (chars[i] == '_' && chars[i + 1] == '_')
+                || (chars[i] == '~' && chars[i + 1] == '~'))
+        {
+            i += 2;
+            continue;
+        }
+        // Single emphasis (`*` or `_` not inside snake_case word)
+        if chars[i] == '*' {
+            let prev_space = i == 0 || chars[i - 1].is_whitespace();
+            let next_space = i + 1 >= len || chars[i + 1].is_whitespace();
+            if !(prev_space && next_space) {
+                i += 1;
+                continue;
+            }
+        }
+        if chars[i] == '_' {
+            let prev_alnum = i > 0 && chars[i - 1].is_ascii_alphanumeric();
+            let next_alnum = i + 1 < len && chars[i + 1].is_ascii_alphanumeric();
+            if !(prev_alnum && next_alnum) {
+                i += 1;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Strips raw Markdown block & inline syntax for single-line branch tree summaries.
+fn strip_markdown_summary(text: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for raw_line in text.lines() {
+        let mut s = raw_line.trim();
+        if s.is_empty() {
+            continue;
+        }
+        if s.starts_with("```") || s.starts_with("~~~") {
+            continue;
+        }
+        if s.len() >= 3 && s.chars().all(|c| matches!(c, '-' | '*' | '_' | ' ')) {
+            let sym_count = s.chars().filter(|c| !c.is_whitespace()).count();
+            if sym_count >= 3 {
+                continue;
+            }
+        }
+        // Strip leading blockquote markers (`> `)
+        while let Some(rest) = s.strip_prefix('>') {
+            s = rest.trim_start();
+        }
+        // Strip ATX heading markers (`# ` .. `###### `)
+        let hashes = s.bytes().take_while(|&b| b == b'#').count();
+        if (1..=6).contains(&hashes) {
+            let rest = &s[hashes..];
+            if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+                s = rest.trim_start();
+            }
+        }
+        // Strip bullet / task list prefixes
+        for prefix in ["- [ ] ", "- [x] ", "- [X] ", "- ", "* ", "+ "] {
+            if let Some(rest) = s.strip_prefix(prefix) {
+                s = rest.trim_start();
+                break;
+            }
+        }
+        // Strip ordered list prefix (`1. `, `2) `)
+        let digits = s.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if digits > 0 && digits <= 4 {
+            let rest = &s[digits..];
+            if let Some(after) = rest
+                .strip_prefix(". ")
+                .or_else(|| rest.strip_prefix(") "))
+            {
+                s = after.trim_start();
+            }
+        }
+        // Strip markdown table border pipes when present
+        if s.starts_with('|') && s.ends_with('|') {
+            let inner = s.trim_matches('|');
+            if inner.chars().all(|c| matches!(c, '-' | ':' | '|' | ' ')) {
+                continue;
+            }
+            s = inner.trim();
+        }
+        let cleaned = strip_markdown_inline(s);
+        let collapsed: String = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !collapsed.is_empty() {
+            parts.push(collapsed);
+        }
+    }
+    parts.join(" ")
+}
+
+fn extract_entry_copy_text(node: &RawTreeNode, pres: &TreeRowPresentation) -> String {
+    if node.entry_type == "message"
+        && let Some(msg) = node.entry.get("message")
+    {
+        let role = msg.get("role").and_then(Value::as_str).unwrap_or("");
+        if role == "bashExecution"
+            && let Some(cmd) = msg.get("command").and_then(Value::as_str)
+            && !cmd.trim().is_empty()
+        {
+            return cmd.to_owned();
+        }
+        let raw = extract_message_text(msg);
+        if !raw.trim().is_empty() {
+            return raw;
+        }
+    }
+    if matches!(node.entry_type.as_str(), "compaction" | "branch_summary")
+        && let Some(sum) = node.entry.get("summary").and_then(Value::as_str)
+        && !sum.trim().is_empty()
+    {
+        return sum.to_owned();
+    }
+    pres.text.clone()
+}
+
 fn shorten_line(text: &str, max_chars: usize) -> String {
-    let cleaned = text.replace(['\r', '\n', '\t'], " ");
+    let cleaned: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let trimmed = cleaned.trim();
     if trimmed.chars().count() <= max_chars {
         trimmed.to_owned()
@@ -793,7 +1068,7 @@ fn present_tree_row(
         let role = msg.get("role").and_then(Value::as_str).unwrap_or("");
         match role {
             "user" => {
-                let txt = shorten_line(&extract_message_text(msg), 140);
+                let txt = shorten_line(&strip_markdown_summary(&extract_message_text(msg)), 140);
                 return TreeRowPresentation {
                     kind: TreeRowKind::User,
                     role_prefix: Some("user:"),
@@ -805,7 +1080,7 @@ fn present_tree_row(
                 };
             }
             "assistant" => {
-                let txt = shorten_line(&extract_message_text(msg), 140);
+                let txt = shorten_line(&strip_markdown_summary(&extract_message_text(msg)), 140);
                 let text = if !txt.is_empty() {
                     txt
                 } else if msg.get("stopReason").and_then(Value::as_str) == Some("aborted") {
@@ -903,7 +1178,10 @@ fn present_tree_row(
             TreeRowPresentation {
                 kind: TreeRowKind::BranchSummary,
                 role_prefix: None,
-                text: format!("分支总结 · {}", shorten_line(summary, 120)),
+                text: format!(
+                    "分支总结 · {}",
+                    shorten_line(&strip_markdown_summary(summary), 120)
+                ),
             }
         }
         "custom_message" => {
@@ -916,7 +1194,7 @@ fn present_tree_row(
                 "cst-runbook-exec" => "命令执行",
                 _ => ctype,
             };
-            let txt = shorten_line(&extract_message_text(entry), 120);
+            let txt = shorten_line(&strip_markdown_summary(&extract_message_text(entry)), 120);
             TreeRowPresentation {
                 kind: TreeRowKind::Info,
                 role_prefix: None,
@@ -1070,10 +1348,15 @@ pub struct BranchTreeView {
     summary_selected_idx: usize,
     custom_prompt_mode: bool,
     last_summary_custom_mode: bool,
-    custom_prompt_input: Entity<InputState>,
+    custom_prompt_input: Entity<TextareaState>,
+    label_modal_target: Option<String>,
+    label_input: Entity<InputState>,
+    label_saving: bool,
+    last_label_text: String,
     enter_anim_start: Option<Instant>,
     focus_handle: FocusHandle,
     modal_trap_focus: FocusHandle,
+    label_modal_trap_focus: FocusHandle,
     modal_prior_focus: Option<FocusHandle>,
     visit: u64,
     pending_operations: BTreeSet<String>,
@@ -1102,8 +1385,13 @@ impl BranchTreeView {
         cx: &mut Context<Self>,
     ) -> Self {
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索条目"));
-        let custom_prompt_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("附加提示词（可选）"));
+        let custom_prompt_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("输入分支总结附加提示词（例如：重点保留排查结论与待确认项）…")
+                .soft_wrap(true)
+        });
+        let label_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("输入节点标记（留空清除）"));
         let is_open = !session_id.is_empty();
         let enter_anim_start = is_open.then(|| cx.background_executor().now());
         let mut view = Self {
@@ -1125,9 +1413,14 @@ impl BranchTreeView {
             custom_prompt_mode: false,
             last_summary_custom_mode: false,
             custom_prompt_input,
+            label_modal_target: None,
+            label_input,
+            label_saving: false,
+            last_label_text: String::new(),
             enter_anim_start,
             focus_handle: cx.focus_handle(),
             modal_trap_focus: cx.focus_handle(),
+            label_modal_trap_focus: cx.focus_handle(),
             modal_prior_focus: None,
             visit: 0,
             pending_operations: BTreeSet::new(),
@@ -1393,12 +1686,14 @@ impl BranchTreeView {
         self.pending_target_id = None;
         self.summary_selected_idx = 0;
         self.custom_prompt_mode = false;
+        self.label_modal_target = None;
+        self.label_saving = false;
         self.filter_dropdown_open = false;
         self.modal_prior_focus = None;
     }
 
     pub(crate) fn has_summary_modal(&self) -> bool {
-        self.pending_target_id.is_some()
+        self.pending_target_id.is_some() || self.label_modal_target.is_some()
     }
 
     pub(crate) fn focus_primary_input(
@@ -1406,7 +1701,12 @@ impl BranchTreeView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.has_summary_modal() {
+        if self.label_modal_target.is_some() {
+            self.label_input.update(cx, |inp, cx| inp.focus(window, cx));
+            cx.notify();
+            return true;
+        }
+        if self.pending_target_id.is_some() {
             if self.custom_prompt_mode {
                 self.custom_prompt_input
                     .update(cx, |inp, cx| inp.focus(window, cx));
@@ -1428,6 +1728,15 @@ impl BranchTreeView {
         if self.filter_dropdown_open {
             self.filter_dropdown_open = false;
             self.focus_handle.focus(window, cx);
+            cx.notify();
+            return true;
+        }
+        if self.label_modal_target.take().is_some() {
+            self.label_saving = false;
+            self.modal_prior_focus
+                .take()
+                .unwrap_or_else(|| self.focus_handle.clone())
+                .focus(window, cx);
             cx.notify();
             return true;
         }
@@ -1469,6 +1778,82 @@ impl BranchTreeView {
         cx.notify();
     }
 
+    fn open_label_modal(
+        &mut self,
+        target: String,
+        current_label: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.has_summary_modal() || self.label_saving {
+            return;
+        }
+        self.filter_dropdown_open = false;
+        self.modal_prior_focus = window
+            .focused(cx)
+            .filter(|f| self.focus_handle.contains(f, window));
+        let initial = current_label.unwrap_or_default();
+        self.last_label_text.clone_from(&initial);
+        self.label_input.update(cx, |input, cx| {
+            input.set_value(initial, window, cx);
+            input.focus(window, cx);
+        });
+        self.label_modal_target = Some(target);
+        self.label_saving = false;
+        cx.notify();
+    }
+
+    fn submit_label(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target_id) = self.label_modal_target.clone() else {
+            return;
+        };
+        if self.label_saving || super::input_is_composing(&self.label_input, window, cx) {
+            return;
+        }
+        let raw = self.label_input.read(cx).value();
+        let trimmed = raw.trim();
+        if trimmed.chars().count() > 120 {
+            cx.emit(BranchTreeEvent::ErrorMessage(
+                "节点标记不能超过 120 个字符。".into(),
+            ));
+            return;
+        }
+        let label_opt = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        let had_label = label_opt.is_some();
+        let sid = self.session_id.clone();
+        let visit = self.visit;
+        let client = self.client.clone();
+        self.label_saving = true;
+        cx.notify();
+        cx.spawn(async move |weak, cx| {
+            let res = client
+                .set_session_tree_label(sid, target_id, label_opt)
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.label_saving = false;
+                if this.visit != visit {
+                    return;
+                }
+                match res {
+                    Ok(_) => {
+                        this.label_modal_target = None;
+                        this.trigger_tree_fetch(cx);
+                        cx.emit(BranchTreeEvent::Notice(if had_label {
+                            "已保存节点标记".into()
+                        } else {
+                            "已清除节点标记".into()
+                        }));
+                    }
+                    Err(err) => {
+                        cx.emit(BranchTreeEvent::ErrorMessage(err.to_string()));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn filter_mode(&self) -> TreeFilterMode {
         self.filter_mode
     }
@@ -1477,7 +1862,7 @@ impl BranchTreeView {
         &self.search_input
     }
 
-    pub fn custom_prompt_input(&self) -> &Entity<InputState> {
+    pub fn custom_prompt_input(&self) -> &Entity<TextareaState> {
         &self.custom_prompt_input
     }
 
@@ -1522,6 +1907,8 @@ impl BranchTreeView {
                 let tool_calls = collect_tool_calls(&nodes);
                 let visible = build_visible_raw_tree(&nodes, leaf_id.as_deref(), self.filter_mode);
                 let all_rows = layout_visible_tree(&nodes, &visible);
+                let effective_leaf_id =
+                    resolve_visible_leaf_id(&nodes, &all_rows, leaf_id.as_deref());
                 let presentations = all_rows
                     .iter()
                     .map(|row| {
@@ -1535,7 +1922,7 @@ impl BranchTreeView {
                     key,
                     all_rows,
                     presentations,
-                    leaf_id,
+                    leaf_id: effective_leaf_id,
                 });
                 self.layout = Some(Rc::clone(&layout));
                 layout
@@ -1596,7 +1983,7 @@ impl BranchTreeView {
         cx: &mut Context<Self>,
     ) {
         if self.pending_target_id.as_deref() != Some(&target_id)
-            || super::input_is_composing(&self.custom_prompt_input, window, cx)
+            || super::textarea_is_composing(&self.custom_prompt_input, window, cx)
         {
             return;
         }
@@ -1675,6 +2062,7 @@ impl BranchTreeView {
         .detach();
     }
 
+    #[allow(dead_code)]
     fn execute_fork(&mut self, entry_id: String, cx: &mut Context<Self>) {
         let sid = self.session_id.clone();
         if self.has_summary_modal() || !self.pending_operations.insert(sid.clone()) {
@@ -1703,6 +2091,7 @@ impl BranchTreeView {
 
     /// Renders `424px` wide `K3x72` summary selection modal (`GyiV5` -> `c1wymw`) or independent
     /// `440px` custom prompt modal (`AtYcx` -> `l6fle`) overlaid on `DZ0Fp` frosted scrim.
+    #[allow(clippy::too_many_arguments)]
     fn render_summary_mode_modal(
         &self,
         scrim_progress: f32,
@@ -1710,13 +2099,14 @@ impl BranchTreeView {
         palette: &DesktopPalette,
         transparency_enabled: bool,
         scale_factor: f32,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let t_direct = target_id.to_owned();
         let t_summary = target_id.to_owned();
         let t_custom = target_id.to_owned();
         let t_key = target_id.to_owned();
-        let t_custom_key = target_id.to_owned();
+        let t_custom_enter = target_id.to_owned();
         let in_custom = self.custom_prompt_mode;
 
         let modal_body = if in_custom {
@@ -1772,32 +2162,48 @@ impl BranchTreeView {
                             ),
                     ),
             )
-            .child(
+            .child({
+                let prompt_focused = self
+                    .custom_prompt_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window);
+                let prompt_focus_ent = self.custom_prompt_input.clone();
                 div()
+                    .id("branch-custom-prompt-box")
                     .relative()
                     .w_full()
                     .h(px(96.0))
                     .px(space::MD)
                     .py(px(10.0))
                     .rounded(radius::CONTROL)
-                    .border_1()
-                    .border_color(palette.border_strong)
+                    .border(if prompt_focused { px(1.5) } else { px(1.0) })
+                    .border_color(if prompt_focused {
+                        palette.accent_solid
+                    } else {
+                        palette.border_strong
+                    })
                     .bg(palette.bg_workspace)
                     .flex()
                     .items_start()
+                    .on_click(move |_, w, cx| {
+                        prompt_focus_ent.update(cx, |inp, cx| inp.focus(w, cx));
+                    })
                     .child(
-                        div().w_full().child(
-                            Input::new(&self.custom_prompt_input)
+                        div().w_full().h_full().child(
+                            Textarea::new(&self.custom_prompt_input)
                                 .accessibility_id("branch-tree-custom-prompt-input")
                                 .aria_label("分支总结附加提示词")
                                 .appearance(false)
                                 .bordered(false)
-                                .focus_bordered(false)
+                                .p_0()
                                 .w_full()
-                                .cleanable(true),
+                                .h(px(74.0))
+                                .text_size(scale::UI.font_size)
+                                .line_height(px(21.0)),
                         ),
-                    ),
-            )
+                    )
+            })
             .child(
                 div()
                     .relative()
@@ -1807,7 +2213,7 @@ impl BranchTreeView {
                     .justify_end()
                     .gap(space::SM)
                     .child(
-                        apply_scale(div(), scale::UI_MEDIUM)
+                        apply_scale(div(), scale::UI)
                             .id("branch-custom-prompt-cancel-btn")
                             .test_support()
                             .a11y_button("branch-custom-prompt-cancel-btn", "取消")
@@ -1820,7 +2226,7 @@ impl BranchTreeView {
                             .text_color(palette.text_primary)
                             .flex()
                             .items_center()
-                            .hover(|s| s.bg(palette.bg_item_hover))
+                            .hover(|s| s.bg(palette.bg_surface))
                             .tab_index(0)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.dismiss_summary(window, cx);
@@ -2058,7 +2464,7 @@ impl BranchTreeView {
                 .capture_action(cx.listener(
                     |this, _: &gpui_kit::component::input::MoveUp, window, cx| {
                         if this.custom_prompt_mode
-                            && crate::shell::input_nav::handle_input_vertical_boundary(
+                            && crate::shell::input_nav::handle_textarea_vertical_boundary(
                                 &this.custom_prompt_input,
                                 false,
                                 window,
@@ -2072,7 +2478,7 @@ impl BranchTreeView {
                 .capture_action(cx.listener(
                     |this, _: &gpui_kit::component::input::MoveDown, window, cx| {
                         if this.custom_prompt_mode
-                            && crate::shell::input_nav::handle_input_vertical_boundary(
+                            && crate::shell::input_nav::handle_textarea_vertical_boundary(
                                 &this.custom_prompt_input,
                                 true,
                                 window,
@@ -2083,30 +2489,36 @@ impl BranchTreeView {
                         }
                     },
                 ))
+                .capture_action(cx.listener(move |this, action: &Enter, window, cx| {
+                    if !this.custom_prompt_mode
+                        || !this
+                            .custom_prompt_input
+                            .read(cx)
+                            .focus_handle(cx)
+                            .is_focused(window)
+                    {
+                        return;
+                    }
+                    if super::textarea_is_composing(&this.custom_prompt_input, window, cx) {
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if action.shift && !action.secondary {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    let value = this.custom_prompt_input.read(cx).value();
+                    let prompt = value.trim();
+                    this.execute_navigate(
+                        t_custom_enter.clone(),
+                        true,
+                        (!prompt.is_empty()).then(|| prompt.to_owned()),
+                        window,
+                        cx,
+                    );
+                }))
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                     if this.custom_prompt_mode {
-                        if event.keystroke.key == "enter"
-                            && !event.is_held
-                            && this
-                                .custom_prompt_input
-                                .read(cx)
-                                .focus_handle(cx)
-                                .is_focused(window)
-                            && !super::input_is_composing(&this.custom_prompt_input, window, cx)
-                            && (event.keystroke.modifiers == gpui::Modifiers::default()
-                                || event.keystroke.modifiers.control)
-                        {
-                            let value = this.custom_prompt_input.read(cx).value();
-                            let prompt = value.trim();
-                            this.execute_navigate(
-                                t_custom_key.clone(),
-                                true,
-                                (!prompt.is_empty()).then(|| prompt.to_owned()),
-                                window,
-                                cx,
-                            );
-                            cx.stop_propagation();
-                        }
                         return;
                     }
                     if event.keystroke.modifiers != gpui::Modifiers::default() {
@@ -2215,6 +2627,7 @@ impl BranchTreeView {
             )
             .child(
                 apply_scale(div(), scale::UI)
+                    .line_height(px(21.0))
                     .w_full()
                     .h(px(96.0))
                     .px(space::MD)
@@ -2229,7 +2642,11 @@ impl BranchTreeView {
                         palette.text_primary
                     })
                     .overflow_hidden()
-                    .child(SharedString::from(custom_prompt_text.to_owned())),
+                    .child(SharedString::from(if custom_prompt_text.is_empty() {
+                        "输入分支总结附加提示词（例如：重点保留排查结论与待确认项）…".to_owned()
+                    } else {
+                        custom_prompt_text.to_owned()
+                    })),
             )
             .child(
                 div()
@@ -2240,7 +2657,7 @@ impl BranchTreeView {
                     .justify_end()
                     .gap(space::SM)
                     .child(
-                        apply_scale(div(), scale::UI_MEDIUM)
+                        apply_scale(div(), scale::UI)
                             .h(height::CONTROL)
                             .px(space::MD)
                             .rounded(radius::CONTROL)
@@ -2360,6 +2777,378 @@ impl BranchTreeView {
         .justify_center()
         .child(motion::apply_modal_motion(
             div().child(modal_body),
+            scrim_progress,
+            scale_factor,
+            Vec::new(),
+        ))
+        .into_any_element()
+    }
+
+    /// Renders the `400px` Edit Node Label modal (`cst-pilot-desktop.pen` 「02 · 会话管理」 `kNc96` -> `YNeYv`).
+    #[allow(clippy::too_many_arguments)]
+    fn render_label_modal(
+        &self,
+        scrim_progress: f32,
+        palette: &DesktopPalette,
+        transparency_enabled: bool,
+        scale_factor: f32,
+        kbd_style: cst_client::KeyboardFocusStyleDto,
+        nav: DialogActionNav,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let entity = cx.entity();
+        let ent_cancel = entity.clone();
+        let ent_save = entity.clone();
+        let on_cancel: crate::theme::kbd_focus::DialogActionCallback = Rc::new(move |w, cx| {
+            ent_cancel.update(cx, |this, cx| {
+                let _ = this.dismiss_summary(w, cx);
+            });
+        });
+        let on_save: crate::theme::kbd_focus::DialogActionCallback = Rc::new(move |w, cx| {
+            ent_save.update(cx, |this, cx| {
+                this.submit_label(w, cx);
+            });
+        });
+        let cancel_focus = nav.fallback_focus(0, cx);
+        let save_focus = nav.fallback_focus(1, cx);
+        let focuses = [cancel_focus.clone(), save_focus.clone()];
+        nav.clear_tracker(cx);
+        let kbd_active = nav.is_keyboard_active(cx);
+        let tracker_cancel = nav.tracker(cx);
+        let tracker_save = nav.tracker(cx);
+        let kbd_overlay = nav.render_overlay(
+            kbd_style,
+            &focuses,
+            [KbdTone::Neutral, KbdTone::Accent],
+            true,
+            palette,
+            window,
+            cx,
+        );
+        let nav_move = nav.clone();
+        let nav_key = nav.clone();
+        let nav_click_cancel = nav.clone();
+        let nav_click_save = nav.clone();
+        let key_cancel = Rc::clone(&on_cancel);
+        let key_save = Rc::clone(&on_save);
+        let click_cancel = Rc::clone(&on_cancel);
+        let click_save = Rc::clone(&on_save);
+        let input_focused = self.label_input.read(cx).focus_handle(cx).is_focused(window);
+        let saving = self.label_saving;
+        let label_focus_ent = self.label_input.clone();
+
+        let card = render_frosted_surface(
+            "branch-label-modal-yneyv",
+            FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
+            palette.bg_modal,
+            transparency_enabled,
+            scale_factor,
+        )
+        .test_support()
+        .a11y_dialog("branch-label-modal-yneyv", "编辑节点标记")
+        .w(px(400.0))
+        .p(px(20.0))
+        .rounded(radius::ROW)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+            if ev.keystroke.key == "escape" {
+                if !super::input_is_composing(&this.label_input, window, cx) {
+                    let _ = this.dismiss_summary(window, cx);
+                    cx.stop_propagation();
+                }
+                return;
+            }
+            if ev.keystroke.key == "enter"
+                && !ev.is_held
+                && this.label_input.read(cx).focus_handle(cx).is_focused(window)
+                && !super::input_is_composing(&this.label_input, window, cx)
+                && (ev.keystroke.modifiers == gpui::Modifiers::default()
+                    || ev.keystroke.modifiers.control)
+            {
+                this.submit_label(window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if nav_key.handle_key_down(
+                ev,
+                &focuses,
+                true,
+                key_cancel.as_ref(),
+                key_save.as_ref(),
+                window,
+                cx,
+            ) {
+                cx.stop_propagation();
+            }
+        }))
+        .flex()
+        .flex_col()
+        .gap(space::MD)
+        .child(
+            div()
+                .relative()
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .child(
+                    Icon::new(IconName::Bookmark)
+                        .size(px(16.0))
+                        .text_color(palette.accent_ink),
+                )
+                .child(
+                    apply_scale(div(), scale::BODY_SEMIBOLD)
+                        .text_color(palette.text_primary)
+                        .child(cjk_inline_label("编辑节点标记")),
+                ),
+        )
+        .child(
+            div()
+                .id("branch-label-input-box")
+                .relative()
+                .w_full()
+                .h(height::FIELD)
+                .px(space::LG)
+                .rounded(radius::CONTROL)
+                .border(if input_focused { px(1.5) } else { px(1.0) })
+                .border_color(if input_focused {
+                    palette.accent_solid
+                } else {
+                    palette.border_strong
+                })
+                .bg(palette.bg_workspace)
+                .flex()
+                .items_center()
+                .on_click(move |_, w, cx| {
+                    label_focus_ent.focus_handle(cx).focus(w, cx);
+                })
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Input::new(&self.label_input)
+                            .accessibility_id("branch-tree-label-input")
+                            .aria_label("节点标记")
+                            .appearance(false)
+                            .bordered(false)
+                            .focus_bordered(false)
+                            .p_0()
+                            .text_size(scale::UI.font_size)
+                            .line_height(scale::UI.line_height)
+                            .w_full(),
+                    ),
+                ),
+        )
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(space::SM)
+                .child(
+                    apply_scale(div(), scale::UI)
+                        .id("branch-label-cancel-btn")
+                        .test_support()
+                        .a11y_button("branch-label-cancel-btn", "取消")
+                        .track_focus(&cancel_focus)
+                        .tab_index(0)
+                        .h(height::CONTROL)
+                        .px(space::MD)
+                        .rounded(radius::CONTROL)
+                        .border_1()
+                        .border_color(palette.border_strong)
+                        .bg(palette.bg_workspace)
+                        .text_color(palette.text_primary)
+                        .flex()
+                        .items_center()
+                        .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_surface)))
+                        .on_prepaint(move |bounds, _, _| tracker_cancel.set(0, bounds))
+                        .on_click(move |_, w, cx| {
+                            nav_click_cancel.clear_keyboard(w, cx);
+                            click_cancel(w, cx);
+                        })
+                        .child(cjk_inline_label("取消")),
+                )
+                .child(
+                    apply_scale(div(), scale::UI_MEDIUM)
+                        .id("branch-label-save-btn")
+                        .test_support()
+                        .a11y_button("branch-label-save-btn", "保存")
+                        .track_focus(&save_focus)
+                        .tab_index(0)
+                        .h(height::CONTROL)
+                        .px(space::LG)
+                        .rounded(radius::CONTROL)
+                        .bg(palette.accent_solid)
+                        .text_color(palette.text_on_accent)
+                        .opacity(if saving { 0.6 } else { 1.0 })
+                        .flex()
+                        .items_center()
+                        .when(!kbd_active && !saving, |el| {
+                            el.hover(|s| s.bg(palette.accent_hover))
+                        })
+                        .on_prepaint(move |bounds, _, _| tracker_save.set(1, bounds))
+                        .on_click(move |_, w, cx| {
+                            nav_click_save.clear_keyboard(w, cx);
+                            click_save(w, cx);
+                        })
+                        .child(cjk_inline_label(if saving { "保存中…" } else { "保存" })),
+                )
+                .child(kbd_overlay),
+        );
+
+        render_frosted_scrim(
+            "branch-label-scrim-b31iyt",
+            FrostedGlassSpec::workspace_scrim(palette).with_opacity(scrim_progress),
+            palette.bg_scrim,
+            transparency_enabled,
+            scale_factor,
+        )
+        .rounded(radius::ROW)
+        .test_support()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .occlude()
+        .on_mouse_move(move |ev: &MouseMoveEvent, w, cx| nav_move.handle_mouse_move(ev, w, cx))
+        .on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(|this, _, window, cx| {
+                let _ = this.dismiss_summary(window, cx);
+            }),
+        )
+        .child(
+            div()
+                .tab_stop(false)
+                .focus_trap("branch-label-focus-trap", &self.label_modal_trap_focus)
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(motion::apply_modal_motion(
+                    card,
+                    scrim_progress,
+                    scale_factor,
+                    Vec::new(),
+                )),
+        )
+        .into_any_element()
+    }
+
+    fn render_label_modal_inert(
+        scrim_progress: f32,
+        label_text: &str,
+        palette: &DesktopPalette,
+        transparency_enabled: bool,
+        scale_factor: f32,
+    ) -> gpui_kit::AnyElement {
+        let card = render_frosted_surface(
+            "branch-label-modal-yneyv-exit",
+            FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
+            palette.bg_modal,
+            transparency_enabled,
+            scale_factor,
+        )
+        .w(px(400.0))
+        .p(px(20.0))
+        .rounded(radius::ROW)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .flex()
+        .flex_col()
+        .gap(space::MD)
+        .child(
+            div()
+                .relative()
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .child(
+                    Icon::new(IconName::Bookmark)
+                        .size(px(16.0))
+                        .text_color(palette.accent_ink),
+                )
+                .child(
+                    apply_scale(div(), scale::BODY_SEMIBOLD)
+                        .text_color(palette.text_primary)
+                        .child(cjk_inline_label("编辑节点标记")),
+                ),
+        )
+        .child(
+            apply_scale(div(), scale::UI)
+                .relative()
+                .w_full()
+                .h(height::FIELD)
+                .px(space::LG)
+                .rounded(radius::CONTROL)
+                .border_1()
+                .border_color(palette.border_strong)
+                .bg(palette.bg_workspace)
+                .text_color(palette.text_primary)
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(SharedString::from(label_text.to_owned())),
+                ),
+        )
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(space::SM)
+                .child(
+                    apply_scale(div(), scale::UI)
+                        .h(height::CONTROL)
+                        .px(space::MD)
+                        .rounded(radius::CONTROL)
+                        .border_1()
+                        .border_color(palette.border_strong)
+                        .bg(palette.bg_workspace)
+                        .text_color(palette.text_primary)
+                        .flex()
+                        .items_center()
+                        .child(cjk_inline_label("取消")),
+                )
+                .child(
+                    apply_scale(div(), scale::UI_MEDIUM)
+                        .h(height::CONTROL)
+                        .px(space::LG)
+                        .rounded(radius::CONTROL)
+                        .bg(palette.accent_solid)
+                        .text_color(palette.text_on_accent)
+                        .flex()
+                        .items_center()
+                        .child(cjk_inline_label("保存")),
+                ),
+        );
+
+        render_frosted_scrim(
+            "branch-label-scrim-b31iyt-exit",
+            FrostedGlassSpec::workspace_scrim(palette).with_opacity(scrim_progress),
+            palette.bg_scrim,
+            transparency_enabled,
+            scale_factor,
+        )
+        .rounded(radius::ROW)
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(motion::apply_modal_motion(
+            card,
             scrim_progress,
             scale_factor,
             Vec::new(),
@@ -2848,8 +3637,11 @@ impl Render for BranchTreeView {
                 let row_group = SharedString::from(format!("tree-row-grp-{nid}"));
                 let nid_click = nid.clone();
                 let nid_fold = nid.clone();
-                let nid_fork = nid.clone();
-                let fork_id = SharedString::from(format!("tree-fork-btn-{nid}"));
+                let nid_label = nid.clone();
+                let current_lbl = row.node.label.clone();
+                let copy_text = extract_entry_copy_text(&row.node, &pres);
+                let edit_label_btn_id = SharedString::from(format!("tree-edit-label-btn-{nid}"));
+                let copy_entry_btn_id = SharedString::from(format!("tree-copy-entry-btn-{nid}"));
 
                 let mut left_content = div()
                     .flex()
@@ -2895,45 +3687,101 @@ impl Render for BranchTreeView {
                     .flex_shrink_0();
 
                 if let Some(ref lbl) = row.node.label {
+                    let mut accent_tint = palette.accent_solid;
+                    accent_tint.a = if palette.mode.is_dark() { 0.16 } else { 0.12 };
+                    let badge_text = match row.node.label_timestamp.as_deref() {
+                        Some(ts) => format!("{lbl} · {ts}"),
+                        None => lbl.clone(),
+                    };
                     right_meta = right_meta.child(
                         apply_scale(div(), scale::CAPTION_MEDIUM)
-                            .px(space::TIGHT)
-                            .h(px(22.0))
-                            .rounded(radius::CONTROL)
-                            .bg(palette.accent_subtle)
+                            .px(space::SM)
+                            .h(height::INLINE)
+                            .rounded(radius::FULL)
+                            .bg(accent_tint)
                             .text_color(palette.accent_ink)
                             .flex()
                             .items_center()
-                            .child(cjk_inline_label(lbl.clone())),
+                            .gap(space::XS)
+                            .child(
+                                Icon::new(IconName::Bookmark)
+                                    .size(px(12.0))
+                                    .text_color(palette.accent_ink),
+                            )
+                            .child(cjk_inline_label(badge_text)),
                     );
                 }
 
-                if pres.kind == TreeRowKind::User {
-                    right_meta = right_meta.child(
-                        apply_scale(div(), scale::CAPTION_MEDIUM)
-                            .id(fork_id.clone())
-                            .test_support()
-                            .a11y_button(fork_id, "从此节点派生会话")
-                            .h(height::INLINE)
-                            .px(space::SM)
-                            .rounded(radius::CONTROL)
-                            .text_color(palette.text_secondary)
-                            .opacity(0.0)
-                            .group_hover(row_group.clone(), |s| s.opacity(1.0))
-                            .flex()
-                            .items_center()
-                            .hover(|s| {
-                                s.opacity(1.0)
-                                    .bg(palette.bg_surface)
-                                    .text_color(palette.text_primary)
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.execute_fork(nid_fork.clone(), cx);
-                                cx.stop_propagation();
-                            }))
-                            .child(cjk_inline_label("派生会话")),
-                    );
-                }
+                // Hover action group (`FtQHh` -> `vvBHO`: `28×28` Edit Label `PpsYJ` + Copy Entry `g2lSWr`)
+                right_meta = right_meta.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::MICRO)
+                        .opacity(0.0)
+                        .group_hover(row_group.clone(), |s| s.opacity(1.0))
+                        .hover(|s| s.opacity(1.0))
+                        .child(
+                            div()
+                                .id(edit_label_btn_id.clone())
+                                .test_support()
+                                .a11y_button(edit_label_btn_id.clone(), "编辑节点标记")
+                                .desktop_tooltip(
+                                    SharedString::from(format!("tree-label-{nid}")),
+                                    "编辑节点标记",
+                                )
+                                .w(height::COMPACT)
+                                .h(height::COMPACT)
+                                .rounded(radius::CONTROL)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .hover(|s| s.bg(palette.bg_surface))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_label_modal(
+                                        nid_label.clone(),
+                                        current_lbl.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                    cx.stop_propagation();
+                                }))
+                                .child(
+                                    Icon::new(IconName::BookmarkPlus)
+                                        .size(px(14.0))
+                                        .text_color(palette.text_secondary),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id(copy_entry_btn_id.clone())
+                                .test_support()
+                                .a11y_button(copy_entry_btn_id.clone(), "复制条目")
+                                .desktop_tooltip(
+                                    SharedString::from(format!("tree-copy-{nid}")),
+                                    "复制条目",
+                                )
+                                .w(height::COMPACT)
+                                .h(height::COMPACT)
+                                .rounded(radius::CONTROL)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .hover(|s| s.bg(palette.bg_surface))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        copy_text.clone(),
+                                    ));
+                                    cx.emit(BranchTreeEvent::Notice("已复制条目内容".into()));
+                                    cx.stop_propagation();
+                                }))
+                                .child(
+                                    Icon::new(IconName::Copy)
+                                        .size(px(14.0))
+                                        .text_color(palette.text_secondary),
+                                ),
+                        ),
+                );
 
                 if is_active_leaf {
                     right_meta = right_meta.child(
@@ -3058,6 +3906,7 @@ impl Render for BranchTreeView {
             for mode in TreeFilterMode::ALL_MODES {
                 let active = self.filter_mode == mode;
                 let base_row = apply_scale(div(), scale::UI)
+                    .relative()
                     .h(height::CONTROL)
                     .px(space::SM)
                     .rounded(radius::CONTROL)
@@ -3102,22 +3951,26 @@ impl Render for BranchTreeView {
                 menu_rows.push(row);
             }
 
-            let menu_base = div()
-                .id(if filter_open {
+            let menu_base = render_frosted_surface(
+                if filter_open {
                     "tree-filter-dropdown-menu"
                 } else {
                     "tree-filter-dropdown-menu-exit"
-                })
-                .w(px(164.0))
-                .p(space::TIGHT)
-                .rounded(radius::ROW)
-                .bg(palette.bg_glass)
-                .border_1()
-                .border_color(palette.border_subtle)
-                .flex()
-                .flex_col()
-                .gap(space::MICRO)
-                .children(menu_rows);
+                },
+                FrostedGlassSpec::popover(&palette).with_opacity(filter_p),
+                palette.bg_glass,
+                transparency_enabled,
+                scale_factor,
+            )
+            .w(px(164.0))
+            .p(space::TIGHT)
+            .rounded(radius::ROW)
+            .border_1()
+            .border_color(palette.border_hairline)
+            .flex()
+            .flex_col()
+            .gap(space::MICRO)
+            .children(menu_rows);
             let menu = if filter_open {
                 menu_base
                     .test_support()
@@ -3184,6 +4037,7 @@ impl Render for BranchTreeView {
                 &palette,
                 transparency_enabled,
                 scale_factor,
+                window,
                 cx,
             ))
         } else if summary_scrim_p > 0.001 {
@@ -3202,6 +4056,41 @@ impl Render for BranchTreeView {
         };
 
         let kbd_style = snap.desktop_settings.keyboard_focus_style;
+        let label_open = self.label_modal_target.is_some();
+        if label_open {
+            self.last_label_text = self.label_input.read(cx).value().to_string();
+        }
+        let label_scrim_p = motion::surface_presence(
+            "branch-label-scrim-p",
+            label_open,
+            motion::MODAL_OPEN,
+            window,
+            cx,
+        );
+        let label_nav = use_dialog_action_nav("branch-label-modal", label_open, 1, window, cx);
+        let label_modal_opt = if label_open {
+            Some(self.render_label_modal(
+                label_scrim_p,
+                &palette,
+                transparency_enabled,
+                scale_factor,
+                kbd_style,
+                label_nav,
+                window,
+                cx,
+            ))
+        } else if label_scrim_p > 0.001 {
+            Some(Self::render_label_modal_inert(
+                label_scrim_p,
+                &self.last_label_text,
+                &palette,
+                transparency_enabled,
+                scale_factor,
+            ))
+        } else {
+            None
+        };
+
         let kbd_target = keyboard_row.map(|idx| {
             let row_h = f32::from(height::FIELD);
             KbdRowTarget {
@@ -3275,7 +4164,8 @@ impl Render for BranchTreeView {
             .on_key_down(cx.listener(Self::on_key_down))
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
                 super::consume_composing_escape(&this.search_input, window, cx);
-                super::consume_composing_escape(&this.custom_prompt_input, window, cx);
+                super::consume_textarea_composing_escape(&this.custom_prompt_input, window, cx);
+                super::consume_composing_escape(&this.label_input, window, cx);
             }))
             .relative()
             .size_full()
@@ -3301,6 +4191,7 @@ impl Render for BranchTreeView {
             )
             .children(filter_popover)
             .children(summary_modal_opt)
+            .children(label_modal_opt)
     }
 }
 
@@ -3487,5 +4378,31 @@ mod tests {
             NavigateDraftPrefill::StaleRevision
         );
         assert_eq!(ws.draft(&key).map(|d| d.text.as_str()), Some(""));
+    }
+
+    #[test]
+    fn hidden_leaf_falls_back_to_nearest_visible_ancestor_and_strips_markdown() {
+        let (nodes, leaf) = parse_flat_tree(json!({
+            "leafId": "lbl1",
+            "entries": [
+                {"entry": {"id": "u1", "type": "message", "timestamp": "2026-11-22T10:00:01Z", "message": {"role": "user", "content": "## 标题\n请检查 **C 盘** `NTFS` 与 [报告](https://example.com)"}}},
+                {"label": "待复核", "entry": {"id": "a1", "parentId": "u1", "type": "message", "timestamp": "2026-11-22T10:00:02Z", "message": {"role": "assistant", "content": "### 结论\n- 已完成 **校验**（`foo_bar`）\n```powershell\nGet-Volume\n```"}}},
+                {"entry": {"id": "t1", "parentId": "a1", "type": "thinking_level_change", "timestamp": "2026-11-22T10:00:03Z", "thinkingLevel": "high"}},
+                {"entry": {"id": "lbl1", "parentId": "t1", "type": "label", "timestamp": "2026-11-22T10:00:04Z", "targetId": "a1", "label": "待复核"}}
+            ]
+        })).unwrap();
+        assert_eq!(leaf.as_deref(), Some("lbl1"));
+        let vis = build_visible_raw_tree(&nodes, leaf.as_deref(), TreeFilterMode::Default);
+        let rows = layout_visible_tree(&nodes, &vis);
+        assert_eq!(rows.len(), 2);
+        let resolved_leaf = resolve_visible_leaf_id(&nodes, &rows, leaf.as_deref());
+        assert_eq!(resolved_leaf.as_deref(), Some("a1"));
+        assert!(rows[1].node.label_timestamp.is_some());
+
+        let tool_calls = collect_tool_calls(&nodes);
+        let u_pres = present_tree_row(&rows[0].node, &tool_calls);
+        assert_eq!(u_pres.text, "标题 请检查 C 盘 NTFS 与 报告");
+        let a_pres = present_tree_row(&rows[1].node, &tool_calls);
+        assert_eq!(a_pres.text, "结论 已完成 校验（foo_bar） Get-Volume");
     }
 }

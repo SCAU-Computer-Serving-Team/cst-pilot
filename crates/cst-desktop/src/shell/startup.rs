@@ -193,6 +193,30 @@ impl AppShell {
         });
 
         let tooltip_overlay = motion::DesktopTooltips::install(window, cx);
+        let error_banner_focus = cx.focus_handle();
+        let notice_banner_focus = cx.focus_handle();
+        subscriptions.push(cx.on_focus_in(&error_banner_focus, window, |this, _, cx| {
+            let banner_gen = this.error_banner_timer.generation();
+            this.set_banner_focused(true, banner_gen, true, cx);
+        }));
+        subscriptions.push(
+            cx.on_focus_out(&error_banner_focus, window, |this, _, _, cx| {
+                let banner_gen = this.error_banner_timer.generation();
+                this.set_banner_focused(true, banner_gen, false, cx);
+            }),
+        );
+        subscriptions.push(
+            cx.on_focus_in(&notice_banner_focus, window, |this, _, cx| {
+                let banner_gen = this.notice_banner_timer.generation();
+                this.set_banner_focused(false, banner_gen, true, cx);
+            }),
+        );
+        subscriptions.push(
+            cx.on_focus_out(&notice_banner_focus, window, |this, _, _, cx| {
+                let banner_gen = this.notice_banner_timer.generation();
+                this.set_banner_focused(false, banner_gen, false, cx);
+            }),
+        );
 
         let initial_capture_rev = initial_snapshot.capture_revision;
         let initial_title_failure_seq = initial_snapshot.title_failure_revision;
@@ -316,6 +340,9 @@ impl AppShell {
             floating_lightbox_close_focus: cx.focus_handle().tab_stop(true),
             error_banner_timer: BannerCountdownState::new(),
             notice_banner_timer: BannerCountdownState::new(),
+            error_banner_focus,
+            notice_banner_focus,
+            notice_action_focuses: Vec::new(),
             shader_scheduler: ShaderFrameScheduler::new(),
             bounds_tracker: NormalBoundsTracker::from_resolved(resolved_geometry),
             cached_display_hint: resolved_geometry
@@ -356,6 +383,7 @@ impl AppShell {
             last_sidebar_menu: None,
             last_topbar_session_more_id: None,
             last_rename_title: None,
+            last_sidebar_batch_delete_count: None,
             last_missing_key: None,
             last_missing_voice_pack: None,
             last_title_failure: None,
@@ -666,6 +694,7 @@ impl AppShell {
                         this.title_failure_modal = None;
                         this.last_title_failure = None;
                         this.sidebar_batch_delete_confirm = None;
+                        this.last_sidebar_batch_delete_count = None;
                     }
 
                     let pending_title_failures = consume_pending_title_failures(
@@ -796,6 +825,7 @@ impl AppShell {
                             this.title_failure_modal = None;
                             this.last_title_failure = None;
                             this.sidebar_batch_delete_confirm = None;
+                            this.last_sidebar_batch_delete_count = None;
                             this.client
                                 .with_workspace_mut(|ws| ws.invalidate_activation_intent());
                             this.clear_workspace_secrets(cx);
@@ -808,7 +838,19 @@ impl AppShell {
                                 false,
                                 cx,
                             );
+                            this.set_banner_focused(
+                                true,
+                                this.error_banner_timer.generation(),
+                                false,
+                                cx,
+                            );
                             this.set_banner_hovered(
+                                false,
+                                this.notice_banner_timer.generation(),
+                                false,
+                                cx,
+                            );
+                            this.set_banner_focused(
                                 false,
                                 this.notice_banner_timer.generation(),
                                 false,

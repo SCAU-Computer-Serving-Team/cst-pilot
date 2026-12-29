@@ -218,13 +218,11 @@ impl Render for DesktopTooltipContentView {
             .px(space::SM)
             .py(space::XS)
             .rounded(radius::CONTROL)
-            .bg(palette.bg_elevated)
-            .border_1()
-            .border_color(palette.border_subtle)
+            .bg(palette.text_primary)
             .shadow(palette.flat_popover_shadows())
             .child(
                 apply_scale(div(), scale::CAPTION)
-                    .text_color(palette.text_primary)
+                    .text_color(palette.bg_workspace)
                     .child(self.text.clone()),
             )
             .into_any_element()

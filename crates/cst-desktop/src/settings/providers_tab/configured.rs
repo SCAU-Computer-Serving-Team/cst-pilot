@@ -26,8 +26,19 @@ impl ProvidersTabView {
             .is_some_and(|p| p.requires_login);
         let cstoa_signed_in =
             snap.account.as_ref().is_some_and(|a| a.signed_in) && !cstoa_requires_login;
-        let (cstoa_meta, cstoa_warning) =
+        let (raw_cstoa_meta, cstoa_warning) =
             format_cstoa_status(snap.account.as_deref(), cstoa_requires_login);
+        let cstoa_meta = if cstoa_requires_login {
+            "凭据已失效 · 需要重新登录".to_owned()
+        } else if cstoa_signed_in && !raw_cstoa_meta.contains("账号授权") {
+            if let Some(prefix) = raw_cstoa_meta.strip_suffix(" · 已登录") {
+                format!("{prefix} · 账号授权 · 已登录")
+            } else {
+                raw_cstoa_meta
+            }
+        } else {
+            raw_cstoa_meta
+        };
         let cstoa_meta_color = if cstoa_warning {
             palette.status_warning
         } else {
@@ -80,12 +91,23 @@ impl ProvidersTabView {
         } else {
             motion::lerp_hsla(palette.border_subtle, palette.accent_solid, cstoa_t)
         };
-        let cstoa_action_fg = if cstoa_kbd_selected {
+        let cstoa_action_fg = if cstoa_requires_login {
+            palette.status_warning
+        } else if cstoa_kbd_selected {
             palette.text_primary
         } else if kbd_active {
             palette.text_secondary
         } else {
             motion::lerp_hsla(palette.text_secondary, palette.text_primary, cstoa_t)
+        };
+        let cstoa_chevron_fg = if cstoa_requires_login {
+            palette.status_warning
+        } else if cstoa_kbd_selected {
+            palette.text_primary
+        } else if kbd_active {
+            palette.text_muted
+        } else {
+            motion::lerp_hsla(palette.text_muted, palette.text_primary, cstoa_t)
         };
 
         let mut rows_list = div().w_full().flex().flex_col().child(
@@ -115,17 +137,28 @@ impl ProvidersTabView {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(space::MICRO)
+                        .gap(space::XS)
                         .min_w_0()
                         .child(
-                            apply_scale(div(), scale::BODY)
+                            apply_scale(div(), scale::BODY_MEDIUM)
                                 .text_color(palette.text_primary)
                                 .child("计维CSTOA"),
                         )
                         .child(
-                            apply_scale(div(), scale::CAPTION)
-                                .text_color(cstoa_meta_color)
-                                .child(SharedString::from(cstoa_meta)),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(space::TIGHT)
+                                .children(cstoa_requires_login.then(|| {
+                                    Icon::new(IconName::TriangleAlert)
+                                        .size(px(14.0))
+                                        .text_color(palette.status_warning)
+                                }))
+                                .child(
+                                    apply_scale(div(), scale::UI)
+                                        .text_color(cstoa_meta_color)
+                                        .child(cjk_inline_label(cstoa_meta)),
+                                ),
                         ),
                 )
                 .child(
@@ -134,27 +167,40 @@ impl ProvidersTabView {
                         .test_support()
                         .a11y_button(
                             "providers-cstoa-action-btn",
-                            if cstoa_signed_in {
+                            if cstoa_requires_login {
+                                "重新登录 计维CSTOA"
+                            } else if cstoa_signed_in {
                                 "管理 计维CSTOA 账号"
                             } else {
                                 "扫码登录 计维CSTOA"
                             },
                         )
+                        .h(height::COMPACT)
                         .flex()
                         .items_center()
-                        .gap(space::XS)
+                        .gap(space::SM)
                         .text_color(cstoa_action_fg)
-                        .child(apply_scale(div(), scale::UI).child(cjk_inline_label(
-                            if cstoa_signed_in {
+                        .child(
+                            apply_scale(
+                                div(),
+                                if cstoa_requires_login {
+                                    scale::UI_MEDIUM
+                                } else {
+                                    scale::UI
+                                },
+                            )
+                            .child(cjk_inline_label(if cstoa_requires_login {
+                                "重新登录"
+                            } else if cstoa_signed_in {
                                 "管理"
                             } else {
                                 "扫码登录"
-                            },
-                        )))
+                            })),
+                        )
                         .child(
                             Icon::new(IconName::ChevronRight)
                                 .size(px(14.0))
-                                .text_color(cstoa_action_fg),
+                                .text_color(cstoa_chevron_fg),
                         ),
                 ),
         );
@@ -166,12 +212,19 @@ impl ProvidersTabView {
             let row_slot = idx + 2;
             let track_key = SharedString::from(format!("cfg-row-{row_slot}"));
             let row_kbd_selected = list_focused && kbd_active && clamped_idx == row_slot;
-            let (status_label, status_color, action_label) = if prov.requires_login {
-                ("凭据已失效", palette.status_warning, "重新登录")
+            let is_expired = prov.requires_login;
+            let (status_label, status_color, action_label) = if is_expired {
+                (
+                    "凭据已失效 · 需要重新登录",
+                    palette.status_warning,
+                    "重新登录",
+                )
             } else if prov.credential_source.as_deref() == Some("env") && prov.auth_type.is_none() {
-                ("环境变量", palette.text_secondary, "管理")
+                ("环境变量 · 已连接", palette.text_secondary, "管理")
+            } else if prov.auth_type.as_deref() == Some("oauth") {
+                ("账号授权 · 已登录", palette.text_secondary, "管理")
             } else {
-                ("已连接", palette.text_secondary, "管理")
+                ("API Key · 已连接", palette.text_secondary, "管理")
             };
             let row_id = SharedString::from(format!("provider-row-{pid}"));
             let manage_id = SharedString::from(format!("provider-manage-btn-{pid_btn}"));
@@ -188,12 +241,23 @@ impl ProvidersTabView {
             } else {
                 motion::lerp_hsla(palette.border_subtle, palette.accent_solid, row_t)
             };
-            let row_action_fg = if row_kbd_selected {
+            let row_action_fg = if is_expired {
+                palette.status_warning
+            } else if row_kbd_selected {
                 palette.text_primary
             } else if kbd_active {
                 palette.text_secondary
             } else {
                 motion::lerp_hsla(palette.text_secondary, palette.text_primary, row_t)
+            };
+            let row_chevron_fg = if is_expired {
+                palette.status_warning
+            } else if row_kbd_selected {
+                palette.text_primary
+            } else if kbd_active {
+                palette.text_muted
+            } else {
+                motion::lerp_hsla(palette.text_muted, palette.text_primary, row_t)
             };
             rows_list = rows_list.child(
                 div()
@@ -222,17 +286,28 @@ impl ProvidersTabView {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(space::MICRO)
+                            .gap(space::XS)
                             .min_w_0()
                             .child(
-                                apply_scale(div(), scale::BODY)
+                                apply_scale(div(), scale::BODY_MEDIUM)
                                     .text_color(palette.text_primary)
                                     .child(SharedString::from(prov.name.clone())),
                             )
                             .child(
-                                apply_scale(div(), scale::CAPTION)
-                                    .text_color(status_color)
-                                    .child(status_label),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(space::TIGHT)
+                                    .children(is_expired.then(|| {
+                                        Icon::new(IconName::TriangleAlert)
+                                            .size(px(14.0))
+                                            .text_color(palette.status_warning)
+                                    }))
+                                    .child(
+                                        apply_scale(div(), scale::UI)
+                                            .text_color(status_color)
+                                            .child(cjk_inline_label(status_label)),
+                                    ),
                             ),
                     )
                     .child(
@@ -240,9 +315,10 @@ impl ProvidersTabView {
                             .id(manage_id.clone())
                             .test_support()
                             .a11y_button(manage_id, format!("{action_label} {}", prov.name))
+                            .h(height::COMPACT)
                             .flex()
                             .items_center()
-                            .gap(space::XS)
+                            .gap(space::SM)
                             .text_color(row_action_fg)
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 this.list_kbd_active = false;
@@ -251,12 +327,20 @@ impl ProvidersTabView {
                                 cx.stop_propagation();
                             }))
                             .child(
-                                apply_scale(div(), scale::UI).child(cjk_inline_label(action_label)),
+                                apply_scale(
+                                    div(),
+                                    if is_expired {
+                                        scale::UI_MEDIUM
+                                    } else {
+                                        scale::UI
+                                    },
+                                )
+                                .child(cjk_inline_label(action_label)),
                             )
                             .child(
                                 Icon::new(IconName::ChevronRight)
                                     .size(px(14.0))
-                                    .text_color(row_action_fg),
+                                    .text_color(row_chevron_fg),
                             ),
                     ),
             );
@@ -341,6 +425,7 @@ impl ProvidersTabView {
                 }
             }))
             .w_full()
+            .pt(px(4.0))
             .flex()
             .flex_col()
             .gap(space::SM)

@@ -2654,13 +2654,13 @@ impl DesktopPalette {
             bg_modal: c(0x1E1E_28F2),
             bg_surface: c(0x2121_2CFF),
             bg_special: c(0x1B1B_24FF),
-            bg_item_hover: c(0xF2F2_F60E),
-            bg_active_press: c(0xF2F2_F618),
+            bg_item_hover: c(0xF2F2_F60F),
+            bg_active_press: c(0xF2F2_F61A),
             bg_item_active: c(0x2929_36FF),
             bg_track_recess: c(0x0000_0066),
             border_subtle: c(0x2A2A_36FF),
             border_strong: c(0x3939_48FF),
-            border_focus: c(0x4B4B_5DFF),
+            border_focus: c(0x5050_64FF),
             border_hairline: c(0xF2F2_F61F),
             highlight_top: c(0xFFFF_FF1F),
             shadow_panel_sm: c(0x0000_0066),
@@ -3096,6 +3096,31 @@ pub fn render_subpage_header_xwjof(
     window: &mut gpui_kit::Window,
     cx: &mut gpui_kit::App,
 ) -> impl gpui_kit::IntoElement {
+    render_subpage_header_xwjof_optional_icon(
+        id,
+        Some(icon),
+        title,
+        trailing,
+        on_back,
+        palette,
+        window,
+        cx,
+    )
+}
+
+/// Variant of [`render_subpage_header_xwjof`] where the leading page icon is optional
+/// (e.g. `CNsUt` / `jKpVy` Account subpage header renders title text without a user icon).
+#[allow(clippy::too_many_arguments)]
+pub fn render_subpage_header_xwjof_optional_icon(
+    id: impl Into<gpui_kit::ElementId>,
+    icon: Option<gpui_kit::assets::IconName>,
+    title: impl Into<SharedString>,
+    trailing: Option<gpui_kit::AnyElement>,
+    on_back: Option<SubpageBackFn>,
+    palette: &DesktopPalette,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+) -> impl gpui_kit::IntoElement {
     use crate::accessibility::A11yElementExt as _;
     use crate::theme::motion::{DesktopTooltipExt as _, IconPressExt as _};
     use gpui_kit::{
@@ -3191,11 +3216,11 @@ pub fn render_subpage_header_xwjof(
                         .items_center()
                         .gap(space::MD)
                         .min_w_0()
-                        .child(
-                            gpui_kit::component::Icon::new(icon)
+                        .children(icon.map(|icon_name| {
+                            gpui_kit::component::Icon::new(icon_name)
                                 .size(px(16.0))
-                                .text_color(palette.text_secondary),
-                        )
+                                .text_color(palette.text_secondary)
+                        }))
                         .child(
                             apply_scale(gpui_kit::div(), scale::BODY_SEMIBOLD)
                                 .text_color(palette.text_primary)

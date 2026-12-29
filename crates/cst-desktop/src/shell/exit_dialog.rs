@@ -120,29 +120,24 @@ pub fn render_exit_confirm_dialog(
         div()
             .relative()
             .flex()
-            .flex_col()
+            .items_center()
             .gap(space::SM)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::SM)
-                    .child(
-                        Icon::new(IconName::CircleAlert)
-                            .size(px(16.0))
-                            .text_color(palette.status_danger),
-                    )
-                    .child(
-                        apply_scale(div(), scale::BODY_SEMIBOLD)
-                            .text_color(palette.text_primary)
-                            .child(cjk_inline_label("退出 CST Pilot？")),
-                    ),
+                Icon::new(IconName::TriangleAlert)
+                    .size(px(16.0))
+                    .text_color(palette.status_danger),
             )
             .child(
-                apply_scale(div(), scale::UI)
-                    .text_color(palette.text_secondary)
-                    .child(summary_text),
+                apply_scale(div(), scale::BODY_SEMIBOLD)
+                    .text_color(palette.text_primary)
+                    .child(cjk_inline_label("退出 CST Pilot？")),
             ),
+    )
+    .child(
+        apply_scale(div(), scale::UI)
+            .relative()
+            .text_color(palette.text_secondary)
+            .child(summary_text),
     )
     .child(
         div()
@@ -153,7 +148,7 @@ pub fn render_exit_confirm_dialog(
             .gap(space::SM)
             .child({
                 let cb = Rc::clone(&on_cancel);
-                apply_scale(div(), scale::UI_MEDIUM)
+                apply_scale(div(), scale::UI)
                     .id("exit-dialog-cancel-btn")
                     .test_support()
                     .a11y_button("exit-dialog-cancel-btn", "取消")
@@ -164,12 +159,12 @@ pub fn render_exit_confirm_dialog(
                     .rounded(radius::CONTROL)
                     .border_1()
                     .border_color(palette.border_strong)
-                    .bg(palette.bg_elevated)
+                    .bg(palette.bg_workspace)
                     .text_color(palette.text_primary)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_hover)))
+                    .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_surface)))
                     .on_click(move |_, window, cx| {
                         nav_click_cancel.clear_keyboard(window, cx);
                         if !exiting_in_progress {
@@ -195,7 +190,7 @@ pub fn render_exit_confirm_dialog(
                     .track_focus(confirm_focus)
                     .tab_index(0)
                     .h(height::CONTROL)
-                    .px(space::LG)
+                    .px(space::MD)
                     .rounded(radius::CONTROL)
                     .bg(palette.status_danger)
                     .text_color(palette.text_on_accent)
@@ -281,29 +276,24 @@ pub fn render_exit_confirm_dialog_inert(
         div()
             .relative()
             .flex()
-            .flex_col()
+            .items_center()
             .gap(space::SM)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::SM)
-                    .child(
-                        Icon::new(IconName::CircleAlert)
-                            .size(px(16.0))
-                            .text_color(palette.status_danger),
-                    )
-                    .child(
-                        apply_scale(div(), scale::BODY_SEMIBOLD)
-                            .text_color(palette.text_primary)
-                            .child(cjk_inline_label("退出 CST Pilot？")),
-                    ),
+                Icon::new(IconName::TriangleAlert)
+                    .size(px(16.0))
+                    .text_color(palette.status_danger),
             )
             .child(
-                apply_scale(div(), scale::UI)
-                    .text_color(palette.text_secondary)
-                    .child(summary_text),
+                apply_scale(div(), scale::BODY_SEMIBOLD)
+                    .text_color(palette.text_primary)
+                    .child(cjk_inline_label("退出 CST Pilot？")),
             ),
+    )
+    .child(
+        apply_scale(div(), scale::UI)
+            .relative()
+            .text_color(palette.text_secondary)
+            .child(summary_text),
     )
     .child(
         div()
@@ -313,13 +303,13 @@ pub fn render_exit_confirm_dialog_inert(
             .justify_end()
             .gap(space::SM)
             .child(
-                apply_scale(div(), scale::UI_MEDIUM)
+                apply_scale(div(), scale::UI)
                     .h(height::CONTROL)
                     .px(space::MD)
                     .rounded(radius::CONTROL)
                     .border_1()
                     .border_color(palette.border_strong)
-                    .bg(palette.bg_elevated)
+                    .bg(palette.bg_workspace)
                     .text_color(palette.text_primary)
                     .flex()
                     .items_center()
@@ -329,7 +319,7 @@ pub fn render_exit_confirm_dialog_inert(
             .child(
                 apply_scale(div(), scale::UI_MEDIUM)
                     .h(height::CONTROL)
-                    .px(space::LG)
+                    .px(space::MD)
                     .rounded(radius::CONTROL)
                     .bg(palette.status_danger)
                     .text_color(palette.text_on_accent)

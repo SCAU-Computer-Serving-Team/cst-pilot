@@ -14,12 +14,14 @@ use gpui_kit::{
 };
 
 use crate::accessibility::A11yElementExt as _;
+use crate::background::{FrostedGlassSpec, render_frosted_surface};
 use crate::sessions::resolve_batch_context_targets;
 use crate::theme::kbd_focus::{
     KbdDynamicSpec, KbdTone, pointer_moved_past_threshold, render_gliding_dynamic_indicator,
 };
 use crate::theme::{
-    DesktopPalette, apply_scale, cjk_inline_label, height, layout, motion, radius, scale, space,
+    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, layout, motion,
+    radius, scale, space,
 };
 
 use super::sidebar::{MAX_RECENT_SIDEBAR_SESSIONS, ShellRoute, filter_recent_sidebar_sessions};
@@ -319,19 +321,11 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let logged_in = self.snapshot.account.as_ref().is_some_and(|a| a.signed_in);
         match idx {
             0 => {
                 self.account_menu_open = false;
                 self.account_menu_kbd_active = false;
-                self.set_route(
-                    if logged_in {
-                        ShellRoute::Account
-                    } else {
-                        ShellRoute::Login
-                    },
-                    cx,
-                );
+                self.set_route(ShellRoute::Account, cx);
                 cx.notify();
             }
             1 => {
@@ -395,7 +389,7 @@ impl AppShell {
         anchor_pos: Point<Pixels>,
         viewport_size: gpui_kit::Size<Pixels>,
         palette: &DesktopPalette,
-        _transparency_enabled: bool,
+        transparency_enabled: bool,
         scale_factor: f32,
         entity: &Entity<Self>,
         window: &mut Window,
@@ -444,31 +438,30 @@ impl AppShell {
             raw_y.clamp(8.0, max_y)
         };
 
-        let mut menu_box = div()
-            .id(if interactive {
+        let mut menu_box = render_frosted_surface(
+            if interactive {
                 "sidebar-session-context-menu"
             } else {
                 "sidebar-session-context-menu-exit"
-            })
-            .opacity(0.01 + 0.99 * progress)
-            .relative()
-            .top(px(motion::snap_device_px(
-                -4.0 * (1.0 - progress),
-                scale_factor,
-            )))
-            .shadow(motion::scale_shadows(
-                palette.flat_popover_shadows(),
-                progress * progress,
-            ))
-            .w(px(menu_w))
-            .p(if batch_mode { px(6.0) } else { space::XS })
-            .rounded(radius::ROW)
-            .bg(palette.bg_glass)
-            .border_1()
-            .border_color(palette.border_subtle)
-            .flex()
-            .flex_col()
-            .gap(space::MICRO);
+            },
+            FrostedGlassSpec::popover(palette).with_opacity(progress),
+            palette.bg_glass,
+            transparency_enabled,
+            scale_factor,
+        )
+        .opacity(0.01 + 0.99 * progress)
+        .top(px(motion::snap_device_px(
+            -4.0 * (1.0 - progress),
+            scale_factor,
+        )))
+        .w(px(menu_w))
+        .p(if batch_mode { px(6.0) } else { space::XS })
+        .rounded(radius::ROW)
+        .border_1()
+        .border_color(palette.border_hairline)
+        .flex()
+        .flex_col()
+        .gap(space::MICRO);
 
         if !batch_mode {
             menu_box = menu_box.child(
@@ -602,7 +595,7 @@ impl AppShell {
                     .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
             )
             .child(
-                apply_scale(div(), scale::UI)
+                apply_scale(div(), scale::UI_MEDIUM)
                     .id(if interactive {
                         "sidebar-ctx-delete"
                     } else {
@@ -714,6 +707,7 @@ impl AppShell {
         cx: &mut App,
     ) -> impl IntoElement {
         let scale_factor = window.scale_factor();
+        let transparency_enabled = DesktopThemeGlobal::current(cx).transparency_enabled;
         let mut sorted: Vec<_> = self.snapshot.sessions.as_ref().clone();
         sorted.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         if sorted.len() > MAX_RECENT_SIDEBAR_SESSIONS {
@@ -852,42 +846,41 @@ impl AppShell {
             })
             .child(
                 div().absolute().top(px(38.0)).left(px(anchor_x)).child(
-                    div()
-                        .id(if interactive {
+                    render_frosted_surface(
+                        if interactive {
                             "recent-sessions-drawer"
                         } else {
                             "recent-sessions-drawer-exit"
-                        })
-                        .opacity(0.01 + 0.99 * progress)
-                        .relative()
-                        .top(px(motion::snap_device_px(
-                            -8.0 * (1.0 - progress),
-                            scale_factor,
-                        )))
-                        .shadow(motion::scale_shadows(
-                            palette.flat_popover_shadows(),
-                            progress * progress,
-                        ))
-                        .w(width)
-                        .p(space::XS)
-                        .rounded(radius::ROW)
-                        .bg(palette.bg_glass)
-                        .border_1()
-                        .border_color(palette.border_subtle)
-                        .flex()
-                        .flex_col()
-                        .gap(space::MICRO)
-                        .child(if interactive {
-                            crate::theme::smooth_scroll::smooth_wheel_scroll(
-                                &rows_scroll,
-                                &rows_smooth,
-                                cx.reduce_motion(),
-                                rows,
-                            )
-                            .into_any_element()
-                        } else {
-                            rows.into_any_element()
-                        })
+                        },
+                        FrostedGlassSpec::popover(palette).with_opacity(progress),
+                        palette.bg_glass,
+                        transparency_enabled,
+                        scale_factor,
+                    )
+                    .opacity(0.01 + 0.99 * progress)
+                    .top(px(motion::snap_device_px(
+                        -8.0 * (1.0 - progress),
+                        scale_factor,
+                    )))
+                    .w(width)
+                    .p(space::XS)
+                    .rounded(radius::ROW)
+                    .border_1()
+                    .border_color(palette.border_hairline)
+                    .flex()
+                    .flex_col()
+                    .gap(space::MICRO)
+                    .child(div().relative().w_full().child(if interactive {
+                        crate::theme::smooth_scroll::smooth_wheel_scroll(
+                            &rows_scroll,
+                            &rows_smooth,
+                            cx.reduce_motion(),
+                            rows,
+                        )
+                        .into_any_element()
+                    } else {
+                        rows.into_any_element()
+                    }))
                         .child(
                             div()
                                 .relative()
@@ -956,13 +949,12 @@ impl AppShell {
         interactive: bool,
         progress: f32,
         palette: &DesktopPalette,
-        _transparency_enabled: bool,
+        transparency_enabled: bool,
         scale_factor: f32,
         entity: &Entity<Self>,
         window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
-        let logged_in = self.snapshot.account.as_ref().is_some_and(|a| a.signed_in);
         let ent_auth = entity.clone();
         let ent_set = entity.clone();
         let ent_theme = entity.clone();
@@ -1032,33 +1024,33 @@ impl AppShell {
             })
             .child(
                 pos_div.child(
-                    div()
-                        .id(if interactive {
+                    render_frosted_surface(
+                        if interactive {
                             "account-popover-menu"
                         } else {
                             "account-popover-menu-exit"
-                        })
-                        .opacity(0.01 + 0.99 * progress)
-                        .relative()
-                        .top(px(motion::snap_device_px(
-                            if self.sidebar_collapsed { -6.0 } else { 6.0 } * (1.0 - progress),
-                            scale_factor,
-                        )))
-                        .shadow(motion::scale_shadows(
-                            palette.flat_popover_shadows(),
-                            progress * progress,
-                        ))
-                        .w(px(224.0))
-                        .p(space::XS)
-                        .rounded(radius::ROW)
-                        .bg(palette.bg_glass)
-                        .border_1()
-                        .border_color(palette.border_subtle)
-                        .flex()
-                        .flex_col()
-                        .gap(space::MICRO)
+                        },
+                        FrostedGlassSpec::popover(palette).with_opacity(progress),
+                        palette.bg_glass,
+                        transparency_enabled,
+                        scale_factor,
+                    )
+                    .opacity(0.01 + 0.99 * progress)
+                    .top(px(motion::snap_device_px(
+                        if self.sidebar_collapsed { -6.0 } else { 6.0 } * (1.0 - progress),
+                        scale_factor,
+                    )))
+                    .w(px(224.0))
+                    .p(space::XS)
+                    .rounded(radius::ROW)
+                    .border_1()
+                    .border_color(palette.border_hairline)
+                    .flex()
+                    .flex_col()
+                    .gap(space::MICRO)
                     .children(account_identity.map(|identity_label| {
                         div()
+                            .relative()
                             .w_full()
                             .flex()
                             .flex_col()
@@ -1102,6 +1094,9 @@ impl AppShell {
                             .h(height::CONTROL)
                             .px(space::SM)
                             .rounded(radius::CONTROL)
+                            .when(self.route == ShellRoute::Account, |el| {
+                                el.bg(palette.bg_item_active)
+                            })
                             .text_color(palette.text_primary)
                             .flex()
                             .items_center()
@@ -1111,36 +1106,18 @@ impl AppShell {
                                     .size(px(15.0))
                                     .text_color(palette.text_secondary),
                             )
-                            .child(cjk_inline_label(if logged_in {
-                                "账号信息"
-                            } else {
-                                "登录 CSTOA"
-                            }))
+                            .child(cjk_inline_label("账号信息"))
                             .map(|el| {
                                 if interactive {
                                     el.test_support()
-                                        .a11y_menuitem(
-                                            "account-menu-profile-btn",
-                                            if logged_in {
-                                                "账号信息"
-                                            } else {
-                                                "登录 CSTOA"
-                                            },
-                                        )
+                                        .a11y_menuitem("account-menu-profile-btn", "账号信息")
                                         .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
                                         .on_prepaint(move |bounds, _, _| tr_auth.set("acc-0", bounds))
                                         .on_click(move |_, _, cx| {
                                             ent_auth.update(cx, |this, cx| {
                                                 this.account_menu_open = false;
                                                 this.account_menu_kbd_active = false;
-                                                this.set_route(
-                                                    if logged_in {
-                                                        ShellRoute::Account
-                                                    } else {
-                                                        ShellRoute::Login
-                                                    },
-                                                    cx,
-                                                );
+                                                this.set_route(ShellRoute::Account, cx);
                                                 cx.notify();
                                             });
                                         })
@@ -1161,6 +1138,9 @@ impl AppShell {
                             .h(height::CONTROL)
                             .px(space::SM)
                             .rounded(radius::CONTROL)
+                            .when(self.route == ShellRoute::Settings, |el| {
+                                el.bg(palette.bg_item_active)
+                            })
                             .text_color(palette.text_primary)
                             .flex()
                             .items_center()
@@ -1382,7 +1362,7 @@ impl AppShell {
         progress: f32,
         session_id: &str,
         palette: &DesktopPalette,
-        _transparency_enabled: bool,
+        transparency_enabled: bool,
         scale_factor: f32,
         entity: &Entity<Self>,
         window: &mut Window,
@@ -1405,31 +1385,30 @@ impl AppShell {
             KbdDynamicSpec::row(format!("more-{idx}"))
         });
 
-        let menu_card = div()
-            .id(if interactive {
+        let menu_card = render_frosted_surface(
+            if interactive {
                 "topbar-session-more-menu"
             } else {
                 "topbar-session-more-menu-exit"
-            })
-            .opacity(0.01 + 0.99 * progress)
-            .relative()
-            .top(px(motion::snap_device_px(
-                -6.0 * (1.0 - progress),
-                scale_factor,
-            )))
-            .shadow(motion::scale_shadows(
-                palette.flat_popover_shadows(),
-                progress * progress,
-            ))
-            .w(px(200.0))
-            .p(space::XS)
-            .rounded(radius::ROW)
-            .bg(palette.bg_glass)
-            .border_1()
-            .border_color(palette.border_subtle)
-            .flex()
-            .flex_col()
-            .gap(space::MICRO)
+            },
+            FrostedGlassSpec::popover(palette).with_opacity(progress),
+            palette.bg_glass,
+            transparency_enabled,
+            scale_factor,
+        )
+        .opacity(0.01 + 0.99 * progress)
+        .top(px(motion::snap_device_px(
+            -6.0 * (1.0 - progress),
+            scale_factor,
+        )))
+        .w(px(200.0))
+        .p(space::XS)
+        .rounded(radius::ROW)
+        .border_1()
+        .border_color(palette.border_hairline)
+        .flex()
+        .flex_col()
+        .gap(space::MICRO)
             .child(
                 apply_scale(div(), scale::UI)
                     .id(if interactive {
@@ -1447,7 +1426,7 @@ impl AppShell {
                     .text_color(palette.text_primary)
                     .child(
                         Icon::new(IconName::GitBranch)
-                            .size(px(15.0))
+                            .size(px(16.0))
                             .text_color(palette.text_secondary),
                     )
                     .child(cjk_inline_label("分支树"))
@@ -1488,8 +1467,8 @@ impl AppShell {
                     .gap(space::SM)
                     .text_color(palette.text_primary)
                     .child(
-                        Icon::new(IconName::FileText)
-                            .size(px(15.0))
+                        Icon::new(IconName::FileDown)
+                            .size(px(16.0))
                             .text_color(palette.text_secondary),
                     )
                     .child(cjk_inline_label("导出会话"))
@@ -1517,10 +1496,9 @@ impl AppShell {
             .child(
                 div()
                     .relative()
-                    .w_full()
-                    .my(space::MICRO)
-                    .h(px(1.0))
-                    .bg(palette.border_subtle),
+                    .px(space::XS)
+                    .py(space::MICRO)
+                    .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
             )
             .child(
                 apply_scale(div(), scale::UI)
@@ -1540,7 +1518,7 @@ impl AppShell {
                     .text_color(palette.text_secondary)
                     .child(
                         Icon::new(IconName::ExternalLink)
-                            .size(px(15.0))
+                            .size(px(16.0))
                             .text_color(palette.text_secondary),
                     )
                     .child(cjk_inline_label("分享")),

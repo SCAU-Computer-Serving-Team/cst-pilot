@@ -1657,7 +1657,7 @@ impl AppShell {
                             .a11y_button("floating-capture-preview-btn", "预览暂存截图")
                             .desktop_tooltip("floating-capture-preview-btn", "预览暂存截图")
                             .tab_index(0)
-                            .cursor_pointer()
+                            .cursor(CursorStyle::Arrow)
                             .w(px(btn_sz))
                             .h(px(btn_sz))
                             .rounded(radius::CONTROL)
@@ -1707,7 +1707,7 @@ impl AppShell {
                                 },
                             )
                             .tab_index(0)
-                            .cursor_pointer()
+                            .cursor(CursorStyle::Arrow)
                             .w(px(btn_sz))
                             .h(px(btn_sz))
                             .rounded(radius::CONTROL)
@@ -1737,7 +1737,7 @@ impl AppShell {
                             .a11y_button("floating-capture-close-btn", "关闭并删除暂存截图")
                             .desktop_tooltip("floating-capture-close-btn", "关闭并删除暂存截图")
                             .tab_index(0)
-                            .cursor_pointer()
+                            .cursor(CursorStyle::Arrow)
                             .w(px(btn_sz))
                             .h(px(btn_sz))
                             .rounded(radius::CONTROL)
@@ -1768,7 +1768,7 @@ impl AppShell {
             .cursor(if is_dragging {
                 CursorStyle::ClosedHand
             } else {
-                CursorStyle::PointingHand
+                CursorStyle::Arrow
             })
             .relative()
             .w(px(thumb_w))
@@ -1838,7 +1838,7 @@ impl AppShell {
                     .cursor(if is_dragging {
                         CursorStyle::ClosedHand
                     } else {
-                        CursorStyle::PointingHand
+                        CursorStyle::Arrow
                     })
                     .w(px(more_w))
                     .h(px(thumb_h))

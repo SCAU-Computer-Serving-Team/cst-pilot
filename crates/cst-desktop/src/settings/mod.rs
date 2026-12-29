@@ -36,9 +36,7 @@ use crate::settings::general_tab::{
 };
 use crate::settings::preferences_tab::{PreferencesTabEvent, PreferencesTabView};
 use crate::settings::providers_tab::{ProvidersTabEvent, ProvidersTabView};
-use crate::settings::shortcuts_tab::{
-    ShortcutsCaptureProps, ShortcutsTarget, render_shortcuts_tab, shortcuts_targets,
-};
+use crate::settings::shortcuts_tab::render_shortcuts_tab;
 use crate::settings::tools_tab::{ToolsTabEvent, ToolsTabView};
 use crate::settings::voice_tab::{VoiceTabEvent, VoiceTabView};
 use crate::theme::kbd_focus::{
@@ -317,11 +315,6 @@ pub struct SettingsView {
     logs_opener: LogsDirectoryOpenerFn,
     logs_layout_override: Option<cst_os::KitLayout>,
     shortcuts_focus: FocusHandle,
-    shortcuts_kbd_active: bool,
-    shortcuts_idx: usize,
-    shortcuts_last_pointer: Option<Point<Pixels>>,
-    shortcuts_tracker: KbdDynamicBoundsTracker,
-    recording_hotkey: Option<&'static str>,
     providers_tab: Entity<ProvidersTabView>,
     preferences_tab: Entity<PreferencesTabView>,
     tools_tab: Entity<ToolsTabView>,
@@ -504,31 +497,6 @@ impl SettingsView {
                 cx.notify();
             }
         }));
-        subs.push(cx.on_focus(&shortcuts_focus, window, |this, window, cx| {
-            let suppressed = this
-                .suppress_focus_kbd_for
-                .take()
-                .is_some_and(|h| h == this.shortcuts_focus);
-            if !suppressed {
-                this.shortcuts_kbd_active = true;
-                this.shortcuts_last_pointer = Some(window.mouse_position());
-            }
-            cx.notify();
-        }));
-        subs.push(cx.on_blur(&shortcuts_focus, window, |this, _, cx| {
-            let mut changed = false;
-            if this.shortcuts_kbd_active {
-                this.shortcuts_kbd_active = false;
-                changed = true;
-            }
-            if this.recording_hotkey.take().is_some() {
-                changed = true;
-            }
-            if changed {
-                cx.notify();
-            }
-        }));
-
         let initial_models_ptr = client
             .snapshot()
             .models
@@ -555,11 +523,6 @@ impl SettingsView {
             logs_opener: default_logs_directory_opener(),
             logs_layout_override: None,
             shortcuts_focus,
-            shortcuts_kbd_active: false,
-            shortcuts_idx: 0,
-            shortcuts_last_pointer: None,
-            shortcuts_tracker: KbdDynamicBoundsTracker::new(),
-            recording_hotkey: None,
             providers_tab,
             preferences_tab,
             tools_tab,
@@ -633,9 +596,8 @@ impl SettingsView {
     }
 
     pub fn is_recording_hotkey(&self, cx: &gpui::App) -> bool {
-        (self.category == SettingsCategory::Shortcuts && self.recording_hotkey.is_some())
-            || (self.category == SettingsCategory::Capture
-                && self.capture_tab.read(cx).is_recording_hotkey())
+        (self.category == SettingsCategory::Capture
+            && self.capture_tab.read(cx).is_recording_hotkey())
             || (self.category == SettingsCategory::Voice
                 && self.voice_tab.read(cx).is_recording_hotkey())
     }
@@ -662,8 +624,6 @@ impl SettingsView {
     ) {
         self.body_scroll.set_offset(point(px(0.0), px(0.0)));
         self.general_kbd_active = false;
-        self.shortcuts_kbd_active = false;
-        self.recording_hotkey = None;
         self.suppress_focus_kbd_for = (!from_keyboard && !self.tab_bar_focus.is_focused(window))
             .then(|| self.tab_bar_focus.clone());
         self.tab_kbd_active = from_keyboard;
@@ -684,10 +644,6 @@ impl SettingsView {
             }
             SettingsCategory::Capture => {
                 self.capture_tab.update(cx, CaptureTabView::sync_if_stale);
-            }
-            SettingsCategory::Shortcuts => {
-                self.capture_tab.update(cx, CaptureTabView::sync_if_stale);
-                self.voice_tab.update(cx, VoiceTabView::sync_if_stale);
             }
             SettingsCategory::Voice => {
                 self.voice_tab.update(cx, VoiceTabView::enter);
@@ -945,8 +901,6 @@ impl SettingsView {
 
     fn focus_tab_bar_from_content(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.general_kbd_active = false;
-        self.shortcuts_kbd_active = false;
-        self.recording_hotkey = None;
         self.suppress_focus_kbd_for = None;
         self.tab_kbd_active = true;
         self.tab_last_pointer = Some(window.mouse_position());
@@ -1168,7 +1122,6 @@ impl SettingsView {
             self.voice_tab.update(cx, VoiceTabView::leave);
         }
         self.dismiss_click_outside_dropdowns(cx);
-        self.recording_hotkey = None;
         self.body_scroll.set_offset(point(px(0.0), px(0.0)));
         let old_idx = self.category.index();
         let new_idx = category.index();
@@ -1189,7 +1142,6 @@ impl SettingsView {
     pub fn leave(&mut self, cx: &mut Context<Self>) {
         self.page_slide = motion::PageSlide::default();
         self.suppress_focus_kbd_for = None;
-        self.recording_hotkey = None;
         self.auto_naming_dropdown_open = false;
         self.auto_naming_menu_kbd_active = false;
         self.general_tracker.cancel_pending_scroll();
@@ -1275,11 +1227,6 @@ impl SettingsView {
             SettingsCategory::Voice => self
                 .voice_tab
                 .update(cx, |vt, cx| vt.dismiss_topmost(window, cx)),
-            SettingsCategory::Shortcuts if self.recording_hotkey.is_some() => {
-                self.recording_hotkey = None;
-                cx.notify();
-                true
-            }
             _ => false,
         }
     }
@@ -1315,7 +1262,6 @@ impl SettingsView {
                     .update(cx, |vt, cx| vt.focus_from_tabbar(window, cx));
             }
             SettingsCategory::Shortcuts => {
-                self.shortcuts_kbd_active = true;
                 self.shortcuts_focus.focus(window, cx);
             }
         }
@@ -1371,63 +1317,18 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(field) = self.recording_hotkey {
-            cx.stop_propagation();
-            if event.is_held || event.keystroke.modifiers.platform {
-                return;
-            }
-            if event.keystroke.key.as_str() == "escape" {
-                self.recording_hotkey = None;
-                cx.notify();
-                return;
-            }
-            if let Some(spec) = keystroke_to_hotkey_spec(&event.keystroke) {
-                self.recording_hotkey = None;
-                self.capture_tab.update(cx, |tab, cx| {
-                    tab.patch_settings_external(
-                        serde_json::json!({ field: spec }),
-                        Some(format!("快捷键已更新为 {spec}")),
-                        cx,
-                    );
-                });
-                cx.notify();
-            }
-            return;
-        }
         if !self.shortcuts_focus.is_focused(window)
             || event.keystroke.modifiers != gpui::Modifiers::default()
         {
             return;
-        }
-        let targets = {
-            let t = self.capture_tab.read(cx);
-            shortcuts_targets(t.settings())
-        };
-        if !targets.is_empty() {
-            self.shortcuts_idx = self.shortcuts_idx.min(targets.len() - 1);
-        } else {
-            self.shortcuts_idx = 0;
         }
         let vp_h = f32::from(self.body_scroll.bounds().size.height).max(240.0);
         let page_step = (vp_h - 64.0).max(120.0);
         let scrolled_down = f32::from(self.body_scroll.offset().y) < -1.0;
         match event.keystroke.key.as_str() {
             "up" => {
-                self.shortcuts_kbd_active = true;
-                self.shortcuts_last_pointer = Some(window.mouse_position());
                 if scrolled_down {
                     scroll_step_y(&self.body_scroll, 48.0);
-                } else if self.shortcuts_idx > 0 {
-                    self.shortcuts_idx -= 1;
-                    if let Some(target) = targets.get(self.shortcuts_idx) {
-                        scroll_dynamic_target_into_view(
-                            &self.body_scroll,
-                            &self.shortcuts_tracker,
-                            target.track_key(),
-                            16.0,
-                            window,
-                        );
-                    }
                 } else {
                     self.focus_tab_bar_from_content(window, cx);
                 }
@@ -1435,62 +1336,13 @@ impl SettingsView {
                 cx.notify();
             }
             "down" => {
-                self.shortcuts_kbd_active = true;
-                self.shortcuts_last_pointer = Some(window.mouse_position());
-                if self.shortcuts_idx + 1 < targets.len() {
-                    self.shortcuts_idx += 1;
-                    if let Some(target) = targets.get(self.shortcuts_idx) {
-                        scroll_dynamic_target_into_view(
-                            &self.body_scroll,
-                            &self.shortcuts_tracker,
-                            target.track_key(),
-                            16.0,
-                            window,
-                        );
-                    }
-                } else {
-                    let _ = scroll_step_y(&self.body_scroll, -48.0);
-                }
-                cx.stop_propagation();
-                cx.notify();
-            }
-            "enter" | "space" if !event.is_held => {
-                self.shortcuts_kbd_active = true;
-                self.shortcuts_last_pointer = Some(window.mouse_position());
-                if let Some(&target) = targets.get(self.shortcuts_idx) {
-                    match target {
-                        ShortcutsTarget::ResetDefaults => {
-                            self.recording_hotkey = None;
-                            self.shortcuts_idx = 0;
-                            self.capture_tab.update(cx, |tab, cx| {
-                                tab.patch_settings_external(
-                                    serde_json::json!({
-                                        "regionHotkey": "F1",
-                                        "quickHotkey": "LCtrl+RCtrl",
-                                    }),
-                                    Some("已恢复默认截图快捷键。".to_owned()),
-                                    cx,
-                                );
-                            });
-                        }
-                        ShortcutsTarget::RegionHotkey => {
-                            self.recording_hotkey = Some("regionHotkey");
-                        }
-                        ShortcutsTarget::QuickHotkey => {
-                            self.recording_hotkey = Some("quickHotkey");
-                        }
-                    }
-                }
+                let _ = scroll_step_y(&self.body_scroll, -48.0);
                 cx.stop_propagation();
                 cx.notify();
             }
             "pageup" => {
-                self.shortcuts_kbd_active = true;
-                self.shortcuts_last_pointer = Some(window.mouse_position());
-                if !scrolled_down && self.shortcuts_idx == 0 {
+                if !scrolled_down {
                     self.focus_tab_bar_from_content(window, cx);
-                } else if !scrolled_down {
-                    self.shortcuts_idx = 0;
                 } else {
                     scroll_step_y(&self.body_scroll, page_step);
                 }
@@ -1498,29 +1350,16 @@ impl SettingsView {
                 cx.notify();
             }
             "pagedown" => {
-                self.shortcuts_kbd_active = true;
-                self.shortcuts_last_pointer = Some(window.mouse_position());
-                if !targets.is_empty() {
-                    self.shortcuts_idx = targets.len() - 1;
-                }
                 let _ = scroll_step_y(&self.body_scroll, -page_step);
                 cx.stop_propagation();
                 cx.notify();
             }
             "home" => {
-                self.shortcuts_kbd_active = true;
-                self.shortcuts_last_pointer = Some(window.mouse_position());
-                self.shortcuts_idx = 0;
                 self.body_scroll.set_offset(point(px(0.0), px(0.0)));
                 cx.stop_propagation();
                 cx.notify();
             }
             "end" => {
-                self.shortcuts_kbd_active = true;
-                self.shortcuts_last_pointer = Some(window.mouse_position());
-                if !targets.is_empty() {
-                    self.shortcuts_idx = targets.len() - 1;
-                }
                 let max_y = f32::from(self.body_scroll.max_offset().y).max(0.0);
                 self.body_scroll.set_offset(point(px(0.0), px(-max_y)));
                 cx.stop_propagation();
@@ -2054,7 +1893,6 @@ impl Render for SettingsView {
         if let Some(channel) = self.optimistic_update_channel {
             effective_desktop_settings.update_channel = channel;
         }
-        let kbd_style = effective_desktop_settings.keyboard_focus_style;
 
         let rects = [
             self.tab_rects[0].get(),
@@ -2107,20 +1945,10 @@ impl Render for SettingsView {
             .gap(space::GROUP)
             .on_key_down(cx.listener(Self::handle_tab_bar_key))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _w, cx| {
-                let mut changed = false;
                 if this.tab_kbd_active
                     && pointer_moved_past_threshold(&mut this.tab_last_pointer, ev.position)
                 {
                     this.tab_kbd_active = false;
-                    changed = true;
-                }
-                if this.shortcuts_kbd_active
-                    && pointer_moved_past_threshold(&mut this.shortcuts_last_pointer, ev.position)
-                {
-                    this.shortcuts_kbd_active = false;
-                    changed = true;
-                }
-                if changed {
                     cx.notify();
                 }
             }));
@@ -2136,9 +1964,16 @@ impl Render for SettingsView {
                 cx,
             );
             let fg = motion::lerp_hsla(palette.text_secondary, palette.text_primary, active_t);
-            let mut text_el = apply_scale(div(), scale::BODY_MEDIUM)
-                .text_color(fg)
-                .child(cjk_inline_label(cat.label()));
+            let mut text_el = apply_scale(
+                div(),
+                if active {
+                    scale::BODY_SEMIBOLD
+                } else {
+                    scale::BODY
+                },
+            )
+            .text_color(fg)
+            .child(cjk_inline_label(cat.label()));
             if !active {
                 text_el = text_el.hover(move |s| {
                     if tab_kbd_active {
@@ -2415,81 +2250,32 @@ impl Render for SettingsView {
                 )
                 .into_any_element()
             }
-            SettingsCategory::Providers => self.providers_tab.clone().into_any_element(),
+            SettingsCategory::Providers => div()
+                .w_full()
+                .pt(px(20.0))
+                .child(self.providers_tab.clone())
+                .into_any_element(),
             SettingsCategory::Preferences => self.preferences_tab.clone().into_any_element(),
-            SettingsCategory::Tools => self.tools_tab.clone().into_any_element(),
-            SettingsCategory::Capture => self.capture_tab.clone().into_any_element(),
+            SettingsCategory::Tools => div()
+                .w_full()
+                .pt(px(20.0))
+                .child(self.tools_tab.clone())
+                .into_any_element(),
+            SettingsCategory::Capture => div()
+                .w_full()
+                .pt(px(24.0))
+                .child(self.capture_tab.clone())
+                .into_any_element(),
             SettingsCategory::Voice => self.voice_tab.clone().into_any_element(),
             SettingsCategory::Shortcuts => {
-                // 跨端修改热键后停留在快捷键页也能即时同步最新配置（P1-26）
-                self.capture_tab.update(cx, |tab, cx| {
-                    tab.sync_if_stale(cx);
-                });
                 let e_short_key = entity.clone();
-                let e_record = entity.clone();
-                let e_reset = entity.clone();
-                let (cap_settings, cap_status) = {
-                    let t = self.capture_tab.read(cx);
-                    (t.settings().clone(), t.status().clone())
-                };
-                let targets = shortcuts_targets(&cap_settings);
-                let active_target = targets
-                    .get(self.shortcuts_idx.min(targets.len().saturating_sub(1)))
-                    .copied();
-                let voice_hotkey_label = crate::voice::hotkey::format_voice_hotkey_label(
-                    &self.voice_tab.read(cx).settings().hotkey,
-                );
                 render_shortcuts_tab(
-                    ShortcutsCaptureProps {
-                        settings: &cap_settings,
-                        status: &cap_status,
-                        recording_field: self.recording_hotkey,
-                        on_toggle_record: Rc::new(move |field, w, cx| {
-                            e_record.update(cx, |this, cx| {
-                                this.shortcuts_kbd_active = false;
-                                if this.recording_hotkey == Some(field) {
-                                    this.recording_hotkey = None;
-                                } else {
-                                    this.recording_hotkey = Some(field);
-                                    this.suppress_focus_kbd_for =
-                                        Some(this.shortcuts_focus.clone());
-                                    this.shortcuts_focus.focus(w, cx);
-                                }
-                                cx.notify();
-                            });
-                        }),
-                        on_reset_defaults: Rc::new(move |_, cx| {
-                            e_reset.update(cx, |this, cx| {
-                                this.shortcuts_kbd_active = false;
-                                this.recording_hotkey = None;
-                                this.shortcuts_idx = 0;
-                                this.capture_tab.update(cx, |tab, cx| {
-                                    tab.patch_settings_external(
-                                        serde_json::json!({
-                                            "regionHotkey": "F1",
-                                            "quickHotkey": "LCtrl+RCtrl",
-                                        }),
-                                        Some("已恢复默认截图快捷键。".to_owned()),
-                                        cx,
-                                    );
-                                });
-                                cx.notify();
-                            });
-                        }),
-                        tracker: self.shortcuts_tracker.clone(),
-                        active_target,
-                    },
-                    &voice_hotkey_label,
                     mono_family,
                     &palette,
                     &self.shortcuts_focus,
-                    self.shortcuts_kbd_active && self.shortcuts_focus.is_focused(window),
-                    kbd_style,
                     Rc::new(move |ev, w, cx| {
                         e_short_key.update(cx, |this, cx| this.handle_shortcuts_key(ev, w, cx));
                     }),
-                    window,
-                    cx,
                 )
                 .into_any_element()
             }
@@ -2512,11 +2298,6 @@ impl Render for SettingsView {
                 this.consume_composing_escape(window, cx);
             }))
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if this.category == SettingsCategory::Shortcuts && this.recording_hotkey.is_some() {
-                    window.prevent_default();
-                    this.handle_shortcuts_key(ev, window, cx);
-                    return;
-                }
                 if this.category == SettingsCategory::Capture
                     && this.capture_tab.read(cx).is_recording_hotkey()
                 {
@@ -2558,20 +2339,10 @@ impl Render for SettingsView {
             .flex()
             .flex_col()
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _w, cx| {
-                let mut changed = false;
                 if this.tab_kbd_active
                     && pointer_moved_past_threshold(&mut this.tab_last_pointer, ev.position)
                 {
                     this.tab_kbd_active = false;
-                    changed = true;
-                }
-                if this.shortcuts_kbd_active
-                    && pointer_moved_past_threshold(&mut this.shortcuts_last_pointer, ev.position)
-                {
-                    this.shortcuts_kbd_active = false;
-                    changed = true;
-                }
-                if changed {
                     cx.notify();
                 }
             }))
@@ -2602,7 +2373,8 @@ impl Render for SettingsView {
                         this.dismiss_dropdowns_on_scroll(window, cx);
                     }))
                     .px(layout::SUBPAGE_HORIZONTAL_INSET)
-                    .py(space::GROUP)
+                    .pt(space::GROUP)
+                    .pb(px(32.0))
                     .flex()
                     .flex_col()
                     .items_center()
@@ -2612,7 +2384,6 @@ impl Render for SettingsView {
                             .max_w(layout::CENTER_COLUMN_MAX_WIDTH)
                             .flex()
                             .flex_col()
-                            .gap(px(20.0))
                             .child(tab_bar)
                             .child(content_wrap),
                     ),

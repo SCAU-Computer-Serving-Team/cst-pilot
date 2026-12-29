@@ -299,7 +299,7 @@ pub fn render_topbar(
                         -16.0 * (1.0 - p_div),
                         scale_factor,
                     )))
-                    .mx(space::MICRO)
+                    .mx(space::TIGHT)
                     .w(px(1.0))
                     .h(px(14.0))
                     .bg(palette.border_strong)
@@ -1285,7 +1285,7 @@ fn view_segment_item(
 ) -> impl IntoElement {
     let active_t = motion::animated_state_progress(id, active, window, cx);
     let fg = motion::lerp_hsla(palette.text_secondary, palette.text_primary, active_t);
-    let base = apply_scale(div(), scale::UI_MEDIUM)
+    let base = apply_scale(div(), if active { scale::UI_MEDIUM } else { scale::UI })
         .id(id)
         .test_support()
         .a11y_tab(id, label, active)

@@ -30,9 +30,9 @@ use charts::{ActivityHeatmapView, DailyTrendChartView, DnaStripView, EvolutionCh
 use format::{
     BreakdownView, DatePreset, EvoMode, HeatMetric, InsightColors, MAX_CALENDAR_YEAR,
     MIN_CALENDAR_YEAR, SessionSort, StepFilter, TrendMetric, build_calendar_cells, fmt_span,
-    parse_valid_ymd, parse_valid_ymd_date, shift_calendar_month,
+    fmt_ymd_slash, parse_valid_ymd, parse_valid_ymd_date, shift_calendar_month,
 };
-use widgets::{render_insights_skeleton, seg_opt_btn};
+use widgets::render_insights_skeleton;
 
 use crate::accessibility::A11yElementExt as _;
 use crate::theme::motion::PointerFlag;
@@ -158,8 +158,8 @@ impl InsightsView {
     pub fn new(client: ClientHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索标题、消息或模型"));
-        let date_from_input = cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD"));
-        let date_to_input = cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD"));
+        let date_from_input = cx.new(|cx| InputState::new(window, cx).placeholder("YYYY/MM/DD"));
+        let date_to_input = cx.new(|cx| InputState::new(window, cx).placeholder("YYYY/MM/DD"));
         let sub_search = cx.subscribe_in(
             &search_input,
             window,
@@ -176,7 +176,8 @@ impl InsightsView {
             window,
             |this, input, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change) {
-                    this.draft_from = input.read(cx).value().trim().to_owned();
+                    let raw = input.read(cx).value().trim().to_owned();
+                    this.draft_from = parse_valid_ymd(&raw).unwrap_or(raw);
                     if let Some(d) = parse_valid_ymd_date(&this.draft_from) {
                         if this.cal_year != d.year() || this.cal_month != d.month() {
                             this.cal_day_focus.borrow_mut().clear();
@@ -193,7 +194,8 @@ impl InsightsView {
             window,
             |this, input, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change) {
-                    this.draft_to = input.read(cx).value().trim().to_owned();
+                    let raw = input.read(cx).value().trim().to_owned();
+                    this.draft_to = parse_valid_ymd(&raw).unwrap_or(raw);
                     if !this.draft_to.is_empty() {
                         this.draft_until_now = false;
                     }
@@ -250,9 +252,9 @@ impl InsightsView {
             tab_bar_left: Rc::new(Cell::new(0.0)),
             tab_rects: Rc::new(RefCell::new([(0.0, 0.0); 3])),
             tab_measured: Rc::new(Cell::new(false)),
-            preset: DatePreset::All,
+            preset: DatePreset::Day30,
             resolved_preset_day: today,
-            resolved_preset_bounds: (None, None),
+            resolved_preset_bounds: DatePreset::Day30.resolve_bounds_for(today),
             custom_from: None,
             custom_to: None,
             until_now: true,
@@ -827,9 +829,19 @@ impl InsightsView {
         };
         let from_val = f.unwrap_or_default();
         let to_val = t.unwrap_or_default();
-        self.draft_until_now = to_val.is_empty();
+        self.draft_until_now = if self.selected_date.is_some() {
+            false
+        } else if self.preset == DatePreset::Custom {
+            self.until_now
+        } else {
+            self.preset != DatePreset::Yesterday
+        };
         self.draft_from = from_val.clone();
-        self.draft_to = to_val.clone();
+        self.draft_to = if self.draft_until_now {
+            String::new()
+        } else {
+            to_val.clone()
+        };
         let anchor = parse_valid_ymd_date(if !to_val.is_empty() {
             &to_val
         } else {
@@ -839,10 +851,16 @@ impl InsightsView {
         self.cal_day_focus.borrow_mut().clear();
         self.cal_year = anchor.year().clamp(MIN_CALENDAR_YEAR, MAX_CALENDAR_YEAR);
         self.cal_month = anchor.month();
+        let display_from = fmt_ymd_slash(&from_val);
+        let display_to = if self.draft_until_now {
+            String::new()
+        } else {
+            fmt_ymd_slash(&to_val)
+        };
         self.date_from_input
-            .update(cx, |st, cx| st.set_value(from_val, window, cx));
+            .update(cx, |st, cx| st.set_value(display_from, window, cx));
         self.date_to_input
-            .update(cx, |st, cx| st.set_value(to_val, window, cx));
+            .update(cx, |st, cx| st.set_value(display_to, window, cx));
     }
 
     fn select_calendar_day(&mut self, ymd: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -858,8 +876,8 @@ impl InsightsView {
         } else {
             self.draft_to = ymd;
         }
-        let f_val = self.draft_from.clone();
-        let t_val = self.draft_to.clone();
+        let f_val = fmt_ymd_slash(&self.draft_from);
+        let t_val = fmt_ymd_slash(&self.draft_to);
         self.date_from_input
             .update(cx, |st, cx| st.set_value(f_val, window, cx));
         self.date_to_input
@@ -880,7 +898,7 @@ impl InsightsView {
             match parse_valid_ymd(&raw_from) {
                 Some(v) => Some(v),
                 None => {
-                    self.date_input_error = Some(SharedString::from("开始日期需为 YYYY-MM-DD"));
+                    self.date_input_error = Some(SharedString::from("开始日期需为 YYYY/MM/DD"));
                     cx.notify();
                     return;
                 }
@@ -892,7 +910,7 @@ impl InsightsView {
             match parse_valid_ymd(&raw_to) {
                 Some(v) => Some(v),
                 None => {
-                    self.date_input_error = Some(SharedString::from("结束日期需为 YYYY-MM-DD"));
+                    self.date_input_error = Some(SharedString::from("结束日期需为 YYYY/MM/DD"));
                     cx.notify();
                     return;
                 }
@@ -1131,7 +1149,7 @@ impl Render for InsightsView {
         );
         let (date_btn_hov, date_btn_hs) = PointerFlag::keyed("ci-date-btn-hov", window, cx);
         let date_btn_bg = if date_menu_open {
-            palette.bg_item_hover
+            palette.bg_elevated
         } else {
             motion::lerp_hsla(
                 palette.bg_surface,
@@ -1151,7 +1169,7 @@ impl Render for InsightsView {
             .rounded(radius::CONTROL)
             .border_1()
             .border_color(if date_menu_open {
-                palette.border_strong
+                palette.accent_solid
             } else {
                 palette.border_subtle
             })
@@ -1199,7 +1217,11 @@ impl Render for InsightsView {
             } else {
                 Icon::new(IconName::Calendar)
                     .size(px(12.0))
-                    .text_color(palette.text_secondary)
+                    .text_color(if date_menu_open {
+                        palette.accent_ink
+                    } else {
+                        palette.text_secondary
+                    })
                     .into_any_element()
             })
             .child(apply_scale(div(), scale::UI_MEDIUM).child(cjk_inline_label(date_pre)));
@@ -1221,14 +1243,18 @@ impl Render for InsightsView {
             date_menu_open,
             true,
             px(12.0),
-            palette.text_muted,
+            if date_menu_open {
+                palette.accent_ink
+            } else {
+                palette.text_muted
+            },
             window,
             cx,
         ));
 
-        // 玻璃态日期区间浮层（gpui::deferred 零顶推页面 + 220ms 开 / 150ms 关 + 方向切月）
+        // 玻璃态日期区间浮层（对齐 10 > gML5y：320px 宽、分隔线、无间隙连续选区色带、16×16 复选框）
         let date_pop_opt = (date_menu_open || date_p > 0.001).then(|| {
-            let mut preset_row = div().w_full().flex().items_center().gap(px(3.0));
+            let mut preset_row = div().w_full().flex().items_center().gap(space::XS);
             for preset in [
                 DatePreset::Today,
                 DatePreset::Yesterday,
@@ -1254,19 +1280,13 @@ impl Render for InsightsView {
                     .track_focus(&pf)
                     .test_support()
                     .flex_1()
-                    .h(px(24.0))
+                    .h(height::INLINE)
                     .whitespace_nowrap()
                     .rounded(radius::CONTROL)
-                    .border_1()
-                    .border_color(if is_active {
-                        palette.border_subtle
-                    } else {
-                        gpui::transparent_black()
-                    })
                     .bg(if is_active {
                         palette.accent_subtle
                     } else {
-                        gpui::transparent_black()
+                        palette.bg_surface
                     })
                     .text_color(if is_active {
                         palette.accent_ink
@@ -1289,7 +1309,7 @@ impl Render for InsightsView {
                             this.preset = preset;
                             this.custom_from = None;
                             this.custom_to = None;
-                            this.until_now = preset == DatePreset::All;
+                            this.until_now = preset != DatePreset::Yesterday;
                             this.selected_date = None;
                             this.date_menu_open = false;
                             this.date_input_error = None;
@@ -1308,6 +1328,7 @@ impl Render for InsightsView {
             let next_m_focus = self.focus_for("insights-cal-next", cx);
             let cal_head = div()
                 .w_full()
+                .h(height::INLINE)
                 .flex()
                 .items_center()
                 .justify_between()
@@ -1337,7 +1358,7 @@ impl Render for InsightsView {
                         })
                         .child(
                             Icon::new(IconName::ChevronLeft)
-                                .size(px(12.0))
+                                .size(px(14.0))
                                 .text_color(palette.text_secondary),
                         ),
                 )
@@ -1375,7 +1396,7 @@ impl Render for InsightsView {
                         })
                         .child(
                             Icon::new(IconName::ChevronRight)
-                                .size(px(12.0))
+                                .size(px(14.0))
                                 .text_color(palette.text_secondary),
                         ),
                 );
@@ -1401,14 +1422,14 @@ impl Render for InsightsView {
                 .opacity(cal_op)
                 .flex()
                 .flex_col()
-                .gap(px(3.0))
+                .gap(space::MICRO)
                 .font_features(tabular.clone());
-            let mut wd_row = div().w_full().flex().items_center().gap(px(3.0));
+            let mut wd_row = div().w_full().flex().items_center();
             for wd in ["一", "二", "三", "四", "五", "六", "日"] {
                 wd_row = wd_row.child(
                     apply_scale(div(), scale::UI)
                         .flex_1()
-                        .h(px(22.0))
+                        .h(px(20.0))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -1419,7 +1440,7 @@ impl Render for InsightsView {
             cal_grid = cal_grid.child(wd_row);
             let cal_cells = build_calendar_cells(self.cal_year, self.cal_month);
             for week in cal_cells.chunks(7) {
-                let mut wrow = div().w_full().flex().items_center().gap(px(3.0));
+                let mut wrow = div().w_full().flex().items_center();
                 for cell in week {
                     let Some((ymd, day_num, muted)) = cell else {
                         wrow = wrow.child(div().flex_1().h(px(26.0)));
@@ -1442,7 +1463,7 @@ impl Render for InsightsView {
                             .flex_1()
                             .h(px(26.0))
                             .rounded(if in_range && !is_edge {
-                                px(2.0)
+                                px(0.0)
                             } else {
                                 radius::CONTROL
                             })
@@ -1455,10 +1476,10 @@ impl Render for InsightsView {
                             })
                             .text_color(if is_edge {
                                 palette.text_on_accent
-                            } else if in_range {
-                                palette.accent_ink
                             } else if *muted {
                                 palette.text_muted
+                            } else if in_range {
+                                palette.accent_ink
                             } else {
                                 palette.text_primary
                             })
@@ -1493,31 +1514,31 @@ impl Render for InsightsView {
                     .id("insights-date-to-disabled")
                     .test_support()
                     .flex_1()
-                    .h(px(30.0))
+                    .h(height::COMPACT)
                     .px(space::SM)
                     .rounded(radius::CONTROL)
                     .border_1()
                     .border_color(palette.border_subtle)
-                    .bg(palette.bg_workspace)
-                    .opacity(0.5)
+                    .bg(palette.bg_surface)
                     .flex()
                     .items_center()
                     .child(
                         apply_scale(div(), scale::UI)
+                            .font_features(tabular.clone())
                             .text_color(palette.text_muted)
-                            .child("截至当前"),
+                            .child(SharedString::from(fmt_ymd_slash(&today_ymd))),
                     )
             } else {
                 div()
                     .id("insights-date-to-box")
                     .test_support()
                     .flex_1()
-                    .h(px(30.0))
+                    .h(height::COMPACT)
                     .px(space::SM)
                     .rounded(radius::CONTROL)
                     .border_1()
                     .border_color(palette.border_subtle)
-                    .bg(palette.bg_workspace)
+                    .bg(palette.bg_surface)
                     .flex()
                     .items_center()
                     .child(
@@ -1538,16 +1559,16 @@ impl Render for InsightsView {
                 .w_full()
                 .flex()
                 .items_center()
-                .gap(space::SM)
+                .gap(space::TIGHT)
                 .child(
                     div()
                         .flex_1()
-                        .h(px(30.0))
+                        .h(height::COMPACT)
                         .px(space::SM)
                         .rounded(radius::CONTROL)
                         .border_1()
                         .border_color(palette.border_subtle)
-                        .bg(palette.bg_workspace)
+                        .bg(palette.bg_surface)
                         .flex()
                         .items_center()
                         .child(
@@ -1571,28 +1592,44 @@ impl Render for InsightsView {
                 .child(end_date_box);
 
             let e_until = entity.clone();
+            let e_until_key = entity.clone();
             let e_reset = entity.clone();
             let e_apply = entity.clone();
             let until_focus = self.focus_for("insights-date-until-now", cx);
             let reset_focus = self.focus_for("insights-date-reset", cx);
             let apply_focus = self.focus_for("insights-date-apply", cx);
-            let foot_row = div()
-                .w_full()
-                .pt(space::SM)
-                .border_t_1()
-                .border_color(palette.border_subtle)
+            let until_chk_mark = motion::animated_checkbox_mark(
+                "insights-date-until-now-chk",
+                self.draft_until_now,
+                px(12.0),
+                palette.text_on_accent,
+                window,
+                cx,
+            );
+            let (until_chk_bg, until_chk_border) = motion::animated_checkbox_colors(
+                "insights-date-until-now-box",
+                self.draft_until_now,
+                false,
+                &palette,
+                window,
+                cx,
+            );
+            let until_checkbox = div()
+                .id("insights-date-until-now")
+                .test_support()
+                .track_focus(&until_focus)
+                .a11y_checkbox("insights-date-until-now", "截至当前", self.draft_until_now)
+                .h(height::INLINE)
+                .rounded(radius::CONTROL)
                 .flex()
                 .items_center()
-                .justify_between()
-                .child(seg_opt_btn(
-                    "insights-date-until-now",
-                    "截至当前",
-                    self.draft_until_now,
-                    true,
-                    &palette,
-                    &until_focus,
-                    move |w, cx| {
-                        e_until.update(cx, |this, cx| {
+                .gap(space::TIGHT)
+                .on_key_down(move |ev: &gpui::KeyDownEvent, w, cx| {
+                    if matches!(ev.keystroke.key.as_str(), "enter" | "space")
+                        && !ev.is_held
+                        && ev.keystroke.modifiers == gpui::Modifiers::default()
+                    {
+                        e_until_key.update(cx, |this, cx| {
                             this.draft_until_now = !this.draft_until_now;
                             if this.draft_until_now {
                                 this.draft_to.clear();
@@ -1601,48 +1638,93 @@ impl Render for InsightsView {
                             }
                             cx.notify();
                         });
-                    },
-                    window,
-                    cx,
-                ))
+                        cx.stop_propagation();
+                    }
+                })
+                .on_click(move |_, w, cx| {
+                    e_until.update(cx, |this, cx| {
+                        this.draft_until_now = !this.draft_until_now;
+                        if this.draft_until_now {
+                            this.draft_to.clear();
+                            this.date_to_input
+                                .update(cx, |st, cx| st.set_value("", w, cx));
+                        }
+                        cx.notify();
+                    });
+                })
+                .child(
+                    div()
+                        .w(px(16.0))
+                        .h(px(16.0))
+                        .rounded(px(3.0))
+                        .border_1()
+                        .border_color(until_chk_border)
+                        .bg(until_chk_bg)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_shrink_0()
+                        .children(until_chk_mark),
+                )
+                .child(
+                    apply_scale(div(), scale::UI)
+                        .text_color(palette.text_secondary)
+                        .child(cjk_inline_label("截至当前")),
+                );
+
+            let foot_row = div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(until_checkbox)
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
-                        .child(seg_opt_btn(
-                            "insights-date-reset",
-                            "重置",
-                            false,
-                            true,
-                            &palette,
-                            &reset_focus,
-                            move |w, cx| {
-                                e_reset.update(cx, |this, cx| {
-                                    this.preset = DatePreset::All;
-                                    this.custom_from = None;
-                                    this.custom_to = None;
-                                    this.until_now = true;
-                                    this.draft_until_now = true;
-                                    this.draft_from.clear();
-                                    this.draft_to.clear();
-                                    this.selected_date = None;
-                                    this.date_input_error = None;
-                                    this.date_menu_open = false;
-                                    this.cal_day_focus.borrow_mut().clear();
-                                    this.date_trigger_focus.focus(w, cx);
-                                    this.refresh_overview(cx);
-                                });
-                            },
-                            window,
-                            cx,
-                        ))
+                        .gap(space::TIGHT)
+                        .child(
+                            apply_scale(div(), scale::UI)
+                                .id("insights-date-reset")
+                                .track_focus(&reset_focus)
+                                .test_support()
+                                .a11y_button("insights-date-reset", "重置")
+                                .h(height::INLINE)
+                                .px(space::SM)
+                                .rounded(radius::CONTROL)
+                                .text_color(palette.text_secondary)
+                                .flex()
+                                .items_center()
+                                .hover(|st| {
+                                    st.bg(palette.bg_item_hover)
+                                        .text_color(palette.text_primary)
+                                })
+                                .on_click(move |_, w, cx| {
+                                    e_reset.update(cx, |this, cx| {
+                                        this.preset = DatePreset::Day30;
+                                        this.custom_from = None;
+                                        this.custom_to = None;
+                                        this.until_now = true;
+                                        this.draft_until_now = true;
+                                        this.draft_from.clear();
+                                        this.draft_to.clear();
+                                        this.selected_date = None;
+                                        this.date_input_error = None;
+                                        this.date_menu_open = false;
+                                        this.cal_day_focus.borrow_mut().clear();
+                                        this.date_trigger_focus.focus(w, cx);
+                                        this.refresh_overview(cx);
+                                    });
+                                })
+                                .child("重置"),
+                        )
                         .child(
                             apply_scale(div(), scale::UI_MEDIUM)
                                 .id("insights-date-apply")
                                 .track_focus(&apply_focus)
                                 .test_support()
-                                .h(height::COMPACT)
+                                .a11y_button("insights-date-apply", "应用")
+                                .h(height::INLINE)
                                 .px(px(10.0))
                                 .rounded(radius::CONTROL)
                                 .bg(palette.accent_solid)
@@ -1669,18 +1751,20 @@ impl Render for InsightsView {
                 .occlude()
                 .a11y_dialog("insights-date-popover", "选择日期区间")
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .w(px(336.0))
-                .p(px(14.0))
+                .w(px(320.0))
+                .p(space::MD)
                 .rounded(radius::ROW)
                 .bg(palette.bg_glass)
                 .border_1()
                 .border_color(palette.border_subtle)
                 .flex()
                 .flex_col()
-                .gap(space::MD)
+                .gap(px(10.0))
                 .child(preset_row)
+                .child(div().w_full().h(px(1.0)).bg(palette.border_subtle))
                 .child(cal_head)
                 .child(cal_grid)
+                .child(div().w_full().h(px(1.0)).bg(palette.border_subtle))
                 .child(inputs_row)
                 .child(foot_row);
             if let Some(err) = &self.date_input_error {
@@ -2198,14 +2282,22 @@ mod scroll_tests {
     #[test]
     fn m2_p0_02_calendar_bounds_and_month_clamp_never_overflow() {
         use crate::insights::format::{
-            build_calendar_cells, parse_valid_ymd_date, shift_calendar_month,
+            build_calendar_cells, fmt_ymd_slash, parse_valid_ymd, parse_valid_ymd_date,
+            shift_calendar_month,
         };
 
         assert!(parse_valid_ymd_date("+262142-12-01").is_none());
         assert!(parse_valid_ymd_date("-0001-01-01").is_none());
         assert!(parse_valid_ymd_date("9999-12-31").is_none());
         assert!(parse_valid_ymd_date("1969-12-31").is_none());
+        assert!(parse_valid_ymd_date("2026/02-28").is_none());
         assert!(parse_valid_ymd_date("2026-02-28").is_some());
+        assert!(parse_valid_ymd_date("2026/02/28").is_some());
+        assert_eq!(
+            parse_valid_ymd("2026/02/28").as_deref(),
+            Some("2026-02-28")
+        );
+        assert_eq!(fmt_ymd_slash("2026-11-22"), "2026/11/22");
 
         assert_eq!(shift_calendar_month(2100, 12, 1), (2100, 12));
         assert_eq!(shift_calendar_month(1970, 1, -1), (1970, 1));

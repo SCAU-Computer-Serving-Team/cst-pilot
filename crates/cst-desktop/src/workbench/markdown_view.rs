@@ -590,7 +590,8 @@ fn build_markdown_style_with_scroll(palette: &DesktopPalette, interactive: bool)
             3 => StyleRefinement::default()
                 .text_size(px(17.0))
                 .line_height(px(25.0))
-                .font_weight(FontWeight::SEMIBOLD),
+                .font_weight(FontWeight::SEMIBOLD)
+                .pt(px(2.0)),
             4 | 5 => StyleRefinement::default()
                 .text_size(px(15.0))
                 .line_height(px(24.0))

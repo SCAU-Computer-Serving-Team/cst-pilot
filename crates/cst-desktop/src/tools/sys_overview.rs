@@ -46,10 +46,10 @@ pub fn render_sys_overview_card<V: 'static>(
 ) -> gpui_kit::AnyElement {
     let (status_icon, status_icon_color, status_text) = match props.status {
         SpecialStatus::Running | SpecialStatus::Pending => {
-            (IconName::LoaderCircle, palette.accent_ink, "采集中")
+            (IconName::LoaderCircle, palette.text_secondary, "正在采集")
         }
         SpecialStatus::Degraded => (
-            IconName::TriangleAlert,
+            IconName::CircleAlert,
             palette.status_warning,
             "部分数据缺失",
         ),
@@ -242,6 +242,7 @@ pub fn render_sys_overview_card<V: 'static>(
                 .overflow_x_hidden()
                 .whitespace_nowrap()
                 .cursor_text()
+                .font_features(motion::tabular_nums_features())
                 .text_color(palette.text_secondary)
                 .child(selectable_tool_text(
                     format!("sys-overview-uptime-{}", props.call_id),
@@ -325,9 +326,9 @@ fn render_metric_column(
                 .justify_between()
                 .gap(space::SM)
                 .child(
-                    apply_scale(div(), scale::UI)
+                    apply_scale(div(), scale::UI_MEDIUM)
                         .cursor_text()
-                        .text_color(palette.text_secondary)
+                        .text_color(palette.text_primary)
                         .child(selectable_tool_text(
                             format!("{bar_id_ref}-label"),
                             label,
@@ -337,6 +338,7 @@ fn render_metric_column(
                 .child(
                     apply_scale(div(), scale::UI_MEDIUM)
                         .font_weight(FontWeight::SEMIBOLD)
+                        .font_features(motion::tabular_nums_features())
                         .cursor_text()
                         .text_color(palette.text_primary)
                         .child(selectable_tool_text(
