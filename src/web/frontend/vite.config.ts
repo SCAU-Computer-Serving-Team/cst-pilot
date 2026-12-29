@@ -231,7 +231,7 @@ function penDevBridgePlugin(): Plugin | null {
           );
         });
 
-        req.on("close", () => {
+        res.on("close", () => {
           if (!res.writableEnded) {
             proxyReq.destroy();
           }
@@ -290,4 +290,9 @@ if (penBridge) extraPlugins.push(penBridge);
 
 export default defineConfig({
   plugins: [...extraPlugins, sharedFontsDevPlugin(), tailwindcss(), reactRouter()],
+  server: {
+    fs: {
+      allow: [repoRoot],
+    },
+  },
 });

@@ -369,7 +369,6 @@ export function useSessions() {
 		(name, event) => {
 			if (name === "error") {
 				sawStreamError.current = true;
-				setError("连接已断开，请确认 CST Pilot 服务仍在运行。");
 				return;
 			}
 			if (name === "open") {
@@ -511,7 +510,6 @@ export function useSessionTree(id: string | undefined) {
 			}
 			if (name === "error") {
 				sawStreamError = true;
-				setError("事件流已断开，请确认 CST Pilot 服务仍在运行；恢复后页面会自动同步。");
 			}
 		});
 		return () => {

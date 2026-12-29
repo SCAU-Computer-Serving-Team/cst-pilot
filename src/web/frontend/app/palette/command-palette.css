@@ -11,7 +11,7 @@
 
 .palette-modal {
   width: min(540px, 100%);
-  max-height: min(460px, calc(100vh - 128px));
+  max-height: min(480px, calc(100vh - 128px));
   padding: 0;
   overflow: hidden;
   display: flex;
@@ -20,7 +20,7 @@
 }
 @supports (height: 100dvh) {
   .palette-modal {
-    max-height: min(460px, calc(100dvh - 128px));
+    max-height: min(480px, calc(100dvh - 128px));
   }
 }
 
@@ -82,7 +82,7 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  padding: var(--space-inline);
+  padding: var(--space-tight) var(--space-inline);
   display: flex;
   flex-direction: column;
   gap: var(--space-micro);
@@ -119,8 +119,8 @@
   margin: 0;
   background: transparent;
   width: 100%;
-  height: 36px;
-  min-height: 36px;
+  height: 34px;
+  min-height: 34px;
   flex-shrink: 0;
   padding: 0 var(--space-component);
   border-radius: var(--radius-control);

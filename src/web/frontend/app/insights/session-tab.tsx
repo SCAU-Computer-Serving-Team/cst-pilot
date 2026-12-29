@@ -1,8 +1,10 @@
 import { ArrowUpRight, ChevronDown, ChevronRight, GitBranch, MessageSquare } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import type { ContextInsightsSessionDetail, InsightsSessionRow } from "../data/insights-api";
+import { useSmoothWheel } from "../shell/smooth-wheel";
 import { DnaStrip, EvolutionChart, type EvoMode } from "./charts";
+import { resolveDnaSourceStep } from "./evolution-helpers";
 import {
 	computeCapacityRuler,
 	fmtBytes,
@@ -78,8 +80,12 @@ export function SessionTab({
 	const [leafMenuClosing, setLeafMenuClosing] = useState(false);
 	const sessWrapRef = useRef<HTMLDivElement>(null);
 	const sessBtnRef = useRef<HTMLButtonElement>(null);
+	const sessMenuRef = useRef<HTMLDivElement>(null);
 	const leafWrapRef = useRef<HTMLDivElement>(null);
 	const leafBtnRef = useRef<HTMLButtonElement>(null);
+	const leafMenuRef = useRef<HTMLDivElement>(null);
+	useSmoothWheel(sessMenuRef);
+	useSmoothWheel(leafMenuRef);
 	const sessTimerRef = useRef<number | null>(null);
 	const leafTimerRef = useRef<number | null>(null);
 	const sessGenRef = useRef(0);
@@ -380,6 +386,7 @@ export function SessionTab({
 						</button>
 						{sessMenuOpen && (
 							<div
+								ref={sessMenuRef}
 								className="ci-dd-menu"
 								data-state={sessMenuClosing ? "closing" : "open"}
 								role="listbox"
@@ -444,6 +451,7 @@ export function SessionTab({
 								</button>
 								{leafMenuOpen && (
 									<div
+										ref={leafMenuRef}
 										className="ci-dd-menu"
 										data-align="right"
 										data-state={leafMenuClosing ? "closing" : "open"}
@@ -667,13 +675,25 @@ export function SessionTab({
 								</div>
 							</div>
 
-							<EvolutionChart evolution={detail.evolution} mode={evoMode} />
+							<EvolutionChart
+								evolution={detail.evolution}
+								mode={evoMode}
+								dna={detail.dna}
+								breakdown={detail.capacity.breakdown}
+							/>
 						</div>
 
-						{/* Vbth8 上下文构成明细（顶部常驻 8px DNA 条 + 局部切换分类折叠 ↔ DNA 顺序） */}
+						{/* Vbth8 / TZjWL 上下文构成明细（折叠态 8px DNA 条 ↔ DNA 顺序平铺态 18px 色带 + 卡片流） */}
 						<div className="ci-block-12 ci-sub-pt20">
 							<div className="ci-sec-head">
-								<span className="ci-sec-sub">上下文构成明细</span>
+								<div className="ci-dna-head-left">
+									<span className="ci-sec-sub">上下文构成明细</span>
+									{breakdownView === "dna" && (
+										<span className="ci-dna-status-badge ci-num">
+											DNA 平铺已启用 · 共 {detail.dna.length} 项
+										</span>
+									)}
+								</div>
 								<div className="ci-light-seg">
 									<button
 										type="button"
@@ -698,6 +718,7 @@ export function SessionTab({
 
 							<DnaStrip
 								dna={detail.dna}
+								expanded={breakdownView === "dna"}
 								externalHotIndex={breakdownView === "dna" ? hoveredDna : null}
 								onHoverChange={handleDnaStripHover}
 							/>
@@ -876,54 +897,43 @@ export function SessionTab({
 									</div>
 								) : (
 									<div className="ci-dna-seq-list">
-										{visibleDnaRows.map((seg) => (
-											<div
-												key={seg.index}
-												className="ci-dna-seq-row"
-												style={{
-													opacity: hoveredDna !== null && hoveredDna !== seg.index ? 0.42 : 1,
-												}}
-												onPointerEnter={() => setHoveredDna(seg.index)}
-												onPointerLeave={() => setHoveredDna(null)}
-											>
-												<span
-													style={{
-														display: "inline-flex",
-														alignItems: "center",
-														gap: "8px",
-														minWidth: 0,
-														flex: 1,
-													}}
+										{visibleDnaRows.map((seg) => {
+											const catColor = DNA_COLOR[seg.category] ?? "var(--insight-bar-2)";
+											const catLabel = seg.categoryLabel || seg.label;
+											const summary =
+												seg.label && seg.label !== catLabel
+													? seg.preview
+														? `${seg.label} · ${seg.preview}`
+														: seg.label
+													: seg.preview || seg.label;
+											const sourceStep = resolveDnaSourceStep(seg, detail.evolution);
+											return (
+												<div
+													key={seg.index}
+													className="ci-dna-seq-row"
+													data-hot={hoveredDna === seg.index ? "true" : undefined}
+													style={
+														{
+															opacity: hoveredDna !== null && hoveredDna !== seg.index ? 0.42 : 1,
+															"--dna-color": catColor,
+														} as CSSProperties
+													}
+													onPointerEnter={() => setHoveredDna(seg.index)}
+													onPointerLeave={() => setHoveredDna(null)}
 												>
-													<span className="ci-muted ci-mono" style={{ width: "30px", flexShrink: 0 }}>
+													<span className="ci-dna-seq-idx ci-mono">
 														#{String(seg.index).padStart(2, "0")}
 													</span>
-													<i
-														className="ci-sq8"
-														style={{ background: DNA_COLOR[seg.category] ?? "var(--insight-bar-2)" }}
-													/>
-													<span className="ci-primary" style={{ flexShrink: 0 }}>
-														{seg.label}
+													<span className="ci-dna-seq-cat">{catLabel}</span>
+													<span className="ci-dna-seq-preview">{summary}</span>
+													<span className="ci-dna-seq-step ci-num">{sourceStep}</span>
+													<span className="ci-dna-seq-tok ci-num">
+														{seg.estimated ? "≈" : ""}
+														{fmtTokens(seg.tokens)}
 													</span>
-													{seg.preview && (
-														<span
-															className="ci-muted"
-															style={{
-																overflow: "hidden",
-																textOverflow: "ellipsis",
-																whiteSpace: "nowrap",
-															}}
-														>
-															{seg.preview}
-														</span>
-													)}
-												</span>
-												<span className="ci-secondary" style={{ flexShrink: 0 }}>
-													{seg.estimated ? "≈" : ""}
-													{fmtTokens(seg.tokens)}
-												</span>
-											</div>
-										))}
+												</div>
+											);
+										})}
 										<ListFoldRow
 											expanded={expandAllDnaList}
 											totalCount={detail.dna.length}

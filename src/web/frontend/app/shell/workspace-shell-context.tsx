@@ -1,6 +1,7 @@
 import { PanelLeft } from "lucide-react";
 import { createContext, type ReactNode, type RefObject, useContext, useMemo } from "react";
 import type { AiRenameTarget } from "./session-ai-rename";
+import { ActionTooltip } from "./tooltip-group";
 
 export type WorkspaceShellState = {
 	collapsed: boolean;
@@ -57,16 +58,17 @@ export function SidebarHeaderToggle() {
 	if (!shell || !collapsed) return null;
 	return (
 		<span className="header-sidebar-toggle">
-			<button
-				ref={shell.expandButtonRef}
-				type="button"
-				className="btn-icon sm-28 sidebar-restore-inline"
-				aria-label="展开侧栏"
-				title="展开侧栏"
-				onClick={shell.expandSidebar}
-			>
-				<PanelLeft size={16} aria-hidden="true" />
-			</button>
+			<ActionTooltip label="展开侧栏" placement="bottom">
+				<button
+					ref={shell.expandButtonRef}
+					type="button"
+					className="btn-icon sm-28 sidebar-restore-inline"
+					aria-label="展开侧栏"
+					onClick={shell.expandSidebar}
+				>
+					<PanelLeft size={16} aria-hidden="true" />
+				</button>
+			</ActionTooltip>
 			<span className="header-divider" aria-hidden="true" />
 		</span>
 	);

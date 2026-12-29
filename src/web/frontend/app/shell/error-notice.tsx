@@ -3,13 +3,14 @@ import { Link } from "react-router";
 import type { TranscriptFormat } from "../conversation/transcript-disclosure";
 import { type AutoRetryState, presentError } from "../data/error-presenter";
 import { CodeBlock } from "./code-block";
-import { Notification, NotificationDetail } from "./notification";
+import { Notification } from "./notification";
 
 export function ErrorNotice({
 	message,
 	onRetry,
 	model = false,
 	input = false,
+	provider = null,
 	autoRetry = null,
 	nowMs,
 	format,
@@ -19,12 +20,13 @@ export function ErrorNotice({
 	onRetry?: () => void;
 	model?: boolean;
 	input?: boolean;
+	provider?: string | null;
 	autoRetry?: AutoRetryState | null;
 	nowMs?: number;
 	format?: TranscriptFormat;
 	onDismiss?: () => void;
 }) {
-	const error = presentError(message, { model, input, autoRetry, nowMs });
+	const error = presentError(message, { model, input, provider, autoRetry, nowMs });
 	const Icon =
 		error.kind === "auth"
 			? KeyRound
@@ -48,11 +50,7 @@ export function ErrorNotice({
 				duration={2600}
 				onDismiss={onDismiss}
 			>
-				<NotificationDetail icon={<Icon size={16} aria-hidden="true" />}>
-					{error.description && <span className="notification-detail-description">{error.description}</span>}
-					<span className="notification-detail-label">技术详情</span>
-					<CodeBlock>{error.detail}</CodeBlock>
-				</NotificationDetail>
+				<Icon size={16} aria-hidden="true" />
 				<span className="notification-message">{error.title}</span>
 				{error.kind === "auth" ? (
 					<Link className="btn-ghost notice-action" to="/settings#accounts">
@@ -65,6 +63,25 @@ export function ErrorNotice({
 				) : null}
 			</Notification>
 		);
+	if (model) {
+		return (
+			<div className="assistant-error" data-kind={error.kind} role="alert">
+				<p className="assistant-error-message">{error.title}</p>
+				{error.detail && (
+					<details
+						className={format ? "assistant-error-details export-disclosure" : "assistant-error-details"}
+						open={format === "png" || undefined}
+					>
+						<summary className="assistant-error-summary">
+							<span>详情</span>
+							<ChevronRight size={14} aria-hidden="true" />
+						</summary>
+						<CodeBlock className="assistant-error-raw">{error.detail}</CodeBlock>
+					</details>
+				)}
+			</div>
+		);
+	}
 	return (
 		<div className="error-state">
 			<section className="error-notice" data-kind={error.kind} role="alert">

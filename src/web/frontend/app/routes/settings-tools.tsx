@@ -408,12 +408,25 @@ export default function ToolsSettings() {
 								<span className="settings-custom-field-label">复用模型密钥</span>
 								<div className="settings-custom-field-control">
 									<Checkbox
+										className="settings-check-box settings-check-box--labeled"
 										isSelected={dsReuseEffective}
 										isDisabled={!dsOfficial}
 										onChange={(selected) => setDsReuseModelKey(selected)}
 									>
 										<Checkbox.Control>
-											<Checkbox.Indicator />
+											<Checkbox.Indicator>
+												<svg
+													viewBox="0 0 24 24"
+													fill="none"
+													stroke="currentColor"
+													strokeWidth="2"
+													strokeLinecap="round"
+													strokeLinejoin="round"
+													aria-hidden="true"
+												>
+													<path d="M20 6 9 17 4 12" pathLength="1" />
+												</svg>
+											</Checkbox.Indicator>
 										</Checkbox.Control>
 										<Checkbox.Content>
 											<span style={{ fontSize: "var(--font-ui)", color: "var(--text-primary)" }}>
@@ -542,12 +555,25 @@ export default function ToolsSettings() {
 									<span className="settings-custom-field-label">启用深度检索</span>
 									<div className="settings-custom-field-control">
 										<Checkbox
+											className="settings-check-box settings-check-box--labeled"
 											isSelected={effectiveExaHasKey && exaDeepEnabled}
 											isDisabled={!effectiveExaHasKey}
 											onChange={(selected) => setExaDeepEnabled(selected)}
 										>
 											<Checkbox.Control>
-												<Checkbox.Indicator />
+												<Checkbox.Indicator>
+													<svg
+														viewBox="0 0 24 24"
+														fill="none"
+														stroke="currentColor"
+														strokeWidth="2"
+														strokeLinecap="round"
+														strokeLinejoin="round"
+														aria-hidden="true"
+													>
+														<path d="M20 6 9 17 4 12" pathLength="1" />
+													</svg>
+												</Checkbox.Indicator>
 											</Checkbox.Control>
 											<Checkbox.Content>
 												<span style={{ fontSize: "var(--font-ui)", color: "var(--text-primary)" }}>
@@ -690,6 +716,7 @@ export default function ToolsSettings() {
 							>
 								<Checkbox
 									aria-label={`启用 ${title}`}
+									className="settings-check-box"
 									isSelected={enabled}
 									aria-disabled={busy || undefined}
 									onChange={(selected) => {
@@ -697,9 +724,23 @@ export default function ToolsSettings() {
 										void patchImmediate({ providers: { [pid]: { enabled: selected } } });
 									}}
 								>
-									<Checkbox.Control>
-										<Checkbox.Indicator />
-									</Checkbox.Control>
+									<Checkbox.Content>
+										<Checkbox.Control>
+											<Checkbox.Indicator>
+												<svg
+													viewBox="0 0 24 24"
+													fill="none"
+													stroke="currentColor"
+													strokeWidth="2"
+													strokeLinecap="round"
+													strokeLinejoin="round"
+													aria-hidden="true"
+												>
+													<path d="M20 6 9 17 4 12" pathLength="1" />
+												</svg>
+											</Checkbox.Indicator>
+										</Checkbox.Control>
+									</Checkbox.Content>
 								</Checkbox>
 								<div className="settings-row-copy">
 									<span className="settings-service-name" style={{ fontWeight: 500 }}>

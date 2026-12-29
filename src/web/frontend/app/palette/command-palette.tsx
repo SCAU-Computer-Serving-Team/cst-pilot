@@ -1,6 +1,6 @@
 import {
-	Download,
 	FileCode,
+	FileDown,
 	GitBranch,
 	GitFork,
 	History,
@@ -37,7 +37,7 @@ import {
 } from "./palette-model";
 
 const ICONS: Record<PaletteIcon, typeof Search> = {
-	download: Download,
+	"file-down": FileDown,
 	"git-branch": GitBranch,
 	"minimize-2": Minimize2,
 	"git-fork": GitFork,

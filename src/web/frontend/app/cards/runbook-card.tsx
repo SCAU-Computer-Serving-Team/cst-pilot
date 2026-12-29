@@ -23,6 +23,7 @@ import { RunningCorner, RunningLight } from "../conversation/running-light";
 import type { TranscriptFormat } from "../conversation/transcript-disclosure";
 import { type RunbookExecution, useServerElevated } from "../data/web-state";
 import { KbdFocusOverlay, type KeyboardFocusTone, type KeyboardRailPlacement } from "../shell/kbd-focus";
+import { ActionTooltip } from "../shell/tooltip-group";
 import { useCopyFeedback } from "../shell/use-copy-feedback";
 import { AnimatedCollapse } from "./animated-collapse";
 import { CopyButton, StateIcon, ToolDetails } from "./special-tool-controls";
@@ -89,35 +90,36 @@ function RunbookStepLeftAction({
 	const iconMode = confirming ? "cancel" : copied ? "copied" : "copy";
 	return (
 		<>
-			<button
-				ref={buttonRef}
-				type="button"
-				className="btn-icon rb-action-btn special-tool-copy-btn"
-				data-rb-kbd-id={`left-${index}`}
-				data-rb-kbd-rail="bottom"
-				aria-label={label}
-				title={confirming ? "取消运行（Esc）" : label}
-				data-copied={copied || undefined}
-				onKeyDown={(event) => {
-					if (confirming && event.key === "ArrowRight" && !event.altKey && !event.ctrlKey && !event.metaKey) {
-						event.preventDefault();
-						onArrowRight?.();
-					}
-				}}
-				onClick={() => {
-					if (confirming) onCancel();
-					else void copy(command);
-				}}
-			>
-				<TriIconSwap
-					active={iconMode}
-					items={[
-						{ key: "copy", icon: <Copy size={16} aria-hidden="true" /> },
-						{ key: "copied", icon: <Check size={16} aria-hidden="true" /> },
-						{ key: "cancel", icon: <X size={16} aria-hidden="true" /> },
-					]}
-				/>
-			</button>
+			<ActionTooltip label={confirming ? "取消运行（Esc）" : label}>
+				<button
+					ref={buttonRef}
+					type="button"
+					className="btn-icon rb-action-btn special-tool-copy-btn"
+					data-rb-kbd-id={`left-${index}`}
+					data-rb-kbd-rail="bottom"
+					aria-label={label}
+					data-copied={copied || undefined}
+					onKeyDown={(event) => {
+						if (confirming && event.key === "ArrowRight" && !event.altKey && !event.ctrlKey && !event.metaKey) {
+							event.preventDefault();
+							onArrowRight?.();
+						}
+					}}
+					onClick={() => {
+						if (confirming) onCancel();
+						else void copy(command);
+					}}
+				>
+					<TriIconSwap
+						active={iconMode}
+						items={[
+							{ key: "copy", icon: <Copy size={16} aria-hidden="true" /> },
+							{ key: "copied", icon: <Check size={16} aria-hidden="true" /> },
+							{ key: "cancel", icon: <X size={16} aria-hidden="true" /> },
+						]}
+					/>
+				</button>
+			</ActionTooltip>
 			<output className={status === "error" ? "special-tool-copy-error" : "visually-hidden"}>
 				{status === "copied" ? "已复制" : status === "error" ? "复制失败，请手动选择复制" : ""}
 			</output>
@@ -647,68 +649,69 @@ export function RunbookCard({
 											}}
 										/>
 										{isPs && !isDeprecated && (
-											<button
-												ref={(el) => {
-													if (el) {
-														playBtnRefs.current.set(index, el);
-														kbdItemRefs.current.set(`right-${index}`, el);
-													} else {
-														playBtnRefs.current.delete(index);
-														kbdItemRefs.current.delete(`right-${index}`);
+											<ActionTooltip label={isConfirming ? "确认运行" : isRunning ? "中止运行" : playTitle}>
+												<button
+													ref={(el) => {
+														if (el) {
+															playBtnRefs.current.set(index, el);
+															kbdItemRefs.current.set(`right-${index}`, el);
+														} else {
+															playBtnRefs.current.delete(index);
+															kbdItemRefs.current.delete(`right-${index}`);
+														}
+													}}
+													type="button"
+													data-rb-kbd-id={`right-${index}`}
+													data-rb-kbd-tone={isConfirming ? "accent" : "neutral"}
+													data-rb-kbd-rail="bottom"
+													className={`btn-icon rb-action-btn ${
+														isConfirming
+															? "rb-action-btn--confirm"
+															: isRunning
+																? "rb-action-btn--stop"
+																: "rb-action-btn--play"
+													}`}
+													aria-label={
+														isConfirming ? "确认运行此命令" : isRunning ? "中止运行中的命令" : playTitle
 													}
-												}}
-												type="button"
-												data-rb-kbd-id={`right-${index}`}
-												data-rb-kbd-tone={isConfirming ? "accent" : "neutral"}
-												data-rb-kbd-rail="bottom"
-												className={`btn-icon rb-action-btn ${
-													isConfirming
-														? "rb-action-btn--confirm"
-														: isRunning
-															? "rb-action-btn--stop"
-															: "rb-action-btn--play"
-												}`}
-												aria-label={
-													isConfirming ? "确认运行此命令" : isRunning ? "中止运行中的命令" : playTitle
-												}
-												title={isConfirming ? "确认运行" : isRunning ? "中止运行" : playTitle}
-												disabled={
-													Boolean(pendingStep[index]) ||
-													(!isConfirming && !(isRunning && exec) && !canExecute)
-												}
-												onKeyDown={(event) => {
-													if (
-														isConfirming &&
-														event.key === "ArrowLeft" &&
-														!event.altKey &&
-														!event.ctrlKey &&
-														!event.metaKey
-													) {
-														event.preventDefault();
-														focusKbdControl(
-															`left-${index}`,
-															leftBtnRefs.current.get(index),
-															"neutral",
-															"bottom",
-														);
+													disabled={
+														Boolean(pendingStep[index]) ||
+														(!isConfirming && !(isRunning && exec) && !canExecute)
 													}
-												}}
-												onClick={() => {
-													if (isRunning && exec) void cancelRun(exec.runId);
-													else if (isConfirming) void runStep(index, true);
-													else if (requiresConfirm) openConfirm(index);
-													else void runStep(index, false);
-												}}
-											>
-												<TriIconSwap
-													active={isRunning ? "stop" : isConfirming ? "confirm" : "play"}
-													items={[
-														{ key: "play", icon: <Play size={16} aria-hidden="true" /> },
-														{ key: "confirm", icon: <Check size={16} aria-hidden="true" /> },
-														{ key: "stop", icon: <Square size={15} aria-hidden="true" /> },
-													]}
-												/>
-											</button>
+													onKeyDown={(event) => {
+														if (
+															isConfirming &&
+															event.key === "ArrowLeft" &&
+															!event.altKey &&
+															!event.ctrlKey &&
+															!event.metaKey
+														) {
+															event.preventDefault();
+															focusKbdControl(
+																`left-${index}`,
+																leftBtnRefs.current.get(index),
+																"neutral",
+																"bottom",
+															);
+														}
+													}}
+													onClick={() => {
+														if (isRunning && exec) void cancelRun(exec.runId);
+														else if (isConfirming) void runStep(index, true);
+														else if (requiresConfirm) openConfirm(index);
+														else void runStep(index, false);
+													}}
+												>
+													<TriIconSwap
+														active={isRunning ? "stop" : isConfirming ? "confirm" : "play"}
+														items={[
+															{ key: "play", icon: <Play size={16} aria-hidden="true" /> },
+															{ key: "confirm", icon: <Check size={16} aria-hidden="true" /> },
+															{ key: "stop", icon: <Square size={15} aria-hidden="true" /> },
+														]}
+													/>
+												</button>
+											</ActionTooltip>
 										)}
 									</div>
 								)}

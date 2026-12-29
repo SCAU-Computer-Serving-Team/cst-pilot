@@ -1,10 +1,10 @@
-import { CircleAlert, CircleCheck, TriangleAlert, X } from "lucide-react";
+import { CircleAlert, CircleCheck, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useAnimatedDialogClose, useStandbyDialogClose } from "./app-dialogs";
 import { useDialogFocusTrap } from "./dialog-focus";
 import { type DialogActionItem, KbdFocusOverlay, useDialogActionNav } from "./kbd-focus";
-import { Notification } from "./notification";
+import { Notification, NotificationDetail } from "./notification";
 import {
 	type DeletionResult,
 	type DeletionTarget,
@@ -241,35 +241,27 @@ export function SessionDeleteNotice({ result, onClose }: { result: DeletionResul
 	const Icon = result.failed.length ? (result.deleted.length ? TriangleAlert : CircleAlert) : CircleCheck;
 	const kind = result.failed.length ? (result.deleted.length ? "warning" : "danger") : "success";
 	return (
-		<Notification className="session-delete-notice" label="删除结果" kind={kind}>
-			<Icon size={16} className="session-delete-status" aria-hidden="true" />
-			<div className="session-delete-copy">
-				<p>{deletionTitle(result)}</p>
-				{result.failed.length === 1 ? (
-					<p className="session-delete-reason">
-						{result.failed[0].title}：{deletionReason(result.failed[0].error)}
-					</p>
-				) : result.failed.length > 1 ? (
-					<details>
-						<summary>查看原因</summary>
-						<ul>
+		<Notification className="session-delete-notice" label="删除结果" kind={kind} duration={2600} onDismiss={onClose}>
+			{result.failed.length > 0 ? (
+				<NotificationDetail icon={<Icon size={16} aria-hidden="true" />}>
+					{result.failed.length === 1 ? (
+						<span className="notification-detail-description">
+							{result.failed[0].title}：{deletionReason(result.failed[0].error)}
+						</span>
+					) : (
+						<ul className="session-delete-detail-list">
 							{result.failed.map((item) => (
 								<li key={item.id}>
 									{item.title}：{deletionReason(item.error)}
 								</li>
 							))}
 						</ul>
-					</details>
-				) : null}
-			</div>
-			<button
-				type="button"
-				className="btn-icon xs-24 notification-close session-delete-close"
-				aria-label="关闭删除结果"
-				onClick={onClose}
-			>
-				<X size={14} aria-hidden="true" />
-			</button>
+					)}
+				</NotificationDetail>
+			) : (
+				<Icon size={16} className="session-delete-status" aria-hidden="true" />
+			)}
+			<span className="notification-message">{deletionTitle(result)}</span>
 		</Notification>
 	);
 }

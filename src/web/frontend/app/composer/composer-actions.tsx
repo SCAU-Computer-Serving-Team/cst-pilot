@@ -66,6 +66,20 @@ function useWindowMotionActive(): boolean {
 	return active;
 }
 
+function useNarrowVoiceWave(): boolean {
+	const [narrow, setNarrow] = useState(() =>
+		typeof window === "undefined" ? false : window.matchMedia("(max-width: 520px)").matches,
+	);
+	useEffect(() => {
+		const list = window.matchMedia("(max-width: 520px)");
+		setNarrow(list.matches);
+		const onChange = () => setNarrow(list.matches);
+		list.addEventListener("change", onChange);
+		return () => list.removeEventListener("change", onChange);
+	}, []);
+	return narrow;
+}
+
 export function ComposerActions({
 	attachmentDisabled,
 	captureDisabled,
@@ -99,6 +113,7 @@ export function ComposerActions({
 	const clearFooterKbd = useCallback(() => setFooterKbdActive(false), []);
 	usePointerMutex(footerKbdActive, clearFooterKbd);
 	const windowActive = useWindowMotionActive();
+	const narrowVoiceWave = useNarrowVoiceWave();
 
 	function activeToolbarButtons(container: HTMLDivElement): HTMLButtonElement[] {
 		return Array.from(container.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")).filter(
@@ -301,8 +316,9 @@ export function ComposerActions({
 						</span>
 						<span className="composer-voice-divider" aria-hidden="true" />
 						<span className="composer-voice-wave" aria-hidden="true">
-							{VOICE_WAVE_KEYS.map((barKey, idx) => {
-								const h = Math.round(3 + Math.min(1, Math.max(0, voice.bars[idx] ?? 0)) * 15);
+							{(narrowVoiceWave ? VOICE_WAVE_KEYS.slice(-10) : VOICE_WAVE_KEYS).map((barKey, idx, keys) => {
+								const barIdx = narrowVoiceWave ? Math.max(0, voice.bars.length - keys.length) + idx : idx;
+								const h = Math.round(3 + Math.min(1, Math.max(0, voice.bars[barIdx] ?? 0)) * 15);
 								const lvl = h <= 4 ? "low" : h <= 9 ? "mid" : "high";
 								return (
 									<span

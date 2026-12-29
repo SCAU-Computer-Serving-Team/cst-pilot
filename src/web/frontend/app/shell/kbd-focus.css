@@ -1,24 +1,24 @@
 /* 方向键选中态交互专用变量与 180ms 滑移指示层（对齐 design/storybook.html） */
 :root {
   --kbd-bracket-color: rgba(17, 17, 20, 0.72);
-  --kbd-bracket-accent: #1a4be0;
-  --kbd-bracket-danger: #dc2626;
-  --kbd-rail-color: #111111;
+  --kbd-bracket-accent: var(--accent-ink);
+  --kbd-bracket-danger: var(--status-danger);
+  --kbd-rail-color: var(--text-primary);
 }
 
 :root[data-theme="dark"] {
-  --kbd-bracket-color: rgba(242, 242, 246, 0.78);
-  --kbd-bracket-accent: #688ff8;
-  --kbd-bracket-danger: #e5484d;
-  --kbd-rail-color: #f2f2f6;
+  --kbd-bracket-color: rgba(242, 242, 246, 0.80);
+  --kbd-bracket-accent: var(--accent-ink);
+  --kbd-bracket-danger: var(--status-danger);
+  --kbd-rail-color: var(--text-primary);
 }
 
 @media (prefers-color-scheme: dark) {
   :root[data-theme="system"] {
-    --kbd-bracket-color: rgba(242, 242, 246, 0.78);
-    --kbd-bracket-accent: #688ff8;
-    --kbd-bracket-danger: #e5484d;
-    --kbd-rail-color: #f2f2f6;
+    --kbd-bracket-color: rgba(242, 242, 246, 0.80);
+    --kbd-bracket-accent: var(--accent-ink);
+    --kbd-bracket-danger: var(--status-danger);
+    --kbd-rail-color: var(--text-primary);
   }
 }
 

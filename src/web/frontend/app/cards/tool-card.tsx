@@ -19,6 +19,7 @@ import type { ContentPart, Message } from "../data/web-state";
 import { PreviewableImage } from "../images/image-preview";
 import { CodeBlock } from "../shell/code-block";
 import { IconSwap } from "../shell/icon-swap";
+import { ActionTooltip } from "../shell/tooltip-group";
 import { useCopyFeedback } from "../shell/use-copy-feedback";
 import { type Block, type CardView, mapTool } from "./map-tool";
 import {
@@ -65,21 +66,22 @@ function CommandCopyButton({ command }: { command: string }) {
 	const { status, copy } = useCopyFeedback();
 	return (
 		<>
-			<button
-				type="button"
-				className="btn-icon sm-28 tool-command-copy"
-				aria-label={status === "copied" ? "已复制命令" : "复制命令"}
-				title={status === "copied" ? "已复制" : "复制命令"}
-				data-copied={status === "copied" || undefined}
-				onClick={() => void copy(command)}
-			>
-				<IconSwap
-					active={status === "copied"}
-					size={14}
-					idle={<Copy size={14} aria-hidden="true" />}
-					swapped={<Check size={14} aria-hidden="true" />}
-				/>
-			</button>
+			<ActionTooltip label={status === "copied" ? "已复制" : "复制命令"}>
+				<button
+					type="button"
+					className="btn-icon sm-28 tool-command-copy"
+					aria-label={status === "copied" ? "已复制命令" : "复制命令"}
+					data-copied={status === "copied" || undefined}
+					onClick={() => void copy(command)}
+				>
+					<IconSwap
+						active={status === "copied"}
+						size={14}
+						idle={<Copy size={14} aria-hidden="true" />}
+						swapped={<Check size={14} aria-hidden="true" />}
+					/>
+				</button>
+			</ActionTooltip>
 			<output className={status === "error" ? "tool-command-copy-error" : "visually-hidden"}>
 				{status === "copied" ? "已复制" : status === "error" ? "复制失败，请手动选择复制" : ""}
 			</output>

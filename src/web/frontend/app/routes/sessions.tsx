@@ -6,7 +6,7 @@ import { isNavigationKeyEvent, scrollRowIntoView } from "../shell/keyboard-navig
 import { sampleSessions } from "../shell/sample-sessions";
 import { SessionActionsOverlay, useSessionActions } from "../shell/session-actions";
 import { SessionEntry } from "../shell/session-entry";
-import { groupSessions } from "../shell/session-list";
+import { formatSessionRowTime, groupSessions } from "../shell/session-list";
 import { useWorkspaceSessions } from "../shell/sessions-context";
 import { useSmoothWheel } from "../shell/smooth-wheel";
 import { SidebarHeaderToggle, useWorkspaceShell } from "../shell/workspace-shell-context";
@@ -240,10 +240,15 @@ export default function Sessions() {
 										}}
 										onOpenMenu={(x, y) => openSessionMenu(session, x, y)}
 									/>
+									{!management.managing && session.updatedAt && (
+										<span className="session-list-time" aria-hidden="true">
+											{formatSessionRowTime(session.updatedAt, today)}
+										</span>
+									)}
 									{!management.managing && !preview && (
 										<button
 											type="button"
-											className="btn-icon sm-28 session-list-more"
+											className="btn-icon session-list-more"
 											data-menu-trigger-id={session.id}
 											aria-label={`会话操作：${session.title}`}
 											aria-haspopup="menu"

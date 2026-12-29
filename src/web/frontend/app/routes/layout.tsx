@@ -15,7 +15,7 @@ import {
 	type RecentExportSummary,
 	willPaletteTargetChangeRoute,
 } from "../palette/palette-model";
-import { TitleGenerationFailureDialog, type TitleGenerationFailureItem } from "../shell/app-dialogs";
+import { TitleGenerationFailureDialog } from "../shell/app-dialogs";
 import { BlueHour } from "../shell/blue-hour";
 import { ConnectionStatus } from "../shell/connection-status";
 import { focusableElements, resolveDialogTabTarget } from "../shell/dialog-focus";
@@ -27,10 +27,15 @@ import {
 	aiRenameSessions,
 	createAiRenameScheduler,
 	MAX_AI_RENAME_CONCURRENCY,
+	mergeTitleFailureState,
+	sanitizeTitleFailureReason,
+	type TitleFailureModalState,
 } from "../shell/session-ai-rename";
 import { SessionsProvider, useWorkspaceSessions } from "../shell/sessions-context";
+import { reconcileHardwareSamplingSessions } from "../shell/shader-gate";
 import { BrandArcs, Sidebar } from "../shell/shell";
 import { useSidebarMotion } from "../shell/sidebar-motion";
+import { ActionTooltip } from "../shell/tooltip-group";
 import { useDrawerGesture } from "../shell/use-drawer-gesture";
 import { type PresenceState, usePresenceExit } from "../shell/use-presence-exit";
 import { WorkspaceShellProvider } from "../shell/workspace-shell-context";
@@ -348,10 +353,15 @@ function WorkspaceShell({
 	const activeSessionId = useMemo(() => (preview ? undefined : extractActiveSessionId(pathname)), [pathname, preview]);
 	const hasActiveSession = activeSessionId !== undefined;
 	const lastWorkspacePathRef = useRef("/");
-	if (!settings && pathname !== "/_export") {
+	if (!settings && pathname !== "/account" && pathname !== "/_export") {
 		lastWorkspacePathRef.current = pathname;
 	}
 	const lastWorkspacePath = lastWorkspacePathRef.current;
+
+	useEffect(() => {
+		const runningIds = new Set(sessionsState.sessions.filter((row) => row.running).map((row) => row.id));
+		reconcileHardwareSamplingSessions(runningIds);
+	}, [sessionsState.sessions]);
 	const sidebarRef = useRef<HTMLElement | null>(null);
 	const backdropRef = useRef<HTMLDivElement | null>(null);
 	const collapseButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -381,7 +391,7 @@ function WorkspaceShell({
 	});
 	const [recentExports, setRecentExports] = useState<RecentExportSummary[]>([]);
 	const [shellToast, setShellToast] = useState<ShellToast | null>(null);
-	const [titleFailures, setTitleFailures] = useState<TitleGenerationFailureItem[]>([]);
+	const [titleFailureState, setTitleFailureState] = useState<TitleFailureModalState | null>(null);
 	const compactBusyRef = useRef(false);
 	const forkBusyRef = useRef(false);
 	const exportOpenBusyRef = useRef(false);
@@ -404,18 +414,9 @@ function WorkspaceShell({
 		[],
 	);
 
-	const reportTitleGenerationFailures = useCallback((items: readonly TitleGenerationFailureItem[]) => {
-		if (!items.length || appActiveRef.current) return;
-		setTitleFailures((current) => {
-			const next = [...current];
-			for (const item of items) {
-				const dedupKey = `${item.sessionId}\0${item.reason}`;
-				if (!next.some((existing) => `${existing.sessionId}\0${existing.reason}` === dedupKey)) {
-					next.push(item);
-				}
-			}
-			return next;
-		});
+	const reportTitleGenerationFailures = useCallback((incoming: TitleFailureModalState) => {
+		if (!incoming.items.length || appActiveRef.current) return;
+		setTitleFailureState((current) => mergeTitleFailureState(current, incoming));
 	}, []);
 
 	const runAiRename = useCallback(
@@ -456,14 +457,15 @@ function WorkspaceShell({
 						!appActiveRef.current &&
 						channelEpochRef.current === originEpoch
 					) {
-						reportTitleGenerationFailures(
-							result.failed.map((item) => ({
+						reportTitleGenerationFailures({
+							kind: eligible.length > 1 ? "manual_batch" : "manual_single",
+							succeededCount: result.succeeded.length,
+							items: result.failed.map((item) => ({
 								sessionId: item.id,
 								title: item.title,
 								reason: item.reason,
-								automatic: false,
 							})),
-						);
+						});
 					}
 				} finally {
 					for (const item of eligible) aiRenameInFlightRef.current.delete(item.id);
@@ -483,7 +485,7 @@ function WorkspaceShell({
 			aiRenameAbortRef.current?.abort();
 			aiRenameAbortRef.current = null;
 			setPaletteMode(null);
-			setTitleFailures([]);
+			setTitleFailureState(null);
 			return;
 		}
 		if (pendingStandbyForkRef.current) {
@@ -498,23 +500,22 @@ function WorkspaceShell({
 		try {
 			const payload = JSON.parse(event?.data ?? "null");
 			if (payload?.type !== "title_generation_failed") return;
+			// 对齐桌面端 title_failure_modal.rs：全局 SSE 仅消费自动命名失败事件，手动触发错误由写接口返回值直接呈递。
+			if (payload.automatic !== true) return;
 			const sessionId = typeof payload.sessionId === "string" ? payload.sessionId : "";
 			const title =
 				typeof payload.title === "string" && payload.title.trim()
 					? payload.title.trim()
 					: sessionsRef.current.find((row) => row.id === sessionId)?.title?.trim() || "新对话";
-			const reason =
-				typeof payload.reason === "string" && payload.reason.trim()
-					? payload.reason.trim()
-					: "自动命名失败，请稍后重试。";
-			reportTitleGenerationFailures([
-				{
-					sessionId,
-					title,
-					reason,
-					automatic: Boolean(payload.automatic),
-				},
-			]);
+			const reason = sanitizeTitleFailureReason(
+				typeof payload.reason === "string" ? payload.reason : "",
+				"自动生成会话标题失败，请稍后重试。",
+			);
+			reportTitleGenerationFailures({
+				kind: "automatic",
+				succeededCount: 0,
+				items: [{ sessionId, title, reason }],
+			});
 		} catch {
 			/* 忽略与标题生成无关的事件负载。 */
 		}
@@ -979,16 +980,17 @@ function WorkspaceShell({
 							/>
 							{/* 仅主页无 44px 顶栏时保留左上角浮置展开钮（Q1Ljc / E5nOOw）；非主页统一内联至 44px 页头（MKlBE）。 */}
 							{home && collapsed && (
-								<button
-									ref={expandButtonRef}
-									type="button"
-									className="sidebar-restore"
-									aria-label="展开侧栏"
-									title="展开侧栏"
-									onClick={expandSidebar}
-								>
-									<PanelLeft size={18} aria-hidden="true" />
-								</button>
+								<ActionTooltip label="展开侧栏" placement="right">
+									<button
+										ref={expandButtonRef}
+										type="button"
+										className="sidebar-restore"
+										aria-label="展开侧栏"
+										onClick={expandSidebar}
+									>
+										<PanelLeft size={18} aria-hidden="true" />
+									</button>
+								</ActionTooltip>
 							)}
 							<div
 								className="workspace-content"
@@ -1044,8 +1046,11 @@ function WorkspaceShell({
 								onDismiss={() => setPaletteMode(null)}
 							/>
 						)}
-						{titleFailures.length > 0 && !appActive && (
-							<TitleGenerationFailureDialog failures={titleFailures} onClose={() => setTitleFailures([])} />
+						{titleFailureState && titleFailureState.items.length > 0 && !appActive && (
+							<TitleGenerationFailureDialog
+								state={titleFailureState}
+								onClose={() => setTitleFailureState(null)}
+							/>
 						)}
 						{standbyPresence.mounted && (
 							<ChannelStandbyOverlay

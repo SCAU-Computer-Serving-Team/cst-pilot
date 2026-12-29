@@ -1,13 +1,24 @@
 import { ArrowLeft } from "lucide-react";
-import { useCallback, useRef } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { ProviderLoginForm } from "../auth/provider-login-form";
 import { returnPath } from "../auth/providers";
+import { useWebSettings } from "../data/web-settings-store";
 import { BlueHour } from "../shell/blue-hour";
+import { readClientTheme } from "../shell/theme";
 
 export default function Login() {
 	const navigate = useNavigate();
 	const [params] = useSearchParams();
+	const preview = params.get("preview") === "1";
+	useWebSettings(!preview);
+	useLayoutEffect(() => {
+		if (preview) return;
+		const next = readClientTheme();
+		if (document.documentElement.dataset.theme !== next) {
+			document.documentElement.dataset.theme = next;
+		}
+	}, [preview]);
 	const destination = returnPath(params.get("returnTo"));
 	const backHandler = useRef<(() => boolean) | null>(null);
 	const handleBack = useCallback(() => {

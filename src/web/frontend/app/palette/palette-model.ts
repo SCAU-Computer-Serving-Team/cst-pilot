@@ -9,7 +9,7 @@ export type PaletteSessionItem = {
 export type PaletteMode = "commands" | "quick_open";
 
 export type PaletteIcon =
-	| "download"
+	| "file-down"
 	| "git-branch"
 	| "minimize-2"
 	| "git-fork"
@@ -144,7 +144,7 @@ export function buildCommandEntries(hasActiveSession: boolean): PaletteEntry[] {
 			cmd: "export",
 			desc: "导出当前诊断报告",
 			keywords: ["/export", "export", "导出", "png", "html"],
-			icon: "download",
+			icon: "file-down",
 			target: { kind: "slash_export" },
 		},
 		{

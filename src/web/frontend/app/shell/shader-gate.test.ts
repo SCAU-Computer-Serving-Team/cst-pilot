@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+	activeHardwareSamplingSessionCount,
 	HardwareSamplingSources,
 	HOME_SHADER_UNIFORMS,
 	isSoftwareWebGlRenderer,
 	normalizeBackgroundKind,
+	reconcileHardwareSamplingSessions,
+	setSessionHardwareSampling,
 	shouldAnimateShader,
 	skyUniformsForTheme,
 } from "./shader-gate.ts";
@@ -114,4 +117,16 @@ test("软件 WebGL 渲染器检测识别 SwiftShader / llvmpipe / WARP 且放行
 	);
 	assert.equal(isSoftwareWebGlRenderer("Apple M3 Pro", "Apple"), false);
 	assert.equal(isSoftwareWebGlRenderer(null, undefined), false);
+});
+
+test("按会话维度的硬件采样门控在切离对话后保持冻结，会话结束时由对账清理", () => {
+	setSessionHardwareSampling("s-gpu", true);
+	assert.equal(activeHardwareSamplingSessionCount(), 1);
+	reconcileHardwareSamplingSessions(new Set(["s-gpu", "s-other"]));
+	assert.equal(activeHardwareSamplingSessionCount(), 1);
+	reconcileHardwareSamplingSessions(new Set(["s-other"]));
+	assert.equal(activeHardwareSamplingSessionCount(), 0);
+	setSessionHardwareSampling("s-sensor", true);
+	setSessionHardwareSampling("s-sensor", false);
+	assert.equal(activeHardwareSamplingSessionCount(), 0);
 });

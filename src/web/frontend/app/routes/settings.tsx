@@ -1,5 +1,5 @@
 import "../settings/settings.css";
-import { Settings as SettingsIcon } from "lucide-react";
+import { ArrowLeft, Settings as SettingsIcon } from "lucide-react";
 import { type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router";
 import { updateVoicePackage } from "../data/settings-resource-cache";
@@ -18,6 +18,7 @@ import { usePointerMutex } from "../shell/kbd-focus";
 import { resolveToolbarNavKey } from "../shell/keyboard-navigation";
 import { hasOpenDismissiblePanel } from "../shell/panel-dismiss";
 import { useSmoothWheel } from "../shell/smooth-wheel";
+import { ActionTooltip } from "../shell/tooltip-group";
 import { SidebarHeaderToggle, useWorkspaceShell } from "../shell/workspace-shell-context";
 
 const tabs = [
@@ -242,13 +243,13 @@ export default function Settings() {
 			const active = document.activeElement as HTMLElement | null;
 			if (
 				active?.closest(
-					'[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-slot="popover"]',
+					'[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]:not([data-inline-listbox="true"]), [data-slot="popover"]',
 				) ||
 				hasOpenDismissiblePanel() ||
 				hasActiveBlockingModal(document) ||
 				hasActiveBlockingPopover(document) ||
 				document.querySelector(
-					'.palette-scrim, .standby-scrim, [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-recording="true"], .is-recording',
+					'.palette-scrim, .standby-scrim, [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]:not([data-inline-listbox="true"]):not([aria-hidden="true"]):not([data-exiting="true"]), [data-recording="true"], .is-recording',
 				)
 			) {
 				return;
@@ -410,7 +411,7 @@ export default function Settings() {
 				hasActiveBlockingModal(document) ||
 				hasActiveBlockingPopover(document) ||
 				document.querySelector(
-					'.palette-scrim, .standby-scrim, [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-recording="true"], .is-recording, [data-settings-subpage="true"]',
+					'.palette-scrim, .standby-scrim, [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]:not([data-inline-listbox="true"]):not([aria-hidden="true"]):not([data-exiting="true"]), [data-recording="true"], .is-recording, [data-settings-subpage="true"]',
 				)
 			) {
 				return;
@@ -477,10 +478,27 @@ export default function Settings() {
 				navigation.direction === 0 ? undefined : navigation.direction > 0 ? "forward" : "backward"
 			}
 		>
-			<header className="chat-header settings-header">
-				<SidebarHeaderToggle />
-				<SettingsIcon size={16} aria-hidden="true" />
-				<h1>设置</h1>
+			<header className="chat-header settings-header subpage-header">
+				<div className="subpage-header-left">
+					<SidebarHeaderToggle />
+					<ActionTooltip label="返回" placement="bottom">
+						<button
+							type="button"
+							className="btn-icon sm-28 subpage-back-btn"
+							aria-label="返回工作台"
+							onClick={() => void navigate(shell?.lastWorkspacePath ?? "/", { viewTransition: true })}
+						>
+							<ArrowLeft size={16} aria-hidden="true" />
+						</button>
+					</ActionTooltip>
+				</div>
+				<div className="subpage-header-center">
+					<div className="subpage-header-title">
+						<SettingsIcon size={16} aria-hidden="true" />
+						<h1>设置</h1>
+					</div>
+				</div>
+				<div className="subpage-header-right" aria-hidden="true" />
 			</header>
 			<SettingsFeedback>
 				<div className="settings-scroll" ref={scrollRef}>

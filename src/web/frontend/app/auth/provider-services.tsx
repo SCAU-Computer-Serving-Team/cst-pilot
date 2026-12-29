@@ -115,6 +115,7 @@ export function ProviderServices({
 		<div
 			ref={listRef}
 			role="listbox"
+			data-inline-listbox="true"
 			aria-label={adding ? "可添加的提供商" : "已配置提供商"}
 			className={
 				unframed ? "settings-services settings-flat-list" : "settings-card settings-services settings-flat-list"
@@ -164,7 +165,7 @@ export function ProviderServices({
 							</div>
 						)}
 						<SettingsLink
-							className="settings-inline-action"
+							className={`settings-inline-action${!adding && provider.requiresLogin ? " settings-inline-action--warning" : ""}`}
 							to={targetHref}
 							aria-label={`${actionLabel} ${provider.name}`}
 							onFocus={(event) => {

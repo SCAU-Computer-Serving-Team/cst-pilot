@@ -19,6 +19,7 @@ import type { Message } from "../data/web-state";
 import { PreviewableImage } from "../images/image-preview";
 import { IconSwap } from "../shell/icon-swap";
 import { useSmoothWheel } from "../shell/smooth-wheel";
+import { ActionTooltip } from "../shell/tooltip-group";
 import { useCopyFeedback } from "../shell/use-copy-feedback";
 import { AnimatedCollapse } from "./animated-collapse";
 import { tokenizeJsLines } from "./codemode-highlight";
@@ -100,21 +101,22 @@ function NestedStatusIcon({ status }: { status: CodemodeNestedCallView["status"]
 function CompactCopyButton({ value, label }: { value: string; label: string }) {
 	const { status, copy } = useCopyFeedback();
 	return (
-		<button
-			type="button"
-			className="btn-icon xs-24 special-tool-copy-btn"
-			aria-label={status === "copied" ? "已复制" : label}
-			title={status === "copied" ? "已复制" : label}
-			data-copied={status === "copied" || undefined}
-			onClick={() => void copy(value)}
-		>
-			<IconSwap
-				active={status === "copied"}
-				size={14}
-				idle={<Copy size={14} aria-hidden="true" />}
-				swapped={<Check size={14} aria-hidden="true" />}
-			/>
-		</button>
+		<ActionTooltip label={status === "copied" ? "已复制" : label}>
+			<button
+				type="button"
+				className="btn-icon xs-24 special-tool-copy-btn"
+				aria-label={status === "copied" ? "已复制" : label}
+				data-copied={status === "copied" || undefined}
+				onClick={() => void copy(value)}
+			>
+				<IconSwap
+					active={status === "copied"}
+					size={14}
+					idle={<Copy size={14} aria-hidden="true" />}
+					swapped={<Check size={14} aria-hidden="true" />}
+				/>
+			</button>
+		</ActionTooltip>
 	);
 }
 
@@ -579,26 +581,28 @@ export const CodemodeGroupCard = memo(function CodemodeGroupCard({
 						<>
 							<span className="cm-footer-sep" aria-hidden="true" />
 							<div className="cm-pager">
-								<button
-									type="button"
-									className="btn-icon xs-24 cm-pager-btn"
-									aria-label="上一条脚本"
-									title="上一条脚本"
-									disabled={clampedIdx <= 0}
-									onClick={() => stepPage(-1)}
-								>
-									<ArrowLeft size={14} aria-hidden="true" />
-								</button>
-								<button
-									type="button"
-									className="btn-icon xs-24 cm-pager-btn"
-									aria-label="下一条脚本"
-									title="下一条脚本"
-									disabled={clampedIdx >= total - 1}
-									onClick={() => stepPage(1)}
-								>
-									<ArrowRight size={14} aria-hidden="true" />
-								</button>
+								<ActionTooltip label="上一条脚本" isDisabled={clampedIdx <= 0}>
+									<button
+										type="button"
+										className="btn-icon xs-24 cm-pager-btn"
+										aria-label="上一条脚本"
+										disabled={clampedIdx <= 0}
+										onClick={() => stepPage(-1)}
+									>
+										<ArrowLeft size={14} aria-hidden="true" />
+									</button>
+								</ActionTooltip>
+								<ActionTooltip label="下一条脚本" isDisabled={clampedIdx >= total - 1}>
+									<button
+										type="button"
+										className="btn-icon xs-24 cm-pager-btn"
+										aria-label="下一条脚本"
+										disabled={clampedIdx >= total - 1}
+										onClick={() => stepPage(1)}
+									>
+										<ArrowRight size={14} aria-hidden="true" />
+									</button>
+								</ActionTooltip>
 							</div>
 						</>
 					)}

@@ -67,6 +67,7 @@ export default function GeneralSettings() {
 	const listRef = useRef<HTMLElement>(null);
 
 	const [autoNamingOpen, setAutoNamingOpen] = useState(false);
+	const autoNamingOpenedFromKbdRef = useRef(false);
 	const autoNamingDropdownRef = useRef<HTMLDivElement>(null);
 	const autoNamingTriggerRef = useRef<HTMLButtonElement>(null);
 	const autoNamingListRef = useRef<HTMLDivElement | null>(null);
@@ -79,6 +80,7 @@ export default function GeneralSettings() {
 	usePointerMutex(autoNamingOpen && menuKbdActive, clearMenuKbd);
 
 	const closeAutoNamingMenu = useCallback((restoreFocus = false) => {
+		autoNamingOpenedFromKbdRef.current = false;
 		setAutoNamingOpen(false);
 		setMenuFocusedId(null);
 		setMenuKbdActive(false);
@@ -102,6 +104,11 @@ export default function GeneralSettings() {
 				list.querySelector<HTMLButtonElement>('button[role="option"][aria-selected="true"]') ??
 				list.querySelector<HTMLButtonElement>('button[role="option"], button.settings-autonaming-retry');
 			if (target) {
+				const oid = target.dataset.optionId ?? null;
+				if (autoNamingOpenedFromKbdRef.current && oid) {
+					setMenuKbdActive(true);
+					setMenuFocusedId(oid);
+				}
 				target.focus({ preventScroll: true });
 				scrollRowIntoView(list, target);
 			}
@@ -342,6 +349,9 @@ export default function GeneralSettings() {
 									if (event.altKey && event.key === "ArrowDown" && autoNaming) {
 										event.preventDefault();
 										event.stopPropagation();
+										autoNamingOpenedFromKbdRef.current = true;
+										setMenuKbdActive(true);
+										setMenuFocusedId(selectedKey);
 										setAutoNamingOpen(true);
 										return;
 									}
@@ -357,12 +367,25 @@ export default function GeneralSettings() {
 										focusRow(1);
 									}
 								}}
-								onClick={() => {
+								onClick={(event) => {
 									if (!autoNaming) {
 										if (autoNamingState.error) void autoNamingState.refresh();
 										return;
 									}
-									setAutoNamingOpen((open) => !open);
+									const fromKbd = event.detail === 0;
+									if (!autoNamingOpen) {
+										autoNamingOpenedFromKbdRef.current = fromKbd;
+										if (fromKbd) {
+											setMenuKbdActive(true);
+											setMenuFocusedId(selectedKey);
+										} else {
+											setMenuKbdActive(false);
+											setMenuFocusedId(null);
+										}
+										setAutoNamingOpen(true);
+									} else {
+										closeAutoNamingMenu(fromKbd);
+									}
 								}}
 							>
 								<span className="settings-autonaming-trigger-main">

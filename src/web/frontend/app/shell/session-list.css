@@ -591,7 +591,7 @@
 .session-list-content { flex: 1; width: 100%; min-height: 0; padding: var(--space-group); overflow-y: auto; display: flex; flex-direction: column; }
 .session-list-content > * { width: min(816px, 100%); margin-inline: auto; }
 .session-list-group + .session-list-group { margin-top: var(--space-group); }
-.session-list-group h2 { margin: 0 0 var(--space-inline); padding-inline: var(--space-component); color: var(--text-secondary); font-size: var(--font-ui); font-weight: 500; line-height: var(--line-ui); }
+.session-list-group h2 { margin: 0 0 var(--space-inline); padding-inline: var(--space-component); color: var(--text-secondary); font-size: var(--font-ui); font-weight: 400; line-height: var(--line-ui); }
 .session-list { display: flex; flex-direction: column; gap: var(--space-micro); margin: 0; padding: 0; list-style: none; }
 .session-list-item { position: relative; display: flex; align-items: center; gap: var(--space-inline); min-width: 0; border-radius: var(--radius-control); transition: background-color var(--fast) var(--ease-out); }
 .session-list-content:not([data-kbd-active]) .session-list-item:hover { background: var(--bg-hover); }
@@ -603,13 +603,12 @@
 .session-list-item .session-check-control { left: var(--space-component); }
 .session-list-main[data-managing] .session-check-control { opacity: 1; }
 .session-list-main[data-managing] .sidebar-selection-text { transform: translateX(calc(var(--icon-body) + var(--space-inline))); width: calc(100% - var(--icon-body) - var(--space-inline)); }
-.session-list-more { flex: none; margin-right: var(--space-detail); opacity: 0; color: var(--text-secondary); transition: opacity var(--fast) var(--ease-out), background-color var(--fast) var(--ease-out), color var(--fast) var(--ease-out), transform var(--duration-press) var(--ease-out); }
+.session-list-time { display: none; flex: none; color: var(--text-muted); font-size: var(--font-ui); line-height: var(--line-ui); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.session-list-more { flex: none; margin-right: var(--space-detail); opacity: 1; color: var(--text-muted); transition: opacity var(--fast) var(--ease-out), background-color var(--fast) var(--ease-out), color var(--fast) var(--ease-out), transform var(--duration-press) var(--ease-out); }
 .session-list-content:not([data-kbd-active]) .session-list-item:hover .session-list-more,
 .session-list-item:focus-within .session-list-more,
-.session-list-item[data-menu-open="true"] .session-list-more { opacity: 1; }
-@media (hover: none) {
-  .session-list-more { opacity: 1; }
-}
+.session-list-item[data-menu-open="true"] .session-list-more { color: var(--text-primary); }
+.session-list-manage { color: var(--text-secondary); }
 .session-list-delete { color: var(--status-danger); }
 .session-list-delete > svg { color: var(--status-danger); }
 .btn-ghost.session-list-delete:is(:hover, [data-hovered="true"]):not(:disabled),
@@ -627,4 +626,11 @@
 .session-list-error { display: flex; align-items: center; justify-content: space-between; gap: var(--space-section); padding: var(--space-component) var(--space-section); margin-bottom: var(--space-section); border: 1px solid var(--border-subtle); border-radius: var(--radius-row); background: var(--bg-surface); color: var(--status-danger); font-size: var(--font-ui); line-height: var(--line-ui); }
 .session-list-error p { margin: 0; flex: 1; min-width: 0; }
 @media (max-width: 960px) { .session-list-content { padding: var(--space-section); } }
+@media (max-width: 520px) {
+  .session-list-content { padding: var(--space-section) var(--space-inline); }
+  .session-list-item { gap: var(--space-tight); }
+  .session-list-item .sidebar-session-visual { padding-inline: var(--space-inline); font-size: var(--font-ui); line-height: var(--line-ui); }
+  .session-list-time { display: inline-flex; align-items: center; }
+  .session-list-more { margin-right: 0; }
+}
 @media (prefers-reduced-motion: reduce) { .sidebar-recent-heading .disc-chevron, .session-list-main .sidebar-selection-text, .session-list-more, .session-list-item { transition: none; } }

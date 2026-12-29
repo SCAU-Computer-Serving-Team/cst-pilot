@@ -3,10 +3,13 @@ import { test } from "node:test";
 import {
 	aiRenameSessions,
 	createAiRenameScheduler,
+	formatTitleFailureDialogCopy,
 	MAX_AI_RENAME_CONCURRENCY,
+	mergeTitleFailureState,
 	type ResetTitleResponse,
 	resetSessionTitle,
 	resolveBatchMenuTargets,
+	sanitizeTitleFailureReason,
 } from "./session-ai-rename.ts";
 
 function deferred<T>() {
@@ -253,4 +256,45 @@ test("createAiRenameScheduler 跨重叠批次严格限制总并发 <= 3，AbortS
 	assert.equal(r2.failed.length, 0);
 	assert.ok(!started.includes("b2"));
 	assert.ok(!started.includes("b3"));
+});
+
+test("sanitizeTitleFailureReason 脱敏凭据并清洗中文感叹号", () => {
+	const cleaned = sanitizeTitleFailureReason(
+		"请求失败！Bearer sk-secret123 https://host/?ticket=abc&api_key=xyz",
+		"兜底",
+	);
+	assert.ok(!cleaned.includes("！"), "不应残留中文感叹号");
+	assert.ok(!cleaned.includes("sk-secret123"), "应脱敏 Bearer 凭据");
+	assert.ok(!cleaned.includes("ticket=abc"), "应脱敏 ticket 参数");
+	assert.ok(!cleaned.includes("api_key=xyz"), "应脱敏 api_key 参数");
+	assert.equal(sanitizeTitleFailureReason("   ", "兜底"), "兜底");
+});
+
+test("formatTitleFailureDialogCopy 与 mergeTitleFailureState 保留批量部分成功计数与标题", () => {
+	const partial = mergeTitleFailureState(null, {
+		kind: "manual_batch",
+		succeededCount: 2,
+		items: [
+			{ sessionId: "s1", title: "网络排查", reason: "请求超时！" },
+			{ sessionId: "s2", title: " ", reason: "Bearer tok123 失败" },
+		],
+	});
+	const copy = formatTitleFailureDialogCopy(partial);
+	assert.equal(copy.heading, "部分会话 AI 重命名失败");
+	assert.equal(copy.lead, "已完成 2 个会话，以下 2 个会话未能生成标题：");
+	assert.equal(copy.rows.length, 2);
+	assert.equal(copy.rows[0]?.reason, "请求超时。");
+	assert.equal(copy.rows[1]?.title, "新对话");
+	assert.ok(!copy.rows[1]?.reason.includes("tok123"));
+
+	const singleAuto = formatTitleFailureDialogCopy(
+		mergeTitleFailureState(null, {
+			kind: "automatic",
+			succeededCount: 0,
+			items: [{ sessionId: "a1", title: "磁盘清理", reason: "超时" }],
+		}),
+	);
+	assert.equal(singleAuto.heading, "自动命名失败");
+	assert.equal(singleAuto.lead, "会话「磁盘清理」未能自动生成标题：超时");
+	assert.equal(singleAuto.rows.length, 0);
 });

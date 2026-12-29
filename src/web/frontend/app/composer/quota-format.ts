@@ -15,7 +15,7 @@ export function formatQuotaBalance(quota: ProviderQuota | null): string | null {
 	if (!quota?.supported || typeof quota.balance !== "number" || !Number.isFinite(quota.balance)) return null;
 	if (quota.provider === "cstoa") {
 		if (quota.unit !== "credit" || !Number.isSafeInteger(quota.balance) || quota.balance < 0) return null;
-		return `${quota.balance.toLocaleString("zh-CN")} 额度点`;
+		return `${quota.balance.toLocaleString("zh-CN")} 积分`;
 	}
 	if (quota.provider === "deepseek" && ["CNY", "USD"].includes(quota.currency ?? ""))
 		return `${quota.currency === "USD" ? "US$" : "¥"} ${quota.balance.toFixed(2)}`;

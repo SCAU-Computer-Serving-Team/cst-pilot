@@ -149,6 +149,9 @@ function activePath(nodes: TreeNode[], leafId: string | null, includeMarked = fa
 	return active;
 }
 
+/** 节点标记最大字符数，与服务端契约保持一致。 */
+export const LABEL_MAX_LENGTH = 120;
+
 /** 过滤不可见条目；被隐藏条目的子条目挂到最近的可见祖先（TUI 的 findVisibleAncestor）。 */
 export function buildVisibleTree(roots: TreeNode[], leafId: string | null, filter: ViewFilter = "default"): TreeNode[] {
 	const nodes = preorder(roots);
@@ -207,6 +210,62 @@ export function visibleTreeCursor(
 		row = allRows[row.parentIndex];
 	}
 	return -1;
+}
+
+/**
+ * 将当前叶节点映射到可见行集合：若 `leafId` 指向被默认过滤或折叠隐藏的节点（如模型切换/设置记录），
+ * 沿原始树父链回溯到最近的可见祖先，用于高亮「当前位置」与计算 `x / N 条`。
+ */
+export function resolveVisibleLeafId(
+	rawRoots: readonly TreeNode[],
+	visibleRows: readonly TreeRow[],
+	leafId: string | null,
+): string | null {
+	if (!leafId || visibleRows.length === 0) return null;
+	const visibleIds = new Set(visibleRows.map((row) => row.node.entry.id));
+	if (visibleIds.has(leafId)) return leafId;
+
+	const parentById = new Map<string, string | null>();
+	const stack: { node: TreeNode; parentId: string | null }[] = [];
+	for (let i = rawRoots.length - 1; i >= 0; i--) {
+		stack.push({ node: rawRoots[i]!, parentId: null });
+	}
+	while (stack.length > 0) {
+		const { node, parentId } = stack.pop()!;
+		const id = node.entry.id;
+		parentById.set(id, parentId ?? node.entry.parentId ?? null);
+		for (let i = node.children.length - 1; i >= 0; i--) {
+			stack.push({ node: node.children[i]!, parentId: id });
+		}
+	}
+
+	const visited = new Set<string>([leafId]);
+	let current = parentById.get(leafId) ?? null;
+	while (current !== null) {
+		if (visibleIds.has(current)) return current;
+		if (visited.has(current)) break;
+		visited.add(current);
+		current = parentById.get(current) ?? null;
+	}
+	return null;
+}
+
+/** 递归应用本地已保存的节点标记覆盖（不修改原始树对象），保持过滤与搜索一致。 */
+export function applyTreeLabelOverrides(
+	roots: readonly TreeNode[],
+	overrides: ReadonlyMap<string, string | null>,
+): TreeNode[] {
+	if (overrides.size === 0) return roots as TreeNode[];
+	const clone = (list: readonly TreeNode[]): TreeNode[] =>
+		list.map((node) => {
+			const children = node.children.length ? clone(node.children) : [];
+			if (!overrides.has(node.entry.id)) {
+				return children === node.children ? node : { ...node, children };
+			}
+			const nextLabel = overrides.get(node.entry.id);
+			return { ...node, label: nextLabel ?? undefined, children };
+		});
+	return clone(roots);
 }
 
 const byTimestamp = (a: TreeNode, b: TreeNode) =>
@@ -339,11 +398,72 @@ export function applyFold(
 	};
 }
 
-const shorten = (text: string, max = 200) =>
-	text
-		.replace(/[\n\t]/g, " ")
-		.trim()
-		.slice(0, max);
+/** 剥离原始 Markdown 语法，输出供分支树单行摘要展示的干净纯文本。 */
+export function stripMarkdownSummary(raw: string): string {
+	const lines = raw.replace(/\r\n?/g, "\n").split("\n");
+	const cleanedLines: string[] = [];
+	for (const rawLine of lines) {
+		// 跳过代码围栏行、水平分隔线与表格对齐分隔行
+		if (/^\s*(?:`{3,}|~{3,})/.test(rawLine)) continue;
+		if (/^\s{0,3}(?:[-*_]\s*){3,}$/.test(rawLine)) continue;
+		if (/^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/.test(rawLine)) continue;
+		let line = rawLine
+			.replace(/^\s{0,3}(?:>\s*)+/, "")
+			.replace(/^\s{0,3}#{1,6}\s+/, "")
+			.replace(/\s+#+\s*$/, "")
+			.replace(/^\s*[-*+]\s+(?:\[[ xX]\]\s+)?/, "");
+		if (line.includes("|")) {
+			line = line
+				.replace(/^\s*\|/, "")
+				.replace(/\|\s*$/, "")
+				.replace(/\s*\|\s*/g, " ");
+		}
+		cleanedLines.push(line);
+	}
+	let text = cleanedLines.join(" ");
+	// 图片与链接保留可读文本，保留非链接的普通方括号（如 [可直接修]）
+	text = text
+		.replace(/!\[([^\]]*)\]\((?:[^()\s]+|\([^)]*\))*(?:\s+"[^"]*")?\)/g, "$1")
+		.replace(/\[([^\]]+)\]\((?:[^()\s]+|\([^)]*\))+(?:\s+"[^"]*")?\)/g, "$1")
+		.replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1")
+		.replace(/<(https?:\/\/[^>\s]+)>/g, "$1");
+	// 行内反引号代码与强调标记（保留 snake_case 标识符内部下划线）
+	text = text
+		.replace(/`+([^`]+)`+/g, "$1")
+		.replace(/\*\*\*([^*\n]+)\*\*\*/g, "$1")
+		.replace(/\*\*([^*\n]+)\*\*/g, "$1")
+		.replace(/(?<![\w])___([^_\n]+)___(?![\w])/g, "$1")
+		.replace(/(?<![\w])__([^_\n]+)__(?![\w])/g, "$1")
+		.replace(/(?<!\*)\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?!\*)/g, "$1")
+		.replace(/(?<![\w])_([^\s_\n](?:[^_\n]*?[^\s_\n])?)_(?![\w])/g, "$1")
+		.replace(/~~([^~\n]+)~~/g, "$1")
+		.replace(/\\([\\`*_{}[\]()#+\-.!|>~])/g, "$1");
+	return text.replace(/\s+/g, " ").trim();
+}
+
+const shorten = (text: string, max = 200) => stripMarkdownSummary(text).slice(0, max);
+
+/** 提取分支树条目供「复制」按钮使用的完整原文。 */
+export function entryCopyText(
+	node: TreeNode,
+	toolCalls: Map<string, { name: string; arguments: Record<string, unknown> }>,
+): string {
+	const entry = node.entry;
+	if (entry.type === "message" && entry.message) {
+		const raw = textContent(entry.message.content).trim();
+		if (raw) return raw;
+		if (entry.message.role === "bashExecution" && entry.message.command?.trim()) {
+			return entry.message.command.trim();
+		}
+		if (entry.message.errorMessage?.trim()) return entry.message.errorMessage.trim();
+	}
+	if (entry.type === "branch_summary" && entry.summary?.trim()) return entry.summary.trim();
+	if (entry.type === "custom_message") {
+		const raw = textContent(entry.content).trim();
+		if (raw) return raw;
+	}
+	return rowText(node, toolCalls).text;
+}
 
 /** 工具调用的参数摘要（结果为空时作为回退）。 */
 function toolSummary(args: Record<string, unknown>): string {

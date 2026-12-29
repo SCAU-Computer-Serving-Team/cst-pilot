@@ -14,6 +14,8 @@ import { focusSettingsStop, SettingsLoadState, SettingsSection, useSettingsFeedb
 import { SettingsSegment } from "../settings/settings-segment";
 import { useSettingsResource } from "../settings/use-settings-resource";
 import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
+import { scrollRowIntoView } from "../shell/keyboard-navigation";
+import { useSmoothWheel } from "../shell/smooth-wheel";
 import { usePresenceExit } from "../shell/use-presence-exit";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
 import {
@@ -124,9 +126,27 @@ export default function VoiceSettings() {
 
 	const hotkeyTriggerRef = useRef<HTMLButtonElement | null>(null);
 	const micMenuRef = useRef<HTMLDivElement>(null);
+	const micListRef = useRef<HTMLDivElement | null>(null);
+	const micOptionRefs = useRef<Map<string, HTMLElement>>(new Map());
 	const micTriggerRef = useRef<HTMLButtonElement | null>(null);
+	const micOpenedFromKbdRef = useRef(false);
+	const [micMenuKbdActive, setMicMenuKbdActive] = useState(false);
+	const [micFocusedKey, setMicFocusedKey] = useState<string | null>(null);
+	const clearMicMenuKbd = useCallback(() => setMicMenuKbdActive(false), []);
+	usePointerMutex(micMenuKbdActive, clearMicMenuKbd);
+	useSmoothWheel(micListRef);
+
 	const polishMenuRef = useRef<HTMLDivElement>(null);
+	const polishListRef = useRef<HTMLDivElement | null>(null);
+	const polishOptionRefs = useRef<Map<string, HTMLElement>>(new Map());
 	const polishTriggerRef = useRef<HTMLButtonElement | null>(null);
+	const polishOpenedFromKbdRef = useRef(false);
+	const [polishMenuKbdActive, setPolishMenuKbdActive] = useState(false);
+	const [polishFocusedKey, setPolishFocusedKey] = useState<string | null>(null);
+	const clearPolishMenuKbd = useCallback(() => setPolishMenuKbdActive(false), []);
+	usePointerMutex(polishMenuKbdActive, clearPolishMenuKbd);
+	useSmoothWheel(polishListRef);
+
 	const monitorRef = useRef<BrowserVoiceCaptureHandle | null>(null);
 	const lastMeterPaintRef = useRef(0);
 
@@ -356,14 +376,28 @@ export default function VoiceSettings() {
 	}, [controlsDisabled, recordingHotkey, patchVoice]);
 
 	useEffect(() => {
-		if (!micMenuOpen) return;
+		if (!micMenuOpen) {
+			micOpenedFromKbdRef.current = false;
+			setMicMenuKbdActive(false);
+			setMicFocusedKey(null);
+			return;
+		}
+		const openedFromKbd = micOpenedFromKbdRef.current;
 		const focusSelectedOption = () => {
-			const menu = micMenuRef.current?.querySelector<HTMLElement>('[role="listbox"]');
+			const menu = micListRef.current;
 			if (!menu) return;
 			const selected =
 				menu.querySelector<HTMLButtonElement>('button[role="option"][aria-selected="true"]') ??
 				menu.querySelector<HTMLButtonElement>('button[role="option"]');
-			selected?.focus();
+			const key = selected?.dataset.optionKey ?? null;
+			setMicFocusedKey(key);
+			if (openedFromKbd) {
+				setMicMenuKbdActive(true);
+				if (selected) {
+					scrollRowIntoView(menu, selected);
+					selected.focus({ preventScroll: true });
+				}
+			}
 		};
 		const frame = window.requestAnimationFrame(focusSelectedOption);
 		const onPointerDown = (event: PointerEvent) => {
@@ -372,7 +406,8 @@ export default function VoiceSettings() {
 			}
 		};
 		const onKeyDown = (event: KeyboardEvent) => {
-			const menu = micMenuRef.current?.querySelector<HTMLElement>('[role="listbox"]');
+			if (event.isComposing || event.keyCode === 229) return;
+			const menu = micListRef.current;
 			const options = menu ? [...menu.querySelectorAll<HTMLButtonElement>('button[role="option"]')] : [];
 			if (event.key === "Escape") {
 				event.preventDefault();
@@ -380,6 +415,10 @@ export default function VoiceSettings() {
 				setMicMenuOpen(false);
 				setKbdActive(true);
 				focusSettingsStop(micTriggerRef.current);
+				return;
+			}
+			if (event.key === "Tab") {
+				setMicMenuOpen(false);
 				return;
 			}
 			if (!options.length) return;
@@ -392,7 +431,13 @@ export default function VoiceSettings() {
 				else if (event.key === "End") next = options.length - 1;
 				else if (event.key === "ArrowDown") next = curIdx < 0 ? 0 : (curIdx + 1) % options.length;
 				else if (event.key === "ArrowUp") next = curIdx <= 0 ? options.length - 1 : curIdx - 1;
-				options[next]?.focus();
+				const target = options[next];
+				if (target && menu) {
+					setMicMenuKbdActive(true);
+					setMicFocusedKey(target.dataset.optionKey ?? null);
+					scrollRowIntoView(menu, target);
+					target.focus({ preventScroll: true });
+				}
 			}
 		};
 		window.addEventListener("pointerdown", onPointerDown, true);
@@ -405,14 +450,28 @@ export default function VoiceSettings() {
 	}, [micMenuOpen]);
 
 	useEffect(() => {
-		if (!polishMenuOpen) return;
+		if (!polishMenuOpen) {
+			polishOpenedFromKbdRef.current = false;
+			setPolishMenuKbdActive(false);
+			setPolishFocusedKey(null);
+			return;
+		}
+		const openedFromKbd = polishOpenedFromKbdRef.current;
 		const focusSelectedOption = () => {
-			const menu = polishMenuRef.current?.querySelector<HTMLElement>('[role="listbox"]');
+			const menu = polishListRef.current;
 			if (!menu) return;
 			const selected =
 				menu.querySelector<HTMLButtonElement>('button[role="option"][aria-selected="true"]') ??
 				menu.querySelector<HTMLButtonElement>('button[role="option"]');
-			selected?.focus();
+			const key = selected?.dataset.optionKey ?? null;
+			setPolishFocusedKey(key);
+			if (openedFromKbd) {
+				setPolishMenuKbdActive(true);
+				if (selected) {
+					scrollRowIntoView(menu, selected);
+					selected.focus({ preventScroll: true });
+				}
+			}
 		};
 		const frame = window.requestAnimationFrame(focusSelectedOption);
 		const onPointerDown = (event: PointerEvent) => {
@@ -421,7 +480,8 @@ export default function VoiceSettings() {
 			}
 		};
 		const onKeyDown = (event: KeyboardEvent) => {
-			const menu = polishMenuRef.current?.querySelector<HTMLElement>('[role="listbox"]');
+			if (event.isComposing || event.keyCode === 229) return;
+			const menu = polishListRef.current;
 			const options = menu ? [...menu.querySelectorAll<HTMLButtonElement>('button[role="option"]')] : [];
 			if (event.key === "Escape") {
 				event.preventDefault();
@@ -429,6 +489,10 @@ export default function VoiceSettings() {
 				setPolishMenuOpen(false);
 				setKbdActive(true);
 				focusSettingsStop(polishTriggerRef.current);
+				return;
+			}
+			if (event.key === "Tab") {
+				setPolishMenuOpen(false);
 				return;
 			}
 			if (!options.length) return;
@@ -441,7 +505,13 @@ export default function VoiceSettings() {
 				else if (event.key === "End") next = options.length - 1;
 				else if (event.key === "ArrowDown") next = curIdx < 0 ? 0 : (curIdx + 1) % options.length;
 				else if (event.key === "ArrowUp") next = curIdx <= 0 ? options.length - 1 : curIdx - 1;
-				options[next]?.focus();
+				const target = options[next];
+				if (target && menu) {
+					setPolishMenuKbdActive(true);
+					setPolishFocusedKey(target.dataset.optionKey ?? null);
+					scrollRowIntoView(menu, target);
+					target.focus({ preventScroll: true });
+				}
 			}
 		};
 		window.addEventListener("pointerdown", onPointerDown, true);
@@ -810,6 +880,9 @@ export default function VoiceSettings() {
 									onKeyDown={(event) => {
 										if (event.altKey && event.key === "ArrowDown" && installed && !micMenuOpen) {
 											event.preventDefault();
+											micOpenedFromKbdRef.current = true;
+											setMicMenuKbdActive(true);
+											setMicFocusedKey(currentMicId || "__default__");
 											void refreshDevices();
 											setMicMenuOpen(true);
 										}
@@ -818,8 +891,15 @@ export default function VoiceSettings() {
 										syncClickPointerState(event.detail);
 										if (!installed) return;
 										setPolishMenuOpen(false);
-										if (!micMenuOpen) void refreshDevices();
-										setMicMenuOpen(!micMenuOpen);
+										const opening = !micMenuOpen;
+										if (opening) {
+											const fromKbd = event.detail === 0;
+											micOpenedFromKbdRef.current = fromKbd;
+											setMicMenuKbdActive(fromKbd);
+											setMicFocusedKey(fromKbd ? currentMicId || "__default__" : null);
+											void refreshDevices();
+										}
+										setMicMenuOpen(opening);
 									}}
 								>
 									<span className="settings-voice-mic-label">{currentMicLabel}</span>
@@ -827,18 +907,28 @@ export default function VoiceSettings() {
 								</button>
 								{micMenuPresence.mounted && (
 									<div
-										className="settings-format-menu settings-voice-mic-menu"
+										className="tier-2-glass settings-format-menu settings-voice-mic-menu"
 										role="listbox"
 										aria-label="选择麦克风"
 										data-state={micMenuPresence.state}
-										ref={micMenuPresence.surfaceRef}
+										data-kbd-active={micMenuKbdActive && micFocusedKey !== null ? "true" : undefined}
+										ref={(node) => {
+											micMenuPresence.surfaceRef(node);
+											micListRef.current = node;
+										}}
 									>
 										<button
+											ref={(node) => {
+												if (node) micOptionRefs.current.set("__default__", node);
+												else micOptionRefs.current.delete("__default__");
+											}}
 											type="button"
 											role="option"
+											data-option-key="__default__"
 											disabled={controlsDisabled || !micMenuOpen}
 											className="settings-format-option"
 											aria-selected={!currentMicId}
+											onFocus={() => setMicFocusedKey("__default__")}
 											onClick={() => {
 												setMicMenuOpen(false);
 												focusSettingsStop(micTriggerRef.current);
@@ -857,11 +947,17 @@ export default function VoiceSettings() {
 											return (
 												<button
 													key={dev.id}
+													ref={(node) => {
+														if (node) micOptionRefs.current.set(dev.id, node);
+														else micOptionRefs.current.delete(dev.id);
+													}}
 													type="button"
 													role="option"
+													data-option-key={dev.id}
 													disabled={controlsDisabled || !micMenuOpen}
 													className="settings-format-option"
 													aria-selected={selected}
+													onFocus={() => setMicFocusedKey(dev.id)}
 													onClick={() => {
 														setMicMenuOpen(false);
 														focusSettingsStop(micTriggerRef.current);
@@ -877,6 +973,12 @@ export default function VoiceSettings() {
 												</button>
 											);
 										})}
+										<KbdFocusOverlay
+											containerRef={micListRef}
+											itemRefs={micOptionRefs}
+											targetId={micMenuOpen && micMenuKbdActive ? micFocusedKey : null}
+											style={kbdStyle}
+										/>
 									</div>
 								)}
 							</div>
@@ -996,6 +1098,13 @@ export default function VoiceSettings() {
 											) {
 												event.preventDefault();
 												setMicMenuOpen(false);
+												const selectedKey =
+													polishSetting === "auto"
+														? "auto"
+														: `${polishSetting.provider}/${polishSetting.modelId}`;
+												polishOpenedFromKbdRef.current = true;
+												setPolishMenuKbdActive(true);
+												setPolishFocusedKey(selectedKey);
 												setPolishMenuOpen(true);
 											}
 										}}
@@ -1003,7 +1112,18 @@ export default function VoiceSettings() {
 											syncClickPointerState(event.detail);
 											if (polishModelDisabled) return;
 											setMicMenuOpen(false);
-											setPolishMenuOpen((prev) => !prev);
+											const opening = !polishMenuOpen;
+											if (opening) {
+												const fromKbd = event.detail === 0;
+												const selectedKey =
+													polishSetting === "auto"
+														? "auto"
+														: `${polishSetting.provider}/${polishSetting.modelId}`;
+												polishOpenedFromKbdRef.current = fromKbd;
+												setPolishMenuKbdActive(fromKbd);
+												setPolishFocusedKey(fromKbd ? selectedKey : null);
+											}
+											setPolishMenuOpen(opening);
 										}}
 									>
 										<span className="settings-voice-polish-name">{currentPolishParts.name}</span>
@@ -1020,18 +1140,28 @@ export default function VoiceSettings() {
 									</button>
 									{polishMenuPresence.mounted && (
 										<div
-											className="settings-format-menu settings-voice-polish-menu"
+											className="tier-2-glass settings-format-menu settings-voice-polish-menu"
 											role="listbox"
 											aria-label="选择整理模型"
 											data-state={polishMenuPresence.state}
-											ref={polishMenuPresence.surfaceRef}
+											data-kbd-active={polishMenuKbdActive && polishFocusedKey !== null ? "true" : undefined}
+											ref={(node) => {
+												polishMenuPresence.surfaceRef(node);
+												polishListRef.current = node;
+											}}
 										>
 											<button
+												ref={(node) => {
+													if (node) polishOptionRefs.current.set("auto", node);
+													else polishOptionRefs.current.delete("auto");
+												}}
 												type="button"
 												role="option"
+												data-option-key="auto"
 												disabled={polishModelDisabled || !polishMenuOpen}
 												className="settings-format-option settings-voice-polish-option"
 												aria-selected={polishSetting === "auto"}
+												onFocus={() => setPolishFocusedKey("auto")}
 												onClick={() => {
 													setPolishMenuOpen(false);
 													focusSettingsStop(polishTriggerRef.current);
@@ -1059,18 +1189,25 @@ export default function VoiceSettings() {
 												<>
 													<div className="settings-voice-menu-divider" aria-hidden="true" />
 													{polishModels.map((opt) => {
+														const optKey = `${opt.provider}/${opt.modelId}`;
 														const selected =
 															polishSetting !== "auto" &&
 															polishSetting.provider === opt.provider &&
 															polishSetting.modelId === opt.modelId;
 														return (
 															<button
-																key={`${opt.provider}/${opt.modelId}`}
+																key={optKey}
+																ref={(node) => {
+																	if (node) polishOptionRefs.current.set(optKey, node);
+																	else polishOptionRefs.current.delete(optKey);
+																}}
 																type="button"
 																role="option"
+																data-option-key={optKey}
 																disabled={polishModelDisabled || !polishMenuOpen}
 																className="settings-format-option settings-voice-polish-option"
 																aria-selected={selected}
+																onFocus={() => setPolishFocusedKey(optKey)}
 																onClick={() => {
 																	setPolishMenuOpen(false);
 																	focusSettingsStop(polishTriggerRef.current);
@@ -1102,6 +1239,12 @@ export default function VoiceSettings() {
 													})}
 												</>
 											)}
+											<KbdFocusOverlay
+												containerRef={polishListRef}
+												itemRefs={polishOptionRefs}
+												targetId={polishMenuOpen && polishMenuKbdActive ? polishFocusedKey : null}
+												style={kbdStyle}
+											/>
 										</div>
 									)}
 								</div>

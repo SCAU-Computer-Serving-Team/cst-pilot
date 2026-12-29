@@ -48,6 +48,7 @@ export type Message = {
 	role: "user" | "assistant" | "toolResult" | "branchSummary" | "compactionSummary";
 	content: string | ContentPart[];
 	timestamp: number;
+	provider?: string;
 	clientMessageId?: string;
 	contentPending?: boolean;
 	work?: { startedAt: number; endedAt: number };

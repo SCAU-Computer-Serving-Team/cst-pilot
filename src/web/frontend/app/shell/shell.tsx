@@ -39,6 +39,7 @@ import {
 } from "../composer/draft-images";
 import { UserMessage } from "../conversation/user-message";
 import { apiJson, type ProviderStatus, sessionPath } from "../data/api";
+import { presentError } from "../data/error-presenter";
 import { enterEventStreamStandby } from "../data/event-stream";
 import { attachTelemetryHints } from "../data/telemetry-hints";
 import { outgoingFor, useMessageOutbox } from "../data/use-message-outbox";
@@ -657,26 +658,28 @@ export function Sidebar({
 						CST Pilot
 					</Link>
 					<div className="sidebar-brand-actions">
-						<button
-							ref={collapseButtonRef}
-							type="button"
-							className="btn-icon sidebar-icon"
-							aria-label="收起侧栏"
-							title="收起侧栏"
-							onClick={onCollapse}
-						>
-							<PanelLeft size={18} aria-hidden="true" />
-						</button>
-						<Link
-							className={`btn-icon sidebar-new ${!management.managing && location.pathname === "/" ? "is-home" : ""}`}
-							to={homeHref}
-							aria-label="新建对话"
-							title="新建对话"
-							viewTransition
-							onClick={onNavigate}
-						>
-							<SquarePen size={18} aria-hidden="true" />
-						</Link>
+						<ActionTooltip label="收起侧栏" placement="bottom">
+							<button
+								ref={collapseButtonRef}
+								type="button"
+								className="btn-icon sidebar-icon"
+								aria-label="收起侧栏"
+								onClick={onCollapse}
+							>
+								<PanelLeft size={18} aria-hidden="true" />
+							</button>
+						</ActionTooltip>
+						<ActionTooltip label="新建对话" placement="bottom">
+							<Link
+								className={`btn-icon sidebar-new ${!management.managing && location.pathname === "/" ? "is-home" : ""}`}
+								to={homeHref}
+								aria-label="新建对话"
+								viewTransition
+								onClick={onNavigate}
+							>
+								<SquarePen size={18} aria-hidden="true" />
+							</Link>
+						</ActionTooltip>
 					</div>
 				</div>
 
@@ -946,7 +949,7 @@ export function Sidebar({
 							</div>
 						</>
 					)}
-					{state.error && (
+					{state.error && presentError(state.error).kind !== "connection" && (
 						<p className="sidebar-error" role="alert">
 							{state.error}
 						</p>

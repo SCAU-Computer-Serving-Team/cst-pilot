@@ -100,15 +100,32 @@ test("tokens.css 注册全部 calc() 时长 @property 并包含减少动态与�
 	assert.ok(css.includes("@media (prefers-reduced-transparency: reduce)"), "缺少减少透明度降级媒体查询");
 	assert.ok(css.includes(":root[data-theme] {\n    --motion-scale: 0;"), "缺少高特异性减少动态 --motion-scale 归零");
 
+	const lightVars = parseCssBlock(css, ':root,\n:root[data-theme="light"]');
 	const darkVars = parseCssBlock(css, ':root[data-theme="dark"]');
+	assert.equal(rootVars.get("radius-composer"), "var(--radius-row)", "--radius-composer 应与 ZWAs1 8px 圆角一致");
+	assert.equal(lightVars.get("scrim-blur"), "blur(14px) saturate(1.05)", "--scrim-blur 应为 14px 对齐 storybook.html");
 	assert.equal(darkVars.get("overlay"), "var(--bg-glass)", "深色 --overlay 应使用 --bg-glass 避免与悬停底色冲突");
-	assert.match(
-		darkVars.get("glass-blur-2") ?? "",
-		/brightness\(/,
-		"深色 --glass-blur-2 需抑制高亮度底层透出，保持浮层深于分隔线与悬停底色",
-	);
+	assert.equal(darkVars.get("glass-blur-2"), undefined, "深色 --glass-blur-2 不应叠加多余 brightness() 暗滤镜");
+	assert.equal(darkVars.get("glass-blur-3"), undefined, "深色 --glass-blur-3 不应叠加多余 brightness() 暗滤镜");
 	const reducedTransparencyStart = css.indexOf("@media (prefers-reduced-transparency: reduce)");
 	const reducedTransparencyVars = parseCssBlock(css.slice(reducedTransparencyStart), ":root,\n  :root[data-theme]");
 	assert.equal(reducedTransparencyVars.get("glass-bg-2"), "var(--bg-glass)", "减少透明度降级应回退至 --bg-glass");
 	assert.equal(reducedTransparencyVars.get("glass-bg-3"), "var(--bg-glass)", "减少透明度弹窗降级应回退至 --bg-glass");
+});
+
+test("深色模式瞬态令牌与 storybook.html:237-264 精确对齐", () => {
+	const css = normalizeLf(readFileSync(resolve(appDir, "tokens.css"), "utf8"));
+	const darkVars = parseCssBlock(css, ':root[data-theme="dark"]');
+	assert.equal(darkVars.get("accent-solid-hover"), "#4E7AF7");
+	assert.equal(darkVars.get("border-focus"), "#505064");
+	assert.equal(darkVars.get("bg-hover"), "rgba(242, 242, 246, 0.06)");
+	assert.equal(darkVars.get("bg-active-press"), "rgba(242, 242, 246, 0.10)");
+	assert.equal(darkVars.get("running-glyph-target"), "#0D0D14");
+
+	const kbdCss = normalizeLf(readFileSync(resolve(appDir, "shell/kbd-focus.css"), "utf8"));
+	const kbdDark = parseCssBlock(kbdCss, ':root[data-theme="dark"]');
+	const kbdSystemStart = kbdCss.indexOf("@media (prefers-color-scheme: dark)");
+	const kbdSystemDark = parseCssBlock(kbdCss.slice(kbdSystemStart), ':root[data-theme="system"]');
+	assert.equal(kbdDark.get("kbd-bracket-color"), "rgba(242, 242, 246, 0.80)");
+	assert.equal(kbdSystemDark.get("kbd-bracket-color"), "rgba(242, 242, 246, 0.80)");
 });

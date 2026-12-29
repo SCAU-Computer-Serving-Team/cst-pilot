@@ -4,6 +4,7 @@ import { TranscriptDisclosure, type TranscriptFormat } from "../conversation/tra
 import type { PendingBitLocker } from "../data/bitlocker-state";
 import { CodeBlock } from "../shell/code-block";
 import { IconSwap } from "../shell/icon-swap";
+import { ActionTooltip } from "../shell/tooltip-group";
 import { useCopyFeedback } from "../shell/use-copy-feedback";
 import type { SpecialStatus, SpecialToolCall, SpecialToolView } from "./special-tool-data";
 
@@ -32,21 +33,22 @@ export function CopyButton({ value, label, compact = false }: { value: string; l
 	const iconSize = compact ? 14 : 16;
 	return (
 		<>
-			<button
-				type="button"
-				className={`btn-icon${compact ? " xs-24" : ""} special-tool-copy-btn`}
-				aria-label={status === "copied" ? "已复制" : label}
-				title={status === "copied" ? "已复制" : label}
-				data-copied={status === "copied" || undefined}
-				onClick={() => void copy(value)}
-			>
-				<IconSwap
-					active={status === "copied"}
-					size={iconSize}
-					idle={<Copy size={iconSize} aria-hidden="true" />}
-					swapped={<Check size={iconSize} aria-hidden="true" />}
-				/>
-			</button>
+			<ActionTooltip label={status === "copied" ? "已复制" : label}>
+				<button
+					type="button"
+					className={`btn-icon${compact ? " xs-24" : ""} special-tool-copy-btn`}
+					aria-label={status === "copied" ? "已复制" : label}
+					data-copied={status === "copied" || undefined}
+					onClick={() => void copy(value)}
+				>
+					<IconSwap
+						active={status === "copied"}
+						size={iconSize}
+						idle={<Copy size={iconSize} aria-hidden="true" />}
+						swapped={<Check size={iconSize} aria-hidden="true" />}
+					/>
+				</button>
+			</ActionTooltip>
 			<output className={status === "error" ? "special-tool-copy-error" : "visually-hidden"}>
 				{status === "copied" ? "已复制" : status === "error" ? "复制失败，请手动选择复制" : ""}
 			</output>

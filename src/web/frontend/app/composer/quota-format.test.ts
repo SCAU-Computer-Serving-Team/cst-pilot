@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { formatQuotaBalance, quotaProviders } from "./quota-format.ts";
 
-test("CSTOA 使用额度点，0 为真实有效值", () => {
+test("CSTOA 使用积分，0 为真实有效值", () => {
 	assert.equal(
 		formatQuotaBalance({ provider: "cstoa", supported: true, balance: 12345, unit: "credit" }),
-		"12,345 额度点",
+		"12,345 积分",
 	);
-	assert.equal(formatQuotaBalance({ provider: "cstoa", supported: true, balance: 0, unit: "credit" }), "0 额度点");
+	assert.equal(formatQuotaBalance({ provider: "cstoa", supported: true, balance: 0, unit: "credit" }), "0 积分");
 	assert.equal(quotaProviders.has("cstoa"), true);
 });
 

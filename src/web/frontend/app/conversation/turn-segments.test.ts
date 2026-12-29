@@ -252,6 +252,15 @@ test("同轮多条 codemode 间穿插 pwsh/read 等普通可折叠工具时仍�
 	}
 });
 
+test("空过程且仅含报错的轮次启用 omitEmptyLeadingProcess 时不注入顶部已完成分割行", () => {
+	assert.deepEqual(turnSegments([], { omitEmptyLeadingProcess: true }), []);
+	const withThinking = turnSegments(partsOf([{ type: "thinking", thinking: "排查原因" }]), {
+		omitEmptyLeadingProcess: true,
+	});
+	assert.equal(withThinking.length, 1);
+	assert.equal(withThinking[0]?.kind, "process");
+});
+
 test("空过程段（例如无思考无工具的失败轮次或纯正文轮次）不可折叠展开", () => {
 	const emptyProcess = turnSegments([]);
 	assert.equal(emptyProcess.length, 1);

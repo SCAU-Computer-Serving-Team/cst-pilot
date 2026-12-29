@@ -6,6 +6,8 @@ import {
 	ChevronRight,
 	ChevronsDownUp,
 	ChevronsUpDown,
+	CircleAlert,
+	Copy,
 	CornerUpLeft,
 	GitBranch,
 	HardDrive,
@@ -14,6 +16,7 @@ import {
 	PencilLine,
 	Search,
 	Sparkles,
+	Tag,
 	User,
 	Wrench,
 	X,
@@ -24,26 +27,33 @@ import { draftKey } from "../composer/drafts";
 import { apiJson, sessionPath } from "../data/api";
 import { invalidateCachedSessionDetail, useSessionTitle, useSessionTree } from "../data/web-state";
 import { focusableElements, resolveDialogTabTarget } from "../shell/dialog-focus";
+import { IconSwap } from "../shell/icon-swap";
 import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
 import { isNavigationKeyEvent, scrollRowIntoView } from "../shell/keyboard-navigation";
 import { Notification } from "../shell/notification";
 import { usePanelDismiss } from "../shell/panel-dismiss";
 import { useSmoothWheel } from "../shell/smooth-wheel";
+import { ActionTooltip } from "../shell/tooltip-group";
 import { usePresenceExit } from "../shell/use-presence-exit";
 import { SidebarHeaderToggle, useWorkspaceShell } from "../shell/workspace-shell-context";
 import { branchSummaryHref } from "../tree/branch-summary";
 import {
 	applyFold,
+	applyTreeLabelOverrides,
 	buildVisibleTree,
 	collectToolCalls,
+	entryCopyText,
 	foldable,
+	LABEL_MAX_LENGTH,
 	layoutTree,
 	loadViewFilter,
 	matchesSearch,
 	type RowText,
+	resolveVisibleLeafId,
 	rowText,
 	saveViewFilter,
 	slotMark,
+	type TreeNode,
 	type TreeRow,
 	VIEW_FILTERS,
 	type ViewFilter,
@@ -105,13 +115,42 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 	// 键盘光标在三个选项间的位置；对话框打开时重置。
 	const [choiceIndex, setChoiceIndex] = useState(0);
 	const choiceDialogRef = useRef<HTMLDivElement>(null);
+	const [labelOverrides, setLabelOverrides] = useState<Map<string, string | null>>(() => new Map());
+	const [editingLabel, setEditingLabel] = useState<{ entryId: string; initial: string } | null>(null);
+	const labelPresence = usePresenceExit(editingLabel);
+	const [labelDraft, setLabelDraft] = useState("");
+	const [labelSaving, setLabelSaving] = useState(false);
+	const [labelError, setLabelError] = useState("");
+	const labelDialogRef = useRef<HTMLDivElement>(null);
+	const labelInputRef = useRef<HTMLInputElement>(null);
+	const [copiedRowId, setCopiedRowId] = useState<string | null>(null);
+	const copyResetTimerRef = useRef<number | null>(null);
 	const shell = useWorkspaceShell();
 	useEffect(() => {
 		if (!shell?.appActive) return;
 		setChoice("");
+		setEditingLabel(null);
 		setFilterOpen(false);
 	}, [shell?.appActive]);
+	useEffect(() => {
+		return () => {
+			if (copyResetTimerRef.current !== null) {
+				window.clearTimeout(copyResetTimerRef.current);
+				copyResetTimerRef.current = null;
+			}
+		};
+	}, []);
+	useEffect(() => {
+		if (!preview && live.tree) {
+			setLabelOverrides((current) => (current.size ? new Map() : current));
+		}
+	}, [live.tree, preview]);
 	const [toast, setToast] = useState("");
+	const [toastKey, setToastKey] = useState(0);
+	const showToast = useCallback((message: string) => {
+		setToast(message);
+		setToastKey((n) => n + 1);
+	}, []);
 	const [actionError, setActionError] = useState("");
 	// 未指定条目时跟随当前叶；带 ?focus= 时自动定位目标节点。
 	const [cursorId, setCursorId] = useState<string | null>(() => focusParam);
@@ -139,10 +178,10 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 	const selectRow = useCallback(
 		(id: string) => {
 			if (preview || jumpingRef.current) return;
-			if (id === leafId) setToast("你已经在本消息处");
+			if (id === leafId) showToast("你已经在本消息处");
 			else setChoice(id);
 		},
-		[preview, leafId],
+		[preview, leafId, showToast],
 	);
 	const jumpRevision = useRef(0);
 	const jumpingRef = useRef(false);
@@ -279,10 +318,14 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 			}
 		};
 	}, [choice]);
-	const toolCalls = useMemo(() => collectToolCalls(tree ?? []), [tree]);
+	const effectiveTree = useMemo(
+		() => (tree ? applyTreeLabelOverrides(tree, labelOverrides) : undefined),
+		[tree, labelOverrides],
+	);
+	const toolCalls = useMemo(() => collectToolCalls(effectiveTree ?? []), [effectiveTree]);
 	const allRows = useMemo(
-		() => layoutTree(buildVisibleTree(tree ?? [], leafId, filter), leafId),
-		[tree, leafId, filter],
+		() => layoutTree(buildVisibleTree(effectiveTree ?? [], leafId, filter), leafId),
+		[effectiveTree, leafId, filter],
 	);
 	// 行文案预计算：搜索过滤与渲染复用，避免每次输入都重算整棵树的文案。
 	const rowTexts = useMemo(
@@ -294,12 +337,162 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 		if (!query.trim()) return foldResult.visible;
 		return allRows.filter((row) => matchesSearch(row.node, rowTexts.get(row.node.entry.id)!, query));
 	}, [allRows, foldResult, query, rowTexts]);
-	const leafIndex = useMemo(() => rows.findIndex((row) => row.node.entry.id === leafId), [rows, leafId]);
-	const resolvedCursor = visibleTreeCursor(allRows, rows, cursorId ?? leafId);
+	const filterLeafId = useMemo(
+		() => resolveVisibleLeafId(effectiveTree ?? [], allRows, leafId),
+		[effectiveTree, allRows, leafId],
+	);
+	const activeLeafId = useMemo(() => {
+		if (query.trim()) {
+			return filterLeafId && rows.some((row) => row.node.entry.id === filterLeafId) ? filterLeafId : null;
+		}
+		return resolveVisibleLeafId(effectiveTree ?? [], rows, leafId);
+	}, [effectiveTree, rows, leafId, filterLeafId, query]);
+	const leafIndex = useMemo(
+		() => (activeLeafId ? rows.findIndex((row) => row.node.entry.id === activeLeafId) : -1),
+		[rows, activeLeafId],
+	);
+	const resolvedCursor = visibleTreeCursor(allRows, rows, cursorId ?? activeLeafId ?? leafId);
 	const cursorIndex = resolvedCursor >= 0 ? resolvedCursor : leafIndex >= 0 ? leafIndex : rows.length - 1;
-	const overlayBlocked = !!choice || filterOpen || !!shell?.appActive || !!shell?.overlay;
+	const overlayBlocked = !!choice || !!editingLabel || filterOpen || !!shell?.appActive || !!shell?.overlay;
 	const targetId = kbdActive && !overlayBlocked ? (rows[cursorIndex]?.node.entry.id ?? null) : null;
 	usePointerMutex(targetId !== null, clearKeyboard);
+
+	const openLabelEditor = useCallback((node: TreeNode) => {
+		const initial = node.label ?? "";
+		setLabelDraft(initial);
+		setLabelError("");
+		setLabelSaving(false);
+		setEditingLabel({ entryId: node.entry.id, initial });
+	}, []);
+
+	const closeLabelEditor = useCallback(() => {
+		if (labelSaving) return;
+		setEditingLabel(null);
+		setLabelError("");
+	}, [labelSaving]);
+
+	const saveLabel = useCallback(async () => {
+		if (!editingLabel || labelSaving) return;
+		const trimmed = labelDraft.trim();
+		if (Array.from(trimmed).length > LABEL_MAX_LENGTH) {
+			setLabelError(`节点标记不能超过 ${LABEL_MAX_LENGTH} 个字符`);
+			return;
+		}
+		const nextLabel = trimmed.length > 0 ? trimmed : null;
+		if (preview) {
+			setLabelOverrides((current) => {
+				const next = new Map(current);
+				next.set(editingLabel.entryId, nextLabel);
+				return next;
+			});
+			setEditingLabel(null);
+			showToast(nextLabel ? "已更新节点标记" : "已清除节点标记");
+			return;
+		}
+		if (!sessionId) return;
+		setLabelSaving(true);
+		setLabelError("");
+		try {
+			const res = await apiJson<{ ok: boolean; entryId: string; label: string | null }>(
+				sessionPath(sessionId, "/tree/label"),
+				{
+					method: "POST",
+					body: { entryId: editingLabel.entryId, label: nextLabel },
+				},
+			);
+			const confirmed = res.label ?? null;
+			setLabelOverrides((current) => {
+				const next = new Map(current);
+				next.set(editingLabel.entryId, confirmed);
+				return next;
+			});
+			setEditingLabel(null);
+			showToast(confirmed ? "已更新节点标记" : "已清除节点标记");
+			void refresh();
+		} catch (cause) {
+			setLabelError(cause instanceof Error ? cause.message : "节点标记保存未完成，请重试");
+		} finally {
+			setLabelSaving(false);
+		}
+	}, [editingLabel, labelDraft, labelSaving, preview, sessionId, showToast, refresh]);
+
+	const copyRowContent = useCallback(
+		async (node: TreeNode) => {
+			const content = entryCopyText(node, toolCalls);
+			try {
+				await navigator.clipboard.writeText(content);
+				setCopiedRowId(node.entry.id);
+				if (copyResetTimerRef.current !== null) window.clearTimeout(copyResetTimerRef.current);
+				copyResetTimerRef.current = window.setTimeout(() => {
+					copyResetTimerRef.current = null;
+					setCopiedRowId(null);
+				}, 1800);
+				showToast("已复制节点内容");
+			} catch {
+				showToast("无法复制，请检查浏览器权限");
+			}
+		},
+		[toolCalls, showToast],
+	);
+
+	// 编辑节点标记弹窗焦点管理与 Esc/Tab 拦截。
+	const labelSavingRef = useRef(labelSaving);
+	labelSavingRef.current = labelSaving;
+	useLayoutEffect(() => {
+		if (!editingLabel) return;
+		const previous = document.activeElement;
+		const list = listRef.current;
+		const input = labelInputRef.current;
+		if (input) {
+			input.focus({ preventScroll: true });
+			input.select();
+		}
+		const onKey = (event: KeyboardEvent) => {
+			const dialog = labelDialogRef.current;
+			if (
+				!dialog ||
+				dialog.closest("[inert]") ||
+				event.defaultPrevented ||
+				event.isComposing ||
+				event.keyCode === 229
+			) {
+				return;
+			}
+			if (event.key === "Escape") {
+				event.preventDefault();
+				if (!labelSavingRef.current) setEditingLabel(null);
+				return;
+			}
+			if (event.key === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey) {
+				const items = focusableElements(dialog);
+				const active =
+					document.activeElement instanceof HTMLElement && dialog.contains(document.activeElement)
+						? document.activeElement
+						: null;
+				const target = resolveDialogTabTarget(items, active, event.shiftKey);
+				if (target) {
+					event.preventDefault();
+					if (target === "dialog") dialog.focus();
+					else target.focus();
+				}
+			}
+		};
+		window.addEventListener("keydown", onKey, true);
+		return () => {
+			window.removeEventListener("keydown", onKey, true);
+			if (document.querySelector("dialog[open], .standby-scrim, .palette-scrim")) return;
+			if (
+				previous instanceof HTMLElement &&
+				previous !== document.body &&
+				previous.isConnected &&
+				!previous.closest("[inert]")
+			) {
+				previous.focus({ preventScroll: true });
+			} else if (list?.isConnected && !list.closest("[inert]")) {
+				list.focus({ preventScroll: true });
+			}
+		};
+	}, [editingLabel]);
 	const [narrowViewport, setNarrowViewport] = useState(
 		() =>
 			typeof window !== "undefined" &&
@@ -430,14 +623,14 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 			const row = rowRefs.current.get(targetId);
 			if (row) scrollRowIntoView(list, row);
 			initialLeafScrolled.current = true;
-		} else if (!initialLeafScrolled.current && leafId && leafIndex >= 0) {
-			const leaf = rowRefs.current.get(leafId);
+		} else if (!initialLeafScrolled.current && activeLeafId && leafIndex >= 0) {
+			const leaf = rowRefs.current.get(activeLeafId);
 			if (leaf) {
 				scrollRowIntoView(list, leaf);
 				initialLeafScrolled.current = true;
 			}
 		}
-	}, [targetId, cursorIndex, leafId, leafIndex]);
+	}, [targetId, cursorIndex, activeLeafId, leafIndex]);
 
 	function toggleFold(row: TreeRow) {
 		const id = row.node.entry.id;
@@ -470,19 +663,28 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 				</button>
 			</header>
 			{(error || actionError) && (
-				<div className="connection-banner tree-error-banner" role="alert">
-					<span>{actionError || error}</span>
-					<button
-						type="button"
-						className="btn-ghost tree-retry-button"
-						onClick={() => {
-							setActionError("");
-							void refresh();
-						}}
-					>
-						重试
-					</button>
-				</div>
+				<Notification
+					className="tree-toast"
+					label="分支树提示"
+					kind="danger"
+					duration={actionError && !error ? 3200 : 0}
+					onDismiss={actionError && !error ? () => setActionError("") : undefined}
+				>
+					<CircleAlert size={16} aria-hidden="true" />
+					<span className="notification-message">{actionError || error}</span>
+					{error && (
+						<button
+							type="button"
+							className="btn-ghost notice-action"
+							onClick={() => {
+								setActionError("");
+								void refresh();
+							}}
+						>
+							重试
+						</button>
+					)}
+				</Notification>
 			)}
 			<div className="tree-toolbar">
 				<div className="tree-search">
@@ -547,24 +749,28 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 					</Select.Popover>
 				</Select>
 				<span className="tree-toolbar-spacer" />
-				<button
-					type="button"
-					className="btn-ghost tree-toolbar-button"
-					title="全部展开"
-					onClick={() => setFolded(new Set())}
-				>
-					<ChevronsUpDown size={16} aria-hidden="true" />
-					全部展开
-				</button>
-				<button
-					type="button"
-					className="btn-ghost tree-toolbar-button"
-					title="全部折叠"
-					onClick={() => setFolded(new Set(foldableRows.map((row) => row.node.entry.id)))}
-				>
-					<ChevronsDownUp size={16} aria-hidden="true" />
-					全部折叠
-				</button>
+				<ActionTooltip label="全部展开">
+					<button
+						type="button"
+						className="btn-ghost tree-toolbar-button"
+						aria-label="全部展开"
+						onClick={() => setFolded(new Set())}
+					>
+						<ChevronsUpDown size={16} aria-hidden="true" />
+						全部展开
+					</button>
+				</ActionTooltip>
+				<ActionTooltip label="全部折叠">
+					<button
+						type="button"
+						className="btn-ghost tree-toolbar-button"
+						aria-label="全部折叠"
+						onClick={() => setFolded(new Set(foldableRows.map((row) => row.node.entry.id)))}
+					>
+						<ChevronsDownUp size={16} aria-hidden="true" />
+						全部折叠
+					</button>
+				</ActionTooltip>
 				<span className="tree-counter">
 					{leafIndex >= 0 ? leafIndex + 1 : "–"} / {rows.length} 条
 				</span>
@@ -589,6 +795,8 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 						const text = rowTexts.get(id)!;
 						const summary = row.node.entry.type === "branch_summary";
 						const isFolded = folded.has(id) && foldable(row);
+						const isCurrentLeaf = id === activeLeafId;
+						const isCopied = copiedRowId === id;
 						return (
 							<li
 								key={id}
@@ -597,7 +805,7 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 									else rowRefs.current.delete(id);
 								}}
 								tabIndex={index === cursorIndex ? 0 : -1}
-								className={`tree-row tree-row-${text.kind} ${id === leafId ? "tree-row-current" : ""}`}
+								className={`tree-row tree-row-${text.kind} ${isCurrentLeaf ? "tree-row-current" : ""}`}
 								onFocus={(event) => {
 									if (event.target !== event.currentTarget) {
 										clearKeyboard();
@@ -636,6 +844,11 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 								>
 									{text.text}
 								</span>
+								{row.node.label && (
+									<span className="tree-label-badge" title={row.node.label}>
+										{row.node.label}
+									</span>
+								)}
 								{foldable(row) && (
 									<button
 										type="button"
@@ -660,7 +873,41 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 										)}
 									</button>
 								)}
-								{id === leafId && <span className="tree-current">当前位置</span>}
+								<span className="tree-row-actions">
+									<ActionTooltip label="编辑节点标记">
+										<button
+											type="button"
+											className="btn-icon xs-24 tree-row-action"
+											aria-label="编辑节点标记"
+											onClick={(event) => {
+												event.stopPropagation();
+												openLabelEditor(row.node);
+											}}
+										>
+											<Tag size={14} aria-hidden="true" />
+										</button>
+									</ActionTooltip>
+									<ActionTooltip label={isCopied ? "已复制" : "复制"}>
+										<button
+											type="button"
+											className="btn-icon xs-24 tree-row-action"
+											data-copied={isCopied || undefined}
+											aria-label={isCopied ? "已复制" : "复制节点内容"}
+											onClick={(event) => {
+												event.stopPropagation();
+												void copyRowContent(row.node);
+											}}
+										>
+											<IconSwap
+												active={isCopied}
+												size={14}
+												idle={<Copy size={14} aria-hidden="true" />}
+												swapped={<Check size={14} aria-hidden="true" />}
+											/>
+										</button>
+									</ActionTooltip>
+								</span>
+								{isCurrentLeaf && <span className="tree-current">当前位置</span>}
 							</li>
 						);
 					})
@@ -743,12 +990,93 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 					</div>
 				</div>
 			)}
+			{labelPresence.mounted && (
+				<div
+					ref={labelPresence.surfaceRef}
+					className="summary-layer"
+					data-state={labelPresence.state}
+					data-exiting={labelPresence.exiting ? "true" : undefined}
+					inert={labelPresence.exiting || undefined}
+					aria-hidden={labelPresence.exiting || undefined}
+				>
+					<div
+						className={
+							labelPresence.exiting
+								? "summary-backdrop tier-3-scrim"
+								: "summary-scrim summary-backdrop tier-3-scrim"
+						}
+						role="none"
+						onMouseDown={labelPresence.exiting ? undefined : closeLabelEditor}
+					/>
+					<div
+						ref={labelDialogRef}
+						tabIndex={labelPresence.exiting ? undefined : -1}
+						className="summary-dialog tree-label-dialog tier-3-dialog"
+						role="dialog"
+						aria-modal="true"
+						aria-labelledby="tree-label-title"
+						onMouseDown={(event) => event.stopPropagation()}
+					>
+						<form
+							className="tree-label-form"
+							onSubmit={(event) => {
+								event.preventDefault();
+								if (!labelPresence.exiting) void saveLabel();
+							}}
+						>
+							<h2 id="tree-label-title" className="tree-label-title">
+								编辑节点标记
+							</h2>
+							<input
+								ref={labelInputRef}
+								type="text"
+								className="tree-label-input"
+								aria-label="节点标记"
+								placeholder="输入节点标记，留空可清除"
+								maxLength={LABEL_MAX_LENGTH}
+								value={labelDraft}
+								disabled={labelSaving}
+								onChange={(event) => {
+									setLabelDraft(event.target.value);
+									if (labelError) setLabelError("");
+								}}
+								onKeyDown={(event) => {
+									if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+									if (event.key === "Escape") {
+										event.preventDefault();
+										closeLabelEditor();
+									}
+								}}
+							/>
+							{labelError && (
+								<p className="tree-label-error" role="alert">
+									{labelError}
+								</p>
+							)}
+							<div className="tree-label-actions">
+								<button
+									type="button"
+									className="tier-1-btn-outline"
+									disabled={labelSaving}
+									onClick={closeLabelEditor}
+								>
+									取消
+								</button>
+								<button type="submit" className="tier-1-btn-primary" disabled={labelSaving}>
+									{labelSaving ? "保存中…" : "保存"}
+								</button>
+							</div>
+						</form>
+					</div>
+				</div>
+			)}
 			{toast && (
 				<Notification
-					key={toast}
+					key={toastKey}
 					className="tree-toast"
 					label="消息提示"
 					duration={2600}
+					lifetimeKey={toastKey}
 					onDismiss={() => setToast("")}
 				>
 					<Info size={16} aria-hidden="true" />

@@ -611,7 +611,7 @@ export default function CaptureSettings() {
 												formatListRef.current = node;
 												formatMenuPresence.surfaceRef(node);
 											}}
-											className="settings-format-menu"
+											className="tier-2-glass settings-format-menu"
 											data-state={formatMenuPresence.state}
 											data-kbd-active={formatMenuKbd && formatFocusedId ? "true" : undefined}
 											inert={formatMenuPresence.exiting || undefined}

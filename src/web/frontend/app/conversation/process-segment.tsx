@@ -78,6 +78,7 @@ export function ProcessSegment({
 	live,
 	label,
 	waiting,
+	workingEnter = false,
 	results,
 	format,
 	forceOpen = false,
@@ -87,6 +88,7 @@ export function ProcessSegment({
 	live: boolean;
 	label: string;
 	waiting: boolean;
+	workingEnter?: boolean;
 	results: Map<string, Map<string, Message>>;
 	format?: TranscriptFormat;
 	forceOpen?: boolean;
@@ -163,7 +165,11 @@ export function ProcessSegment({
 	// 交互模式保持同一 `.turn-process` 根容器与 `<RunningLight>` 实例，避免首次到达思考/工具时卸载重挂并重放 part-in 闪烁。
 	const bodyOpen = expandable ? open : waiting;
 	return (
-		<div className="turn-process" data-expanded={expandable && open ? "true" : undefined}>
+		<div
+			className="turn-process"
+			data-expanded={expandable && open ? "true" : undefined}
+			data-working-enter={workingEnter ? "true" : undefined}
+		>
 			<button
 				type="button"
 				className={`turn-process-head${expandable ? "" : " turn-process-head--static"}`}

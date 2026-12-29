@@ -42,6 +42,7 @@ export class HardwareSamplingSources {
 type SamplingMessage = { source: string; expiresAt: number | null } | { request: true };
 
 const sampling = new HardwareSamplingSources();
+const activeHardwareSamplingSessions = new Set<string>();
 const listeners = new Set<(active: boolean) => void>();
 let notifiedActive = false;
 let channel: BroadcastChannel | null | undefined;
@@ -110,7 +111,7 @@ export function isSoftwareWebGlRenderer(renderer: unknown, vendor?: unknown): bo
 }
 
 /** Publish this tab's sampling state without changing any other tab's lease. */
-export function setHardwareSamplingActive(active: boolean): void {
+function setHardwareSamplingActive(active: boolean): void {
 	if (typeof window === "undefined" || sampling.local === active) return;
 	sampling.local = active;
 	connectSamplingChannel();
@@ -118,6 +119,32 @@ export function setHardwareSamplingActive(active: boolean): void {
 	heartbeat = active && channel ? window.setInterval(() => announceSampling(true), SAMPLING_HEARTBEAT_MS) : undefined;
 	announceSampling(active);
 	notifySampling();
+}
+
+/** 按会话维度登记 sys(gpu)/sys(sensor) 硬件采样状态，切回主页卸载对话组件时不丢失后台运行中会话的 0 FPS 停帧门控。 */
+export function setSessionHardwareSampling(sessionId: string, active: boolean): void {
+	if (!sessionId) return;
+	if (active) activeHardwareSamplingSessions.add(sessionId);
+	else activeHardwareSamplingSessions.delete(sessionId);
+	setHardwareSamplingActive(activeHardwareSamplingSessions.size > 0);
+}
+
+/** 根据最新会话运行态清理已结束或已删除会话的硬件采样租约。 */
+export function reconcileHardwareSamplingSessions(runningSessionIds: ReadonlySet<string>): void {
+	let changed = false;
+	for (const id of activeHardwareSamplingSessions) {
+		if (!runningSessionIds.has(id)) {
+			activeHardwareSamplingSessions.delete(id);
+			changed = true;
+		}
+	}
+	if (changed) {
+		setHardwareSamplingActive(activeHardwareSamplingSessions.size > 0);
+	}
+}
+
+export function activeHardwareSamplingSessionCount(): number {
+	return activeHardwareSamplingSessions.size;
 }
 
 export function subscribeHardwareSampling(onChange: (active: boolean) => void): () => void {

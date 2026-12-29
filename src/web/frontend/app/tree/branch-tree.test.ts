@@ -2,13 +2,17 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
 	applyFold,
+	applyTreeLabelOverrides,
 	buildVisibleTree,
 	collectToolCalls,
+	entryCopyText,
 	foldable,
 	layoutTree,
 	matchesSearch,
+	resolveVisibleLeafId,
 	rowText,
 	slotMark,
+	stripMarkdownSummary,
 	type TreeEntry,
 	type TreeNode,
 	visibleByDefault,
@@ -209,4 +213,54 @@ test("hidden custom_message is treated as settings entry and labeled clearly for
 	assert.equal(visibleByFilter(node(hiddenEnv), "all"), true);
 	assert.equal(visibleByFilter(node(visibleCustom), "default"), true);
 	assert.ok(rowText(node(hiddenEnv), new Map()).text.startsWith("[环境信息] "));
+});
+
+test("leafId 指向被默认过滤隐藏的节点时沿父链回溯到最近可见祖先", () => {
+	const raw: TreeNode[] = [
+		node(user("u1", "开场"), [
+			node(assistant("a1", "第一轮结论"), [
+				node(entry("m1", { parentId: "a1", type: "model_change", modelId: "deepseek-chat" }), [
+					node(entry("t1", { parentId: "m1", type: "thinking_level_change", thinkingLevel: "high" })),
+				]),
+			]),
+		]),
+	];
+	const visibleRows = layoutTree(buildVisibleTree(raw, "t1", "default"), "t1");
+	assert.equal(visibleRows.length, 2);
+	assert.equal(resolveVisibleLeafId(raw, visibleRows, "t1"), "a1");
+	assert.equal(resolveVisibleLeafId(raw, visibleRows, "m1"), "a1");
+	assert.equal(resolveVisibleLeafId(raw, visibleRows, "a1"), "a1");
+
+	// 仅标记视图下无任何可见祖先时返回 null。
+	const labeledRows = layoutTree(buildVisibleTree(raw, "t1", "labeled-only"), "t1");
+	assert.equal(resolveVisibleLeafId(raw, labeledRows, "t1"), null);
+
+	// 覆盖节点标记后可实时进入「仅标记」视图。
+	const patched = applyTreeLabelOverrides(raw, new Map([["a1", "待复核"]]));
+	const patchedLabeled = layoutTree(buildVisibleTree(patched, "t1", "labeled-only"), "t1");
+	assert.deepEqual(
+		patchedLabeled.map((r) => [r.node.entry.id, r.node.label]),
+		[["a1", "待复核"]],
+	);
+	assert.equal(resolveVisibleLeafId(patched, patchedLabeled, "t1"), "a1");
+});
+
+test("单行摘要剥离原始 Markdown 语法同时保留普通标签括号与下划线标识符", () => {
+	assert.equal(
+		stripMarkdownSummary(
+			"## 诊断结论\n- **CPU** 与 __内存__ 正常，执行 `Get-Process` 查看 [报告](https://example.com)",
+		),
+		"诊断结论 CPU 与 内存 正常，执行 Get-Process 查看 报告",
+	);
+	assert.equal(
+		stripMarkdownSummary("```powershell\nGet-Disk\n```\n> 路径 `foo_bar_baz` 与 [可直接修] 说明"),
+		"Get-Disk 路径 foo_bar_baz 与 [可直接修] 说明",
+	);
+	assert.equal(
+		stripMarkdownSummary("| 项目 | 状态 |\n|---|---|\n| 磁盘 | ~~异常~~ 正常 |"),
+		"项目 状态 磁盘 异常 正常",
+	);
+	const mdAssistant = node(assistant("a-md", "### 摘要\n已确认 **网络正常**，见 `netsh` 输出"));
+	assert.equal(rowText(mdAssistant, new Map()).text, "摘要 已确认 网络正常，见 netsh 输出");
+	assert.equal(entryCopyText(mdAssistant, new Map()), "### 摘要\n已确认 **网络正常**，见 `netsh` 输出");
 });

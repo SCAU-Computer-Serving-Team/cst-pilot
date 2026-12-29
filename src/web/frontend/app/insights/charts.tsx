@@ -1,10 +1,12 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
+	InsightsContextBreakdown,
 	InsightsDailyTrendBucket,
 	InsightsDnaItem,
 	InsightsEvolutionStep,
 	InsightsHeatmapDay,
 } from "../data/insights-api";
+import { buildDeltaBarGradient, buildEvolutionTicks } from "./evolution-helpers";
 import { computeDailyTrendLayout, fmtDateMd, fmtDateSlash, fmtDeltaTokens, fmtTokens } from "./format";
 
 export type TrendMetric = "tokens" | "cache" | "points";
@@ -507,9 +509,11 @@ export const ActivityHeatmapChart = memo(function ActivityHeatmapChart({
 interface EvolutionChartProps {
 	evolution: InsightsEvolutionStep[];
 	mode: EvoMode;
+	dna?: InsightsDnaItem[];
+	breakdown?: InsightsContextBreakdown;
 }
 
-export const EvolutionChart = memo(function EvolutionChart({ evolution, mode }: EvolutionChartProps) {
+export const EvolutionChart = memo(function EvolutionChart({ evolution, mode, dna, breakdown }: EvolutionChartProps) {
 	const evoStageRef = useRef<HTMLDivElement>(null);
 	const stageRectRef = useRef<{ left: number; width: number }>({ left: 0, width: 0 });
 	const [stageWidth, setStageWidth] = useState(0);
@@ -569,24 +573,13 @@ export const EvolutionChart = memo(function EvolutionChart({ evolution, mode }: 
 		return { evoMaxPosDelta: maxPos, evoMaxNegDelta: maxNeg };
 	}, [evolution]);
 
-	const evoTicks = useMemo(() => {
-		const n = evolution.length;
-		if (n === 0) return [];
-		if (n <= 6) {
-			return evolution.map((s, i) => ({
-				idx: i,
-				label: `第 ${s.turnNumber || s.stepIndex} 轮`,
-				compact: s.isCompaction,
-			}));
-		}
-		const idxs: number[] = [];
-		for (let k = 0; k < 6; k++) idxs.push(Math.round((k * (n - 1)) / 5));
-		return idxs.map((i) => ({
-			idx: i,
-			label: `第 ${evolution[i].turnNumber || evolution[i].stepIndex} 轮`,
-			compact: evolution[i].isCompaction,
-		}));
-	}, [evolution]);
+	const evoTicks = useMemo(() => buildEvolutionTicks(evolution), [evolution]);
+
+	const deltaYScale = useMemo(() => {
+		const pos = evoMaxPosDelta > 0 ? evoMaxPosDelta : 1;
+		const neg = evoMaxNegDelta > 0 ? evoMaxNegDelta : pos;
+		return { pos, neg };
+	}, [evoMaxPosDelta, evoMaxNegDelta]);
 
 	const applyPointerX = useCallback(
 		(clientX: number) => {
@@ -644,7 +637,7 @@ export const EvolutionChart = memo(function EvolutionChart({ evolution, mode }: 
 
 	return (
 		<div className="ci-evo-wrap">
-			<div className="ci-y-evo">
+			<div className="ci-y-evo" data-mode={mode}>
 				{mode === "total" ? (
 					<>
 						<span>{fmtTokens(evoMaxTotal)}</span>
@@ -653,9 +646,11 @@ export const EvolutionChart = memo(function EvolutionChart({ evolution, mode }: 
 					</>
 				) : (
 					<>
-						<span>{evoMaxPosDelta > 0 ? `+${fmtTokens(evoMaxPosDelta)}` : "0"}</span>
+						<span>+{fmtTokens(deltaYScale.pos)}</span>
+						<span>+{fmtTokens(deltaYScale.pos / 2)}</span>
 						<span>0</span>
-						<span>{evoMaxNegDelta > 0 ? `-${fmtTokens(evoMaxNegDelta)}` : "0"}</span>
+						<span>-{fmtTokens(deltaYScale.neg / 2)}</span>
+						<span>-{fmtTokens(deltaYScale.neg)}</span>
 					</>
 				)}
 			</div>
@@ -675,6 +670,12 @@ export const EvolutionChart = memo(function EvolutionChart({ evolution, mode }: 
 							onPointerMove={handlePointerMove}
 							onPointerLeave={clearEvoHover}
 						>
+							<div className="ci-evo-grid" data-show={mode === "delta" ? "true" : "false"} aria-hidden="true">
+								<span style={{ top: "24px" }} />
+								<span style={{ top: "54.25px" }} />
+								<span style={{ top: "114.75px" }} />
+								<span style={{ top: "145px" }} />
+							</div>
 							<div className="ci-zero-line" data-show={mode === "delta" ? "true" : "false"} />
 							{evolution.map((step, idx) => {
 								const isLast = idx === evolution.length - 1;
@@ -684,6 +685,7 @@ export const EvolutionChart = memo(function EvolutionChart({ evolution, mode }: 
 								let valTop = 0;
 								let valText = "";
 								let isDanger = false;
+								let compactTagTop: number | null = null;
 
 								if (mode === "total") {
 									const hPx =
@@ -705,18 +707,22 @@ export const EvolutionChart = memo(function EvolutionChart({ evolution, mode }: 
 									isDanger = step.isCompaction;
 								} else if (isNeg) {
 									const denom = Math.max(1, evoMaxNegDelta);
-									const hPx = Math.max(4, Math.round((Math.abs(step.deltaTokens) / denom) * 56));
+									const hPx = Math.max(4, Math.round((Math.abs(step.deltaTokens) / denom) * 42));
 									clipPath = `inset(60.5px 0px ${Math.max(0, 60.5 - hPx)}px 0px round 0px 0px 2px 2px)`;
 									barBg = "var(--status-danger)";
 									valTop = 36.5;
 									valText = fmtDeltaTokens(step.deltaTokens);
 									isDanger = true;
+									if (step.isCompaction) {
+										compactTagTop = 60.5 + hPx + 3;
+									}
 								} else if (step.deltaTokens > 0) {
 									const denom = Math.max(1, evoMaxPosDelta);
 									const hPx = Math.max(4, Math.round((step.deltaTokens / denom) * 56));
-									clipPath = `inset(${Math.max(0, 60.5 - hPx)}px 0px 60.5px 0px round 2px 2px 0px 0px)`;
-									barBg = isLast ? "var(--accent-solid)" : "var(--insight-bar-2)";
-									valTop = 60.5 - hPx - 24;
+									const topPx = Math.max(0, 60.5 - hPx);
+									clipPath = `inset(${topPx}px 0px 60.5px 0px round 2px 2px 0px 0px)`;
+									barBg = buildDeltaBarGradient(idx, topPx, 60.5, evolution, dna, breakdown);
+									valTop = topPx - 24;
 									valText = fmtDeltaTokens(step.deltaTokens);
 								} else {
 									clipPath = "inset(60.5px 0px 60.5px 0px)";
@@ -750,7 +756,21 @@ export const EvolutionChart = memo(function EvolutionChart({ evolution, mode }: 
 										>
 											{valText}
 										</span>
-										<div className="ci-evo-bar" style={{ clipPath, background: barBg }} />
+										<div
+											className="ci-evo-bar"
+											data-compaction-delta={
+												mode === "delta" && isNeg && step.isCompaction ? "true" : undefined
+											}
+											style={{ clipPath, background: barBg }}
+										/>
+										{compactTagTop !== null && (
+											<span
+												className="ci-evo-compact-tag"
+												style={{ transform: `translate3d(-50%, ${compactTagTop}px, 0)` }}
+											>
+												压缩回收 -{fmtTokens(Math.abs(step.deltaTokens))}
+											</span>
+										)}
 									</button>
 								);
 							})}
@@ -796,10 +816,16 @@ export const EvolutionChart = memo(function EvolutionChart({ evolution, mode }: 
 interface DnaStripProps {
 	dna: InsightsDnaItem[];
 	externalHotIndex: number | null;
+	expanded?: boolean;
 	onHoverChange?: (index: number | null) => void;
 }
 
-export const DnaStrip = memo(function DnaStrip({ dna, externalHotIndex, onHoverChange }: DnaStripProps) {
+export const DnaStrip = memo(function DnaStrip({
+	dna,
+	externalHotIndex,
+	expanded = false,
+	onHoverChange,
+}: DnaStripProps) {
 	const dnaBarRef = useRef<HTMLDivElement>(null);
 	const dnaTimerRef = useRef<number | null>(null);
 	const [localHoverIdx, setLocalHoverIdx] = useState<number | null>(null);
@@ -892,6 +918,7 @@ export const DnaStrip = memo(function DnaStrip({ dna, externalHotIndex, onHoverC
 				<div
 					ref={dnaBarRef}
 					className="ci-dna-bar"
+					data-expanded={expanded ? "true" : undefined}
 					style={dna.length > 80 ? { minWidth: `${dna.length * 5}px` } : undefined}
 					data-has-hover={activeHot !== null ? "true" : undefined}
 					onPointerLeave={hideDnaTip}

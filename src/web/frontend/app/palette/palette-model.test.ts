@@ -48,6 +48,8 @@ test("buildCommandEntries disables slash commands outside an active session and 
 			["打开设置", "Ctrl+,", false],
 		],
 	);
+	const exportCmd = inactive[0];
+	assert.equal(exportCmd?.icon, "file-down");
 	const aiRename = inactive[4];
 	assert.equal(aiRename?.group, "当前会话命令");
 	assert.equal(aiRename?.icon, "sparkles");

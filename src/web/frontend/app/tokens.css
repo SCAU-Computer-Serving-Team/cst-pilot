@@ -123,7 +123,7 @@
   --control-menu: var(--h-field);
 
   --radius-menu: var(--radius-row);
-  --radius-composer: var(--radius-special);
+  --radius-composer: var(--radius-row);
   --radius-card: var(--radius-special);
   --radius-panel: var(--radius-special);
 
@@ -280,10 +280,17 @@
   --glass-blur-3: blur(14px) saturate(1.05);
   --glass-shadow: inset 0 1px 0 0 var(--highlight-top), inset 0 0 0 1px var(--border-hairline), var(--craft-stack);
   --scrim-bg: var(--craft-scrim);
-  --scrim-blur: blur(18px) saturate(1.08);
+  --scrim-blur: blur(14px) saturate(1.05);
 
   --focus-shadow: 0 0 0 1px rgba(17, 17, 20, 0.03), 0 2px 8px 1px rgba(17, 17, 20, 0.055);
   --running-glyph-target: #FFFFFF;
+  --home-footnote-webgl: #4A4A52;
+  --bg-image-badge: rgba(17, 17, 20, 0.75);
+  --bg-image-badge-solid: #111114;
+  --context-cat-tools: var(--accent-solid);
+  --context-cat-dialog: #688FF8;
+  --context-cat-sys: #9776E5;
+  --context-cat-inject: #DF9520;
 
   /* 静态着色回退渐变（无 WebGL / 上下文丢失时保持 ≥4.5:1 对比度） */
   --home-fallback: linear-gradient(180deg, #1E2A6C 0%, #3B4EA8 35%, #6072AB 100%);
@@ -331,10 +338,10 @@
   --shadow-thumb: #00000066;
   --highlight-top: #FFFFFF1F;
 
-  --bg-hover: rgba(242, 242, 246, 0.055);
-  --bg-active-press: rgba(242, 242, 246, 0.095);
-  --border-focus: #4B4B5D;
-  --accent-solid-hover: #2E5CE6;
+  --bg-hover: rgba(242, 242, 246, 0.06);
+  --bg-active-press: rgba(242, 242, 246, 0.10);
+  --border-focus: #505064;
+  --accent-solid-hover: #4E7AF7;
   --status-success-tint: rgba(76, 195, 138, 0.16);
   --status-warning-tint: rgba(228, 162, 71, 0.16);
   --status-danger-hover: #CF363B;
@@ -346,8 +353,6 @@
   --status-danger-border: rgba(229, 72, 77, 0.44);
 
   --craft-glass-rgb: 30, 30, 40;
-  --glass-blur-2: blur(14px) saturate(1.10) brightness(0.25);
-  --glass-blur-3: blur(14px) saturate(1.05) brightness(0.35);
   --craft-bg-recess: rgba(0, 0, 0, 0.46);
   --craft-bg-thumb: #313140;
   --craft-scrim: rgba(9, 9, 13, 0.42);
@@ -356,8 +361,15 @@
   --craft-recess-shadow: inset 0 1.5px 3px rgba(0, 0, 0, 0.72), 0 1px 0 rgba(255, 255, 255, 0.07);
   --craft-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.10);
 
-  --focus-shadow: 0 0 0 1px rgba(242, 242, 246, 0.045), 0 2px 10px 1px rgba(242, 242, 246, 0.055);
-  --running-glyph-target: #060B0E;
+  --focus-shadow: 0 0 0 1px rgba(242, 242, 246, 0.05), 0 2px 10px 1px rgba(242, 242, 246, 0.06);
+  --running-glyph-target: #0D0D14;
+  --home-footnote-webgl: var(--text-secondary);
+  --bg-image-badge: rgba(17, 17, 20, 0.75);
+  --bg-image-badge-solid: #111114;
+  --context-cat-tools: var(--accent-solid);
+  --context-cat-dialog: #77B4FF;
+  --context-cat-sys: #9776E5;
+  --context-cat-inject: var(--status-warning);
 
   --home-fallback: linear-gradient(180deg, #1B223D 0%, #16161D 100%);
   --sky-fallback: linear-gradient(180deg, #4A5AA0 0%, #2D3664 55%, #16161D 100%);
@@ -406,10 +418,10 @@
     --shadow-thumb: #00000066;
     --highlight-top: #FFFFFF1F;
 
-    --bg-hover: rgba(242, 242, 246, 0.055);
-    --bg-active-press: rgba(242, 242, 246, 0.095);
-    --border-focus: #4B4B5D;
-    --accent-solid-hover: #2E5CE6;
+    --bg-hover: rgba(242, 242, 246, 0.06);
+    --bg-active-press: rgba(242, 242, 246, 0.10);
+    --border-focus: #505064;
+    --accent-solid-hover: #4E7AF7;
     --status-success-tint: rgba(76, 195, 138, 0.16);
     --status-warning-tint: rgba(228, 162, 71, 0.16);
     --status-danger-hover: #CF363B;
@@ -421,8 +433,6 @@
     --status-danger-border: rgba(229, 72, 77, 0.44);
 
     --craft-glass-rgb: 30, 30, 40;
-    --glass-blur-2: blur(14px) saturate(1.10) brightness(0.25);
-    --glass-blur-3: blur(14px) saturate(1.05) brightness(0.35);
     --craft-bg-recess: rgba(0, 0, 0, 0.46);
     --craft-bg-thumb: #313140;
     --craft-scrim: rgba(9, 9, 13, 0.42);
@@ -431,8 +441,15 @@
     --craft-recess-shadow: inset 0 1.5px 3px rgba(0, 0, 0, 0.72), 0 1px 0 rgba(255, 255, 255, 0.07);
     --craft-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.10);
 
-    --focus-shadow: 0 0 0 1px rgba(242, 242, 246, 0.045), 0 2px 10px 1px rgba(242, 242, 246, 0.055);
-    --running-glyph-target: #060B0E;
+    --focus-shadow: 0 0 0 1px rgba(242, 242, 246, 0.05), 0 2px 10px 1px rgba(242, 242, 246, 0.06);
+    --running-glyph-target: #0D0D14;
+    --home-footnote-webgl: var(--text-secondary);
+    --bg-image-badge: rgba(17, 17, 20, 0.75);
+    --bg-image-badge-solid: #111114;
+    --context-cat-tools: var(--accent-solid);
+    --context-cat-dialog: #77B4FF;
+    --context-cat-sys: #9776E5;
+    --context-cat-inject: var(--status-warning);
 
     --home-fallback: linear-gradient(180deg, #1B223D 0%, #16161D 100%);
     --sky-fallback: linear-gradient(180deg, #4A5AA0 0%, #2D3664 55%, #16161D 100%);

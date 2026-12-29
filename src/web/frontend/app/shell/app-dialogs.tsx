@@ -6,6 +6,7 @@ import { ErrorNotice } from "./error-notice";
 import { handleTextFieldVerticalArrow } from "./input-shortcuts";
 import { type DialogActionItem, KbdFocusOverlay, useDialogActionNav } from "./kbd-focus";
 import { readDurationMs, readEasing } from "./motion-tokens";
+import { formatTitleFailureDialogCopy, type TitleFailureModalState } from "./session-ai-rename";
 import { useWorkspaceShell } from "./workspace-shell-context";
 
 const RENAME_DIALOG_ACTIONS: readonly DialogActionItem[] = [
@@ -14,13 +15,6 @@ const RENAME_DIALOG_ACTIONS: readonly DialogActionItem[] = [
 ];
 
 const TITLE_FAILURE_DIALOG_ACTIONS: readonly DialogActionItem[] = [{ id: "ok", tone: "accent" }];
-
-export type TitleGenerationFailureItem = {
-	sessionId: string;
-	title: string;
-	reason: string;
-	automatic?: boolean;
-};
 
 /** 软件端通道接管（appActive）时立即同步关闭原生顶层 <dialog> 并卸载，避免盖在待机遮罩之上。 */
 export function useStandbyDialogClose(dialogRef: RefObject<HTMLDialogElement | null>, onDismiss: () => void): void {
@@ -410,10 +404,10 @@ export function SessionRenameDialog({
 }
 
 export function TitleGenerationFailureDialog({
-	failures,
+	state,
 	onClose,
 }: {
-	failures: readonly TitleGenerationFailureItem[];
+	state: TitleFailureModalState;
 	onClose: () => void;
 }) {
 	const dialog = useRef<HTMLDialogElement>(null);
@@ -432,16 +426,8 @@ export function TitleGenerationFailureDialog({
 		return () => restorePreviousFocus(element, previous);
 	}, []);
 
-	if (!failures.length) return null;
-	const single = failures.length === 1 ? failures[0]! : null;
-	const allAutomatic = failures.every((item) => item.automatic);
-	const heading = single
-		? single.automatic
-			? "自动命名失败"
-			: "AI 重命名失败"
-		: allAutomatic
-			? `${failures.length} 个会话自动命名失败`
-			: `${failures.length} 个会话 AI 重命名失败`;
+	if (!state.items.length) return null;
+	const copy = formatTitleFailureDialogCopy(state);
 
 	return createPortal(
 		<dialog
@@ -457,41 +443,32 @@ export function TitleGenerationFailureDialog({
 		>
 			<div className="dialog-title-row dialog-title-row--warning">
 				<TriangleAlert size={16} aria-hidden="true" />
-				<h2 id={titleId}>{heading}</h2>
+				<h2 id={titleId}>{copy.heading}</h2>
 			</div>
-			{single ? (
-				<>
-					{single.title.trim() && <p className="title-failure-session">{single.title.trim()}</p>}
-					<p id={descId} className="exit-description">
-						{single.reason}
-					</p>
-				</>
-			) : (
-				<>
-					<p id={descId} className="exit-description">
-						以下会话未能生成标题，已保留原标题：
-					</p>
-					<section
-						className="title-failure-list-region"
-						// biome-ignore lint/a11y/noNoninteractiveTabindex: 可滚动失败列表支持键盘聚焦与上下滚动浏览。
-						tabIndex={0}
-						aria-label="失败会话列表"
-						onKeyDown={(event) => {
-							if (event.key !== "Tab" && event.key !== "Escape") {
-								event.stopPropagation();
-							}
-						}}
-					>
-						<ul className="title-failure-list">
-							{failures.map((item) => (
-								<li key={`${item.sessionId}:${item.reason}`}>
-									<strong>{item.title.trim() || "新对话"}</strong>
-									<span>{item.reason}</span>
-								</li>
-							))}
-						</ul>
-					</section>
-				</>
+			<p id={descId} className="exit-description">
+				{copy.lead}
+			</p>
+			{copy.rows.length > 0 && (
+				<section
+					className="title-failure-list-region"
+					// biome-ignore lint/a11y/noNoninteractiveTabindex: 可滚动失败列表支持键盘聚焦与上下滚动浏览。
+					tabIndex={0}
+					aria-label="失败会话列表"
+					onKeyDown={(event) => {
+						if (event.key !== "Tab" && event.key !== "Escape") {
+							event.stopPropagation();
+						}
+					}}
+				>
+					<ul className="title-failure-list">
+						{copy.rows.map((item) => (
+							<li key={`${item.sessionId}:${item.reason}`}>
+								<strong>{item.title.trim() || "新对话"}</strong>
+								<span>{item.reason}</span>
+							</li>
+						))}
+					</ul>
+				</section>
 			)}
 			<div
 				ref={actionNav.containerRef}

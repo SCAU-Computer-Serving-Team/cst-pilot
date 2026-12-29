@@ -448,7 +448,11 @@
   transform: scale(0.97);
 }
 
-.ci-date-trigger[data-open="true"],
+.ci-date-trigger[data-open="true"] {
+  background: var(--bg-elevated);
+  border-color: var(--accent-solid);
+}
+
 .ci-dd-btn[data-open="true"] {
   background: var(--bg-hover);
   border-color: var(--border-strong);
@@ -457,7 +461,12 @@
 .ci-date-cal-icon {
   color: var(--text-secondary);
   display: inline-flex;
-  transition: transform var(--duration-press) var(--ease-out);
+  transition: transform var(--duration-press) var(--ease-out), color var(--fast) ease;
+}
+
+.ci-date-trigger[data-open="true"] .ci-date-cal-icon,
+.ci-date-trigger[data-open="true"] .ci-chev {
+  color: var(--accent-ink);
 }
 
 .ci-date-spin {
@@ -506,8 +515,9 @@
   position: absolute;
   top: calc(100% + 6px);
   right: 0;
-  width: 316px;
-  padding: 14px;
+  width: 320px;
+  padding: 12px;
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-row);
   background: var(--glass-bg-2);
   backdrop-filter: var(--glass-blur-2);
@@ -518,7 +528,14 @@
   animation: ci-pop-in var(--duration-open) var(--ease-out) both;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
+}
+
+.ci-date-div {
+  width: 100%;
+  height: 1px;
+  background: var(--border-subtle);
+  flex-shrink: 0;
 }
 
 .ci-dd-btn {
@@ -650,10 +667,11 @@
   padding: 0;
   border-radius: var(--radius-control);
   border: 1px solid transparent;
-  background: transparent;
+  background: var(--bg-surface);
   color: var(--text-secondary);
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--font-ui);
+  line-height: 1;
   cursor: default;
   transition:
     background-color var(--fast) var(--ease-out),
@@ -664,7 +682,7 @@
 
 .ci-preset-btn[data-active="true"] {
   background: var(--accent-tint);
-  border-color: var(--border-subtle);
+  border-color: transparent;
   color: var(--accent-ink);
   font-weight: 500;
 }
@@ -757,20 +775,41 @@
 }
 
 .ci-date-inputs {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ci-date-sep {
+  color: var(--text-muted);
+  font-size: var(--font-caption);
+  flex-shrink: 0;
 }
 
 .ci-date-input {
+  flex: 1;
+  min-width: 0;
   height: 28px;
   padding: 0 8px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-control);
-  background: var(--bg-workspace);
+  background: var(--bg-surface);
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--font-caption);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  outline: none;
+  transition: border-color var(--fast) var(--ease-out), box-shadow var(--fast) var(--ease-out);
+}
+
+.ci-date-input:focus-visible {
+  border-color: var(--border-focus);
+  box-shadow: var(--focus-shadow);
+}
+
+.ci-date-input:disabled {
+  opacity: 0.45;
 }
 
 .ci-date-foot {
@@ -778,8 +817,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border-subtle);
+  padding-top: 0;
 }
 
 .ci-check-label {
@@ -802,11 +840,12 @@
 
 .ci-btn-ghost,
 .ci-btn-primary {
-  height: 26px;
+  height: 24px;
   padding: 0 10px;
   border-radius: var(--radius-control);
   font-family: inherit;
   font-size: var(--font-ui);
+  line-height: 1;
   cursor: default;
   transition: background-color var(--fast) ease, color var(--fast) ease, transform var(--duration-press) var(--ease-out);
 }
@@ -1247,7 +1286,45 @@
   width: 100%;
   max-width: 44px;
   height: 121px;
-  transition: clip-path var(--normal) var(--ease-out), background-color var(--fast) ease;
+  transition: clip-path var(--normal) var(--ease-out), background-color var(--fast) ease, opacity var(--fast) ease;
+}
+
+.ci-evo-bar[data-compaction-delta="true"] {
+  opacity: 0.85;
+}
+
+.ci-evo-grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--fast) var(--ease-out);
+}
+
+.ci-evo-grid[data-show="true"] {
+  opacity: 1;
+}
+
+.ci-evo-grid > span {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: var(--border-subtle);
+}
+
+.ci-evo-compact-tag {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  font-size: var(--font-caption);
+  line-height: 1.25;
+  font-weight: 500;
+  color: var(--status-danger);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 2;
 }
 
 .ci-zero-line {
@@ -1407,6 +1484,33 @@
   border-radius: var(--radius-control);
   background: var(--bg-surface);
   overflow: hidden;
+  transition: height var(--fast) var(--ease-out);
+}
+
+.ci-dna-bar[data-expanded="true"] {
+  height: 18px;
+}
+
+.ci-dna-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.ci-dna-status-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-control);
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  font-size: var(--font-caption);
+  font-weight: 500;
+  line-height: var(--line-caption);
+  white-space: nowrap;
 }
 
 .ci-dna-seg {
@@ -2097,19 +2201,76 @@
 .ci-dna-seq-list {
   display: flex;
   flex-direction: column;
+  gap: 5px;
 }
 
 .ci-dna-seq-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  height: 32px;
+  gap: 10px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  background: var(--bg-workspace);
   font-size: var(--font-ui);
   line-height: 1.4286;
   font-variant-numeric: tabular-nums;
-  border-bottom: 1px solid var(--border-subtle);
-  transition: opacity calc(120ms * var(--motion-scale)) ease;
+  transition: opacity calc(120ms * var(--motion-scale)) ease, border-color var(--fast) var(--ease-out);
+}
+
+.ci-dna-seq-row[data-hot="true"] {
+  border-color: var(--border-strong);
+}
+
+.ci-dna-seq-idx {
+  width: 64px;
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.ci-dna-seq-cat {
+  width: 88px;
+  height: 24px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 6px;
+  border-radius: var(--radius-control);
+  border: 1px solid color-mix(in srgb, var(--dna-color, var(--border-strong)) 42%, transparent);
+  background: color-mix(in srgb, var(--dna-color, var(--bg-surface)) 10%, transparent);
+  color: var(--dna-color, var(--text-secondary));
+  font-size: var(--font-caption);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ci-dna-seq-preview {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ci-dna-seq-step {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-size: var(--font-caption);
+  line-height: var(--line-caption);
+  white-space: nowrap;
+}
+
+.ci-dna-seq-tok {
+  width: 52px;
+  flex-shrink: 0;
+  text-align: right;
+  color: var(--text-secondary);
 }
 
 @keyframes ci-scoped-swap {

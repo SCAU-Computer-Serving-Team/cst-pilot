@@ -1,5 +1,5 @@
 import { Button, ListBox, Popover } from "@heroui/react";
-import { Check, ChevronDown, KeyRound } from "lucide-react";
+import { ChevronDown, KeyRound } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ModelKeyDialog } from "../auth/model-key-dialog";
 import type { ModelChoice } from "../data/model-selection";
@@ -132,7 +132,7 @@ export function DefaultModelPicker({
 					>
 						<Popover.Dialog aria-label="选择默认模型">
 							<SettingsSearch
-								label="搜索默认模型"
+								label="搜索已启用模型"
 								value={query}
 								onChange={setQuery}
 								onKeyDown={(event) => {
@@ -188,11 +188,19 @@ export function DefaultModelPicker({
 								>
 									{shown.map((item) => {
 										const itemKey = fullId(item);
+										const isCurrent = fullId(model) === itemKey;
+										const tagText = isCurrent
+											? "已选 · 默认"
+											: !item.credentialReady
+												? "未配置密钥"
+												: item.provider === "cstoa"
+													? "CSTOA 积分"
+													: "";
 										return (
 											<ListBox.Item
 												key={itemKey}
 												id={itemKey}
-												textValue={`${item.name} ${item.provider}`}
+												textValue={`${itemKey} ${item.name} ${item.provider}`}
 												className="settings-default-option"
 												data-option-id={itemKey}
 												ref={(node: HTMLElement | null) => {
@@ -200,14 +208,14 @@ export function DefaultModelPicker({
 													else itemRefs.current.delete(itemKey);
 												}}
 											>
-												<span>
-													<strong>{item.name}</strong>
-													<small>
-														{item.providerName ?? item.provider} · {item.id}
-													</small>
-												</span>
-												{fullId(model) === itemKey && (
-													<Check size={14} className="settings-select-check" aria-hidden="true" />
+												<span className="settings-default-option-id">{itemKey}</span>
+												{tagText && (
+													<span
+														className="settings-default-option-tag"
+														data-warning={!isCurrent && !item.credentialReady ? "true" : undefined}
+													>
+														{tagText}
+													</span>
 												)}
 											</ListBox.Item>
 										);

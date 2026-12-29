@@ -8,7 +8,7 @@ import { formatAutoRetryBadge } from "../data/error-presenter";
 import type { OutgoingMessage } from "../data/message-outbox";
 import type { AutoRetryState, Message, RunbookExecution } from "../data/web-state";
 import { IconSwap } from "../shell/icon-swap";
-import { setHardwareSamplingActive } from "../shell/shader-gate";
+import { setSessionHardwareSampling } from "../shell/shader-gate";
 import { useSmoothWheel } from "../shell/smooth-wheel";
 import { ActionTooltip } from "../shell/tooltip-group";
 import { useCopyFeedback } from "../shell/use-copy-feedback";
@@ -403,9 +403,9 @@ export function Conversation({
 		return false;
 	}, [running, active, turns, resultsByTurn]);
 	useEffect(() => {
-		setHardwareSamplingActive(hardwareSamplingActive);
-		return () => setHardwareSamplingActive(false);
-	}, [hardwareSamplingActive]);
+		if (!id) return;
+		setSessionHardwareSampling(id, hardwareSamplingActive);
+	}, [id, hardwareSamplingActive]);
 	const pendingTurns = useMemo(
 		() => outgoing.filter((item) => !history.some(({ message }) => message.clientMessageId === item.id)),
 		[history, outgoing],

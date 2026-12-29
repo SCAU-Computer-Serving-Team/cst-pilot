@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { formatAutoRetryBadge, presentError } from "./error-presenter.ts";
+import {
+	formatAutoRetryBadge,
+	formatProviderDisplayName,
+	presentError,
+	sanitizeErrorDetail,
+} from "./error-presenter.ts";
 
 test("认证错误提供重新登录且保留技术详情", () => {
 	const e = presentError('401 {"error":{"type":"authentication_error","message":"invalid api key"}}');
@@ -40,9 +45,9 @@ test("Context-aware copy follows the canvas without claiming unconfirmed writes"
 	assert.equal(storage.title, "保存失败");
 	assert.equal(storage.description, "输入已保留，请检查空间或权限。");
 	assert.equal(presentError("ENOSPC").description, "请检查空间或权限。");
-	const model = presentError("provider internal exception", { model: true });
-	assert.equal(model.title, "请求失败");
-	assert.equal(model.description, "消息已保存。");
+	const model = presentError("provider internal exception", { model: true, provider: "deepseek" });
+	assert.equal(model.title, "DeepSeek 服务响应异常，请检查网络后重新发送。");
+	assert.equal(model.description, "");
 	assert.equal(presentError("provider internal exception").title, "操作未完成");
 	const connection = presentError("Failed to fetch");
 	assert.equal(connection.title, "连接断开");
@@ -81,11 +86,25 @@ test("压缩通知的悬停说明包含原因，兼容无需压缩的返回文�
 	}
 });
 
-test("详情遮蔽密钥，不将技术文本放主提示", () => {
-	const e = presentError("500 apiKey=private-placeholder-token Authorization: Bearer example-secret");
+test("详情全面脱敏 ticket、appToken、Bearer、api_key 与 apiKey，不泄露凭据", () => {
+	const raw =
+		'500 url=http://127.0.0.1:8787/?ticket=tk-first-secret&foo=1&ticket=tk-second-secret appToken=app-tok-999 api_key="sk-under-1" apiKey=private-placeholder-token Authorization: Bearer example-secret';
+	const e = presentError(raw);
 	assert.ok(!e.title.includes("500"));
-	assert.ok(!e.detail.includes("private-placeholder-token"));
-	assert.ok(!e.detail.includes("example-secret"));
+	for (const leaked of [
+		"tk-first-secret",
+		"tk-second-secret",
+		"app-tok-999",
+		"sk-under-1",
+		"private-placeholder-token",
+		"example-secret",
+	]) {
+		assert.ok(!e.detail.includes(leaked), `detail 泄露了凭据片段: ${leaked}`);
+	}
+	assert.match(e.detail, /\?ticket=\[已隐藏\]&foo=1&ticket=\[已隐藏\]/);
+	assert.match(e.detail, /appToken=\[已隐藏\]/);
+	assert.match(e.detail, /Bearer \[已隐藏\]/);
+	assert.equal(sanitizeErrorDetail("?ticket=abc#frag"), "?ticket=[已隐藏]#frag");
 });
 
 test("待发消息 ENOSPC 隐藏原始错误码并保留详情", () => {
@@ -120,6 +139,66 @@ test("图片预算与导出尺寸超限映射为直白中文引导", () => {
 	assert.equal(shellReceipt.title, "无法确认内置Pwsh7 终端是否已打开。");
 });
 
+test("模型 3A 报错按提供商映射品牌名，并按具体故障类型输出标准中文句式", () => {
+	assert.equal(formatProviderDisplayName("deepseek"), "DeepSeek");
+	assert.equal(formatProviderDisplayName("openai"), "OpenAI");
+	assert.equal(formatProviderDisplayName("anthropic"), "Anthropic");
+	assert.equal(formatProviderDisplayName("google"), "Google");
+	assert.equal(formatProviderDisplayName("cstoa"), "CSTOA");
+	assert.equal(formatProviderDisplayName(undefined), "提供商");
+
+	const auth = presentError("HTTP 401 invalid api key", { model: true, provider: "deepseek" });
+	assert.equal(auth.kind, "auth");
+	assert.equal(auth.title, "DeepSeek 凭据无效或已过期，请在「设置 · 提供商」更新后重试。");
+
+	const rateEn = presentError("HTTP 429 Too Many Requests", { model: true, provider: "openai" });
+	assert.equal(rateEn.kind, "rate");
+	assert.equal(rateEn.title, "OpenAI 请求过于频繁，请稍后重试或切换其他模型。");
+
+	const rateZh = presentError("请求过于频繁，请稍后再试", { model: true, provider: "anthropic" });
+	assert.equal(rateZh.kind, "rate");
+	assert.equal(rateZh.title, "Anthropic 请求过于频繁，请稍后重试或切换其他模型。");
+
+	const quotaCstoa = presentError("HTTP 402 insufficient balance", { model: true, provider: "cstoa" });
+	assert.equal(quotaCstoa.kind, "quota");
+	assert.equal(quotaCstoa.title, "CSTOA 积分不足，请补充积分或切换其他模型后重试。");
+
+	const quotaOther = presentError("402 Payment Required: insufficient credits", { model: true, provider: "deepseek" });
+	assert.equal(quotaOther.kind, "quota");
+	assert.equal(quotaOther.title, "DeepSeek 账户余额不足，请充值或切换其他模型后重试。");
+
+	const notFound = presentError("HTTP 404 model_not_found", { model: true, provider: "google" });
+	assert.equal(notFound.kind, "model");
+	assert.equal(notFound.title, "Google 所选模型不存在或暂不可用，请切换其他模型后重试。");
+
+	const ctx = presentError("maximum context length exceeded", { model: true, provider: "openai" });
+	assert.equal(ctx.kind, "context");
+	assert.equal(ctx.title, "OpenAI 当前对话超出上下文长度上限，请压缩上下文或新建对话后重试。");
+
+	const safety = presentError("blocked by safety policy", { model: true, provider: "google" });
+	assert.equal(safety.kind, "safety");
+	assert.equal(safety.title, "Google 触发内容安全审核限制，请调整提问内容后重试。");
+
+	const timeout = presentError("request timed out after 30s", { model: true, provider: "deepseek" });
+	assert.equal(timeout.kind, "connection");
+	assert.equal(timeout.title, "DeepSeek 请求超时，请检查网络连接或代理配置后重新发送。");
+
+	const net = presentError("ECONNREFUSED proxy error", { model: true, provider: "openai" });
+	assert.equal(net.kind, "connection");
+	assert.equal(net.title, "OpenAI 网络连接异常，请检查网络或代理设置后重新发送。");
+
+	const server5xx = presentError("HTTP 502 Bad Gateway", { model: true, provider: "anthropic" });
+	assert.equal(server5xx.kind, "server");
+	assert.equal(server5xx.title, "Anthropic 服务端或网关响应异常，请稍后重新发送。");
+
+	const cleanZh = presentError("当前账号暂未开通该模型权限，请联系管理员处理。", { model: true, provider: "cstoa" });
+	assert.equal(cleanZh.title, "当前账号暂未开通该模型权限，请联系管理员处理。");
+
+	const fallback = presentError("unknown upstream failure", { model: true, provider: "deepseek" });
+	assert.equal(fallback.title, "DeepSeek 服务响应异常，请检查网络后重新发送。");
+	assert.ok(!fallback.title.includes("！"));
+});
+
 test("自动重试期间展示倒计时与当前次数，结束后恢复终态文案", () => {
 	const retry = {
 		attempt: 2,
@@ -137,8 +216,8 @@ test("自动重试期间展示倒计时与当前次数，结束后恢复终态�
 		nowMs: 11_200,
 	});
 	assert.equal(waiting.kind, "rate");
-	assert.equal(waiting.title, "请求过于频繁");
-	assert.equal(waiting.description, "将在 3s 后自动重试（第 2/3 次）。");
+	assert.equal(waiting.title, "Google Vertex 请求过于频繁，将在 3s 后自动重试（第 2/3 次）。");
+	assert.equal(waiting.description, "");
 
 	const inFlight = presentError("Resource exhausted", {
 		model: true,
@@ -146,8 +225,8 @@ test("自动重试期间展示倒计时与当前次数，结束后恢复终态�
 		nowMs: 15_000,
 	});
 	assert.equal(inFlight.kind, "rate");
-	assert.equal(inFlight.description, "正在自动重试（第 2/3 次）。");
+	assert.equal(inFlight.title, "Google Vertex 请求过于频繁，正在自动重试（第 2/3 次）。");
 
-	const settled = presentError("HTTP 429: Resource exhausted", { model: true });
-	assert.equal(settled.description, "请稍后重试或切换其他模型。");
+	const settled = presentError("HTTP 429: Resource exhausted", { model: true, provider: "google-vertex" });
+	assert.equal(settled.title, "Google Vertex 请求过于频繁，请稍后重试或切换其他模型。");
 });

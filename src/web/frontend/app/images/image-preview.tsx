@@ -6,6 +6,7 @@ import { isKeyboardActiveDialog, useDialogFocusTrap } from "../shell/dialog-focu
 import { IconSwap } from "../shell/icon-swap";
 import { readDurationMs, readEasing } from "../shell/motion-tokens";
 import { useSmoothWheel } from "../shell/smooth-wheel";
+import { ActionTooltip } from "../shell/tooltip-group";
 import { projectMomentum } from "../shell/use-drawer-gesture";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
 import { handleLightboxPanKey } from "./lightbox-pan-key";
@@ -1127,21 +1128,22 @@ function ImagePreview({
 									</div>
 									<div className="image-env-drawer-head-actions">
 										{envContext && (
-											<button
-												type="button"
-												className="image-env-copy-btn"
-												aria-label={copiedEnv ? "已复制环境信息" : "复制环境信息"}
-												title={copiedEnv ? "已复制" : "复制环境信息"}
-												data-copied={copiedEnv ? "true" : "false"}
-												onClick={handleCopyEnv}
-											>
-												<IconSwap
-													active={copiedEnv}
-													idle={<Copy size={13} />}
-													swapped={<Check size={13} />}
-													size={13}
-												/>
-											</button>
+											<ActionTooltip label={copiedEnv ? "已复制" : "复制环境信息"}>
+												<button
+													type="button"
+													className="image-env-copy-btn"
+													aria-label={copiedEnv ? "已复制环境信息" : "复制环境信息"}
+													data-copied={copiedEnv ? "true" : "false"}
+													onClick={handleCopyEnv}
+												>
+													<IconSwap
+														active={copiedEnv}
+														idle={<Copy size={13} />}
+														swapped={<Check size={13} />}
+														size={13}
+													/>
+												</button>
+											</ActionTooltip>
 										)}
 										{envContext ? (
 											onStripEnvAt ? (
