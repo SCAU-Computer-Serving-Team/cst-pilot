@@ -801,7 +801,10 @@ fn extract_compaction_reclaim_stats(
         })
         .and_then(serde_json::Value::as_u64);
     let explicit_step = totals
-        .and_then(|t| t.get("lastCompactionStep").or_else(|| t.get("compactionStep")))
+        .and_then(|t| {
+            t.get("lastCompactionStep")
+                .or_else(|| t.get("compactionStep"))
+        })
         .and_then(serde_json::Value::as_u64)
         .map(|v| v as usize);
 
@@ -1185,10 +1188,9 @@ pub fn build_context_readout(
                     format_reclaimed_tokens(reclaim.total_reclaimed),
                     reclaim.last_step
                 ),
-                (true, false) => format!(
-                    "（-{}）",
-                    format_reclaimed_tokens(reclaim.total_reclaimed)
-                ),
+                (true, false) => {
+                    format!("（-{}）", format_reclaimed_tokens(reclaim.total_reclaimed))
+                }
                 _ => String::new(),
             };
             segs.push(format!("压缩 {compactions} 次{suffix}"));

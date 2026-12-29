@@ -234,7 +234,12 @@ fn collect_context_breakdown_segments(
         ),
         ("messages", "对话消息", bd_u64("messages"), colors.messages),
         ("thinking", "模型思考", bd_u64("thinking"), colors.thinking),
-        ("toolCalls", "工具调用", bd_u64("toolCalls"), colors.tool_calls),
+        (
+            "toolCalls",
+            "工具调用",
+            bd_u64("toolCalls"),
+            colors.tool_calls,
+        ),
         (
             "toolResults",
             "工具结果",
@@ -547,25 +552,25 @@ pub fn render_context_quota_popover(
         Vec::new(),
     )
     .child(
-            div()
-                .relative()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(space::SM)
-                .child(
-                    apply_scale(div(), scale::UI)
-                        .text_color(palette.text_secondary)
-                        .child("上下文容量"),
-                )
-                .child(
-                    apply_scale(div(), scale::UI)
-                        .font_features(tabular.clone())
-                        .whitespace_nowrap()
-                        .text_color(palette.text_primary)
-                        .child(SharedString::from(capacity_str)),
-                ),
-        );
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(space::SM)
+            .child(
+                apply_scale(div(), scale::UI)
+                    .text_color(palette.text_secondary)
+                    .child("上下文容量"),
+            )
+            .child(
+                apply_scale(div(), scale::UI)
+                    .font_features(tabular.clone())
+                    .whitespace_nowrap()
+                    .text_color(palette.text_primary)
+                    .child(SharedString::from(capacity_str)),
+            ),
+    );
 
     if cat_sum > 0 && !cat_segments.is_empty() {
         let mut stacked_fill = div()

@@ -891,59 +891,53 @@ impl AllSessionsView {
 
                     let right_slot = (!batch_mode).then(|| {
                         let more_id = SharedString::from(format!("all-sessions-more-btn-{sid}"));
-                        div()
-                            .flex()
-                            .items_center()
-                            .flex_shrink_0()
-                            .child(
-                                div()
-                                    .id(more_id.clone())
-                                    .test_support()
-                                    .a11y_button(more_id, format!("会话操作：{title_label}"))
-                                    .w(height::CONTROL)
-                                    .h(height::CONTROL)
-                                    .rounded(radius::CONTROL)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .hover(|s| s.bg(palette.bg_item_hover))
-                                    .capture_any_mouse_down(
-                                        crate::shell::keep_popover_open_on_mouse_down,
-                                    )
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .on_click(move |_, window, cx| {
-                                        cx.stop_propagation();
-                                        let s_id = sid_more.clone();
-                                        let t_cur = title_more.clone();
-                                        ent_more.update(cx, |this, cx| {
-                                            let closing = this
-                                                .context_menu
-                                                .as_ref()
-                                                .is_some_and(|m| m.session_id == s_id);
-                                            if closing {
-                                                this.close_context_menu_restore_focus(window, cx);
-                                            } else {
-                                                this.open_context_menu(
-                                                    ContextMenuTarget {
-                                                        session_id: s_id,
-                                                        current_title: t_cur,
-                                                        batch: false,
-                                                        anchor_x: None,
-                                                    },
-                                                    window,
-                                                    cx,
-                                                );
-                                            }
-                                        });
-                                    })
-                                    .child(
-                                        Icon::new(IconName::Ellipsis)
-                                            .size(px(16.0))
-                                            .text_color(palette.text_secondary),
-                                    ),
-                            )
+                        div().flex().items_center().flex_shrink_0().child(
+                            div()
+                                .id(more_id.clone())
+                                .test_support()
+                                .a11y_button(more_id, format!("会话操作：{title_label}"))
+                                .w(height::CONTROL)
+                                .h(height::CONTROL)
+                                .rounded(radius::CONTROL)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .hover(|s| s.bg(palette.bg_item_hover))
+                                .capture_any_mouse_down(
+                                    crate::shell::keep_popover_open_on_mouse_down,
+                                )
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    let s_id = sid_more.clone();
+                                    let t_cur = title_more.clone();
+                                    ent_more.update(cx, |this, cx| {
+                                        let closing = this
+                                            .context_menu
+                                            .as_ref()
+                                            .is_some_and(|m| m.session_id == s_id);
+                                        if closing {
+                                            this.close_context_menu_restore_focus(window, cx);
+                                        } else {
+                                            this.open_context_menu(
+                                                ContextMenuTarget {
+                                                    session_id: s_id,
+                                                    current_title: t_cur,
+                                                    batch: false,
+                                                    anchor_x: None,
+                                                },
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    });
+                                })
+                                .child(
+                                    Icon::new(IconName::Ellipsis)
+                                        .size(px(16.0))
+                                        .text_color(palette.text_secondary),
+                                ),
+                        )
                     });
 
                     let row_id = SharedString::from(format!("all-sessions-row-{sid}"));

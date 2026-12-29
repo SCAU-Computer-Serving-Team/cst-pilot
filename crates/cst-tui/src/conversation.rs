@@ -539,9 +539,8 @@ pub(crate) fn build_with_cache(
                                     } else {
                                         None
                                     };
-                                    let pending_bl_kind = request
-                                        .filter(|r| !r.is_expired())
-                                        .map(|r| r.kind);
+                                    let pending_bl_kind =
+                                        request.filter(|r| !r.is_expired()).map(|r| r.kind);
                                     if pending_bitlocker.is_none()
                                         && let Some(request) = request.filter(|r| {
                                             r.kind == BitLockerRequestKind::Password
@@ -1606,17 +1605,17 @@ fn render_flat_tool_entry(
         if pending_bitlocker.is_some() && result.is_none() {
             ("●", palette.accent_ink, "Pending")
         } else {
-        match (&card, result) {
-            (Some(c), _) => match c.status {
-                CardStatus::Success => (icons::COD_CHECK, palette.status_success, "Done"),
-                CardStatus::Degraded => (icons::COD_WARN, palette.status_warning, "Degraded"),
-                CardStatus::Error => (icons::COD_CLOSE, palette.status_danger, "Error"),
-            },
-            (None, Some(r)) if r.is_error => (icons::COD_CLOSE, palette.status_danger, "Error"),
-            (None, Some(_)) => (icons::COD_CHECK, palette.status_success, "Done"),
-            (None, None) => ("", palette.accent_ink, "Running"),
-        }
-    };
+            match (&card, result) {
+                (Some(c), _) => match c.status {
+                    CardStatus::Success => (icons::COD_CHECK, palette.status_success, "Done"),
+                    CardStatus::Degraded => (icons::COD_WARN, palette.status_warning, "Degraded"),
+                    CardStatus::Error => (icons::COD_CLOSE, palette.status_danger, "Error"),
+                },
+                (None, Some(r)) if r.is_error => (icons::COD_CLOSE, palette.status_danger, "Error"),
+                (None, Some(_)) => (icons::COD_CHECK, palette.status_success, "Done"),
+                (None, None) => ("", palette.accent_ink, "Running"),
+            }
+        };
     let icon_owned = if status_glyph.is_empty() {
         format!(
             "{} ",
@@ -2778,14 +2777,16 @@ fn render_pending_bitlocker_prompt(
             _ => "完整解密",
         };
         let desc = format!("  [BitLocker {operation}] 目标：{vols}（按 Tab 或点击打开确认窗口）");
-        let mut count = 0;
-        for line in wrap_plain_text(
+        for (count, line) in wrap_plain_text(
             &desc,
             width,
             Style::default()
                 .fg(palette.status_warning.to_ratatui())
                 .add_modifier(Modifier::BOLD),
-        ) {
+        )
+        .into_iter()
+        .enumerate()
+        {
             let line_w = line.width().min(width).max(1) as u16;
             let mut cl = ConvLine::plain(bid.clone(), count, line);
             cl.hits.push(LineHit {
@@ -2796,7 +2797,6 @@ fn render_pending_bitlocker_prompt(
                 },
             });
             lines.push(cl);
-            count += 1;
         }
     }
 }

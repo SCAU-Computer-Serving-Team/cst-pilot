@@ -245,10 +245,7 @@ pub enum InsightsViewEvent {
 pub(super) fn parse_valid_ymd_date(raw: &str) -> Option<NaiveDate> {
     let trimmed = raw.trim();
     let bytes = trimmed.as_bytes();
-    if bytes.len() != 10
-        || !matches!(bytes[4], b'/' | b'-')
-        || bytes[4] != bytes[7]
-    {
+    if bytes.len() != 10 || !matches!(bytes[4], b'/' | b'-') || bytes[4] != bytes[7] {
         return None;
     }
     if !bytes[..4].iter().all(u8::is_ascii_digit)

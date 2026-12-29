@@ -4868,7 +4868,8 @@ impl TuiEngine {
                 && footer_rect.y > 0
                 && let Some(meta) = new_row_meta.get_mut((footer_rect.y - 1) as usize)
             {
-                meta.bottom_rule = Some((footer_rect.x, footer_rect.right(), palette.border_subtle));
+                meta.bottom_rule =
+                    Some((footer_rect.x, footer_rect.right(), palette.border_subtle));
             }
             frame.render_widget(Paragraph::new(footer_lines.to_vec()), footer_rect);
 

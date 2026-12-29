@@ -1223,7 +1223,8 @@ impl ExportView {
                         ConversationPart::Text(txt) if !txt.trim().is_empty() => {
                             let md_key =
                                 format!("export-md-{}-t{t_idx}-p{p_idx}", self.preview_generation);
-                            let md_state = self.preview_markdown_store.sync_entry(&md_key, &txt, cx);
+                            let md_state =
+                                self.preview_markdown_store.sync_entry(&md_key, &txt, cx);
                             turn_box = turn_box.child(render_assistant_markdown_inert(
                                 &md_state,
                                 doc_palette,
@@ -1959,14 +1960,11 @@ impl Render for ExportView {
                         .items_start()
                         .gap(space::SM)
                         .child(
-                            div()
-                                .pt(px(2.0))
-                                .flex_shrink_0()
-                                .child(
-                                    Icon::new(IconName::CircleAlert)
-                                        .size(px(14.0))
-                                        .text_color(palette.status_danger),
-                                ),
+                            div().pt(px(2.0)).flex_shrink_0().child(
+                                Icon::new(IconName::CircleAlert)
+                                    .size(px(14.0))
+                                    .text_color(palette.status_danger),
+                            ),
                         )
                         .child(
                             div()

@@ -205,12 +205,10 @@ impl AppShell {
                 this.set_banner_focused(true, banner_gen, false, cx);
             }),
         );
-        subscriptions.push(
-            cx.on_focus_in(&notice_banner_focus, window, |this, _, cx| {
-                let banner_gen = this.notice_banner_timer.generation();
-                this.set_banner_focused(false, banner_gen, true, cx);
-            }),
-        );
+        subscriptions.push(cx.on_focus_in(&notice_banner_focus, window, |this, _, cx| {
+            let banner_gen = this.notice_banner_timer.generation();
+            this.set_banner_focused(false, banner_gen, true, cx);
+        }));
         subscriptions.push(
             cx.on_focus_out(&notice_banner_focus, window, |this, _, _, cx| {
                 let banner_gen = this.notice_banner_timer.generation();

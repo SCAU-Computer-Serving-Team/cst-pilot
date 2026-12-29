@@ -296,7 +296,8 @@ pub fn render_update_dialog(
     } else {
         format!("更新至 {ver_display}")
     };
-    let right_size_badge = format_update_header_badge(is_preparing, downloaded_bytes, archive_bytes);
+    let right_size_badge =
+        format_update_header_badge(is_preparing, downloaded_bytes, archive_bytes);
     let tabular = motion::tabular_nums_features();
 
     let mut card = render_frosted_surface(
@@ -811,8 +812,11 @@ pub fn render_update_dialog_inert(
     } else {
         format!("更新至 {target_ver}")
     };
-    let right_size_badge =
-        format_update_header_badge(is_preparing, snapshot.downloaded_bytes, snapshot.archive_bytes);
+    let right_size_badge = format_update_header_badge(
+        is_preparing,
+        snapshot.downloaded_bytes,
+        snapshot.archive_bytes,
+    );
     let download_pct = compute_download_pct(
         snapshot.downloaded_bytes,
         snapshot.archive_bytes,

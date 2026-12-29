@@ -189,13 +189,15 @@ impl ProvidersTabView {
                                     scale::UI
                                 },
                             )
-                            .child(cjk_inline_label(if cstoa_requires_login {
-                                "重新登录"
-                            } else if cstoa_signed_in {
-                                "管理"
-                            } else {
-                                "扫码登录"
-                            })),
+                            .child(cjk_inline_label(
+                                if cstoa_requires_login {
+                                    "重新登录"
+                                } else if cstoa_signed_in {
+                                    "管理"
+                                } else {
+                                    "扫码登录"
+                                },
+                            )),
                         )
                         .child(
                             Icon::new(IconName::ChevronRight)

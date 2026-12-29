@@ -350,13 +350,13 @@ impl ProvidersTabView {
                                         tr_hdr_refresh.set("detail-hdr-refresh", bounds)
                                     })
                                     .child(
-                                        Icon::new(IconName::RefreshCw)
-                                            .size(px(14.0))
-                                            .text_color(if refresh_failed {
+                                        Icon::new(IconName::RefreshCw).size(px(14.0)).text_color(
+                                            if refresh_failed {
                                                 palette.status_danger
                                             } else {
                                                 palette.text_secondary
-                                            }),
+                                            },
+                                        ),
                                     ),
                             )
                             .child(

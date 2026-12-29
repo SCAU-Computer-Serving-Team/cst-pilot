@@ -1549,9 +1549,7 @@ impl TuiTreePanel {
             let mut fx = dock_rect.x + (left_w + pad) as u16;
             for (f, text, active) in filter_spans {
                 let tw = text.width() as u16;
-                if active
-                    && let Some(meta) = row_meta.get_mut(cursor_y as usize)
-                {
+                if active && let Some(meta) = row_meta.get_mut(cursor_y as usize) {
                     meta.active_tab_underline =
                         Some((fx, fx.saturating_add(tw), palette.accent_ink));
                 }

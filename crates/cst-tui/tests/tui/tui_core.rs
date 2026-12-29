@@ -2907,13 +2907,23 @@ fn t01_markdown_h1_to_h3_reserve_three_height_units_and_keep_scroll_contiguous()
             .iter()
             .find(|l| l.heading_level == Some(level))
             .unwrap_or_else(|| panic!("expected heading level {level}"));
-        assert_eq!(row.height_units, 2, "H{level} keeps standard 2 half-row units");
+        assert_eq!(
+            row.height_units, 2,
+            "H{level} keeps standard 2 half-row units"
+        );
     }
 
     // Verify engine `conv_visible_rows()` keeps height_units and vertical contiguity synced.
     let snap = ClientSnapshot::default();
     let draft = ComposerDraft::default();
-    let ctx = make_render_ctx(&snap, Some(&session), Some("s-t01"), &draft, &[], ResolvedTuiTheme::Dark);
+    let ctx = make_render_ctx(
+        &snap,
+        Some(&session),
+        Some("s-t01"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
     let mut engine = TuiEngine::new(96, 28);
     engine.resize_and_render(96, 28, &ctx);
     let vis = engine.conv_visible_rows();
@@ -2961,7 +2971,14 @@ fn t02_t03_steering_label_and_queue_header_hints_match_ojg3k_contract() {
 
     for mode in [ResolvedTuiTheme::Dark, ResolvedTuiTheme::Light] {
         let palette = TuiPalette::for_mode(mode);
-        let ctx = make_render_ctx(&snap, Some(&steer_session), Some("s-steer"), &draft, &[], mode);
+        let ctx = make_render_ctx(
+            &snap,
+            Some(&steer_session),
+            Some("s-steer"),
+            &draft,
+            &[],
+            mode,
+        );
         let mut engine = TuiEngine::new(108, 28);
         engine.resize_and_render(108, 28, &ctx);
         let screen = buffer_to_text(&engine);
@@ -3068,7 +3085,10 @@ fn t04_composer_inlines_skill_badge_image_path_and_body_with_aligned_caret_and_i
         0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
     ];
     let handle = pool
-        .admit_image(ONE_BY_ONE_PNG.to_vec(), Some(r"C:\Users\Tim\bsod.png".to_owned()))
+        .admit_image(
+            ONE_BY_ONE_PNG.to_vec(),
+            Some(r"C:\Users\Tim\bsod.png".to_owned()),
+        )
         .expect("admit draft image");
 
     let mut draft = ComposerDraft::default();
@@ -3214,7 +3234,14 @@ fn t05_context_command_renders_8_color_bar_reclaim_suffix_and_fjvl8_rounded_card
     for mode in [ResolvedTuiTheme::Dark, ResolvedTuiTheme::Light] {
         let palette = TuiPalette::for_mode(mode);
         let mut engine = TuiEngine::new(136, 30);
-        let ctx = make_render_ctx(&snap, Some(&session), Some("s-ctx-fjvl8"), &draft, &[], mode);
+        let ctx = make_render_ctx(
+            &snap,
+            Some(&session),
+            Some("s-ctx-fjvl8"),
+            &draft,
+            &[],
+            mode,
+        );
         engine.resize_and_render(136, 30, &ctx);
 
         engine
@@ -3233,7 +3260,11 @@ fn t05_context_command_renders_8_color_bar_reclaim_suffix_and_fjvl8_rounded_card
         let vis = engine.conv_visible_rows();
         let card_rows: Vec<_> = vis
             .iter()
-            .filter(|r| r.meta.card_border.is_some_and(|cb| cb.corner_radius_px == 8))
+            .filter(|r| {
+                r.meta
+                    .card_border
+                    .is_some_and(|cb| cb.corner_radius_px == 8)
+            })
             .collect();
         assert_eq!(
             card_rows.len(),
@@ -3266,7 +3297,10 @@ fn t05_context_command_renders_8_color_bar_reclaim_suffix_and_fjvl8_rounded_card
                 bar.segments[i].color, *expected_rgb,
                 "segment {i} color mismatch in {mode:?}"
             );
-            assert!(bar.segments[i].weight > 0, "segment {i} must have positive weight");
+            assert!(
+                bar.segments[i].weight > 0,
+                "segment {i} must have positive weight"
+            );
         }
 
         // Verify Row 0 text hierarchy (`当前上下文 ` secondary, stats primary) & Row 1 (`text_secondary` + reclaim suffix).
@@ -3287,7 +3321,10 @@ fn t05_context_command_renders_8_color_bar_reclaim_suffix_and_fjvl8_rounded_card
         let row0_str = read_row_text(&r0.buffer);
         let row1_str = read_row_text(&r1.buffer);
         assert!(row0_str.contains("当前上下文 "), "row0={row0_str}");
-        assert!(row0_str.contains("68.4k / 256.0k (26.7%)"), "row0={row0_str}");
+        assert!(
+            row0_str.contains("68.4k / 256.0k (26.7%)"),
+            "row0={row0_str}"
+        );
         assert!(
             row1_str.contains("压缩 1 次（-148k @步14）"),
             "Row 1 must include compaction reclaim suffix in {mode:?}: {row1_str}"
@@ -3699,8 +3736,14 @@ fn t21_t22_runbook_pwsh_env_label_and_inset_alignment() {
         .collect();
     assert!(!card_borders.is_empty());
     for cb in &card_borders {
-        assert_eq!(cb.left_col, 2, "runbook card left border must align to inset=2");
-        assert_eq!(cb.right_col, 90, "runbook card right border must align to width-inset=90");
+        assert_eq!(
+            cb.left_col, 2,
+            "runbook card left border must align to inset=2"
+        );
+        assert_eq!(
+            cb.right_col, 90,
+            "runbook card right border must align to width-inset=90"
+        );
     }
     let palette = TuiPalette::dark();
     for row in engine.conv_visible_rows() {

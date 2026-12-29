@@ -7,9 +7,7 @@ use gpui_kit::{
 };
 
 use crate::accessibility::A11yElementExt as _;
-use crate::theme::{
-    DesktopPalette, apply_scale, cjk_inline_label, render_kbd_zcgs3, scale, space,
-};
+use crate::theme::{DesktopPalette, apply_scale, cjk_inline_label, render_kbd_zcgs3, scale, space};
 
 pub type ShortcutsKeyDownFn = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
 
@@ -112,16 +110,11 @@ fn shortcut_group_list(
         .flex_col()
         .gap(space::SM)
         .child(
-            div()
-                .w_full()
-                .h(px(28.0))
-                .flex()
-                .items_center()
-                .child(
-                    apply_scale(div(), scale::BODY_SEMIBOLD)
-                        .text_color(palette.text_primary)
-                        .child(cjk_inline_label(group_title)),
-                ),
+            div().w_full().h(px(28.0)).flex().items_center().child(
+                apply_scale(div(), scale::BODY_SEMIBOLD)
+                    .text_color(palette.text_primary)
+                    .child(cjk_inline_label(group_title)),
+            ),
         )
         .child(table)
 }

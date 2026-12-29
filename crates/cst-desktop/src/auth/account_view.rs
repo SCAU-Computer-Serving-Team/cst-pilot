@@ -50,7 +50,10 @@ fn format_cstoa_credits(quota: &serde_json::Value) -> Option<String> {
     {
         return None;
     }
-    Some(format!("{} 积分", format_thousands_u64(balance.round() as u64)))
+    Some(format!(
+        "{} 积分",
+        format_thousands_u64(balance.round() as u64)
+    ))
 }
 
 #[derive(Debug, Clone)]

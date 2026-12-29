@@ -1807,7 +1807,10 @@ fn paint_row_content(
                 layout_context_bar_slices(&weights, bar_w, gap_px, m.scale_factor)
             {
                 window.paint_quad(fill(
-                    bounds(point(px(bar_x + x_off), px(bar_y)), size(px(seg_w), px(bar_h))),
+                    bounds(
+                        point(px(bar_x + x_off), px(bar_y)),
+                        size(px(seg_w), px(bar_h)),
+                    ),
                     rgb_to_hsla(bar.segments[seg_idx].color),
                 ));
             }
@@ -2021,8 +2024,7 @@ fn paint_row_content(
                         } else {
                             0.0
                         };
-                        let draw_pos =
-                            point(origin_x + px(f32::from(start_x) * cw + dx), cell_y);
+                        let draw_pos = point(origin_x + px(f32::from(start_x) * cw + dx), cell_y);
                         let _ = shaped.paint(draw_pos, cell_lh, TextAlign::Left, None, window, cx);
                     }
                 }
@@ -2536,10 +2538,22 @@ mod tests {
             }
         }
         // T-16 / T-20: compact_text & caption_text stay strictly on the 12/14/16px scale (never 11/13px).
-        assert_eq!(row_font_and_line_height_px(None, true, false, 16.0, 24.0).0, 14.0);
-        assert_eq!(row_font_and_line_height_px(None, true, true, 16.0, 24.0).0, 12.0);
-        assert_eq!(row_font_and_line_height_px(None, true, false, 12.0, 18.0).0, 12.0);
-        assert_eq!(row_font_and_line_height_px(None, true, true, 12.0, 18.0).0, 12.0);
+        assert_eq!(
+            row_font_and_line_height_px(None, true, false, 16.0, 24.0).0,
+            14.0
+        );
+        assert_eq!(
+            row_font_and_line_height_px(None, true, true, 16.0, 24.0).0,
+            12.0
+        );
+        assert_eq!(
+            row_font_and_line_height_px(None, true, false, 12.0, 18.0).0,
+            12.0
+        );
+        assert_eq!(
+            row_font_and_line_height_px(None, true, true, 12.0, 18.0).0,
+            12.0
+        );
     }
 
     #[test]
@@ -2551,10 +2565,22 @@ mod tests {
         assert_eq!(cjk_optical_y_offset_px(24.0, 1.0), 2.0);
 
         // T-11: Two-state cursor geometry (2x20 bar, 2x14 compact bar, 20x20 square block even on ASCII).
-        assert_eq!(cursor_geometry_px(true, false, 1.0, 16.0, 9.6, 24.0, 1.0), (2.0, 20.0, 2.0));
-        assert_eq!(cursor_geometry_px(true, true, 1.0, 16.0, 9.6, 24.0, 1.0), (2.0, 14.0, 5.0));
-        assert_eq!(cursor_geometry_px(false, false, 1.0, 16.0, 9.6, 24.0, 1.0), (20.0, 20.0, 2.0));
-        assert_eq!(cursor_geometry_px(false, false, 2.0, 16.0, 9.6, 24.0, 1.0), (20.0, 20.0, 2.0));
+        assert_eq!(
+            cursor_geometry_px(true, false, 1.0, 16.0, 9.6, 24.0, 1.0),
+            (2.0, 20.0, 2.0)
+        );
+        assert_eq!(
+            cursor_geometry_px(true, true, 1.0, 16.0, 9.6, 24.0, 1.0),
+            (2.0, 14.0, 5.0)
+        );
+        assert_eq!(
+            cursor_geometry_px(false, false, 1.0, 16.0, 9.6, 24.0, 1.0),
+            (20.0, 20.0, 2.0)
+        );
+        assert_eq!(
+            cursor_geometry_px(false, false, 2.0, 16.0, 9.6, 24.0, 1.0),
+            (20.0, 20.0, 2.0)
+        );
 
         // T-18: Completion top gap is 16px when footer gap row exists, 0px when tightly packed.
         assert_eq!(completion_top_offset_px(5, 25, 28, 24.0, 1.0), 16.0);
@@ -2577,7 +2603,9 @@ mod tests {
 
     #[test]
     fn context_bar_slices_respect_one_px_gaps_and_fill_exact_width() {
-        let weights = [30_000u64, 19_000, 10_000, 7_000, 2_400, 138_448, 16_384, 32_768];
+        let weights = [
+            30_000u64, 19_000, 10_000, 7_000, 2_400, 138_448, 16_384, 32_768,
+        ];
         let slices = layout_context_bar_slices(&weights, 500.0, 1.0, 1.0);
         assert_eq!(slices.len(), 8);
         assert!((slices[0].1).abs() < 1e-5);

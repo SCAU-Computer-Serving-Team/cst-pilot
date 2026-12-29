@@ -1675,13 +1675,8 @@ fn render_auto_naming_row(
             pop_card = pop_card.child(scroll_body);
         }
 
-        let animated = motion::apply_popover_motion(
-            pop_card,
-            pop_p,
-            -6.0,
-            window.scale_factor(),
-            Vec::new(),
-        );
+        let animated =
+            motion::apply_popover_motion(pop_card, pop_p, -6.0, window.scale_factor(), Vec::new());
         let pop_el = if dropdown_open {
             animated.test_support().into_any_element()
         } else {

@@ -179,14 +179,12 @@ impl LoginView {
             cx.new(|cx| InputState::new(window, cx).placeholder("https://api.deepseek.com"));
         let account_id_input = cx.new(|cx| InputState::new(window, cx).placeholder("Account ID"));
         let gateway_id_input = cx.new(|cx| InputState::new(window, cx).placeholder("Gateway ID"));
-        let oauth_prompt_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("粘贴授权码或回调 URL（如果有）")
-        });
+        let oauth_prompt_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("粘贴授权码或回调 URL（如果有）"));
         let custom_service_id_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("my-gateway"));
-        let custom_base_url_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("https://llm-gateway.local/v1")
-        });
+        let custom_base_url_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://llm-gateway.local/v1"));
         let custom_model_id_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("deepseek-v4.1-flash"));
         let custom_api_key_input = cx.new(|cx| {
@@ -393,7 +391,8 @@ impl LoginView {
             custom_protocol_menu_focus: cx.focus_handle(),
             custom_protocol_index: default_protocol_idx,
             custom_protocol_scroll: gpui::ScrollHandle::new(),
-            custom_protocol_smooth_scroll: crate::theme::smooth_scroll::SmoothWheelController::new(),
+            custom_protocol_smooth_scroll: crate::theme::smooth_scroll::SmoothWheelController::new(
+            ),
             custom_base_url_input,
             custom_model_id_input,
             custom_api_key_input,
@@ -1710,8 +1709,7 @@ impl LoginView {
         let raw_key = Zeroizing::new(raw_key_text.trim().to_owned());
 
         if service_id.is_empty() || base_url.is_empty() || model_id.is_empty() {
-            self.custom_gateway_error =
-                Some("请完整填写服务 ID、Base URL 与默认模型 ID。".into());
+            self.custom_gateway_error = Some("请完整填写服务 ID、Base URL 与默认模型 ID。".into());
             cx.notify();
             return;
         }
@@ -1791,35 +1789,33 @@ impl LoginView {
         palette: &DesktopPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let entry_secondary_btn = |id: &'static str,
-                                   icon: IconName,
-                                   label: &'static str,
-                                   palette: &DesktopPalette| {
-            apply_scale(div(), scale::UI_MEDIUM)
-                .id(id)
-                .test_support()
-                .a11y_button(id, label)
-                .w_full()
-                .h(px(36.0))
-                .px(space::MD)
-                .rounded(radius::CONTROL)
-                .border_1()
-                .border_color(palette.border_subtle)
-                .bg(palette.bg_elevated)
-                .shadow(outline_action_shadow(palette))
-                .text_color(palette.text_primary)
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(space::SM)
-                .hover(|s| s.bg(palette.bg_surface))
-                .child(
-                    Icon::new(icon)
-                        .size(px(14.0))
-                        .text_color(palette.text_primary),
-                )
-                .child(cjk_inline_label(label))
-        };
+        let entry_secondary_btn =
+            |id: &'static str, icon: IconName, label: &'static str, palette: &DesktopPalette| {
+                apply_scale(div(), scale::UI_MEDIUM)
+                    .id(id)
+                    .test_support()
+                    .a11y_button(id, label)
+                    .w_full()
+                    .h(px(36.0))
+                    .px(space::MD)
+                    .rounded(radius::CONTROL)
+                    .border_1()
+                    .border_color(palette.border_subtle)
+                    .bg(palette.bg_elevated)
+                    .shadow(outline_action_shadow(palette))
+                    .text_color(palette.text_primary)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(space::SM)
+                    .hover(|s| s.bg(palette.bg_surface))
+                    .child(
+                        Icon::new(icon)
+                            .size(px(14.0))
+                            .text_color(palette.text_primary),
+                    )
+                    .child(cjk_inline_label(label))
+            };
 
         div()
             .w_full()
@@ -1946,10 +1942,7 @@ impl LoginView {
                             .items_center()
                             .justify_center()
                             .gap(space::SM)
-                            .hover(|s| {
-                                s.bg(palette.bg_item_hover)
-                                    .text_color(palette.text_primary)
-                            })
+                            .hover(|s| s.bg(palette.bg_item_hover).text_color(palette.text_primary))
                             .on_click(cx.listener(|_, _, _, cx| {
                                 cx.emit(LoginViewEvent::CredentialsSavedReturn);
                             }))
@@ -2257,12 +2250,8 @@ impl LoginView {
             .read(cx)
             .focus_handle(cx)
             .is_focused(window);
-        let focus_t = motion::animated_state_progress(
-            "login-cstoa-apikey-focus",
-            key_focused,
-            window,
-            cx,
-        );
+        let focus_t =
+            motion::animated_state_progress("login-cstoa-apikey-focus", key_focused, window, cx);
         let err_t = motion::animated_state_progress(
             "login-cstoa-apikey-error",
             self.cstoa_api_key_error.is_some(),
@@ -2442,150 +2431,151 @@ impl LoginView {
             cx,
         );
         let menu_interactive = self.oauth_dropdown_open;
-        let oauth_menu_opt = (menu_interactive || menu_p > 0.001).then(|| {
-            let mut list_rows = div().w_full().flex().flex_col().gap(space::MICRO);
-            for (idx, (pid, pname)) in oauth_choices.iter().enumerate() {
-                let active = self.oauth_provider_index == idx;
-                let opt_label = SharedString::from(pname.clone());
-                let base_item = apply_scale(div(), scale::UI)
-                    .relative()
-                    .flex_shrink_0()
-                    .h(height::CONTROL)
-                    .px(space::SM)
-                    .rounded(radius::CONTROL)
-                    .bg(if active {
-                        palette.bg_item_active
-                    } else {
-                        gpui_kit::transparent_black()
-                    })
-                    .text_color(palette.text_primary)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(space::SM)
-                    .child(div().min_w_0().truncate().child(opt_label.clone()))
-                    .children(active.then(|| {
-                        Icon::new(IconName::Check)
-                            .size(px(14.0))
-                            .text_color(palette.accent_ink)
-                    }));
-                let item = if menu_interactive {
-                    let pid_click = pid.clone();
-                    let opt_id = SharedString::from(format!("login-oauth-provider-{pid}"));
-                    let hover_bg = if active {
-                        palette.bg_item_active
-                    } else {
-                        palette.bg_item_hover
-                    };
-                    base_item
-                        .id(opt_id.clone())
-                        .test_support()
-                        .a11y_listitem(opt_id, opt_label, active)
-                        .hover(move |s| s.bg(hover_bg))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.select_oauth_provider(&pid_click, window, cx);
-                        }))
-                        .into_any_element()
-                } else {
-                    base_item.into_any_element()
-                };
-                list_rows = list_rows.child(item);
-            }
-
-            let list = if menu_interactive {
-                crate::theme::smooth_scroll::smooth_wheel_scroll(
-                    &self.oauth_scroll,
-                    &self.oauth_smooth_scroll,
-                    cx.reduce_motion(),
-                    div()
-                        .id("login-oauth-provider-menu-scroll")
-                        .track_scroll(&self.oauth_scroll)
-                        .w_full()
-                        .max_h(px(220.0))
-                        .overflow_y_scroll()
-                        .child(list_rows),
-                )
-                .into_any_element()
-            } else {
-                let offset_y = self.oauth_scroll.offset().y;
-                div()
-                    .w_full()
-                    .max_h(px(220.0))
-                    .overflow_hidden()
-                    .child(div().relative().top(offset_y).child(list_rows))
-                    .into_any_element()
-            };
-
-            let popover_panel = render_frosted_surface(
-                if menu_interactive {
-                    "login-oauth-provider-popover"
-                } else {
-                    "login-oauth-provider-popover-exit"
-                },
-                FrostedGlassSpec::popover(palette).with_opacity(menu_p),
-                palette.bg_glass,
-                transparency_enabled,
-                scale_factor,
-            )
-            .p(space::XS)
-            .rounded(radius::ROW)
-            .border_1()
-            .border_color(palette.border_hairline);
-
-            let popover_panel = if menu_interactive {
-                popover_panel
-                    .test_support()
-                    .a11y_dialog("login-oauth-provider-popover", "选择授权服务")
-                    .occlude()
-                    .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
-                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .child(
-                        div()
-                            .relative()
-                            .w_full()
-                            .focus_trap("login-oauth-provider-focus", &self.oauth_menu_focus)
-                            .on_key_down(cx.listener({
-                                let choices = oauth_choices.clone();
-                                move |this, event: &gpui::KeyDownEvent, window, cx| {
-                                    if crate::settings::move_picker_cursor(
-                                        event,
-                                        &mut this.oauth_provider_index,
-                                        choices.len(),
-                                        &this.oauth_scroll,
-                                    ) {
-                                        cx.notify();
-                                        cx.stop_propagation();
-                                    } else if crate::settings::activates_button(event) {
-                                        if let Some((id, _)) =
-                                            choices.get(this.oauth_provider_index)
-                                        {
-                                            this.select_oauth_provider(id, window, cx);
-                                        }
-                                        cx.stop_propagation();
-                                    }
-                                }
+        let oauth_menu_opt =
+            (menu_interactive || menu_p > 0.001).then(|| {
+                let mut list_rows = div().w_full().flex().flex_col().gap(space::MICRO);
+                for (idx, (pid, pname)) in oauth_choices.iter().enumerate() {
+                    let active = self.oauth_provider_index == idx;
+                    let opt_label = SharedString::from(pname.clone());
+                    let base_item = apply_scale(div(), scale::UI)
+                        .relative()
+                        .flex_shrink_0()
+                        .h(height::CONTROL)
+                        .px(space::SM)
+                        .rounded(radius::CONTROL)
+                        .bg(if active {
+                            palette.bg_item_active
+                        } else {
+                            gpui_kit::transparent_black()
+                        })
+                        .text_color(palette.text_primary)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(space::SM)
+                        .child(div().min_w_0().truncate().child(opt_label.clone()))
+                        .children(active.then(|| {
+                            Icon::new(IconName::Check)
+                                .size(px(14.0))
+                                .text_color(palette.accent_ink)
+                        }));
+                    let item = if menu_interactive {
+                        let pid_click = pid.clone();
+                        let opt_id = SharedString::from(format!("login-oauth-provider-{pid}"));
+                        let hover_bg = if active {
+                            palette.bg_item_active
+                        } else {
+                            palette.bg_item_hover
+                        };
+                        base_item
+                            .id(opt_id.clone())
+                            .test_support()
+                            .a11y_listitem(opt_id, opt_label, active)
+                            .hover(move |s| s.bg(hover_bg))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.select_oauth_provider(&pid_click, window, cx);
                             }))
-                            .child(list),
+                            .into_any_element()
+                    } else {
+                        base_item.into_any_element()
+                    };
+                    list_rows = list_rows.child(item);
+                }
+
+                let list = if menu_interactive {
+                    crate::theme::smooth_scroll::smooth_wheel_scroll(
+                        &self.oauth_scroll,
+                        &self.oauth_smooth_scroll,
+                        cx.reduce_motion(),
+                        div()
+                            .id("login-oauth-provider-menu-scroll")
+                            .track_scroll(&self.oauth_scroll)
+                            .w_full()
+                            .max_h(px(220.0))
+                            .overflow_y_scroll()
+                            .child(list_rows),
                     )
                     .into_any_element()
-            } else {
-                popover_panel
-                    .child(div().relative().w_full().child(list))
-                    .into_any_element()
-            };
+                } else {
+                    let offset_y = self.oauth_scroll.offset().y;
+                    div()
+                        .w_full()
+                        .max_h(px(220.0))
+                        .overflow_hidden()
+                        .child(div().relative().top(offset_y).child(list_rows))
+                        .into_any_element()
+                };
 
-            div().absolute().top(px(62.0)).left_0().right_0().child(
-                motion::apply_popover_motion(
-                    div().rounded(radius::ROW).child(popover_panel),
-                    menu_p,
-                    -6.0,
+                let popover_panel = render_frosted_surface(
+                    if menu_interactive {
+                        "login-oauth-provider-popover"
+                    } else {
+                        "login-oauth-provider-popover-exit"
+                    },
+                    FrostedGlassSpec::popover(palette).with_opacity(menu_p),
+                    palette.bg_glass,
+                    transparency_enabled,
                     scale_factor,
-                    Vec::new(),
-                ),
-            )
-        });
+                )
+                .p(space::XS)
+                .rounded(radius::ROW)
+                .border_1()
+                .border_color(palette.border_hairline);
+
+                let popover_panel = if menu_interactive {
+                    popover_panel
+                        .test_support()
+                        .a11y_dialog("login-oauth-provider-popover", "选择授权服务")
+                        .occlude()
+                        .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .focus_trap("login-oauth-provider-focus", &self.oauth_menu_focus)
+                                .on_key_down(cx.listener({
+                                    let choices = oauth_choices.clone();
+                                    move |this, event: &gpui::KeyDownEvent, window, cx| {
+                                        if crate::settings::move_picker_cursor(
+                                            event,
+                                            &mut this.oauth_provider_index,
+                                            choices.len(),
+                                            &this.oauth_scroll,
+                                        ) {
+                                            cx.notify();
+                                            cx.stop_propagation();
+                                        } else if crate::settings::activates_button(event) {
+                                            if let Some((id, _)) =
+                                                choices.get(this.oauth_provider_index)
+                                            {
+                                                this.select_oauth_provider(id, window, cx);
+                                            }
+                                            cx.stop_propagation();
+                                        }
+                                    }
+                                }))
+                                .child(list),
+                        )
+                        .into_any_element()
+                } else {
+                    popover_panel
+                        .child(div().relative().w_full().child(list))
+                        .into_any_element()
+                };
+
+                div().absolute().top(px(62.0)).left_0().right_0().child(
+                    motion::apply_popover_motion(
+                        div().rounded(radius::ROW).child(popover_panel),
+                        menu_p,
+                        -6.0,
+                        scale_factor,
+                        Vec::new(),
+                    ),
+                )
+            });
 
         let prompt_focused = self
             .oauth_prompt_input
@@ -2813,10 +2803,13 @@ impl LoginView {
                                                     && let Some(raw) = clip.text()
                                                 {
                                                     let trimmed = raw.trim().to_owned();
-                                                    this.oauth_prompt_input.update(cx, |inp, cx| {
-                                                        inp.set_value(trimmed, w, cx);
-                                                        inp.focus(w, cx);
-                                                    });
+                                                    this.oauth_prompt_input.update(
+                                                        cx,
+                                                        |inp, cx| {
+                                                            inp.set_value(trimmed, w, cx);
+                                                            inp.focus(w, cx);
+                                                        },
+                                                    );
                                                     this.oauth_error = None;
                                                     cx.notify();
                                                 }
@@ -3023,42 +3016,46 @@ impl LoginView {
                     .into_any_element()
             };
 
-            div().absolute().top(px(62.0)).left_0().right_0().child(
-                motion::apply_popover_motion(
+            div()
+                .absolute()
+                .top(px(62.0))
+                .left_0()
+                .right_0()
+                .child(motion::apply_popover_motion(
                     div().rounded(radius::ROW).child(popover_panel),
                     provider_menu_p,
                     -6.0,
                     scale_factor,
                     Vec::new(),
-                ),
-            )
+                ))
         });
 
         let sel_prov = providers.iter().find(|p| p.id == self.selected_provider_id);
         let is_cf_workers = self.selected_provider_id == "cloudflare-workers-ai";
         let is_cf_gateway = self.selected_provider_id == "cloudflare-ai-gateway";
         let is_cloudflare = is_cf_workers || is_cf_gateway;
-        let endpoint_mode = sel_prov
-            .and_then(|p| p.endpoint_mode.as_deref())
-            .unwrap_or(if is_cloudflare {
-                "cloudflare_template"
-            } else if matches!(
-                self.selected_provider_id.as_str(),
-                "opencode-go" | "opencode" | "openrouter" | "fireworks"
-            ) {
-                "multi_endpoint"
-            } else if matches!(
-                self.selected_provider_id.as_str(),
-                "cstoa"
-                    | "openai-codex"
-                    | "github-copilot"
-                    | "google-gemini-cli"
-                    | "google-antigravity"
-            ) {
-                "managed_oauth"
-            } else {
-                "single"
-            });
+        let endpoint_mode =
+            sel_prov
+                .and_then(|p| p.endpoint_mode.as_deref())
+                .unwrap_or(if is_cloudflare {
+                    "cloudflare_template"
+                } else if matches!(
+                    self.selected_provider_id.as_str(),
+                    "opencode-go" | "opencode" | "openrouter" | "fireworks"
+                ) {
+                    "multi_endpoint"
+                } else if matches!(
+                    self.selected_provider_id.as_str(),
+                    "cstoa"
+                        | "openai-codex"
+                        | "github-copilot"
+                        | "google-gemini-cli"
+                        | "google-antigravity"
+                ) {
+                    "managed_oauth"
+                } else {
+                    "single"
+                });
         let default_base_url = sel_prov
             .and_then(|p| p.default_base_url.clone())
             .unwrap_or_default();
@@ -3326,18 +3323,22 @@ impl LoginView {
                                     .flex()
                                     .items_center()
                                     .child(
-                                        div().flex_1().min_w_0().font_family(mono_family.clone()).child(
-                                            Input::new(&self.api_key_input)
-                                                .accessibility_id("login-apikey-input")
-                                                .content_type(InputContentType::Password)
-                                                .disabled(self.saving_key)
-                                                .aria_label("API Key 密钥")
-                                                .appearance(false)
-                                                .bordered(false)
-                                                .focus_bordered(false)
-                                                .p_0()
-                                                .mask_toggle(),
-                                        ),
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .font_family(mono_family.clone())
+                                            .child(
+                                                Input::new(&self.api_key_input)
+                                                    .accessibility_id("login-apikey-input")
+                                                    .content_type(InputContentType::Password)
+                                                    .disabled(self.saving_key)
+                                                    .aria_label("API Key 密钥")
+                                                    .appearance(false)
+                                                    .bordered(false)
+                                                    .focus_bordered(false)
+                                                    .p_0()
+                                                    .mask_toggle(),
+                                            ),
                                     ),
                             )
                             .children(self.api_key_error.clone().map(|err_msg| {
@@ -3485,16 +3486,20 @@ impl LoginView {
                                             .flex()
                                             .items_center()
                                             .child(
-                                                div().flex_1().min_w_0().font_family(mono_url).child(
-                                                    Input::new(&self.base_url_input)
-                                                        .accessibility_id("login-baseurl-input")
-                                                        .disabled(self.saving_key)
-                                                        .aria_label("服务地址")
-                                                        .appearance(false)
-                                                        .bordered(false)
-                                                        .focus_bordered(false)
-                                                        .p_0(),
-                                                ),
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .font_family(mono_url)
+                                                    .child(
+                                                        Input::new(&self.base_url_input)
+                                                            .accessibility_id("login-baseurl-input")
+                                                            .disabled(self.saving_key)
+                                                            .aria_label("服务地址")
+                                                            .appearance(false)
+                                                            .bordered(false)
+                                                            .focus_bordered(false)
+                                                            .p_0(),
+                                                    ),
                                             ),
                                     )
                             }))
@@ -3579,10 +3584,8 @@ impl LoginView {
                             .text_color(palette.accent_ink)
                     }));
                 let item = if proto_interactive {
-                    let opt_id = SharedString::from(format!(
-                        "login-custom-proto-{}",
-                        proto.wire_value()
-                    ));
+                    let opt_id =
+                        SharedString::from(format!("login-custom-proto-{}", proto.wire_value()));
                     let hover_bg = if active {
                         palette.bg_item_active
                     } else {
@@ -3690,18 +3693,15 @@ impl LoginView {
                     .into_any_element()
             };
 
-            div()
-                .absolute()
-                .top(px(62.0))
-                .right_0()
-                .w(px(220.0))
-                .child(motion::apply_popover_motion(
+            div().absolute().top(px(62.0)).right_0().w(px(220.0)).child(
+                motion::apply_popover_motion(
                     div().rounded(radius::ROW).child(popover_panel),
                     proto_menu_p,
                     -6.0,
                     scale_factor,
                     Vec::new(),
-                ))
+                ),
+            )
         });
 
         let sid_focused = self

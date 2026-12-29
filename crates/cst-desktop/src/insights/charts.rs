@@ -476,9 +476,10 @@ impl Render for DailyTrendChartView {
                         .bg(bar_bg),
                 )
                 .on_prepaint(move |bounds, _, _| {
-                    ctrs_pp
-                        .borrow_mut()
-                        .insert(idx, f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5);
+                    ctrs_pp.borrow_mut().insert(
+                        idx,
+                        f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5,
+                    );
                 }),
             );
         }
@@ -672,20 +673,16 @@ impl Render for DailyTrendChartView {
             .gap(space::MD)
             .child(y_col)
             .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .id("ci-trend-scroll")
-                            .test_support()
-                            .w_full()
-                            .overflow_x_scroll()
-                            .restrict_scroll_to_axis()
-                            .track_scroll(&self.scroll_handle)
-                            .child(scroll_inner),
-                    ),
+                div().relative().flex_1().min_w_0().child(
+                    div()
+                        .id("ci-trend-scroll")
+                        .test_support()
+                        .w_full()
+                        .overflow_x_scroll()
+                        .restrict_scroll_to_axis()
+                        .track_scroll(&self.scroll_handle)
+                        .child(scroll_inner),
+                ),
             )
     }
 }
@@ -1535,8 +1532,20 @@ impl Render for EvolutionChartView {
                     .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .child(div().w_full().h(px(h0)).flex_shrink_0().bg(colors.cat_tool_result))
-                    .child(div().w_full().h(px(h1)).flex_shrink_0().bg(colors.cat_dialog))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(h0))
+                            .flex_shrink_0()
+                            .bg(colors.cat_tool_result),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(h1))
+                            .flex_shrink_0()
+                            .bg(colors.cat_dialog),
+                    )
                     .child(div().w_full().flex_1().bg(seg3_color))
             } else if is_delta && step.delta_tokens < 0 {
                 div()
@@ -1555,8 +1564,8 @@ impl Render for EvolutionChartView {
                     .bg(bar_col)
             };
 
-            let compaction_label = (is_delta && step.delta_tokens < 0 && step.is_compaction).then(
-                || {
+            let compaction_label =
+                (is_delta && step.delta_tokens < 0 && step.is_compaction).then(|| {
                     let lbl = format!("压缩回收 {}", fmt_delta_tokens(Some(step.delta_tokens)));
                     let lbl_top = motion::snap_device_px(
                         (anim_top + snapped_h + 4.0).min(stage_h - 20.0),
@@ -1580,8 +1589,7 @@ impl Render for EvolutionChartView {
                     } else {
                         base.left_0().right_0().justify_center()
                     }
-                },
-            );
+                });
 
             let ctrs_pp = self.bar_centers_x.clone();
             let mut slot = div()
@@ -1628,9 +1636,10 @@ impl Render for EvolutionChartView {
                 )
                 .children(compaction_label)
                 .on_prepaint(move |bounds, _, _| {
-                    ctrs_pp
-                        .borrow_mut()
-                        .insert(idx, f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5);
+                    ctrs_pp.borrow_mut().insert(
+                        idx,
+                        f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5,
+                    );
                 }),
             );
         }
@@ -1836,20 +1845,16 @@ impl Render for EvolutionChartView {
             .gap(px(10.0))
             .child(y_evo)
             .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .id("ci-evo-scroll")
-                            .test_support()
-                            .w_full()
-                            .overflow_x_scroll()
-                            .restrict_scroll_to_axis()
-                            .track_scroll(&self.scroll_handle)
-                            .child(scroll_inner),
-                    ),
+                div().relative().flex_1().min_w_0().child(
+                    div()
+                        .id("ci-evo-scroll")
+                        .test_support()
+                        .w_full()
+                        .overflow_x_scroll()
+                        .restrict_scroll_to_axis()
+                        .track_scroll(&self.scroll_handle)
+                        .child(scroll_inner),
+                ),
             )
     }
 }

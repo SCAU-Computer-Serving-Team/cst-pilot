@@ -231,9 +231,7 @@ impl AppShell {
                                     .text_color(palette.text_primary)
                                     .flex()
                                     .items_center()
-                                    .when(!kbd_active, |el| {
-                                        el.hover(|s| s.bg(palette.bg_surface))
-                                    })
+                                    .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_surface)))
                                     .on_click(move |_, w, cx| {
                                         nav_click_cancel.clear_keyboard(w, cx);
                                         click_cancel(w, cx);

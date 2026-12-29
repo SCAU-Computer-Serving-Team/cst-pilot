@@ -498,16 +498,9 @@ impl ProvidersTabView {
                 cx,
             ))
             .children(can_remove.then(|| {
-                div()
-                    .mt(px(40.0))
-                    .w_full()
-                    .child(self.render_detail_remove_bar(
-                        detail_kbd,
-                        &palette,
-                        kbd_style,
-                        window,
-                        cx,
-                    ))
+                div().mt(px(40.0)).w_full().child(
+                    self.render_detail_remove_bar(detail_kbd, &palette, kbd_style, window, cx),
+                )
             }))
             .child(render_gliding_dynamic_indicator(
                 "providers-detail-list",

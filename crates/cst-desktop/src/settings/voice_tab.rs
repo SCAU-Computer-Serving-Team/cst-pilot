@@ -1568,13 +1568,8 @@ impl Render for VoiceTabView {
             ));
         }
 
-        g1_rows = g1_rows.child(self.render_package_status_row(
-            &palette,
-            kbd_active,
-            &entity,
-            window,
-            cx,
-        ));
+        g1_rows = g1_rows
+            .child(self.render_package_status_row(&palette, kbd_active, &entity, window, cx));
         let g1 = div()
             .w_full()
             .flex()
@@ -1891,7 +1886,11 @@ impl VoiceTabView {
             VoicePackageStateDto::Uninstalled | VoicePackageStateDto::Error => {
                 let is_err = state == VoicePackageStateDto::Error;
                 let e_inst = entity.clone();
-                let label = if is_err { "重试下载" } else { "下载并安装" };
+                let label = if is_err {
+                    "重试下载"
+                } else {
+                    "下载并安装"
+                };
                 let mut left = div()
                     .min_w_0()
                     .flex_1()

@@ -1141,7 +1141,7 @@ pub fn render_normal_tool_row_inert(
 
 fn is_monospace_path_value(value: &str) -> bool {
     let trimmed = value.trim();
-    if trimmed.is_empty() || trimmed.chars().any(|c| !c.is_ascii()) {
+    if trimmed.is_empty() || !trimmed.is_ascii() {
         return false;
     }
     let bytes = trimmed.as_bytes();

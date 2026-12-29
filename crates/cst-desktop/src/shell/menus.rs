@@ -881,64 +881,61 @@ impl AppShell {
                     } else {
                         rows.into_any_element()
                     }))
-                        .child(
-                            div()
-                                .relative()
-                                .px(space::XS)
-                                .py(space::MICRO)
-                                .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
-                        )
-                        .child(
-                            apply_scale(div(), scale::UI)
-                                .id("drawer-open-all-sessions-btn")
-                                .relative()
-                                .h(height::CONTROL)
-                                .px(space::SM)
-                                .rounded(radius::CONTROL)
-                                .text_color(palette.text_primary)
-                                .flex()
-                                .items_center()
-                                .gap(space::SM)
-                                .child(
-                                    Icon::new(IconName::RotateCcwClock)
-                                        .size(px(16.0))
-                                        .text_color(palette.text_secondary),
-                                )
-                                .child(cjk_inline_label("查看全部会话"))
-                                .map(|el| {
-                                    if interactive {
-                                        el.test_support()
-                                            .a11y_button(
-                                                "drawer-open-all-sessions-btn",
-                                                "查看全部会话",
-                                            )
-                                            .hover(|s| s.bg(palette.bg_item_active))
-                                            .on_click(move |_, window, cx| {
-                                                ent_all.update(cx, |this, cx| {
-                                                    this.close_recent_drawer(window, cx);
-                                                    this.set_route(ShellRoute::AllSessions, cx);
-                                                    this.all_sessions_view
-                                                        .update(cx, |v, cx| v.focus(window, cx));
-                                                });
-                                            })
-                                            .into_any_element()
-                                    } else {
-                                        el.into_any_element()
-                                    }
-                                }),
-                        )
-                        .map(|el| {
-                            if interactive {
-                                el.test_support()
-                                    .a11y_dialog("recent-sessions-drawer", "最近会话抽屉")
-                                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .into_any_element()
-                            } else {
-                                el.into_any_element()
-                            }
-                        }),
+                    .child(
+                        div()
+                            .relative()
+                            .px(space::XS)
+                            .py(space::MICRO)
+                            .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
+                    )
+                    .child(
+                        apply_scale(div(), scale::UI)
+                            .id("drawer-open-all-sessions-btn")
+                            .relative()
+                            .h(height::CONTROL)
+                            .px(space::SM)
+                            .rounded(radius::CONTROL)
+                            .text_color(palette.text_primary)
+                            .flex()
+                            .items_center()
+                            .gap(space::SM)
+                            .child(
+                                Icon::new(IconName::RotateCcwClock)
+                                    .size(px(16.0))
+                                    .text_color(palette.text_secondary),
+                            )
+                            .child(cjk_inline_label("查看全部会话"))
+                            .map(|el| {
+                                if interactive {
+                                    el.test_support()
+                                        .a11y_button("drawer-open-all-sessions-btn", "查看全部会话")
+                                        .hover(|s| s.bg(palette.bg_item_active))
+                                        .on_click(move |_, window, cx| {
+                                            ent_all.update(cx, |this, cx| {
+                                                this.close_recent_drawer(window, cx);
+                                                this.set_route(ShellRoute::AllSessions, cx);
+                                                this.all_sessions_view
+                                                    .update(cx, |v, cx| v.focus(window, cx));
+                                            });
+                                        })
+                                        .into_any_element()
+                                } else {
+                                    el.into_any_element()
+                                }
+                            }),
+                    )
+                    .map(|el| {
+                        if interactive {
+                            el.test_support()
+                                .a11y_dialog("recent-sessions-drawer", "最近会话抽屉")
+                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation()
+                                })
+                                .into_any_element()
+                        } else {
+                            el.into_any_element()
+                        }
+                    }),
                 ),
             )
     }
@@ -1409,154 +1406,154 @@ impl AppShell {
         .flex()
         .flex_col()
         .gap(space::MICRO)
-            .child(
-                apply_scale(div(), scale::UI)
-                    .id(if interactive {
-                        "topbar-session-more-tree-btn"
-                    } else {
-                        "topbar-session-more-tree-btn-exit"
-                    })
-                    .relative()
-                    .h(height::CONTROL)
-                    .px(space::SM)
-                    .rounded(radius::CONTROL)
-                    .flex()
-                    .items_center()
-                    .gap(space::SM)
-                    .text_color(palette.text_primary)
-                    .child(
-                        Icon::new(IconName::GitBranch)
-                            .size(px(16.0))
-                            .text_color(palette.text_secondary),
-                    )
-                    .child(cjk_inline_label("分支树"))
-                    .map(|el| {
-                        if interactive {
-                            el.test_support()
-                                .a11y_menuitem("topbar-session-more-tree-btn", "分支树")
-                                .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
-                                .on_prepaint(move |bounds, _, _| tr_tree.set("more-0", bounds))
-                                .on_click(move |_, window, cx| {
-                                    let target = sid_tree.clone();
-                                    ent_tree.update(cx, |this, cx| {
-                                        this.topbar_session_more_open = false;
-                                        this.topbar_session_more_kbd_active = false;
-                                        this.topbar_session_more_prior_focus = None;
-                                        this.open_session_tree(target, false, window, cx);
-                                    });
-                                })
-                                .into_any_element()
-                        } else {
-                            el.into_any_element()
-                        }
-                    }),
-            )
-            .child(
-                apply_scale(div(), scale::UI)
-                    .id(if interactive {
-                        "topbar-session-more-export-btn"
-                    } else {
-                        "topbar-session-more-export-btn-exit"
-                    })
-                    .relative()
-                    .h(height::CONTROL)
-                    .px(space::SM)
-                    .rounded(radius::CONTROL)
-                    .flex()
-                    .items_center()
-                    .gap(space::SM)
-                    .text_color(palette.text_primary)
-                    .child(
-                        Icon::new(IconName::FileDown)
-                            .size(px(16.0))
-                            .text_color(palette.text_secondary),
-                    )
-                    .child(cjk_inline_label("导出会话"))
-                    .map(|el| {
-                        if interactive {
-                            el.test_support()
-                                .a11y_menuitem("topbar-session-more-export-btn", "导出会话")
-                                .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
-                                .on_prepaint(move |bounds, _, _| tr_export.set("more-1", bounds))
-                                .on_click(move |_, window, cx| {
-                                    let target = sid_export.clone();
-                                    ent_export.update(cx, |this, cx| {
-                                        this.topbar_session_more_open = false;
-                                        this.topbar_session_more_kbd_active = false;
-                                        this.topbar_session_more_prior_focus = None;
-                                        this.open_session_export(target, false, window, cx);
-                                    });
-                                })
-                                .into_any_element()
-                        } else {
-                            el.into_any_element()
-                        }
-                    }),
-            )
-            .child(
-                div()
-                    .relative()
-                    .px(space::XS)
-                    .py(space::MICRO)
-                    .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
-            )
-            .child(
-                apply_scale(div(), scale::UI)
-                    .id(if interactive {
-                        "topbar-session-more-share-disabled"
-                    } else {
-                        "topbar-session-more-share-disabled-exit"
-                    })
-                    .relative()
-                    .h(height::CONTROL)
-                    .px(space::SM)
-                    .rounded(radius::CONTROL)
-                    .opacity(0.45)
-                    .flex()
-                    .items_center()
-                    .gap(space::SM)
-                    .text_color(palette.text_secondary)
-                    .child(
-                        Icon::new(IconName::ExternalLink)
-                            .size(px(16.0))
-                            .text_color(palette.text_secondary),
-                    )
-                    .child(cjk_inline_label("分享")),
-            )
-            .map(|el| {
-                if interactive {
-                    el.test_support()
-                        .role(gpui::Role::Menu)
-                        .accessibility_id("topbar-session-more-menu")
-                        .aria_label("会话更多菜单")
-                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_mouse_move(move |ev: &MouseMoveEvent, _, cx| {
-                            ent_move.update(cx, |this, cx| {
-                                if this.topbar_session_more_kbd_active
-                                    && pointer_moved_past_threshold(
-                                        &mut this.topbar_session_more_last_pointer,
-                                        ev.position,
-                                    )
-                                {
-                                    this.topbar_session_more_kbd_active = false;
-                                    cx.notify();
-                                }
-                            });
-                        })
-                        .child(render_gliding_dynamic_indicator(
-                            "topbar-more-menu-kbd",
-                            kbd_style,
-                            active_spec,
-                            self.topbar_session_more_tracker.clone(),
-                            palette,
-                            window,
-                            cx,
-                        ))
-                        .into_any_element()
+        .child(
+            apply_scale(div(), scale::UI)
+                .id(if interactive {
+                    "topbar-session-more-tree-btn"
                 } else {
-                    el.into_any_element()
-                }
-            });
+                    "topbar-session-more-tree-btn-exit"
+                })
+                .relative()
+                .h(height::CONTROL)
+                .px(space::SM)
+                .rounded(radius::CONTROL)
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .text_color(palette.text_primary)
+                .child(
+                    Icon::new(IconName::GitBranch)
+                        .size(px(16.0))
+                        .text_color(palette.text_secondary),
+                )
+                .child(cjk_inline_label("分支树"))
+                .map(|el| {
+                    if interactive {
+                        el.test_support()
+                            .a11y_menuitem("topbar-session-more-tree-btn", "分支树")
+                            .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
+                            .on_prepaint(move |bounds, _, _| tr_tree.set("more-0", bounds))
+                            .on_click(move |_, window, cx| {
+                                let target = sid_tree.clone();
+                                ent_tree.update(cx, |this, cx| {
+                                    this.topbar_session_more_open = false;
+                                    this.topbar_session_more_kbd_active = false;
+                                    this.topbar_session_more_prior_focus = None;
+                                    this.open_session_tree(target, false, window, cx);
+                                });
+                            })
+                            .into_any_element()
+                    } else {
+                        el.into_any_element()
+                    }
+                }),
+        )
+        .child(
+            apply_scale(div(), scale::UI)
+                .id(if interactive {
+                    "topbar-session-more-export-btn"
+                } else {
+                    "topbar-session-more-export-btn-exit"
+                })
+                .relative()
+                .h(height::CONTROL)
+                .px(space::SM)
+                .rounded(radius::CONTROL)
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .text_color(palette.text_primary)
+                .child(
+                    Icon::new(IconName::FileDown)
+                        .size(px(16.0))
+                        .text_color(palette.text_secondary),
+                )
+                .child(cjk_inline_label("导出会话"))
+                .map(|el| {
+                    if interactive {
+                        el.test_support()
+                            .a11y_menuitem("topbar-session-more-export-btn", "导出会话")
+                            .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
+                            .on_prepaint(move |bounds, _, _| tr_export.set("more-1", bounds))
+                            .on_click(move |_, window, cx| {
+                                let target = sid_export.clone();
+                                ent_export.update(cx, |this, cx| {
+                                    this.topbar_session_more_open = false;
+                                    this.topbar_session_more_kbd_active = false;
+                                    this.topbar_session_more_prior_focus = None;
+                                    this.open_session_export(target, false, window, cx);
+                                });
+                            })
+                            .into_any_element()
+                    } else {
+                        el.into_any_element()
+                    }
+                }),
+        )
+        .child(
+            div()
+                .relative()
+                .px(space::XS)
+                .py(space::MICRO)
+                .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
+        )
+        .child(
+            apply_scale(div(), scale::UI)
+                .id(if interactive {
+                    "topbar-session-more-share-disabled"
+                } else {
+                    "topbar-session-more-share-disabled-exit"
+                })
+                .relative()
+                .h(height::CONTROL)
+                .px(space::SM)
+                .rounded(radius::CONTROL)
+                .opacity(0.45)
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .text_color(palette.text_secondary)
+                .child(
+                    Icon::new(IconName::ExternalLink)
+                        .size(px(16.0))
+                        .text_color(palette.text_secondary),
+                )
+                .child(cjk_inline_label("分享")),
+        )
+        .map(|el| {
+            if interactive {
+                el.test_support()
+                    .role(gpui::Role::Menu)
+                    .accessibility_id("topbar-session-more-menu")
+                    .aria_label("会话更多菜单")
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_move(move |ev: &MouseMoveEvent, _, cx| {
+                        ent_move.update(cx, |this, cx| {
+                            if this.topbar_session_more_kbd_active
+                                && pointer_moved_past_threshold(
+                                    &mut this.topbar_session_more_last_pointer,
+                                    ev.position,
+                                )
+                            {
+                                this.topbar_session_more_kbd_active = false;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .child(render_gliding_dynamic_indicator(
+                        "topbar-more-menu-kbd",
+                        kbd_style,
+                        active_spec,
+                        self.topbar_session_more_tracker.clone(),
+                        palette,
+                        window,
+                        cx,
+                    ))
+                    .into_any_element()
+            } else {
+                el.into_any_element()
+            }
+        });
 
         div()
             .absolute()

@@ -173,25 +173,25 @@ impl TuiPalette {
     pub const fn context_segment_colors(self) -> [Rgb; 8] {
         if matches!(self.mode, ResolvedTuiTheme::Dark) {
             [
-                self.accent_solid,          // #3B6BF5 tools (toolResults + toolCalls)
-                Rgb::from_hex(0x77B4FF),    // #77B4FF dialog (messages + thinking)
-                Rgb::from_hex(0x7F888C),    // #7F888C system + toolDefinitions
-                Rgb::from_hex(0x9776E5),    // #9776E5 skills + hooks
-                self.text_muted,            // #727280 compaction/branch summary + streaming
-                Rgb::from_hex(0x21212C),    // #21212C free remaining space
-                Rgb::from_hex(0x422F16),    // #422F16 compaction reserve
-                Rgb::from_hex(0x292936),    // #292936 output reserve
+                self.accent_solid,       // #3B6BF5 tools (toolResults + toolCalls)
+                Rgb::from_hex(0x77B4FF), // #77B4FF dialog (messages + thinking)
+                Rgb::from_hex(0x7F888C), // #7F888C system + toolDefinitions
+                Rgb::from_hex(0x9776E5), // #9776E5 skills + hooks
+                self.text_muted,         // #727280 compaction/branch summary + streaming
+                Rgb::from_hex(0x21212C), // #21212C free remaining space
+                Rgb::from_hex(0x422F16), // #422F16 compaction reserve
+                Rgb::from_hex(0x292936), // #292936 output reserve
             ]
         } else {
             [
-                self.accent_solid,          // #1A4BE0 tools
-                Rgb::from_hex(0x688FF8),    // #688FF8 dialog
-                Rgb::from_hex(0x7F888C),    // #7F888C system + toolDefinitions
-                Rgb::from_hex(0x9776E5),    // #9776E5 skills + hooks
-                self.text_muted,            // #8A8A8E summary + other
-                Rgb::from_hex(0xE4E4E7),    // #E4E4E7 free remaining space (contrast on #F4F4F4)
-                Rgb::from_hex(0xF1D8BB),    // #F1D8BB compaction reserve
-                Rgb::from_hex(0xD4D4D8),    // #D4D4D8 output reserve
+                self.accent_solid,       // #1A4BE0 tools
+                Rgb::from_hex(0x688FF8), // #688FF8 dialog
+                Rgb::from_hex(0x7F888C), // #7F888C system + toolDefinitions
+                Rgb::from_hex(0x9776E5), // #9776E5 skills + hooks
+                self.text_muted,         // #8A8A8E summary + other
+                Rgb::from_hex(0xE4E4E7), // #E4E4E7 free remaining space (contrast on #F4F4F4)
+                Rgb::from_hex(0xF1D8BB), // #F1D8BB compaction reserve
+                Rgb::from_hex(0xD4D4D8), // #D4D4D8 output reserve
             ]
         }
     }

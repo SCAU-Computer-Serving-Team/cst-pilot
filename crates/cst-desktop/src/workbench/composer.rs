@@ -311,10 +311,10 @@ fn icon_for_workspace_path(path: &str) -> IconName {
             IconName::Image
         }
         Some(
-            "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "go" | "java" | "kt"
-            | "c" | "h" | "cpp" | "hpp" | "cs" | "ps1" | "psm1" | "sh" | "bash" | "bat" | "cmd"
-            | "json" | "jsonc" | "toml" | "yaml" | "yml" | "xml" | "html" | "css" | "scss"
-            | "sql" | "glsl" | "hlsl" | "wgsl" | "lua" | "rb" | "php" | "swift",
+            "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "go" | "java" | "kt" | "c"
+            | "h" | "cpp" | "hpp" | "cs" | "ps1" | "psm1" | "sh" | "bash" | "bat" | "cmd" | "json"
+            | "jsonc" | "toml" | "yaml" | "yml" | "xml" | "html" | "css" | "scss" | "sql" | "glsl"
+            | "hlsl" | "wgsl" | "lua" | "rb" | "php" | "swift",
         ) => IconName::FileCode,
         _ => IconName::FileText,
     }
@@ -4207,19 +4207,17 @@ impl ComposerView {
                         row.into_any_element()
                     });
                 }
-                pop = pop.child(
-                    div().relative().w_full().child(if interactive {
-                        smooth_wheel_scroll(
-                            &self.completion_scroll,
-                            &self.completion_smooth_scroll,
-                            cx.reduce_motion(),
-                            scroll,
-                        )
-                        .into_any_element()
-                    } else {
-                        scroll.into_any_element()
-                    }),
-                );
+                pop = pop.child(div().relative().w_full().child(if interactive {
+                    smooth_wheel_scroll(
+                        &self.completion_scroll,
+                        &self.completion_smooth_scroll,
+                        cx.reduce_motion(),
+                        scroll,
+                    )
+                    .into_any_element()
+                } else {
+                    scroll.into_any_element()
+                }));
             }
             CompletionPopupState::Files {
                 query,
@@ -4305,15 +4303,11 @@ impl ComposerView {
                         .flex()
                         .items_center()
                         .gap(space::SM)
-                        .child(
-                            Icon::new(file_icon)
-                                .size(px(14.0))
-                                .text_color(if is_sel {
-                                    palette.accent_ink
-                                } else {
-                                    palette.text_secondary
-                                }),
-                        )
+                        .child(Icon::new(file_icon).size(px(14.0)).text_color(if is_sel {
+                            palette.accent_ink
+                        } else {
+                            palette.text_secondary
+                        }))
                         .child(div().flex_1().min_w_0().truncate().child(path.clone()));
                     scroll = scroll.child(if interactive {
                         row.test_support()
@@ -4343,19 +4337,17 @@ impl ComposerView {
                         row.into_any_element()
                     });
                 }
-                pop = pop.child(
-                    div().relative().w_full().child(if interactive {
-                        smooth_wheel_scroll(
-                            &self.completion_scroll,
-                            &self.completion_smooth_scroll,
-                            cx.reduce_motion(),
-                            scroll,
-                        )
-                        .into_any_element()
-                    } else {
-                        scroll.into_any_element()
-                    }),
-                );
+                pop = pop.child(div().relative().w_full().child(if interactive {
+                    smooth_wheel_scroll(
+                        &self.completion_scroll,
+                        &self.completion_smooth_scroll,
+                        cx.reduce_motion(),
+                        scroll,
+                    )
+                    .into_any_element()
+                } else {
+                    scroll.into_any_element()
+                }));
             }
         }
 
@@ -4371,13 +4363,7 @@ impl ComposerView {
             ));
         }
 
-        let animated_pop = motion::apply_popover_motion(
-            pop,
-            comp_p,
-            6.0,
-            scale_factor,
-            Vec::new(),
-        );
+        let animated_pop = motion::apply_popover_motion(pop, comp_p, 6.0, scale_factor, Vec::new());
         let pop_el = if interactive {
             animated_pop.test_support().into_any_element()
         } else {

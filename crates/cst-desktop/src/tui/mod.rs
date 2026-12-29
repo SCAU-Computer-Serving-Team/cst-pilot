@@ -913,7 +913,12 @@ impl TuiView {
             }
             return;
         }
-        if self.cache.borrow().engine.is_bitlocker_confirm_modal_active() {
+        if self
+            .cache
+            .borrow()
+            .engine
+            .is_bitlocker_confirm_modal_active()
+        {
             return;
         }
 
@@ -2786,11 +2791,8 @@ impl Render for TuiView {
                                 MouseButton::Left,
                                 cx.listener(|this, _, window, cx| {
                                     cx.stop_propagation();
-                                    let actions = this
-                                        .cache
-                                        .borrow_mut()
-                                        .engine
-                                        .confirm_bitlocker_modal();
+                                    let actions =
+                                        this.cache.borrow_mut().engine.confirm_bitlocker_modal();
                                     this.execute_actions(actions, window, cx);
                                     cx.notify();
                                 }),
@@ -2811,11 +2813,8 @@ impl Render for TuiView {
                                 MouseButton::Left,
                                 cx.listener(|this, _, window, cx| {
                                     cx.stop_propagation();
-                                    let actions = this
-                                        .cache
-                                        .borrow_mut()
-                                        .engine
-                                        .cancel_bitlocker_modal();
+                                    let actions =
+                                        this.cache.borrow_mut().engine.cancel_bitlocker_modal();
                                     this.execute_actions(actions, window, cx);
                                     cx.notify();
                                 }),
@@ -2837,8 +2836,8 @@ impl Render for TuiView {
                         .flex_col()
                         .gap(gpui::px(16.0));
                     if interactive {
-                        card = card
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                        card =
+                            card.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
                     }
                     card.child(
                         div()
@@ -2893,12 +2892,8 @@ impl Render for TuiView {
                     )
                 }
             };
-            let animated_card = motion::apply_modal_motion(
-                card,
-                bl_p,
-                scale_factor,
-                palette.craft_stack_shadows(),
-            );
+            let animated_card =
+                motion::apply_modal_motion(card, bl_p, scale_factor, palette.craft_stack_shadows());
             let scrim_spec = tui_modal_scrim_spec(&palette, bl_p);
             let mut scrim = render_frosted_scrim(
                 if interactive {

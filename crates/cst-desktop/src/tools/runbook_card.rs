@@ -209,11 +209,9 @@ fn format_local_time(iso: &str) -> String {
 }
 
 fn danger_border_color(palette: &DesktopPalette) -> Hsla {
-    palette.status_danger.opacity(if palette.mode.is_dark() {
-        0.60
-    } else {
-        0.55
-    })
+    palette
+        .status_danger
+        .opacity(if palette.mode.is_dark() { 0.60 } else { 0.55 })
 }
 
 /// Emits exact corner-aware points along a rounded rectangle's centerline perimeter for `s in [s0, s1]`

@@ -1066,13 +1066,8 @@ fn render_format_dropdown(
             cx,
         ));
 
-        let pop_el = motion::apply_popover_motion(
-            menu,
-            pop_p,
-            -6.0,
-            window.scale_factor(),
-            Vec::new(),
-        );
+        let pop_el =
+            motion::apply_popover_motion(menu, pop_p, -6.0, window.scale_factor(), Vec::new());
         wrap = wrap.child(
             gpui::deferred(div().absolute().top(px(32.0)).right_0().child(pop_el))
                 .with_priority(20),

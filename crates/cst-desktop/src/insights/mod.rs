@@ -2293,10 +2293,7 @@ mod scroll_tests {
         assert!(parse_valid_ymd_date("2026/02-28").is_none());
         assert!(parse_valid_ymd_date("2026-02-28").is_some());
         assert!(parse_valid_ymd_date("2026/02/28").is_some());
-        assert_eq!(
-            parse_valid_ymd("2026/02/28").as_deref(),
-            Some("2026-02-28")
-        );
+        assert_eq!(parse_valid_ymd("2026/02/28").as_deref(), Some("2026-02-28"));
         assert_eq!(fmt_ymd_slash("2026-11-22"), "2026/11/22");
 
         assert_eq!(shift_calendar_month(2100, 12, 1), (2100, 12));

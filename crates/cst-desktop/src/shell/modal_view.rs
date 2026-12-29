@@ -218,7 +218,9 @@ impl AppShell {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .when(!kbd_active, |el| el.hover(|s| s.bg(palette.status_danger_hover)))
+                            .when(!kbd_active, |el| {
+                                el.hover(|s| s.bg(palette.status_danger_hover))
+                            })
                             .on_click(move |_, w, cx| {
                                 nav_click_confirm.clear_keyboard(w, cx);
                                 click_confirm(w, cx);

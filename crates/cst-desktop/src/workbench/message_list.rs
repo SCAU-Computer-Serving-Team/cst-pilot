@@ -15,8 +15,8 @@ use cst_client::{
     SessionViewSnapshot,
 };
 use gpui::{
-    EntityInputHandler as _, HighlightStyle, Hsla, Image, ImageSource, KeyDownEvent,
-    ListAlignment, ListOffset, ListState, ObjectFit, Pixels, StyledImage as _, StyledText, TextRun,
+    EntityInputHandler as _, HighlightStyle, Hsla, Image, ImageSource, KeyDownEvent, ListAlignment,
+    ListOffset, ListState, ObjectFit, Pixels, StyledImage as _, StyledText, TextRun,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt as _;
@@ -6885,9 +6885,7 @@ impl Render for MessageListView {
                         self.render_outbox_bubble(sid, item, &palette, &entity, window, cx),
                     ));
             }
-            if show_optimistic_row
-                && let Some(started_ms) = optimistic_working_started_ms
-            {
+            if show_optimistic_row && let Some(started_ms) = optimistic_working_started_ms {
                 col = col.child(div().w_full().pt(space::LG).child(
                     self.render_optimistic_working_row(
                         sid,
@@ -7100,19 +7098,20 @@ impl Render for MessageListView {
 
         let live_turn_idx = active_prepared_turn_index(turns, session.running);
         let live_turn_key = live_turn_idx.map(|idx| turn_stable_key(&turns[idx].turn, idx));
-        let live_has_arrived_content = live_turn_idx
-            .and_then(|idx| turns.get(idx))
-            .is_some_and(|pt| {
-                let Some(ref split) = pt.split else {
-                    return false;
-                };
-                !split.final_text.trim().is_empty()
-                    || pt.segments.iter().any(|seg| !seg.parts.is_empty())
-                    || split.assistant_error.is_some()
-                    || split.was_aborted
-                    || split.was_steered
-                    || session.auto_retry.is_some()
-            });
+        let live_has_arrived_content =
+            live_turn_idx
+                .and_then(|idx| turns.get(idx))
+                .is_some_and(|pt| {
+                    let Some(ref split) = pt.split else {
+                        return false;
+                    };
+                    !split.final_text.trim().is_empty()
+                        || pt.segments.iter().any(|seg| !seg.parts.is_empty())
+                        || split.assistant_error.is_some()
+                        || split.was_aborted
+                        || split.was_steered
+                        || session.auto_retry.is_some()
+                });
         let active_turn_start_ms = if live_turn_idx.is_some() {
             session
                 .active_turn_started_ms
@@ -7124,10 +7123,13 @@ impl Render for MessageListView {
             None
         };
         let show_waiting_row = if let Some(start_ms) = active_turn_start_ms {
-            let same_turn = self.working_wait_gate.as_ref().is_some_and(|(s, prev_k, _)| {
-                s == &session.id
-                    && (prev_k.is_none() || prev_k.as_deref() == live_turn_key.as_deref())
-            });
+            let same_turn = self
+                .working_wait_gate
+                .as_ref()
+                .is_some_and(|(s, prev_k, _)| {
+                    s == &session.id
+                        && (prev_k.is_none() || prev_k.as_deref() == live_turn_key.as_deref())
+                });
             let (prev_k, prev_state) = if same_turn {
                 self.working_wait_gate
                     .as_ref()
@@ -7149,11 +7151,8 @@ impl Render for MessageListView {
             if prev_state.is_none() && matches!(next_state, WorkingWaitGateState::Pending { .. }) {
                 self.live_elapsed_timer_task = None;
             }
-            self.working_wait_gate = Some((
-                session.id.clone(),
-                live_turn_key.or(prev_k),
-                next_state,
-            ));
+            self.working_wait_gate =
+                Some((session.id.clone(), live_turn_key.or(prev_k), next_state));
             next_state == WorkingWaitGateState::Shown
         } else {
             self.working_wait_gate = None;
@@ -8271,7 +8270,10 @@ mod tests {
     fn working_wait_gate_skips_fast_ttft_and_mounts_after_300ms() {
         // 1. Sub-300ms with no content stays Pending (hidden).
         let pending = advance_working_wait_gate(None, 10_000, 10_120, false);
-        assert_eq!(pending, WorkingWaitGateState::Pending { started_ms: 10_000 });
+        assert_eq!(
+            pending,
+            WorkingWaitGateState::Pending { started_ms: 10_000 }
+        );
 
         // 2. First token or process block arriving before 300ms permanently skips waiting state.
         let skipped = advance_working_wait_gate(Some(pending), 10_050, 10_250, true);

@@ -322,11 +322,7 @@ fn format_label_hhmm(raw: &str) -> Option<String> {
 }
 
 impl RawTreeNode {
-    fn new(
-        entry: Value,
-        label: Option<&str>,
-        label_timestamp: Option<&str>,
-    ) -> Option<Rc<Self>> {
+    fn new(entry: Value, label: Option<&str>, label_timestamp: Option<&str>) -> Option<Rc<Self>> {
         let id = entry.get("id").and_then(Value::as_str)?;
         if id.is_empty() {
             return None;
@@ -939,10 +935,7 @@ fn strip_markdown_summary(text: &str) -> String {
         let digits = s.bytes().take_while(|b| b.is_ascii_digit()).count();
         if digits > 0 && digits <= 4 {
             let rest = &s[digits..];
-            if let Some(after) = rest
-                .strip_prefix(". ")
-                .or_else(|| rest.strip_prefix(") "))
-            {
+            if let Some(after) = rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") ")) {
                 s = after.trim_start();
             }
         }
@@ -2834,7 +2827,11 @@ impl BranchTreeView {
         let key_save = Rc::clone(&on_save);
         let click_cancel = Rc::clone(&on_cancel);
         let click_save = Rc::clone(&on_save);
-        let input_focused = self.label_input.read(cx).focus_handle(cx).is_focused(window);
+        let input_focused = self
+            .label_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
         let saving = self.label_saving;
         let label_focus_ent = self.label_input.clone();
 
@@ -2862,7 +2859,11 @@ impl BranchTreeView {
             }
             if ev.keystroke.key == "enter"
                 && !ev.is_held
-                && this.label_input.read(cx).focus_handle(cx).is_focused(window)
+                && this
+                    .label_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
                 && !super::input_is_composing(&this.label_input, window, cx)
                 && (ev.keystroke.modifiers == gpui::Modifiers::default()
                     || ev.keystroke.modifiers.control)
@@ -2993,7 +2994,11 @@ impl BranchTreeView {
                             nav_click_save.clear_keyboard(w, cx);
                             click_save(w, cx);
                         })
-                        .child(cjk_inline_label(if saving { "保存中…" } else { "保存" })),
+                        .child(cjk_inline_label(if saving {
+                            "保存中…"
+                        } else {
+                            "保存"
+                        })),
                 )
                 .child(kbd_overlay),
         );
