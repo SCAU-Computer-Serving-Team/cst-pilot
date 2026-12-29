@@ -167,7 +167,7 @@ impl DesktopHarness {
                                     e.level.as_str(),
                                     e.message,
                                     err.error_code.as_deref().unwrap_or("-"),
-                                    err.error_message
+                                    cst_collect::redact_hard_credentials(&err.error_message)
                                 ),
                                 None => format!(
                                     "[{}] {}: {}",

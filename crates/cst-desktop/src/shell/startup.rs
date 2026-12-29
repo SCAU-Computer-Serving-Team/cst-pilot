@@ -659,6 +659,15 @@ impl AppShell {
                         }
                     }
 
+                    let channel_changed = prev_snap.channel_mode_revision
+                        != latest_snap.channel_mode_revision
+                        || prev_snap.channel_mode != latest_snap.channel_mode;
+                    if channel_changed {
+                        this.title_failure_modal = None;
+                        this.last_title_failure = None;
+                        this.sidebar_batch_delete_confirm = None;
+                    }
+
                     let pending_title_failures = consume_pending_title_failures(
                         latest_snap.channel_mode,
                         &mut this.last_title_failure_seq,
@@ -811,9 +820,6 @@ impl AppShell {
                             }
                         } else {
                             // Handles both WebActive -> AppActive and coalesced App -> Web -> App switches.
-                            this.title_failure_modal = None;
-                            this.last_title_failure = None;
-                            this.sidebar_batch_delete_confirm = None;
                             this.refresh_voice_settings_async(cx);
                             this.settings_view
                                 .update(cx, |sv, cx| sv.sync_from_snapshot(cx));

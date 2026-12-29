@@ -90,8 +90,8 @@ export default function GeneralSettings() {
 	usePanelDismiss(autoNamingOpen, () => closeAutoNamingMenu(true), autoNamingDropdownRef, autoNamingTriggerRef);
 
 	useEffect(() => {
-		if (shell?.appActive) closeAutoNamingMenu(false);
-	}, [shell?.appActive, closeAutoNamingMenu]);
+		if (shell?.appActive || autoNamingState.error) closeAutoNamingMenu(false);
+	}, [shell?.appActive, autoNamingState.error, closeAutoNamingMenu]);
 
 	useEffect(() => {
 		if (!autoNamingOpen) return;
@@ -100,7 +100,7 @@ export default function GeneralSettings() {
 			if (!list) return;
 			const target =
 				list.querySelector<HTMLButtonElement>('button[role="option"][aria-selected="true"]') ??
-				list.querySelector<HTMLButtonElement>('button[role="option"]');
+				list.querySelector<HTMLButtonElement>('button[role="option"], button.settings-autonaming-retry');
 			if (target) {
 				target.focus({ preventScroll: true });
 				scrollRowIntoView(list, target);
@@ -115,7 +115,9 @@ export default function GeneralSettings() {
 		const onKeyDown = (event: KeyboardEvent) => {
 			if (event.isComposing || event.keyCode === 229) return;
 			const list = autoNamingListRef.current;
-			const options = list ? [...list.querySelectorAll<HTMLButtonElement>('button[role="option"]')] : [];
+			const options = list
+				? [...list.querySelectorAll<HTMLButtonElement>('button[role="option"], button.settings-autonaming-retry')]
+				: [];
 			if (event.key === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey) {
 				closeAutoNamingMenu(false);
 				return;
@@ -268,7 +270,7 @@ export default function GeneralSettings() {
 		else feedback("保存自动命名模型失败，请重试。", "warning");
 	}
 
-	const autoNaming = autoNamingState.data;
+	const autoNaming = autoNamingState.error ? null : autoNamingState.data;
 	const followingDefault = autoNaming ? autoNaming.followingDefault || autoNaming.model === null : true;
 	const selectedKey =
 		!followingDefault && autoNaming?.model

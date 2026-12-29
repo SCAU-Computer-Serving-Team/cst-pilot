@@ -241,10 +241,7 @@ pub fn redact_extra_credentials(input: &str) -> String {
                         }
                     } else {
                         let val_len = val_rest
-                            .find(|c: char| {
-                                c.is_whitespace()
-                                    || matches!(c, '，' | '。' | '；' | '、' | ',' | ';')
-                            })
+                            .find(|c: char| c.is_whitespace() || matches!(c, ',' | ';'))
                             .unwrap_or(val_rest.len());
                         if val_len > 0 {
                             out.push_str(&input[i..val_start]);
@@ -514,6 +511,15 @@ mod tests {
         assert!(!masked_fw.contains("live_tok_987654"));
         assert!(!masked_fw.contains("super"));
         assert!(!masked_fw.contains("secret"));
+
+        for sample in ["密码=abc，ExampleSecret123", "密码=，ExampleSecret123"] {
+            let masked_sample = redact_sensitive_text(sample);
+            assert!(
+                !masked_sample.contains("ExampleSecret123"),
+                "CN secret leaked from `{sample}` -> `{masked_sample}`"
+            );
+            assert!(masked_sample.contains("[REDACTED]"), "{masked_sample}");
+        }
     }
 
     #[test]

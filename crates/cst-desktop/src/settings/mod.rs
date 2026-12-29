@@ -838,10 +838,8 @@ impl SettingsView {
                     }
                     Err(err) => {
                         this.auto_naming_load_error = Some(err.to_string());
-                        if !this.auto_naming_loaded {
-                            this.auto_naming_dropdown_open = false;
-                            this.auto_naming_menu_kbd_active = false;
-                        }
+                        this.auto_naming_dropdown_open = false;
+                        this.auto_naming_menu_kbd_active = false;
                     }
                 }
                 cx.notify();
@@ -2293,6 +2291,17 @@ impl Render for SettingsView {
                                 this.auto_naming_menu_last_pointer = Some(w.mouse_position());
                                 if this.auto_naming_dropdown_open {
                                     let snap = this.client.snapshot();
+                                    let rows = general_focusable_rows(
+                                        is_update_row_actionable(snap.update_state.as_deref()),
+                                        is_update_channel_actionable(snap.update_state.as_deref()),
+                                        this.logs_fallback_path.is_some(),
+                                    );
+                                    if let Some(pos) = rows
+                                        .iter()
+                                        .position(|row| *row == GeneralControlRow::AutoNamingModel)
+                                    {
+                                        this.general_row_idx = pos;
+                                    }
                                     let models = this.available_auto_naming_models(&snap);
                                     let eff = this.effective_auto_naming_settings(&snap);
                                     this.auto_naming_menu_idx =

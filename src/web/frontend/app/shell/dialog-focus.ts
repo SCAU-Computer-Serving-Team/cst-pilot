@@ -49,6 +49,8 @@ function trapDialogTab(event: KeyboardEvent, dialog: HTMLDialogElement | null): 
 		!isKeyboardActiveDialog(dialog)
 	)
 		return false;
+	const openDialogs = [...document.querySelectorAll<HTMLDialogElement>("dialog[open]")].filter((node) => !node.inert);
+	if (openDialogs.length > 1 && openDialogs.at(-1) !== dialog) return false;
 	const items = focusableElements(dialog);
 	const active =
 		document.activeElement instanceof HTMLElement && dialog.contains(document.activeElement)
