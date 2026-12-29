@@ -276,6 +276,8 @@ mod win_overlay {
     struct ToolbarPalette {
         bar_bg: [u8; 4],
         bar_border: [u8; 4],
+        surface_bg: [u8; 4],
+        border_strong: [u8; 4],
         hover_bg: [u8; 4],
         active_bg: [u8; 4],
         active_fg: [u8; 4],
@@ -297,6 +299,8 @@ mod win_overlay {
                 Self {
                     bar_bg: [24, 24, 28, 255],
                     bar_border: [54, 54, 62, 255],
+                    surface_bg: [33, 33, 44, 255],
+                    border_strong: [57, 57, 72, 255],
                     hover_bg: [38, 38, 44, 255],
                     active_bg: [29, 44, 86, 255],
                     active_fg: [104, 143, 248, 255],
@@ -315,6 +319,8 @@ mod win_overlay {
                 Self {
                     bar_bg: [255, 255, 255, 255],
                     bar_border: [228, 228, 231, 255],
+                    surface_bg: [244, 244, 245, 255],
+                    border_strong: [212, 212, 216, 255],
                     hover_bg: [244, 244, 245, 255],
                     active_bg: [238, 242, 255, 255],
                     active_fg: [26, 75, 224, 255],
@@ -1865,16 +1871,21 @@ mod win_overlay {
                 surf.fill_rect(sr.right - bw, sr.top, sr.right, sr.bottom, blue);
 
                 if draw_handles {
-                    let hr = (4.5 * ui_scale).round();
-                    let hbw = (1.8 * ui_scale).max(1.5);
+                    let hr = (3.0 * ui_scale).round();
+                    let hbw = (1.5 * ui_scale).max(1.5);
+                    let handle_fill = if st.dark_mode {
+                        [22, 22, 29, 255]
+                    } else {
+                        [255, 255, 255, 255]
+                    };
                     for (hx, hy) in OverlayState::handle_points(sr) {
                         surf.fill_rounded_rect(
                             hx as f32 - hr,
                             hy as f32 - hr,
                             hx as f32 + hr,
                             hy as f32 + hr,
-                            2.5 * ui_scale,
-                            [255, 255, 255, 255],
+                            0.0,
+                            handle_fill,
                             Some((blue, hbw)),
                         );
                     }
@@ -2201,9 +2212,9 @@ mod win_overlay {
             st.frame
                 .selection_monitor_bounds(sel.left, sel.top, sel.width(), sel.height());
 
-        let pad_x = sc(6, scale);
+        let pad_x = sc(8, scale);
         let btn_w = sc(32, scale);
-        let btn_h = sc(30, scale);
+        let btn_h = sc(32, scale);
         let btn_gap = sc(4, scale);
         let sep_gap = sc(6, scale);
         let sep_w = sc(1, scale);
@@ -2219,7 +2230,7 @@ mod win_overlay {
             + btn_w
             + btn_gap
             + done_w;
-        let bar_h = sc(40, scale);
+        let bar_h = sc(44, scale);
         let sub_h = sc(36, scale);
         let sub_gap = sc(6, scale);
         let has_sub = st.opts.tool != ToolKind::None;
@@ -2290,7 +2301,7 @@ mod win_overlay {
         };
         let bar_dirty = push_dirty_box(&mut st.dirty, bar_rect, sc(16, scale));
         present_rects.push(bar_dirty);
-        let bar_r = 10.0 * scale;
+        let bar_r = 8.0 * scale;
         surf.fill_rounded_shadow(
             bar_rect.left as f32,
             bar_rect.top as f32,
@@ -2313,9 +2324,9 @@ mod win_overlay {
 
         let mut x = bar_x + pad_x;
         let btn_y = bar_y + (bar_h - btn_h) / 2;
-        let btn_r = 7.0 * scale;
-        let div_top = bar_y + sc(11, scale);
-        let div_bot = bar_y + bar_h - sc(11, scale);
+        let btn_r = 4.0 * scale;
+        let div_top = bar_y + sc(13, scale);
+        let div_bot = bar_y + bar_h - sc(13, scale);
 
         let tools: &[(ToolKind, GlyphKind)] = &[
             (ToolKind::Shape, GlyphKind::Square),
@@ -2542,7 +2553,7 @@ mod win_overlay {
         let sub_h = sc(36, scale);
         let bh = sc(26, scale);
         let by = y0 + (sub_h - bh) / 2;
-        let btn_r = 6.0 * scale;
+        let btn_r = 4.0 * scale;
         let gap = sc(4, scale);
         let sep_gap = sc(6, scale);
         let sep_w = sc(1, scale);
@@ -2625,7 +2636,7 @@ mod win_overlay {
         let sub_dirty = push_dirty_box(&mut st.dirty, sub_rect, sc(16, scale));
         present_rects.push(sub_dirty);
 
-        let sub_r = 10.0 * scale;
+        let sub_r = 8.0 * scale;
         surf.fill_rounded_shadow(
             x0 as f32,
             y0 as f32,
@@ -2760,6 +2771,7 @@ mod win_overlay {
                               x: &mut i32,
                               current: u8,
                               levels: [(u8, f32); 3],
+                              selected_dot_color: [u8; 4],
                               make_action: fn(u8) -> UiHitAction| {
             for (val, diam_dp) in levels {
                 let action = make_action(val);
@@ -2778,8 +2790,8 @@ mod win_overlay {
                         r.right as f32,
                         r.bottom as f32,
                         btn_r,
-                        pal.active_bg,
-                        None,
+                        pal.surface_bg,
+                        Some((pal.border_strong, (1.0 * scale).max(1.0))),
                     );
                 } else if hovered {
                     surf.fill_rounded_rect(
@@ -2793,18 +2805,20 @@ mod win_overlay {
                     );
                 }
                 let dot_color = if active {
-                    pal.active_fg
+                    selected_dot_color
                 } else if hovered {
                     pal.text_primary
                 } else {
                     pal.text_secondary
                 };
+                let dot_border = (active && dot_color == [255, 255, 255, 255])
+                    .then_some((pal.swatch_border, (1.0 * scale).max(1.0)));
                 surf.fill_circle(
                     (r.left + r.right) as f32 * 0.5,
                     (r.top + r.bottom) as f32 * 0.5,
                     (diam_dp * 0.5 * scale).max(1.5),
                     dot_color,
-                    None,
+                    dot_border,
                 );
                 hits.push(ButtonHit { rect: r, action });
                 *x += dot_btn_w + gap;
@@ -2842,6 +2856,7 @@ mod win_overlay {
                     &mut x,
                     opts.stroke_width,
                     [(2, 4.5), (4, 7.5), (6, 10.5)],
+                    opts.color(),
                     UiHitAction::SetStrokeWidth,
                 );
                 emit_sep(surf, &mut x);
@@ -2875,6 +2890,7 @@ mod win_overlay {
                     &mut x,
                     opts.stroke_width,
                     [(2, 4.5), (4, 7.5), (6, 10.5)],
+                    opts.color(),
                     UiHitAction::SetStrokeWidth,
                 );
                 emit_sep(surf, &mut x);
@@ -2908,6 +2924,7 @@ mod win_overlay {
                     &mut x,
                     opts.stroke_width,
                     [(2, 4.5), (4, 7.5), (6, 10.5)],
+                    opts.color(),
                     UiHitAction::SetStrokeWidth,
                 );
                 emit_sep(surf, &mut x);
@@ -2958,6 +2975,7 @@ mod win_overlay {
                     &mut x,
                     opts.mosaic_strength,
                     [(1, 4.5), (2, 7.5), (3, 10.5)],
+                    pal.text_primary,
                     UiHitAction::SetMosaicStrength,
                 );
             }

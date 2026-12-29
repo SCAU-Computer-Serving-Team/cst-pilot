@@ -1100,7 +1100,7 @@ impl AppShell {
                     format!("已添加 {count} 张暂存截图至输入框")
                 } else if any_env {
                     if is_quick {
-                        "已快速截图并附带环境信息，粘贴至当前对话".to_owned()
+                        super::overlays::QUICK_CAPTURE_ENV_NOTICE.to_owned()
                     } else {
                         "已添加截图与环境信息至输入框".to_owned()
                     }
@@ -1371,10 +1371,10 @@ impl AppShell {
         let dy = motion::snap_device_px(10.0 * (1.0 - presence), window.scale_factor());
         let viewport = window.viewport_size();
         let dock_scale = floating_dock_scale(viewport);
-        let thumb_w = (108.0 * dock_scale).round();
-        let thumb_h = (68.0 * dock_scale).round();
+        let thumb_w = (112.0 * dock_scale).round();
+        let thumb_h = (70.0 * dock_scale).round();
         let more_w = (36.0 * dock_scale).round();
-        let more_font = (12.0 * dock_scale).clamp(10.0, 16.0).round();
+        let more_font = (13.0 * dock_scale).clamp(11.0, 17.0).round();
         let header_h = (22.0 * dock_scale).round();
         let btn_sz = (22.0 * dock_scale).round();
         let icon_sz = (13.0 * dock_scale).clamp(11.0, 18.0).round();
@@ -1447,7 +1447,7 @@ impl AppShell {
                         .items_center()
                         .justify_center()
                         .text_size(px(more_font))
-                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .font_family(crate::theme::typography::MONO_FONT_FAMILY)
                         .text_color(palette.text_secondary)
                         .child(SharedString::from(format!("+{extra}"))),
@@ -1461,7 +1461,7 @@ impl AppShell {
                 .justify_between()
                 .gap(px(header_gap))
                 .child(
-                    div().pl(px(2.0)).flex().items_center().child(
+                    div().flex().items_center().child(
                         Icon::new(IconName::GripVertical)
                             .size(px(grip_sz))
                             .text_color(palette.text_muted),
@@ -1635,7 +1635,7 @@ impl AppShell {
             .justify_between()
             .gap(px(header_gap))
             .child(
-                div().pl(px(2.0)).flex().items_center().child(
+                div().flex().items_center().child(
                     Icon::new(IconName::GripVertical)
                         .size(px(grip_sz))
                         .text_color(if is_dragging {
@@ -1850,7 +1850,7 @@ impl AppShell {
                     .items_center()
                     .justify_center()
                     .text_size(px(more_font))
-                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .font_family(crate::theme::typography::MONO_FONT_FAMILY)
                     .text_color(palette.text_secondary)
                     .hover(|s| {

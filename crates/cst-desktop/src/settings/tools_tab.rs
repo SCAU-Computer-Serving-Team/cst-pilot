@@ -1493,6 +1493,13 @@ impl ToolsTabView {
             } else {
                 motion::lerp_hsla(palette.text_secondary, palette.text_primary, hover_t)
             };
+            let chevron_fg = if is_row_selected {
+                palette.text_primary
+            } else if kbd_active {
+                palette.text_muted
+            } else {
+                motion::lerp_hsla(palette.text_muted, palette.text_primary, hover_t)
+            };
 
             provider_rows = provider_rows.child(
                 div()
@@ -1691,7 +1698,7 @@ impl ToolsTabView {
                                     .child(
                                         Icon::new(IconName::ChevronRight)
                                             .size(px(14.0))
-                                            .text_color(action_fg),
+                                            .text_color(chevron_fg),
                                     ),
                             ),
                     ),
@@ -2625,18 +2632,12 @@ impl ToolsTabView {
                             .px(space::MD)
                             .rounded(radius::CONTROL)
                             .border_1()
-                            .border_color(palette.border_subtle)
-                            .bg(palette.bg_surface)
+                            .border_color(palette.border_strong)
+                            .bg(palette.bg_workspace)
                             .text_color(palette.text_primary)
                             .flex()
                             .items_center()
-                            .hover(move |s| {
-                                if sub_kbd {
-                                    s
-                                } else {
-                                    s.bg(palette.bg_item_hover)
-                                }
-                            })
+                            .hover(move |s| if sub_kbd { s } else { s.bg(palette.bg_surface) })
                             .active(|s| s.bg(palette.bg_active_press))
                             .on_click(cx.listener(|this, _, w, cx| {
                                 this.close_subpage_with_mode(false, w, cx);
@@ -2659,7 +2660,7 @@ impl ToolsTabView {
                                 },
                             )
                             .h(height::CONTROL)
-                            .px(space::MD)
+                            .px(space::LG)
                             .rounded(radius::CONTROL)
                             .bg(palette.accent_solid)
                             .text_color(palette.text_on_accent)
@@ -2765,7 +2766,7 @@ fn render_light_chip(
     tracker: KbdDynamicBoundsTracker,
     on_click: ClickCallback,
 ) -> impl IntoElement {
-    apply_scale(div(), scale::UI_MEDIUM)
+    apply_scale(div(), if active { scale::UI_MEDIUM } else { scale::UI })
         .id(id.clone())
         .test_support()
         .a11y_button(id, label)

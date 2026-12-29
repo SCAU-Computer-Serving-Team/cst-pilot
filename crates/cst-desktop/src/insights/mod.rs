@@ -1796,7 +1796,7 @@ impl Render for InsightsView {
             .child(
                 div()
                     .text_size(px(24.0))
-                    .line_height(px(32.0))
+                    .line_height(px(36.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(palette.text_primary)
                     .child("上下文洞察"),
@@ -1985,7 +1985,7 @@ impl Render for InsightsView {
             .mx_auto()
             .px(space::GROUP)
             .pt(body_pt)
-            .pb(px(88.0))
+            .pb(px(32.0))
             .flex()
             .flex_col();
 

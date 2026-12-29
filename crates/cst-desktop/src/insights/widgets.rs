@@ -1,7 +1,7 @@
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use gpui::{AnyElement, App, FocusHandle, Window, relative};
+use gpui::{AnyElement, App, FocusHandle, Task, Window, relative};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::motion::{Transition, TransitionId, transition};
 use gpui_kit::component::Icon;
@@ -19,6 +19,13 @@ use crate::theme::{
 
 pub(super) type UiAction = Rc<dyn Fn(&mut Window, &mut App)>;
 pub(super) type HoverKeyAction = Rc<dyn Fn(Option<String>, &mut App)>;
+
+const HOVER_BRIDGE_MS: u64 = 48;
+
+struct HoverBridgeState {
+    generation: u64,
+    leave_task: Option<Task<()>>,
+}
 
 /// 轻块分段切换按钮（`FsRN4 / iElXu` · 无双层底槽，`150ms ease_out` 颜色插值 + `120ms` 按压反馈）。
 #[allow(clippy::too_many_arguments)]
@@ -186,6 +193,16 @@ pub(super) fn segmented_strip(
     if total <= 0.0 {
         return bar;
     }
+    let bridge_state = on_hover_key.is_some().then(|| {
+        window.use_keyed_state(
+            SharedString::from(format!("ci-seg-bridge-{strip_id}")),
+            cx,
+            |_, _| HoverBridgeState {
+                generation: 0,
+                leave_task: None,
+            },
+        )
+    });
     for (idx, part) in parts.iter().enumerate() {
         if part.weight <= 0.0 {
             continue;
@@ -209,9 +226,47 @@ pub(super) fn segmented_strip(
             .bg(part.color)
             .opacity(op);
         let hover_cb: Option<motion::TooltipHoverCallback> =
-            match (part.key.clone(), on_hover_key.clone()) {
-                (Some(k), Some(cb)) => Some(Box::new(move |active, _, cx| {
-                    cb(active.then(|| k.clone()), cx);
+            match (part.key.clone(), on_hover_key.clone(), bridge_state.clone()) {
+                (Some(k), Some(cb), Some(bridge)) => Some(Box::new(move |active, _, cx| {
+                    if active {
+                        bridge.update(cx, |st, _| {
+                            st.generation = st.generation.wrapping_add(1);
+                            st.leave_task = None;
+                        });
+                        cb(Some(k.clone()), cx);
+                    } else {
+                        let expected_gen = bridge.update(cx, |st, _| {
+                            st.generation = st.generation.wrapping_add(1);
+                            st.generation
+                        });
+                        let weak_bridge = bridge.downgrade();
+                        let cb_clear = Rc::clone(&cb);
+                        let task = cx.spawn(async move |cx| {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(HOVER_BRIDGE_MS))
+                                .await;
+                            cx.update(|cx| {
+                                if let Some(state) = weak_bridge.upgrade() {
+                                    let should_clear = state.update(cx, |st, _| {
+                                        if st.generation == expected_gen {
+                                            st.leave_task = None;
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    });
+                                    if should_clear {
+                                        cb_clear(None, cx);
+                                    }
+                                }
+                            });
+                        });
+                        bridge.update(cx, |st, _| {
+                            if st.generation == expected_gen {
+                                st.leave_task = Some(task);
+                            }
+                        });
+                    }
                 })),
                 _ => None,
             };

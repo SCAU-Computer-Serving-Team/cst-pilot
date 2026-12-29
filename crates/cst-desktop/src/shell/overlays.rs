@@ -526,8 +526,14 @@ pub fn render_workspace_error_bar(
 
 pub type NoticeActionFn = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// Non-blocking top notice banner (`h1BufF`:
-/// `top(20px)`, `h(40px)`, `px(16px)`, `rounded(8px)`, `CircleCheck`/`CircleAlert` `16px` + message, `H2p2z` frosted glass).
+/// Top completion toast copy for quick screenshot with environment context (`08 > TwR0k`).
+pub const QUICK_CAPTURE_ENV_NOTICE: &str = "已快速截图并附带环境信息，粘贴至当前对话";
+
+fn is_quick_capture_notice(message: &str) -> bool {
+    message.starts_with("已快速截图")
+}
+
+/// Non-blocking top notice banner (`h1BufF` / quick-capture variant `TwR0k`).
 #[allow(clippy::too_many_arguments)]
 pub fn render_top_notice_banner(
     interactive: bool,
@@ -610,10 +616,13 @@ pub fn render_top_notice_banner(
             }
         })
         .collect();
-    let (icon_name, icon_color) = if is_warning {
-        (IconName::CircleAlert, palette.status_warning)
+    let is_quick_capture = !is_warning && action_count == 0 && is_quick_capture_notice(&message);
+    let (icon_name, icon_size, icon_color) = if is_warning {
+        (IconName::CircleAlert, px(16.0), palette.status_warning)
+    } else if is_quick_capture {
+        (IconName::Layers, px(15.0), palette.accent_ink)
     } else {
-        (IconName::CircleCheck, palette.status_success)
+        (IconName::CircleCheck, px(16.0), palette.status_success)
     };
     let card = render_frosted_surface(
         if interactive {
@@ -622,7 +631,11 @@ pub fn render_top_notice_banner(
             "top-notice-banner-exit"
         },
         FrostedGlassSpec::popover(palette).with_opacity(progress),
-        palette.bg_elevated,
+        if is_quick_capture {
+            palette.bg_modal
+        } else {
+            palette.bg_elevated
+        },
         transparency_enabled,
         scale_factor,
     )
@@ -637,7 +650,11 @@ pub fn render_top_notice_banner(
     .px(space::LG)
     .rounded(radius::ROW)
     .border_1()
-    .border_color(palette.border_hairline)
+    .border_color(if is_quick_capture {
+        palette.border_subtle
+    } else {
+        palette.border_hairline
+    })
     .flex()
     .items_center()
     .child(
@@ -645,15 +662,26 @@ pub fn render_top_notice_banner(
             .relative()
             .flex()
             .items_center()
-            .gap(space::MD)
+            .gap(if is_quick_capture {
+                space::SM
+            } else {
+                space::MD
+            })
             .min_w_0()
-            .child(Icon::new(icon_name).size(px(16.0)).text_color(icon_color))
+            .child(Icon::new(icon_name).size(icon_size).text_color(icon_color))
             .child(
-                apply_scale(div(), scale::UI)
-                    .text_color(palette.text_primary)
-                    .min_w_0()
-                    .truncate()
-                    .child(cjk_inline_label(label)),
+                apply_scale(
+                    div(),
+                    if is_quick_capture {
+                        scale::CAPTION_MEDIUM
+                    } else {
+                        scale::UI
+                    },
+                )
+                .text_color(palette.text_primary)
+                .min_w_0()
+                .truncate()
+                .child(cjk_inline_label(label)),
             )
             .children(action_els),
     )
@@ -739,5 +767,12 @@ mod tests {
         let d1 = timer.set_focused(false, t4).expect("final blur resumes");
         assert_eq!(d1.remaining_at(t4), Duration::from_millis(2000));
         assert!(timer.expire(d1, t4 + Duration::from_millis(2000)));
+    }
+
+    #[test]
+    fn quick_capture_notice_detection_matches_only_quick_capture_toasts() {
+        assert!(is_quick_capture_notice(QUICK_CAPTURE_ENV_NOTICE));
+        assert!(!is_quick_capture_notice("已添加截图至输入框"));
+        assert!(!is_quick_capture_notice("配置已保存"));
     }
 }

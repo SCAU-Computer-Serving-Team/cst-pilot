@@ -2,6 +2,9 @@ use std::rc::Rc;
 
 use cst_client::ContextInsightsOverviewDto;
 use gpui::{Context, Entity, Window};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::Icon;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     InteractiveElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px,
 };
@@ -15,7 +18,7 @@ use super::widgets::{
     HoverKeyAction, SegStripPart, fold_toggle_row, kpi_vdiv, linked_row_opacity, mini_ratio_bar,
     segmented_strip, stagger_band,
 };
-use crate::theme::{DesktopPalette, apply_scale, scale, space};
+use crate::theme::{DesktopPalette, apply_scale, cjk_inline_label, scale, space};
 
 impl InsightsView {
     #[allow(clippy::too_many_arguments)]
@@ -913,17 +916,52 @@ impl InsightsView {
             }
         }
 
+        let show_rb_more = data.runbooks.len() > DEFAULT_LIST_FOLD_LIMIT;
+        let rb_header = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(space::SM)
+            .child(
+                apply_scale(div(), scale::TITLE)
+                    .text_color(palette.text_primary)
+                    .child("Runbook 执行"),
+            )
+            .when(show_rb_more, |el| {
+                let expanded = self.expand_all_runbooks_list;
+                let e_more = entity.clone();
+                let more_label = if expanded { "收起" } else { "更多" };
+                el.child(
+                    apply_scale(div(), scale::UI)
+                        .id("insights-runbooks-more-btn")
+                        .flex()
+                        .items_center()
+                        .gap(space::XS)
+                        .text_color(palette.accent_ink)
+                        .hover(|s| s.text_color(palette.accent_hover))
+                        .on_click(move |_, _, cx| {
+                            e_more.update(cx, |this, cx| {
+                                this.expand_all_runbooks_list = !this.expand_all_runbooks_list;
+                                cx.notify();
+                            });
+                        })
+                        .child(cjk_inline_label(more_label))
+                        .child(
+                            Icon::new(IconName::ArrowRight)
+                                .size(px(12.0))
+                                .text_color(palette.accent_ink),
+                        ),
+                )
+            });
+
         let mut rb_col = div()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
             .gap(space::MD)
-            .child(
-                apply_scale(div(), scale::TITLE)
-                    .text_color(palette.text_primary)
-                    .child("Runbook 执行"),
-            );
+            .child(rb_header);
         if data.runbooks.is_empty() {
             rb_col = rb_col.child(
                 apply_scale(div(), scale::UI)

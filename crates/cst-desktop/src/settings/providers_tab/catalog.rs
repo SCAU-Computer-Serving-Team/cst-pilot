@@ -31,7 +31,7 @@ impl ProvidersTabView {
             })
             .collect();
         let total_avail = available.len();
-        const ADD_COLLAPSED_LIMIT: usize = 8;
+        const ADD_COLLAPSED_LIMIT: usize = 6;
         let can_collapse = query.is_empty() && total_avail > ADD_COLLAPSED_LIMIT;
         let visible_avail: Vec<_> = if can_collapse && !self.providers_expanded {
             available
@@ -144,17 +144,17 @@ impl ProvidersTabView {
             .child(
                 div()
                     .flex()
-                    .items_center()
+                    .items_end()
                     .gap(space::MD)
                     .min_w_0()
                     .child(
-                        apply_scale(div(), scale::BODY)
+                        apply_scale(div(), scale::BODY_MEDIUM)
                             .text_color(palette.text_primary)
                             .child("自定义提供商"),
                     )
                     .child(
-                        apply_scale(div(), scale::CAPTION)
-                            .pt(px(2.0))
+                        apply_scale(div(), scale::UI)
+                            .pb(px(1.0))
                             .truncate()
                             .text_color(palette.text_muted)
                             .child("兼容 OpenAI / Anthropic / Gemini API"),
@@ -243,18 +243,18 @@ impl ProvidersTabView {
                         .child(
                             div()
                                 .flex()
-                                .items_center()
+                                .items_end()
                                 .gap(space::MD)
                                 .min_w_0()
                                 .child(
-                                    apply_scale(div(), scale::BODY)
+                                    apply_scale(div(), scale::BODY_MEDIUM)
                                         .truncate()
                                         .text_color(palette.text_primary)
                                         .child(SharedString::from(prov.name.clone())),
                                 )
                                 .child(
-                                    apply_scale(div(), scale::CAPTION)
-                                        .pt(px(2.0))
+                                    apply_scale(div(), scale::UI)
+                                        .pb(px(1.0))
                                         .flex_shrink_0()
                                         .text_color(palette.text_muted)
                                         .child(auth_hint),
@@ -296,11 +296,6 @@ impl ProvidersTabView {
                     window,
                     cx,
                 );
-                let exp_border = if kbd_active {
-                    palette.border_subtle
-                } else {
-                    motion::lerp_hsla(palette.border_subtle, palette.accent_solid, exp_t)
-                };
                 let exp_fg = if expand_kbd_selected {
                     palette.text_primary
                 } else if kbd_active {
@@ -315,16 +310,11 @@ impl ProvidersTabView {
                         .a11y_button("providers-toggle-expand-btn", toggle_label.clone())
                         .w_full()
                         .h(height::HEADER)
-                        .border_b_1()
-                        .border_color(exp_border)
                         .text_color(exp_fg)
                         .flex()
                         .items_center()
                         .gap(space::SM)
-                        .active(|s| {
-                            s.border_color(palette.accent_hover)
-                                .text_color(palette.text_primary)
-                        })
+                        .active(|s| s.text_color(palette.text_primary))
                         .on_hover(move |&is_hovered, _, cx| {
                             motion::PointerFlag::set(&exp_hover_state, is_hovered, cx);
                         })
@@ -537,7 +527,7 @@ impl ProvidersTabView {
                                     .on_prepaint(move |bounds, _, _| {
                                         tr_refresh.set("add-refresh-btn", bounds)
                                     })
-                                    .child(Icon::new(IconName::RefreshCw).size(px(13.0)))
+                                    .child(Icon::new(IconName::RefreshCw).size(px(14.0)))
                                     .child(cjk_inline_label("更新模型")),
                             ),
                     ),

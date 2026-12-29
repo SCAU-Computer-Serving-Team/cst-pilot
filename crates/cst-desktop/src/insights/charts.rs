@@ -29,6 +29,7 @@ const VIRTUAL_OVERSCAN: usize = 8;
 const TIP_DWELL_MS: u64 = 80;
 const TIP_SLIDE_MS: u64 = 120;
 const SCRUB_GLIDE_MS: u64 = 140;
+const HOVER_BRIDGE_MS: u64 = 48;
 const DIMMED_BAR_OPACITY: f32 = 0.42;
 
 type SelectDateAction = Rc<dyn Fn(String, &mut App)>;
@@ -140,6 +141,8 @@ pub(super) struct DailyTrendChartView {
     x_indices: Vec<usize>,
     hovered_idx: Option<usize>,
     hover_epoch: u64,
+    leave_generation: u64,
+    leave_task: Option<Task<()>>,
     stage_origin_x: Rc<Cell<f32>>,
     stage_width: Rc<Cell<f32>>,
     bar_centers_x: Rc<RefCell<HashMap<usize, f32>>>,
@@ -166,6 +169,8 @@ impl DailyTrendChartView {
             x_indices: Vec::new(),
             hovered_idx: None,
             hover_epoch: 0,
+            leave_generation: 0,
+            leave_task: None,
             stage_origin_x: Rc::new(Cell::new(0.0)),
             stage_width: Rc::new(Cell::new(800.0)),
             bar_centers_x: Rc::new(RefCell::new(HashMap::new())),
@@ -175,7 +180,33 @@ impl DailyTrendChartView {
         }
     }
 
+    fn cancel_leave_bridge(&mut self) {
+        self.leave_generation = self.leave_generation.wrapping_add(1);
+        self.leave_task = None;
+    }
+
+    fn schedule_clear_hover(&mut self, cx: &mut Context<Self>) {
+        if self.hovered_idx.is_none() {
+            return;
+        }
+        self.leave_generation = self.leave_generation.wrapping_add(1);
+        let expected_gen = self.leave_generation;
+        self.leave_task = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(HOVER_BRIDGE_MS))
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.leave_generation == expected_gen && this.hovered_idx.is_some() {
+                    this.hovered_idx = None;
+                    this.leave_task = None;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     pub(super) fn clear_hover(&mut self, cx: &mut Context<Self>) {
+        self.cancel_leave_bridge();
         if self.hovered_idx.is_some() {
             self.hovered_idx = None;
             cx.notify();
@@ -199,6 +230,7 @@ impl DailyTrendChartView {
             return;
         }
         if self.data_version != version {
+            self.cancel_leave_bridge();
             self.hovered_idx = None;
             self.bar_centers_x.borrow_mut().clear();
             self.tick_centers_x.borrow_mut().clear();
@@ -351,6 +383,7 @@ impl Render for DailyTrendChartView {
                     n,
                 ) {
                     e_move.update(cx, |this, cx| {
+                        this.cancel_leave_bridge();
                         if this.hovered_idx != Some(idx) {
                             if this.hovered_idx.is_none() {
                                 this.hover_epoch = this.hover_epoch.wrapping_add(1);
@@ -362,14 +395,13 @@ impl Render for DailyTrendChartView {
                 }
             })
             .on_hover(move |active, _, cx| {
-                if !*active {
-                    e_leave.update(cx, |this, cx| {
-                        if this.hovered_idx.is_some() {
-                            this.hovered_idx = None;
-                            cx.notify();
-                        }
-                    });
-                }
+                e_leave.update(cx, |this, cx| {
+                    if *active {
+                        this.cancel_leave_bridge();
+                    } else {
+                        this.schedule_clear_hover(cx);
+                    }
+                });
             });
 
         if virtualized && start_idx > 0 {
@@ -1171,6 +1203,8 @@ pub(super) struct EvolutionChartView {
     tick_idxs: Vec<usize>,
     hovered_idx: Option<usize>,
     hover_epoch: u64,
+    leave_generation: u64,
+    leave_task: Option<Task<()>>,
     stage_origin_x: Rc<Cell<f32>>,
     stage_width: Rc<Cell<f32>>,
     bar_centers_x: Rc<RefCell<HashMap<usize, f32>>>,
@@ -1197,6 +1231,8 @@ impl EvolutionChartView {
             tick_idxs: Vec::new(),
             hovered_idx: None,
             hover_epoch: 0,
+            leave_generation: 0,
+            leave_task: None,
             stage_origin_x: Rc::new(Cell::new(0.0)),
             stage_width: Rc::new(Cell::new(800.0)),
             bar_centers_x: Rc::new(RefCell::new(HashMap::new())),
@@ -1206,7 +1242,33 @@ impl EvolutionChartView {
         }
     }
 
+    fn cancel_leave_bridge(&mut self) {
+        self.leave_generation = self.leave_generation.wrapping_add(1);
+        self.leave_task = None;
+    }
+
+    fn schedule_clear_hover(&mut self, cx: &mut Context<Self>) {
+        if self.hovered_idx.is_none() {
+            return;
+        }
+        self.leave_generation = self.leave_generation.wrapping_add(1);
+        let expected_gen = self.leave_generation;
+        self.leave_task = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(HOVER_BRIDGE_MS))
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.leave_generation == expected_gen && this.hovered_idx.is_some() {
+                    this.hovered_idx = None;
+                    this.leave_task = None;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     pub(super) fn clear_hover(&mut self, cx: &mut Context<Self>) {
+        self.cancel_leave_bridge();
         if self.hovered_idx.is_some() {
             self.hovered_idx = None;
             cx.notify();
@@ -1224,6 +1286,7 @@ impl EvolutionChartView {
             return;
         }
         if self.data_version != version {
+            self.cancel_leave_bridge();
             self.hovered_idx = None;
             self.bar_centers_x.borrow_mut().clear();
             self.tick_centers_x.borrow_mut().clear();
@@ -1360,6 +1423,7 @@ impl Render for EvolutionChartView {
                     evo_len,
                 ) {
                     e_move.update(cx, |this, cx| {
+                        this.cancel_leave_bridge();
                         if this.hovered_idx != Some(idx) {
                             if this.hovered_idx.is_none() {
                                 this.hover_epoch = this.hover_epoch.wrapping_add(1);
@@ -1371,14 +1435,13 @@ impl Render for EvolutionChartView {
                 }
             })
             .on_hover(move |active, _, cx| {
-                if !*active {
-                    e_leave.update(cx, |this, cx| {
-                        if this.hovered_idx.is_some() {
-                            this.hovered_idx = None;
-                            cx.notify();
-                        }
-                    });
-                }
+                e_leave.update(cx, |this, cx| {
+                    if *active {
+                        this.cancel_leave_bridge();
+                    } else {
+                        this.schedule_clear_hover(cx);
+                    }
+                });
             });
 
         // 10 > OegnX: Delta 模式 4 条水平辅助网格线 + 零轴基线
@@ -1867,6 +1930,8 @@ pub(super) struct DnaStripView {
     hovered_idx: Option<usize>,
     tip_shown: bool,
     dwell_task: Option<Task<()>>,
+    leave_generation: u64,
+    leave_task: Option<Task<()>>,
     seg_x_centers: Rc<RefCell<HashMap<usize, f32>>>,
     bar_origin_x: Rc<RefCell<f32>>,
     bar_width: Rc<RefCell<f32>>,
@@ -1883,6 +1948,8 @@ impl DnaStripView {
             hovered_idx: None,
             tip_shown: false,
             dwell_task: None,
+            leave_generation: 0,
+            leave_task: None,
             seg_x_centers: Rc::new(RefCell::new(HashMap::new())),
             bar_origin_x: Rc::new(RefCell::new(0.0)),
             bar_width: Rc::new(RefCell::new(864.0)),
@@ -1891,7 +1958,38 @@ impl DnaStripView {
         }
     }
 
+    fn cancel_leave_bridge(&mut self) {
+        self.leave_generation = self.leave_generation.wrapping_add(1);
+        self.leave_task = None;
+    }
+
+    fn schedule_clear_hover(&mut self, cx: &mut Context<Self>) {
+        if self.hovered_idx.is_none() && !self.tip_shown {
+            return;
+        }
+        self.leave_generation = self.leave_generation.wrapping_add(1);
+        let expected_gen = self.leave_generation;
+        self.leave_task = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(HOVER_BRIDGE_MS))
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.leave_generation == expected_gen {
+                    this.leave_task = None;
+                    this.dwell_task = None;
+                    if this.hovered_idx.is_some() || this.tip_shown {
+                        this.hovered_idx = None;
+                        this.tip_shown = false;
+                        (this.on_hover_idx)(None, cx);
+                        cx.notify();
+                    }
+                }
+            });
+        }));
+    }
+
     pub(super) fn clear_hover(&mut self, cx: &mut Context<Self>) {
+        self.cancel_leave_bridge();
         self.dwell_task = None;
         if self.hovered_idx.is_some() || self.tip_shown {
             self.hovered_idx = None;
@@ -1914,6 +2012,7 @@ impl DnaStripView {
             return;
         }
         if data_changed {
+            self.cancel_leave_bridge();
             self.data_version = version;
             self.hovered_idx = None;
             self.tip_shown = false;
@@ -1926,6 +2025,7 @@ impl DnaStripView {
     }
 
     fn on_enter_seg(&mut self, seg_idx: usize, cx: &mut Context<Self>) {
+        self.cancel_leave_bridge();
         if self.hovered_idx == Some(seg_idx) {
             return;
         }
@@ -2093,9 +2193,13 @@ impl Render for DnaStripView {
                     .restrict_scroll_to_axis()
                     .track_scroll(&self.scroll_handle)
                     .on_hover(move |active, _, cx| {
-                        if !*active {
-                            e_leave.update(cx, |this, cx| this.clear_hover(cx));
-                        }
+                        e_leave.update(cx, |this, cx| {
+                            if *active {
+                                this.cancel_leave_bridge();
+                            } else {
+                                this.schedule_clear_hover(cx);
+                            }
+                        });
                     })
                     .on_scroll(move |_, _, cx| {
                         e_scr.update(cx, |this, cx| this.clear_hover(cx));

@@ -57,7 +57,7 @@ pub fn render_web_search_bar(
     let count_text = if !props.queries.is_empty() {
         format!("{} 个关键词", props.queries.len())
     } else if is_running {
-        "正在检索…".to_owned()
+        "正在检索".to_owned()
     } else if has_summary_count {
         props.summary.replace(['\r', '\n'], " ")
     } else if let Some(ok_cnt) = props.successful {
@@ -127,8 +127,8 @@ pub fn render_web_search_bar(
     if is_running {
         left_row = left_row.child(motion::animated_spinner(
             format!("web-search-spin-{}", props.call_id),
-            px(14.0),
-            palette.accent_ink,
+            px(16.0),
+            palette.text_secondary,
             props.running_light_allowed,
             window,
             cx,
@@ -137,7 +137,7 @@ pub fn render_web_search_bar(
         let wk_hover = warn_key;
         let hover_cb = Rc::clone(&on_hover_warning);
         let (badge_icon, badge_color) = if is_error {
-            (IconName::CircleAlert, palette.status_danger)
+            (IconName::CircleX, palette.status_danger)
         } else {
             (IconName::TriangleAlert, palette.status_warning)
         };
@@ -156,7 +156,7 @@ pub fn render_web_search_bar(
             .flex()
             .items_center()
             .justify_center()
-            .child(Icon::new(badge_icon).size(px(15.0)).text_color(badge_color));
+            .child(Icon::new(badge_icon).size(px(16.0)).text_color(badge_color));
         let warn_icon = if has_shared_tooltip_overlay {
             warn_icon.desktop_tooltip_with_hover(tooltip_elem_id, tooltip_text, true, None)
         } else {

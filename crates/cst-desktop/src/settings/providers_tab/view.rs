@@ -24,19 +24,19 @@ impl ProvidersTabView {
                 cx,
             )
         };
-        let mut btn = apply_scale(div(), scale::UI_MEDIUM)
+        let mut btn = apply_scale(div(), scale::UI)
             .id("providers-back-to-list-btn")
             .test_support()
             .a11y_button("providers-back-to-list-btn", "返回提供商列表")
             .track_focus(&self.back_btn_focus)
-            .ml(px(-8.0))
-            .h(height::CONTROL)
-            .px(space::SM)
+            .ml(px(-4.0))
+            .h(height::INLINE)
+            .px(space::XS)
             .rounded(radius::CONTROL)
             .text_color(fg)
             .flex()
             .items_center()
-            .gap(space::XS)
+            .gap(space::TIGHT)
             .hover(move |s| {
                 if kbd_active {
                     s
