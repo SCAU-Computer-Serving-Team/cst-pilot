@@ -509,7 +509,9 @@ async fn manual_reset_title_uses_recent_4_turns_retries_truncates_and_handles_er
     let err_body: Value = resp3.json().await.unwrap();
     let err_msg = err_body["error"]["message"].as_str().unwrap();
     assert!(
-        err_msg.contains("mockprov") && err_msg.contains("调用失败"),
+        err_msg.contains("Mockprov")
+            && err_msg.contains("服务响应异常")
+            && !err_msg.contains('\u{FF01}'),
         "unexpected error message: {err_msg}"
     );
 

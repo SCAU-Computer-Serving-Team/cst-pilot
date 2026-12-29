@@ -1433,6 +1433,106 @@ pub async fn handle_sessions_route(
         return Ok(Some(json_response(StatusCode::OK, &result, method)));
     }
 
+    if suffix == "tree/label" && *method == Method::POST {
+        let body = read_json_body(raw_body, 128 * 1024)?;
+        let Some(obj) = body.as_object() else {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "请求的节点标记参数无效",
+            ));
+        };
+        let Some(entry_id) = obj
+            .get("entryId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+        else {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "请求的分支节点不存在",
+            ));
+        };
+        let label_opt = match obj.get("label") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(raw)) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    None
+                } else if trimmed.chars().count() > 120 {
+                    return Err(ApiError::new(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_request",
+                        "节点标记不能超过 120 个字符",
+                    ));
+                } else {
+                    Some(trimmed.to_owned())
+                }
+            }
+            _ => {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "请求的节点标记格式无效",
+                ));
+            }
+        };
+
+        let id_owned = id.to_owned();
+        let result = state
+            .write_once_for_session(
+                caller,
+                method.as_str(),
+                pathname,
+                &body,
+                headers,
+                id,
+                || async move {
+                    let slot = state
+                        .pool
+                        .open_saved(&id_owned)
+                        .await
+                        .map_err(ApiError::from)?;
+                    let exists = slot
+                        .session()
+                        .with_session_manager(|sm| sm.get_entry(&entry_id).is_some());
+                    if !exists {
+                        return Err(ApiError::new(
+                            StatusCode::NOT_FOUND,
+                            "not_found",
+                            "请求的分支节点不存在",
+                        ));
+                    }
+                    slot.session()
+                        .with_session_manager_mut(|sm| {
+                            sm.append_label_change(&entry_id, label_opt.clone())
+                        })
+                        .map_err(|err| match err {
+                            pi_session::SessionStoreError::InvalidOperation(_) => ApiError::new(
+                                StatusCode::NOT_FOUND,
+                                "not_found",
+                                "请求的分支节点不存在",
+                            ),
+                            other => ApiError::new(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "session_store_error",
+                                format!("保存节点标记失败：{other}"),
+                            ),
+                        })?;
+                    slot.events
+                        .publish("session", &json!({ "type": "session_tree" }));
+                    Ok(json!({
+                        "ok": true,
+                        "entryId": entry_id,
+                        "label": label_opt,
+                    }))
+                },
+            )
+            .await?;
+        return Ok(Some(json_response(StatusCode::OK, &result, method)));
+    }
+
     if suffix == "tree/abort" && *method == Method::POST {
         if let Some(slot) = state.pool.get_loaded(id).await {
             slot.session().request_abort();

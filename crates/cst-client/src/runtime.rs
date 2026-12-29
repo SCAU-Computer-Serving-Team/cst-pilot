@@ -1362,6 +1362,20 @@ impl ClientHandle {
             .await
     }
 
+    pub async fn set_session_tree_label(
+        &self,
+        session_id: String,
+        entry_id: String,
+        label: Option<String>,
+    ) -> Result<Value, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move {
+            http.set_session_tree_label(&session_id, &entry_id, label.as_deref())
+                .await
+        })
+        .await
+    }
+
     pub async fn edit_queue_item(
         &self,
         session_id: String,

@@ -20,7 +20,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::aux_llm::{
     AuxLlmError, AuxLlmExecutor, AuxLlmRequest, AuxModelTarget, collect_unavailable_providers,
-    map_thinking_for_aux, redact_sensitive_text, resolve_aux_model,
+    format_provider_display_name, map_thinking_for_aux, redact_sensitive_text, resolve_aux_model,
+    resolve_provider_display_name, sanitize_error_text,
 };
 use crate::session::default_model_reference;
 use crate::settings::AutoNamingSettingsStore;
@@ -78,7 +79,9 @@ pub struct TitleGenerationOutput {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TitleGenerationError {
     NoContent,
-    EmptyOutput,
+    EmptyOutput {
+        provider_label: Option<String>,
+    },
     ConfigurationUnavailable(String),
     Llm {
         error: AuxLlmError,
@@ -87,6 +90,10 @@ pub enum TitleGenerationError {
 }
 
 impl TitleGenerationError {
+    pub fn empty_output(provider_label: Option<String>) -> Self {
+        Self::EmptyOutput { provider_label }
+    }
+
     pub fn llm(error: AuxLlmError, provider_label: Option<String>) -> Self {
         Self::Llm {
             error,
@@ -97,8 +104,11 @@ impl TitleGenerationError {
     pub fn user_facing_reason(&self) -> String {
         match self {
             Self::NoContent => "当前会话暂无可用对话内容，无法生成标题。".to_owned(),
-            Self::EmptyOutput => "模型未返回有效标题，请稍后重试。".to_owned(),
-            Self::ConfigurationUnavailable(msg) => msg.clone(),
+            Self::EmptyOutput { provider_label } => {
+                let prov = format_provider_display_name(provider_label.as_deref());
+                format!("{prov} 未返回有效标题，请稍后重试。")
+            }
+            Self::ConfigurationUnavailable(msg) => sanitize_error_text(msg),
             Self::Llm {
                 error,
                 provider_label,
@@ -109,7 +119,7 @@ impl TitleGenerationError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::NoContent => "no_dialog_content",
-            Self::EmptyOutput => "empty_title_output",
+            Self::EmptyOutput { .. } => "empty_title_output",
             Self::ConfigurationUnavailable(_) => "configuration_unavailable",
             Self::Llm { error, .. } => match error.kind {
                 crate::aux_llm::AuxLlmErrorKind::Auth => "credentials_required",
@@ -125,7 +135,7 @@ impl TitleGenerationError {
     pub fn http_status(&self) -> http::StatusCode {
         match self {
             Self::NoContent => http::StatusCode::CONFLICT,
-            Self::EmptyOutput => http::StatusCode::BAD_GATEWAY,
+            Self::EmptyOutput { .. } => http::StatusCode::BAD_GATEWAY,
             Self::ConfigurationUnavailable(_) => http::StatusCode::SERVICE_UNAVAILABLE,
             Self::Llm { error, .. } => match error.kind {
                 crate::aux_llm::AuxLlmErrorKind::Auth
@@ -721,14 +731,32 @@ pub async fn generate_title_with_executor(
     deadline: Instant,
     cancel: CancellationToken,
 ) -> Result<TitleGenerationOutput, TitleGenerationError> {
+    let provider_label = Some(format_provider_display_name(Some(&model.provider)));
+    generate_title_with_provider_label(
+        executor,
+        model,
+        provider_label,
+        conversation_context,
+        deadline,
+        cancel,
+    )
+    .await
+}
+
+async fn generate_title_with_provider_label(
+    executor: &dyn AuxLlmExecutor,
+    model: &Model,
+    provider_label: Option<String>,
+    conversation_context: &str,
+    deadline: Instant,
+    cancel: CancellationToken,
+) -> Result<TitleGenerationOutput, TitleGenerationError> {
     let max_tokens = if map_thinking_for_aux(model).is_some() {
         None
     } else {
         Some(64)
     };
     let system_prompt = select_system_prompt(conversation_context);
-
-    let provider_label = Some(model.provider.clone());
 
     // Attempt 1
     let prompt_1 = build_initial_user_prompt(conversation_context);
@@ -775,11 +803,11 @@ pub async fn generate_title_with_executor(
             },
         )
         .await
-        .map_err(|err| TitleGenerationError::llm(err, provider_label))?;
+        .map_err(|err| TitleGenerationError::llm(err, provider_label.clone()))?;
 
     let cleaned_2 = clean_raw_title(&raw_2);
     if cleaned_2.is_empty() {
-        return Err(TitleGenerationError::EmptyOutput);
+        return Err(TitleGenerationError::empty_output(provider_label));
     }
     if title_weight(&cleaned_2) <= MAX_TITLE_WEIGHT {
         return Ok(TitleGenerationOutput {
@@ -853,8 +881,9 @@ impl AutoTitleService {
                 default_provider.clone(),
             ),
         };
+        let display_provider = resolve_provider_display_name(runtime, &label_provider);
         resolve_aux_model(runtime, target, &unavailable)
-            .map_err(|err| TitleGenerationError::llm(err, Some(label_provider)))
+            .map_err(|err| TitleGenerationError::llm(err, Some(display_provider)))
     }
 
     /// Generates a title for the given branch entries and always reports the provider that was
@@ -879,10 +908,15 @@ impl AutoTitleService {
             Err(err) => return (Err(err), None),
         };
         let provider = model.provider.clone();
+        let provider_label = Some(resolve_provider_display_name(
+            self.host.auth().runtime(),
+            &provider,
+        ));
         let deadline = Instant::now() + AUTO_TITLE_TIMEOUT;
-        let result = generate_title_with_executor(
+        let result = generate_title_with_provider_label(
             self.executor.as_ref(),
             &model,
+            provider_label,
             &context,
             deadline,
             cancel,
@@ -1278,6 +1312,13 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert_eq!(err, TitleGenerationError::EmptyOutput);
+        assert_eq!(
+            err,
+            TitleGenerationError::empty_output(Some("CSTOA".to_owned()))
+        );
+        assert_eq!(
+            err.user_facing_reason(),
+            "CSTOA 未返回有效标题，请稍后重试。"
+        );
     }
 }
