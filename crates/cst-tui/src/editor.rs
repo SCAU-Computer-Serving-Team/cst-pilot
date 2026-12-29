@@ -185,9 +185,26 @@ pub struct ImePreedit {
     selection_utf16: Range<usize>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditorPrefixKind {
+    SkillBadge,
+    ImagePath,
+    Space,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditorInlinePrefixSpan {
+    pub text: String,
+    pub kind: EditorPrefixKind,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WrappedEditorLine {
     pub text: String,
+    /// Non-editable inline prefix slices on this wrapped line (`(byte_start, byte_end, kind)`).
+    pub prefix_ranges: Vec<(usize, usize, EditorPrefixKind)>,
+    /// Byte offset inside `text` where editable body content begins on this wrapped line.
+    pub body_byte_start: usize,
     /// Visual start/end column range of preedit text inside this line, if any.
     pub preedit_cols: Option<(usize, usize)>,
 }
@@ -737,14 +754,27 @@ impl TuiEditor {
         true
     }
 
-    fn visual_carets(&self, width: usize) -> Vec<(usize, usize, usize)> {
+    fn visual_carets_with_prefix(&self, width: usize, prefix: &str) -> Vec<(usize, usize, usize)> {
         let limit = width.max(4);
         let mut carets = Vec::new();
-        let mut col = 0;
-        let mut row = 0;
+        let mut col = 0usize;
+        let mut row = 0usize;
+        for glyph in prefix.graphemes(true) {
+            if glyph == "\n" {
+                col = 0;
+                row += 1;
+                continue;
+            }
+            let cells = glyph.width();
+            if cells > 0 && col > 0 && col + cells > limit {
+                row += 1;
+                col = 0;
+            }
+            col += cells;
+        }
         for (byte, glyph) in self.text.grapheme_indices(true) {
             let cells = glyph.width();
-            if glyph != "\n" && col > 0 && col + cells > limit {
+            if glyph != "\n" && cells > 0 && col > 0 && col + cells > limit {
                 row += 1;
                 col = 0;
             }
@@ -761,11 +791,20 @@ impl TuiEditor {
     }
 
     pub fn visual_location_for_utf16(&self, width: usize, offset: usize) -> (usize, usize) {
+        self.visual_location_for_utf16_with_prefix(width, "", offset)
+    }
+
+    pub fn visual_location_for_utf16_with_prefix(
+        &self,
+        width: usize,
+        prefix: &str,
+        offset: usize,
+    ) -> (usize, usize) {
         let mut virtual_editor = Self::new();
         virtual_editor.text = self.virtual_text();
         let bytes = utf16_range_to_bytes(&virtual_editor.text, offset..offset);
         virtual_editor
-            .visual_carets(width)
+            .visual_carets_with_prefix(width, prefix)
             .into_iter()
             .take_while(|(byte, _, _)| *byte <= bytes.start)
             .last()
@@ -773,12 +812,22 @@ impl TuiEditor {
     }
 
     pub fn utf16_at_visual_location(&self, width: usize, col: usize, row: usize) -> Option<usize> {
+        self.utf16_at_visual_location_with_prefix(width, "", col, row)
+    }
+
+    pub fn utf16_at_visual_location_with_prefix(
+        &self,
+        width: usize,
+        prefix: &str,
+        col: usize,
+        row: usize,
+    ) -> Option<usize> {
         let virtual_editor = Self {
             text: self.virtual_text(),
             ..Self::default()
         };
         let (byte, _, _) = virtual_editor
-            .visual_carets(width)
+            .visual_carets_with_prefix(width, prefix)
             .into_iter()
             .filter(|(_, _, y)| *y == row)
             .min_by_key(|(_, x, _)| x.abs_diff(col))?;
@@ -786,8 +835,12 @@ impl TuiEditor {
     }
 
     pub fn move_visual_row(&mut self, width: usize, down: bool) -> bool {
+        self.move_visual_row_with_prefix(width, "", down)
+    }
+
+    pub fn move_visual_row_with_prefix(&mut self, width: usize, prefix: &str, down: bool) -> bool {
         self.clear_selection();
-        let carets = self.visual_carets(width);
+        let carets = self.visual_carets_with_prefix(width, prefix);
         let Some((_, col, row)) = carets
             .iter()
             .find(|(at, _, _)| *at == self.cursor_byte)
@@ -807,9 +860,30 @@ impl TuiEditor {
     }
 
     pub fn click_visual_caret(&mut self, width: usize, row: usize, col: usize) -> bool {
+        self.click_visual_caret_with_prefix(width, "", row, col)
+    }
+
+    pub fn click_visual_caret_with_prefix(
+        &mut self,
+        width: usize,
+        prefix: &str,
+        row: usize,
+        col: usize,
+    ) -> bool {
         self.cancel_preedit();
         self.clear_selection();
-        self.move_to_visual_caret(&self.visual_carets(width), row, col)
+        let carets = self.visual_carets_with_prefix(width, prefix);
+        if self.move_to_visual_caret(&carets, row, col) {
+            return true;
+        }
+        // Clicking on a wrapped prefix-only row before editable text starts snaps cleanly to byte 0.
+        if let Some((first_byte, _, first_row)) = carets.first().copied()
+            && row < first_row
+        {
+            self.cursor_byte = first_byte;
+            return true;
+        }
+        false
     }
 
     fn move_to_visual_caret(
@@ -870,6 +944,16 @@ impl TuiEditor {
     /// Soft-wraps the editor text (including active IME preedit) to `max_width` columns
     /// and returns `(wrapped_lines, (caret_col, caret_row))`.
     pub fn layout_wrapped(&self, max_width: usize) -> (Vec<WrappedEditorLine>, (usize, usize)) {
+        self.layout_wrapped_with_prefix(max_width, &[])
+    }
+
+    /// Soft-wraps non-editable inline prefix tokens (skill badge + attachment image paths)
+    /// followed seamlessly by editable body text and active IME preedit (`IoYJe > a5CiT`).
+    pub fn layout_wrapped_with_prefix(
+        &self,
+        max_width: usize,
+        prefix_spans: &[EditorInlinePrefixSpan],
+    ) -> (Vec<WrappedEditorLine>, (usize, usize)) {
         let limit = max_width.max(4);
         let preedit_str = self.preedit.as_ref().map(|p| p.text.as_str()).unwrap_or("");
         let preedit_caret = self.preedit.as_ref().map(|p| p.cursor_byte).unwrap_or(0);
@@ -888,42 +972,98 @@ impl TuiEditor {
         let mut lines: Vec<WrappedEditorLine> = Vec::new();
         let mut cur = String::new();
         let mut cur_w = 0usize;
+        let mut cur_prefix_ranges: Vec<(usize, usize, EditorPrefixKind)> = Vec::new();
+        let mut cur_body_start: Option<usize> = None;
         let mut preedit_start_col: Option<usize> = None;
         let mut preedit_end_col: Option<usize> = None;
 
+        #[allow(clippy::too_many_arguments)]
         let flush = |lines: &mut Vec<WrappedEditorLine>,
                      cur: &mut String,
                      cur_w: &mut usize,
+                     prefix_ranges: &mut Vec<(usize, usize, EditorPrefixKind)>,
+                     body_start: &mut Option<usize>,
                      ps: &mut Option<usize>,
                      pe: &mut Option<usize>| {
             let preedit_cols = match (*ps, *pe) {
                 (Some(s), Some(e)) if e > s => Some((s, e)),
                 _ => None,
             };
+            let body_byte_start = body_start.unwrap_or(cur.len());
             lines.push(WrappedEditorLine {
                 text: std::mem::take(cur),
+                prefix_ranges: std::mem::take(prefix_ranges),
+                body_byte_start,
                 preedit_cols,
             });
             *cur_w = 0;
+            *body_start = None;
             *ps = None;
             *pe = None;
         };
 
+        for pspan in prefix_spans {
+            for glyph in pspan.text.graphemes(true) {
+                if glyph == "\n" {
+                    flush(
+                        &mut lines,
+                        &mut cur,
+                        &mut cur_w,
+                        &mut cur_prefix_ranges,
+                        &mut cur_body_start,
+                        &mut preedit_start_col,
+                        &mut preedit_end_col,
+                    );
+                    continue;
+                }
+                let cw = glyph.width();
+                if cw > 0 && cur_w + cw > limit && cur_w > 0 {
+                    flush(
+                        &mut lines,
+                        &mut cur,
+                        &mut cur_w,
+                        &mut cur_prefix_ranges,
+                        &mut cur_body_start,
+                        &mut preedit_start_col,
+                        &mut preedit_end_col,
+                    );
+                }
+                let start_b = cur.len();
+                cur.push_str(glyph);
+                let end_b = cur.len();
+                cur_w += cw;
+                if let Some(last) = cur_prefix_ranges.last_mut()
+                    && last.2 == pspan.kind
+                    && last.1 == start_b
+                {
+                    last.1 = end_b;
+                } else {
+                    cur_prefix_ranges.push((start_b, end_b, pspan.kind));
+                }
+            }
+        }
+
+        #[allow(clippy::too_many_arguments)]
         let push_segment = |seg: &str,
                             is_preedit: bool,
                             lines: &mut Vec<WrappedEditorLine>,
                             cur: &mut String,
                             cur_w: &mut usize,
+                            prefix_ranges: &mut Vec<(usize, usize, EditorPrefixKind)>,
+                            body_start: &mut Option<usize>,
                             ps: &mut Option<usize>,
                             pe: &mut Option<usize>| {
             for glyph in seg.graphemes(true) {
                 if glyph == "\n" {
-                    flush(lines, cur, cur_w, ps, pe);
+                    flush(lines, cur, cur_w, prefix_ranges, body_start, ps, pe);
                     continue;
                 }
                 let cw = glyph.width();
                 if cw > 0 && *cur_w + cw > limit && *cur_w > 0 {
-                    flush(lines, cur, cur_w, ps, pe);
+                    flush(lines, cur, cur_w, prefix_ranges, body_start, ps, pe);
+                }
+                if body_start.is_none() {
+                    *body_start = Some(cur.len());
                 }
                 if is_preedit && ps.is_none() {
                     *ps = Some(*cur_w);
@@ -942,6 +1082,8 @@ impl TuiEditor {
             &mut lines,
             &mut cur,
             &mut cur_w,
+            &mut cur_prefix_ranges,
+            &mut cur_body_start,
             &mut preedit_start_col,
             &mut preedit_end_col,
         );
@@ -951,16 +1093,35 @@ impl TuiEditor {
             &mut lines,
             &mut cur,
             &mut cur_w,
+            &mut cur_prefix_ranges,
+            &mut cur_body_start,
             &mut preedit_start_col,
             &mut preedit_end_col,
         );
-        let caret_pos = (cur_w.min(limit.saturating_sub(1)), lines.len());
+
+        let next_glyph = pre_after
+            .graphemes(true)
+            .next()
+            .or_else(|| after.graphemes(true).next());
+        let caret_pos = if let Some(ng) = next_glyph
+            && ng != "\n"
+            && ng.width() > 0
+            && cur_w > 0
+            && cur_w + ng.width() > limit
+        {
+            (0, lines.len() + 1)
+        } else {
+            (cur_w.min(limit.saturating_sub(1)), lines.len())
+        };
+
         push_segment(
             pre_after,
             true,
             &mut lines,
             &mut cur,
             &mut cur_w,
+            &mut cur_prefix_ranges,
+            &mut cur_body_start,
             &mut preedit_start_col,
             &mut preedit_end_col,
         );
@@ -970,6 +1131,8 @@ impl TuiEditor {
             &mut lines,
             &mut cur,
             &mut cur_w,
+            &mut cur_prefix_ranges,
+            &mut cur_body_start,
             &mut preedit_start_col,
             &mut preedit_end_col,
         );
@@ -978,6 +1141,8 @@ impl TuiEditor {
             &mut lines,
             &mut cur,
             &mut cur_w,
+            &mut cur_prefix_ranges,
+            &mut cur_body_start,
             &mut preedit_start_col,
             &mut preedit_end_col,
         );

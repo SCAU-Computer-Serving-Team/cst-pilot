@@ -27,21 +27,24 @@ pub use branding::{
 };
 pub use code_syntax::{CodeLanguage, CodeTokenKind, tokenize_code_block, tokenize_code_lines};
 pub use commands::{
-    ALL_THINKING_LEVELS, FontCommandArg, ParsedSlashCommand, SlashCategory, SlashCommandSpec,
-    TUI_SLASH_CATALOG, TuiPopup, build_context_command_output,
-    build_context_command_output_for_width, filter_slash_commands, parse_slash_command,
+    ALL_THINKING_LEVELS, ContextBarSegment, ContextReadout, ContextSegmentKind, FontCommandArg,
+    ParsedSlashCommand, SlashCategory, SlashCommandSpec, TUI_SLASH_CATALOG, TuiPopup,
+    build_context_command_output, build_context_command_output_for_width, build_context_readout,
+    filter_slash_commands, parse_slash_command,
 };
 pub use conversation::{
     ConvLine, ConversationBuildInput, ConversationBuildOutput, LineHit, PendingBitlockerInfo,
     ScrollAnchor, build_conversation_lines,
 };
 pub use editor::{
-    ImePreedit, MAX_BITLOCKER_PASSWORD_BYTES, TuiEditor, TuiSecretBuffer, WrappedEditorLine,
+    EditorInlinePrefixSpan, EditorPrefixKind, ImePreedit, MAX_BITLOCKER_PASSWORD_BYTES, TuiEditor,
+    TuiSecretBuffer, WrappedEditorLine,
 };
 pub use engine::{
-    CardBorderRow, ConvVisibleRow, CursorVisualHint, MIN_TUI_COLS, MIN_TUI_ROWS, OverlayBoxRect,
-    RowRenderMeta, ScrollToBottomBadge, TuiAction, TuiEngine, TuiKey, TuiRenderContext,
-    TuiScrollMode, default_thinking_level_for_levels,
+    CardBorderRow, ContextBarMeta, ContextBarPaintSeg, ConvVisibleRow, CursorVisualHint,
+    MIN_TUI_COLS, MIN_TUI_ROWS, OverlayBoxRect, RowRenderMeta, ScrollToBottomBadge, TuiAction,
+    TuiBitlockerModal, TuiEngine, TuiKey, TuiRenderContext, TuiScrollMode,
+    default_thinking_level_for_levels,
 };
 pub use markdown::{MarkdownRenderedLine, render_markdown_lines, wrap_plain_text, wrap_spans};
 pub use ratatui::buffer::Buffer as CellBuffer;

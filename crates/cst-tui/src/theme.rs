@@ -1,7 +1,7 @@
 use ratatui::style::Color;
 
 /// RGB color triplet used across `cst-tui` and translated to GPUI `Hsla` during painting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Rgb {
     pub r: u8,
     pub g: u8,
@@ -71,6 +71,7 @@ pub mod icons {
 pub struct TuiPalette {
     pub mode: ResolvedTuiTheme,
     pub bg_workspace: Rgb,
+    pub bg_shell: Rgb,
     pub bg_special: Rgb,
     pub bg_surface: Rgb,
     pub bg_hover: Rgb,
@@ -85,6 +86,7 @@ pub struct TuiPalette {
     pub accent_ink: Rgb,
     pub user_msg_bg: Rgb,
     pub user_msg_fg: Rgb,
+    pub steering_tag_fg: Rgb,
     pub status_success: Rgb,
     pub status_warning: Rgb,
     pub status_danger: Rgb,
@@ -99,6 +101,7 @@ impl TuiPalette {
         Self {
             mode: ResolvedTuiTheme::Light,
             bg_workspace: Rgb::from_hex(0xFFFFFF),
+            bg_shell: Rgb::from_hex(0xF4F4F4),
             bg_special: Rgb::from_hex(0xFCFCFC),
             bg_surface: Rgb::from_hex(0xF4F4F5),
             bg_hover: Rgb::from_hex(0xEAEAEB),
@@ -107,12 +110,13 @@ impl TuiPalette {
             border_strong: Rgb::from_hex(0xD4D4D8),
             text_primary: Rgb::from_hex(0x111111),
             text_secondary: Rgb::from_hex(0x6B6B6B),
-            text_muted: Rgb::from_hex(0x6B6B6B),
+            text_muted: Rgb::from_hex(0x8A8A8E),
             text_on_accent: Rgb::from_hex(0xFFFFFF),
             accent_solid: Rgb::from_hex(0x1A4BE0),
             accent_ink: Rgb::from_hex(0x1A4BE0),
             user_msg_bg: Rgb::from_hex(0xF4F4F5),
             user_msg_fg: Rgb::from_hex(0x111111),
+            steering_tag_fg: Rgb::from_hex(0x8C5A00),
             status_success: Rgb::from_hex(0x15803D),
             status_warning: Rgb::from_hex(0x8C5A00),
             status_danger: Rgb::from_hex(0xDC2626),
@@ -127,6 +131,7 @@ impl TuiPalette {
         Self {
             mode: ResolvedTuiTheme::Dark,
             bg_workspace: Rgb::from_hex(0x16161D),
+            bg_shell: Rgb::from_hex(0x101016),
             bg_special: Rgb::from_hex(0x1B1B24),
             bg_surface: Rgb::from_hex(0x21212C),
             bg_hover: Rgb::from_hex(0x292936),
@@ -141,6 +146,7 @@ impl TuiPalette {
             accent_ink: Rgb::from_hex(0x688FF8),
             user_msg_bg: Rgb::from_hex(0x252630),
             user_msg_fg: Rgb::from_hex(0xFFED8A),
+            steering_tag_fg: Rgb::from_hex(0xFFED8A),
             status_success: Rgb::from_hex(0x4CC38A),
             status_warning: Rgb::from_hex(0xE4A247),
             status_danger: Rgb::from_hex(0xE5484D),
@@ -160,6 +166,34 @@ impl TuiPalette {
 
     pub fn over_bg(self, fg: Rgb, alpha: f32) -> Rgb {
         self.bg_workspace.mix(fg, alpha)
+    }
+
+    /// 8-segment `/context` bar palette aligned with `cst-pilot-desktop.pen` (`Uu7Wp > FJvL8 > nKRmy`):
+    /// `[tools, dialog, system+defs, skills+inject, summary+other, free, reserve_compact, reserve_output]`.
+    pub const fn context_segment_colors(self) -> [Rgb; 8] {
+        if matches!(self.mode, ResolvedTuiTheme::Dark) {
+            [
+                self.accent_solid,          // #3B6BF5 tools (toolResults + toolCalls)
+                Rgb::from_hex(0x77B4FF),    // #77B4FF dialog (messages + thinking)
+                Rgb::from_hex(0x7F888C),    // #7F888C system + toolDefinitions
+                Rgb::from_hex(0x9776E5),    // #9776E5 skills + hooks
+                self.text_muted,            // #727280 compaction/branch summary + streaming
+                Rgb::from_hex(0x21212C),    // #21212C free remaining space
+                Rgb::from_hex(0x422F16),    // #422F16 compaction reserve
+                Rgb::from_hex(0x292936),    // #292936 output reserve
+            ]
+        } else {
+            [
+                self.accent_solid,          // #1A4BE0 tools
+                Rgb::from_hex(0x688FF8),    // #688FF8 dialog
+                Rgb::from_hex(0x7F888C),    // #7F888C system + toolDefinitions
+                Rgb::from_hex(0x9776E5),    // #9776E5 skills + hooks
+                self.text_muted,            // #8A8A8E summary + other
+                Rgb::from_hex(0xE4E4E7),    // #E4E4E7 free remaining space (contrast on #F4F4F4)
+                Rgb::from_hex(0xF1D8BB),    // #F1D8BB compaction reserve
+                Rgb::from_hex(0xD4D4D8),    // #D4D4D8 output reserve
+            ]
+        }
     }
 
     /// Thinking-level text color aligned with upstream `pi-TUI` (`dark.json` / readable light ramp).

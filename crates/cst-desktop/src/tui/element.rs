@@ -8,10 +8,10 @@ use cst_tui::{
     MIN_TUI_COLS, MIN_TUI_ROWS, ResolvedTuiTheme, Rgb, TuiEngine, TuiPalette, TuiRenderContext,
 };
 use gpui::{
-    App, Bounds, ContentMask, Element, ElementId, ElementInputHandler, Entity, FocusHandle,
-    FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
-    IntoElement, LayoutId, Pixels, Point, SharedString, Size, Style, TextAlign, TextRun, Window,
-    bounds, fill, point, px, rgb, size,
+    App, BorderStyle, Bounds, ContentMask, Corners, Edges, Element, ElementId, ElementInputHandler,
+    Entity, FocusHandle, FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
+    InspectorElementId, IntoElement, LayoutId, Pixels, Point, SharedString, Size, Style, TextAlign,
+    TextRun, Window, bounds, fill, point, px, quad, rgb, size,
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -75,7 +75,7 @@ impl SmoothScrollState {
     }
 
     /// Integrates one discrete mouse-wheel notch into the critically damped spring target.
-    /// Single notches stay 1:1 precise; rapid same-direction flicks smoothly accelerate up to 2.6x;
+    /// Single notches stay 1:1 precise; rapid same-direction flicks smoothly accelerate up to 3.2x;
     /// high-resolution free-spin wheels keep 1:1 precision without streak boost;
     /// reversing direction immediately cancels prior momentum with zero lag.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -187,6 +187,20 @@ impl SmoothScrollState {
         );
         self.sync_from_physics();
         next
+    }
+
+    /// Velocity-gated pure vertical motion blur radius in logical pixels for the TUI viewport
+    /// (`DESIGN.md` §3: `|vy| > 1400 px/s`, quadratic onset capped at `0.85px`, `0px` under
+    /// `reduce_motion`). Converts visual-row velocity (`rows/s`) to logical `px/s` via `cell_h`
+    /// and delegates to [`SmoothScrollPhysics::directional_blur_y_px`].
+    pub fn directional_blur_y_px(&self, cell_h: f32, reduce_motion: bool) -> f32 {
+        if reduce_motion || !self.active || cell_h <= 0.0 {
+            return 0.0;
+        }
+        let mut px_physics = SmoothScrollPhysics::new();
+        px_physics.active = self.physics.active;
+        px_physics.velocity = self.physics.velocity * f64::from(cell_h);
+        px_physics.directional_blur_y_px(reduce_motion)
     }
 }
 
@@ -346,7 +360,7 @@ impl TuiRenderCache {
     }
 
     /// Maps window logical coordinates to `(col, row)` inside the rendered Ratatui buffer,
-    /// accounting for vertically centered composer lines and the 6px completion offset.
+    /// accounting for vertically centered composer lines and the 16px completion offset.
     pub fn point_to_cell(&self, pos: Point<Pixels>) -> Option<(u16, u16)> {
         if !self.last_bounds.contains(&pos) {
             return None;
@@ -368,11 +382,8 @@ impl TuiRenderCache {
         let comp = self.engine.completion_rect();
         let scale = m.scale_factor;
         let snap = |v: f32| (v * scale).round() / scale;
-        let comp_offset_px = if comp.height > 0 {
-            snap(6.0).min(ch * 0.35)
-        } else {
-            0.0
-        };
+        let comp_offset_px =
+            completion_top_offset_px(comp.height, comp.bottom(), self.rows, ch, scale);
         let conv_top_px = f32::from(conv.y) * ch;
         let conv_bot_px = f32::from(conv.bottom()) * ch;
         let ed_top_px = f32::from(ed.y) * ch;
@@ -760,7 +771,6 @@ impl Element for TuiViewportElement {
         let origin = prepaint.grid_origin;
         let cw = f32::from(m.cell_w);
         let ch = f32::from(m.cell_h);
-        let font_size = px(m.font_size_px);
 
         // 1. Solid workspace background fill (0px internal corners)
         window.paint_quad(fill(element_bounds, rgb_to_hsla(palette.bg_workspace)));
@@ -785,11 +795,13 @@ impl Element for TuiViewportElement {
         let snap = |v: f32| (v * m.scale_factor).round() / m.scale_factor;
         let half_ch = snap(ch * 0.5);
         let pad_v = snap(4.0).min(ch * 0.25);
-        let comp_offset_px = if comp_rect.height > 0 {
-            snap(6.0).min(ch * 0.35)
-        } else {
-            0.0
-        };
+        let comp_offset_px = completion_top_offset_px(
+            comp_rect.height,
+            comp_rect.bottom(),
+            rows,
+            ch,
+            m.scale_factor,
+        );
 
         let conv_start_y = conv_rect.y.min(rows);
         let conv_end_y = conv_rect.bottom().min(rows);
@@ -846,7 +858,7 @@ impl Element for TuiViewportElement {
                         window,
                         cx,
                     );
-                    paint_row_decorations(origin.x, row_y, cw, ch, cols, m, meta, window);
+                    paint_row_decorations(origin.x, row_y, cw, ch, cols, m, meta, palette, window);
                 }
             } else {
                 let vis_rows = cache.engine.conv_visible_rows();
@@ -879,10 +891,77 @@ impl Element for TuiViewportElement {
                     ),
                 );
                 window.with_content_mask(Some(ContentMask { bounds: conv_clip }), |window| {
-                    // 2a-1. Card interior fills (`$bg-special`) painted first so vertical padding
-                    //       of nested command slots (`$bg-surface`) is never overwritten by neighbors.
+                    // Group contiguous rounded cards (`FJvL8` `/context` readout) so fill and
+                    // 1px rounded inner border render cleanly as one unified quad across rows.
+                    let mut rounded_cards: Vec<(Bounds<Pixels>, f32, Rgb, Rgb)> = Vec::new();
+                    let mut r_idx = 0usize;
+                    while r_idx < vis_rows.len() {
+                        let Some(cb) = vis_rows[r_idx]
+                            .meta
+                            .card_border
+                            .filter(|c| c.corner_radius_px > 0)
+                        else {
+                            r_idx += 1;
+                            continue;
+                        };
+                        let start = r_idx;
+                        let mut end = r_idx;
+                        while end + 1 < vis_rows.len() {
+                            let cur_cb = vis_rows[end].meta.card_border.unwrap();
+                            if cur_cb.bottom {
+                                break;
+                            }
+                            let Some(next_cb) = vis_rows[end + 1].meta.card_border else {
+                                break;
+                            };
+                            if next_cb.top
+                                || next_cb.corner_radius_px != cb.corner_radius_px
+                                || next_cb.left_col != cb.left_col
+                                || next_cb.right_col != cb.right_col
+                                || next_cb.color != cb.color
+                                || next_cb.fill != cb.fill
+                            {
+                                break;
+                            }
+                            end += 1;
+                        }
+                        let first_cb = vis_rows[start].meta.card_border.unwrap();
+                        let last_cb = vis_rows[end].meta.card_border.unwrap();
+                        let radius = snap(f32::from(cb.corner_radius_px));
+                        let lx = origin.x + px(f32::from(cb.left_col.min(cols)) * cw);
+                        let rx = origin.x + px(f32::from(cb.right_col.min(cols)) * cw);
+                        let rw = rx - lx;
+                        let mut top_y = f32::from(origin.y) + conv_spans[start].1;
+                        let mut bot_y = f32::from(origin.y) + conv_spans[end].2;
+                        if !first_cb.top {
+                            top_y -= radius;
+                        }
+                        if !last_cb.bottom {
+                            bot_y += radius;
+                        }
+                        if f32::from(rw) > 0.0 && bot_y > top_y {
+                            rounded_cards.push((
+                                bounds(point(lx, px(top_y)), size(rw, px(bot_y - top_y))),
+                                radius,
+                                cb.fill.unwrap_or(palette.bg_shell),
+                                cb.color,
+                            ));
+                        }
+                        r_idx = end + 1;
+                    }
+
+                    // 2a-1. Card interior fills (`$bg-special` / `$bg-shell`) painted first so
+                    //       vertical padding of nested command slots (`$bg-surface`) is preserved.
+                    for &(card_rect, radius, fill_rgb, _) in &rounded_cards {
+                        window.paint_quad(
+                            fill(card_rect, rgb_to_hsla(fill_rgb))
+                                .corner_radii(Corners::all(px(radius))),
+                        );
+                    }
                     for (i, row) in vis_rows.iter().enumerate() {
-                        if let Some(cb) = row.meta.card_border {
+                        if let Some(cb) = row.meta.card_border
+                            && cb.corner_radius_px == 0
+                        {
                             let (_, top_rel, bot_rel) = conv_spans[i];
                             let row_y = origin.y + px(top_rel);
                             let rh = (bot_rel - top_rel).max(1.0);
@@ -892,7 +971,7 @@ impl Element for TuiViewportElement {
                             if f32::from(rw) > 0.0 {
                                 window.paint_quad(fill(
                                     bounds(point(lx, row_y), size(rw, px(rh))),
-                                    rgb_to_hsla(palette.bg_special),
+                                    rgb_to_hsla(cb.fill.unwrap_or(palette.bg_special)),
                                 ));
                             }
                         }
@@ -951,7 +1030,29 @@ impl Element for TuiViewportElement {
                         let row_y = origin.y + px(top_rel);
                         let rh = (bot_rel - top_rel).max(1.0);
                         if !row.meta.compact_spacer {
-                            let text_y = if rh > ch + 2.0 && row_is_card_cmd(i) {
+                            let (_, target_lh) = row_font_and_line_height_px(
+                                row.meta.heading_level,
+                                row.meta.compact_text,
+                                row.meta.caption_text,
+                                m.font_size_px,
+                                f32::from(m.line_height),
+                            );
+                            let text_y = if matches!(row.meta.heading_level, Some(1..=3)) {
+                                row_y + px(snap((rh - target_lh).max(0.0) * 0.5))
+                            } else if let Some(cb) = row.meta.card_border
+                                && cb.corner_radius_px > 0
+                                && rh > ch + 2.0
+                            {
+                                if cb.top && !cb.bottom {
+                                    // Top row of FJvL8 card: symmetric ~16px top pad & ~10px row gap.
+                                    row_y + px(snap(rh - ch))
+                                } else if cb.bottom && !cb.top {
+                                    // Bottom row of FJvL8 card: ~10px row gap & ~16px bottom pad.
+                                    row_y
+                                } else {
+                                    row_y + px(snap((rh - ch).max(0.0) * 0.5))
+                                }
+                            } else if rh > ch + 2.0 && row_is_card_cmd(i) {
                                 if i + 1 < vis_rows.len() && row_is_card_cmd(i + 1) {
                                     // Multi-line command first row: bottom-aligned so line-to-line
                                     // spacing matches `ch` while preserving ~8px top padding inside slot.
@@ -985,7 +1086,43 @@ impl Element for TuiViewportElement {
                                 cx,
                             );
                         }
-                        paint_row_decorations(origin.x, row_y, cw, rh, cols, m, row.meta, window);
+                        paint_row_decorations(
+                            origin.x, row_y, cw, rh, cols, m, row.meta, palette, window,
+                        );
+                    }
+
+                    // 2b-2. Unified 1px rounded borders (`FJvL8`) painted over content/selection.
+                    let stroke = m.pixel_stroke();
+                    for &(card_rect, radius, _, border_rgb) in &rounded_cards {
+                        window.paint_quad(quad(
+                            card_rect,
+                            Corners::all(px(radius)),
+                            Hsla::transparent_black(),
+                            Edges::all(stroke),
+                            rgb_to_hsla(border_rgb),
+                            BorderStyle::Solid,
+                        ));
+                    }
+
+                    // 2b-3. High-velocity pure vertical motion blur (`DESIGN.md` §3, `T-10`).
+                    #[cfg(windows)]
+                    {
+                        let blur_y = cache
+                            .smooth_scroll
+                            .directional_blur_y_px(ch, self.animations_frozen);
+                        if blur_y >= 0.08
+                            && f32::from(conv_clip.size.width) > 0.0
+                            && f32::from(conv_clip.size.height) > 0.0
+                            && crate::background::d3d_sm50_supported()
+                            && !crate::background::d3d_is_software_adapter()
+                        {
+                            let renderer: std::sync::Arc<dyn gpui::WindowsSurfaceRenderer> =
+                                std::sync::Arc::new(crate::background::D3d11ScrollBlurSurface {
+                                    blur_y_px: blur_y,
+                                    scale_factor: window.scale_factor(),
+                                });
+                            window.paint_surface(conv_clip, renderer);
+                        }
                     }
                 });
 
@@ -1123,7 +1260,7 @@ impl Element for TuiViewportElement {
                 window,
                 cx,
             );
-            paint_row_decorations(origin.x, row_y, cw, ch, cols, m, meta, window);
+            paint_row_decorations(origin.x, row_y, cw, ch, cols, m, meta, palette, window);
         }
 
         // 4. Outer composite borders & interior dividers (0px corners, 1px physical stroke)
@@ -1186,9 +1323,10 @@ impl Element for TuiViewportElement {
             }
         }
 
-        // 6. Two-state cursor separated from 1.5x line height:
-        //    empty placeholder or trailing space -> 2px x glyph-slot vertical bar (`U6Hz0`/`vbENu`/`J1a96`);
-        //    positioned over an existing character -> centered inverse block (`a3oCUs`)
+        // 6. Two-state cursor separated from 1.5x line height (`T-11`):
+        //    empty placeholder, `/tree` search slot, or trailing space -> `2×20` (`2×14` compact)
+        //    vertical bar aligned flush with the cell's left edge (`U6Hz0`/`KO4PP > Y77zK`);
+        //    positioned over an existing character -> `20×20` square inverse block (`U6Hz0 > K1Mph`).
         if cache.engine.cursor_visible() && prepaint.focused {
             let pos = cache.engine.cursor_position();
             if pos.x < cols && pos.y < rows {
@@ -1199,23 +1337,38 @@ impl Element for TuiViewportElement {
                 let cx_px = origin.x + px(f32::from(pos.x) * cw);
                 let cy_row =
                     origin.y + px(f32::from(pos.y) * ch + if in_editor { half_ch } else { 0.0 });
-                let cursor_h = snap((cw * 2.0).clamp(m.font_size_px, ch - 2.0));
-                let cursor_y = px(snap(f32::from(cy_row) + (ch - cursor_h) * 0.5));
                 let symbol = buf[(pos.x, pos.y)].symbol();
-                let is_empty_placeholder = cache.engine.cursor_hint().thin_bar;
-                if is_empty_placeholder || symbol.trim().is_empty() {
-                    let bar_w = px(snap(2.0).max(1.0));
-                    let left_nudge = if is_empty_placeholder { 2.0 } else { 0.0 };
-                    let bar_x = px(snap(f32::from(cx_px) - left_nudge));
+                let cursor_meta = cache.engine.row_meta(pos.y);
+                let compact_or_caption = cursor_meta.compact_text || cursor_meta.caption_text;
+                let is_thin_bar = cache.engine.cursor_hint().thin_bar || symbol.trim().is_empty();
+                let glyph_cols = symbol.width().clamp(1, 2) as f32;
+                let (cursor_w, cursor_h, cursor_y_off) = cursor_geometry_px(
+                    is_thin_bar,
+                    compact_or_caption,
+                    glyph_cols,
+                    m.font_size_px,
+                    cw,
+                    ch,
+                    m.scale_factor,
+                );
+                let cursor_y = px(snap(f32::from(cy_row) + cursor_y_off));
+                let cursor_x = px(snap(f32::from(cx_px)));
+                if is_thin_bar {
                     window.paint_quad(fill(
-                        bounds(point(bar_x, cursor_y), size(bar_w, px(cursor_h))),
+                        bounds(point(cursor_x, cursor_y), size(px(cursor_w), px(cursor_h))),
                         rgb_to_hsla(palette.text_primary),
                     ));
                 } else {
-                    let width = symbol.width().clamp(1, 2) as f32;
-                    let rect = bounds(point(cx_px, cursor_y), size(px(cw * width), px(cursor_h)));
+                    let rect = bounds(point(cursor_x, cursor_y), size(px(cursor_w), px(cursor_h)));
                     window.paint_quad(fill(rect, rgb_to_hsla(palette.text_primary)));
-                    let family = if width > 1.0 {
+                    let (cursor_font_size_px, _) = row_font_and_line_height_px(
+                        cursor_meta.heading_level,
+                        cursor_meta.compact_text,
+                        cursor_meta.caption_text,
+                        m.font_size_px,
+                        f32::from(m.line_height),
+                    );
+                    let family = if glyph_cols > 1.0 {
                         build_cjk_font(
                             self.ui_family.clone(),
                             FontWeight::NORMAL,
@@ -1238,13 +1391,18 @@ impl Element for TuiViewportElement {
                     };
                     let shaped = window.text_system().shape_line(
                         symbol.to_owned().into(),
-                        font_size,
+                        px(cursor_font_size_px),
                         &[run],
                         None,
                     );
-                    let dx = ((cw * width - f32::from(shaped.width())) / 2.0).max(0.0);
+                    let dx = ((cursor_w - f32::from(shaped.width())) * 0.5).max(0.0);
+                    let optical_dy = if glyph_cols > 1.0 {
+                        cjk_optical_y_offset_px(cursor_font_size_px, m.scale_factor)
+                    } else {
+                        0.0
+                    };
                     let _ = shaped.paint(
-                        point(cx_px + px(dx), cy_row),
+                        point(cursor_x + px(dx), cy_row + px(optical_dy)),
                         m.line_height,
                         TextAlign::Left,
                         None,
@@ -1309,7 +1467,11 @@ fn paint_fixed_badge_text(
             );
             let slot_w = cw * 2.0;
             let dx = ((slot_w - f32::from(shaped.width())) * 0.5).max(0.0);
-            let draw_pos = point(origin_x + px(f32::from(col_x) * cw + dx), row_y);
+            let optical_dy = cjk_optical_y_offset_px(m.font_size_px, m.scale_factor);
+            let draw_pos = point(
+                origin_x + px(f32::from(col_x) * cw + dx),
+                row_y + px(optical_dy),
+            );
             let _ = shaped.paint(draw_pos, m.line_height, TextAlign::Left, None, window, cx);
             col_x = col_x.saturating_add(w);
         } else {
@@ -1429,6 +1591,149 @@ fn paint_row_bg(
     }
 }
 
+/// Optical downward baseline shift (logical px, snapped to device pixels) for double-width CJK
+/// glyphs so `Source Han Sans CN` aligns with `JetBrainsMonoNL` without floating (`DESIGN.md` §2.3:
+/// `1px` at `<= 16px` small sizes, `2px` above `16px`).
+fn cjk_optical_y_offset_px(font_size_px: f32, scale_factor: f32) -> f32 {
+    let raw = if font_size_px <= 16.0 { 1.0 } else { 2.0 };
+    (raw * scale_factor.max(1.0)).round() / scale_factor.max(1.0)
+}
+
+/// Computes `(cursor_w, cursor_h, y_offset)` in logical pixels for the two-state terminal cursor
+/// (`U6Hz0 > dPjX4 / K1Mph` and `KO4PP > Y77zK`):
+/// - Thin bar: `2×20px` at `16px` (`2×14px` in compact/caption rows such as `/tree` search).
+/// - Inverse block: square `20×20px` at `16px`, never shrinking to `~9.6px` on ASCII cells.
+fn cursor_geometry_px(
+    thin_bar: bool,
+    compact_or_caption: bool,
+    glyph_cols: f32,
+    font_size_px: f32,
+    cw: f32,
+    ch: f32,
+    scale_factor: f32,
+) -> (f32, f32, f32) {
+    let scale = scale_factor.max(1.0);
+    let snap = |v: f32| (v * scale).round() / scale;
+    let block_side = snap((font_size_px + 4.0).clamp(font_size_px, (ch - 2.0).max(font_size_px)));
+    let cursor_h = if thin_bar && compact_or_caption {
+        snap((font_size_px - 2.0).clamp(12.0, (ch - 2.0).max(12.0)))
+    } else {
+        block_side
+    };
+    let cursor_w = if thin_bar {
+        snap(2.0).max(1.0)
+    } else {
+        snap(block_side.max(cw * glyph_cols))
+    };
+    let y_offset = snap((ch - cursor_h) * 0.5);
+    (cursor_w, cursor_h, y_offset)
+}
+
+/// Vertical pixel gap (`$space-section = 16px`, `IoYJe > Zqfif`) between composer bottom border
+/// and the `/` or `@` completion area, safely clamped above the 2-row status bar.
+fn completion_top_offset_px(
+    comp_height: u16,
+    comp_bottom: u16,
+    total_rows: u16,
+    ch: f32,
+    scale_factor: f32,
+) -> f32 {
+    if comp_height == 0 {
+        return 0.0;
+    }
+    let footer_top_row = total_rows.saturating_sub(2);
+    let gap_rows = footer_top_row.saturating_sub(comp_bottom);
+    if gap_rows == 0 {
+        return 0.0;
+    }
+    let scale = scale_factor.max(1.0);
+    let snap = |v: f32| (v * scale).round() / scale;
+    let max_shift = (f32::from(gap_rows) * ch - snap(2.0)).max(0.0);
+    snap(16.0).min(max_shift)
+}
+
+/// Resolves logical font size and line height (`IoYJe > PgqUD > wUzbw`, 5-tier scale floor `12px`):
+/// H1 = `1.35x`, H2 = `1.4x`, H3 = `1.45x` of the scaled heading font size;
+/// `compact_text` = `14px` (`$font-ui`), `caption_text` = `12px` (`$font-caption`).
+fn row_font_and_line_height_px(
+    heading_level: Option<u8>,
+    compact_text: bool,
+    caption_text: bool,
+    base_font_size_px: f32,
+    base_line_height_px: f32,
+) -> (f32, f32) {
+    match heading_level {
+        Some(1) => {
+            let fs = base_font_size_px + 8.0;
+            (fs, fs * 1.35)
+        }
+        Some(2) => {
+            let fs = base_font_size_px + 4.0;
+            (fs, fs * 1.4)
+        }
+        Some(3) => {
+            let fs = base_font_size_px + 2.0;
+            (fs, fs * 1.45)
+        }
+        Some(6) => ((base_font_size_px - 2.0).max(12.0), base_line_height_px),
+        _ if caption_text => ((base_font_size_px - 4.0).max(12.0), base_line_height_px),
+        _ if compact_text => ((base_font_size_px - 2.0).max(12.0), base_line_height_px),
+        _ => (base_font_size_px, base_line_height_px),
+    }
+}
+
+/// Computes `(x_offset, width)` slices for the 8-segment `/context` bar (`FJvL8 > nKRmy`),
+/// preserving `1px` gaps between adjacent active segments and a `2px` minimum slice width.
+fn layout_context_bar_slices(
+    weights: &[u64],
+    total_w: f32,
+    gap_px: f32,
+    scale_factor: f32,
+) -> Vec<(usize, f32, f32)> {
+    let snap = |v: f32| (v * scale_factor).round() / scale_factor;
+    let active: Vec<(usize, u64)> = weights
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|&(_, w)| w > 0)
+        .collect();
+    if active.is_empty() || total_w <= 0.0 {
+        return Vec::new();
+    }
+    let total_gaps = gap_px * active.len().saturating_sub(1) as f32;
+    let avail = (total_w - total_gaps).max(active.len() as f32);
+    let sum_w: f64 = active.iter().map(|&(_, w)| w as f64).sum();
+    let min_seg = snap(2.0).min(avail / active.len() as f32);
+    let mut widths: Vec<f32> = active
+        .iter()
+        .map(|&(_, w)| ((w as f64 / sum_w) as f32 * avail).max(min_seg))
+        .collect();
+    let cur_sum: f32 = widths.iter().sum();
+    if cur_sum > avail + 0.01 {
+        let excess = cur_sum - avail;
+        let reducible: f32 = widths.iter().map(|w| (w - min_seg).max(0.0)).sum();
+        if reducible > 0.0 {
+            for w in &mut widths {
+                let can_give = (*w - min_seg).max(0.0);
+                *w -= excess * (can_give / reducible);
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(active.len());
+    let mut pen = 0.0f32;
+    for (i, ((orig_idx, _), w)) in active.into_iter().zip(widths).enumerate() {
+        let x0 = snap(pen);
+        let x1 = if i + 1 == out.capacity() {
+            total_w
+        } else {
+            snap(pen + w)
+        };
+        out.push((orig_idx, x0, (x1 - x0).max(1.0 / scale_factor)));
+        pen += w + gap_px;
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_row_content(
     buf: &CellBuffer,
@@ -1447,15 +1752,13 @@ fn paint_row_content(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let row_font_size_px = match row_meta.heading_level {
-        Some(1) => m.font_size_px + 8.0,
-        Some(2) => m.font_size_px + 4.0,
-        Some(3) => m.font_size_px + 2.0,
-        Some(6) => (m.font_size_px - 2.0).max(12.0),
-        _ if row_meta.compact_text => (m.font_size_px - 2.0).max(11.0),
-        _ => m.font_size_px,
-    };
-    let row_font_size = px(row_font_size_px);
+    let (row_font_size_px, row_line_height_px) = row_font_and_line_height_px(
+        row_meta.heading_level,
+        row_meta.compact_text,
+        row_meta.caption_text,
+        m.font_size_px,
+        f32::from(m.line_height),
+    );
     let snap = |v: f32| (v * m.scale_factor).round() / m.scale_factor;
 
     // Compact 2:1 cell height for ANSI-Shadow logo art band so block letters never stretch across 1.5x line height
@@ -1479,6 +1782,7 @@ fn paint_row_content(
             cw,
             m,
             row_font_size_px,
+            row_line_height_px,
             palette,
             mono_family,
             ui_family,
@@ -1487,8 +1791,36 @@ fn paint_row_content(
             cx,
         );
     } else {
+        if let Some(bar) = row_meta.context_bar
+            && bar.start_col < bar.end_col
+            && bar.start_col < cols
+        {
+            let clamped_end = bar.end_col.min(cols);
+            let bar_x = f32::from(origin_x) + f32::from(bar.start_col) * cw;
+            let bar_w = f32::from(clamped_end - bar.start_col) * cw;
+            let bar_h = snap(10.0).clamp(4.0, (ch * 0.55).max(4.0));
+            let bar_y = snap(f32::from(row_y) + (ch - bar_h) * 0.5);
+            let gap_px = snap(1.0).max(f32::from(m.pixel_stroke()));
+            let count = usize::from(bar.count).min(bar.segments.len());
+            let weights: Vec<u64> = bar.segments[..count].iter().map(|s| s.weight).collect();
+            for (seg_idx, x_off, seg_w) in
+                layout_context_bar_slices(&weights, bar_w, gap_px, m.scale_factor)
+            {
+                window.paint_quad(fill(
+                    bounds(point(px(bar_x + x_off), px(bar_y)), size(px(seg_w), px(bar_h))),
+                    rgb_to_hsla(bar.segments[seg_idx].color),
+                ));
+            }
+        }
         let mut x = 0u16;
         while x < cols {
+            if let Some(bar) = row_meta.context_bar
+                && x >= bar.start_col
+                && x < bar.end_col
+            {
+                x = bar.end_col.min(cols);
+                continue;
+            }
             let cell = &buf[(x, y)];
             let sym = cell.symbol();
             if sym.is_empty() || sym == " " {
@@ -1500,6 +1832,22 @@ fn paint_row_content(
             let cell_y = in_art.map_or(row_y, |(ay, _)| ay);
             let cell_h = in_art.map_or(m.cell_h, |(_, ah)| ah);
             let cell_lh = in_art.map_or(m.line_height, |(_, ah)| ah);
+            let in_tail_compact = row_meta
+                .compact_text_from_col
+                .is_some_and(|start| x >= start);
+            let cell_font_size_px = if in_tail_compact {
+                row_font_and_line_height_px(
+                    row_meta.heading_level,
+                    true,
+                    row_meta.caption_text,
+                    m.font_size_px,
+                    f32::from(m.line_height),
+                )
+                .0
+            } else {
+                row_font_size_px
+            };
+            let cell_font_size = px(cell_font_size_px);
 
             let fg = resolve_fg_color(cell.fg, palette);
             let fg_hsla = rgb_to_hsla(fg);
@@ -1557,9 +1905,9 @@ fn paint_row_content(
                             columns: 1,
                             wide: false,
                             monospaced: false,
-                            font_size_bits: row_font_size_px.to_bits(),
+                            font_size_bits: cell_font_size_px.to_bits(),
                         },
-                        row_font_size,
+                        cell_font_size,
                         m.cell_w,
                         run,
                         window,
@@ -1586,16 +1934,24 @@ fn paint_row_content(
                             columns: 2,
                             wide: true,
                             monospaced: false,
-                            font_size_bits: row_font_size_px.to_bits(),
+                            font_size_bits: cell_font_size_px.to_bits(),
                         },
-                        row_font_size,
+                        cell_font_size,
                         m.cell_w,
                         run,
                         window,
                     );
                     let slot_w = cw * 2.0;
                     let dx = ((slot_w - f32::from(shaped.width())) * 0.5).max(0.0);
-                    let draw_pos = point(origin_x + px(f32::from(x) * cw + dx), cell_y);
+                    let optical_dy = if in_art.is_none() {
+                        cjk_optical_y_offset_px(cell_font_size_px, m.scale_factor)
+                    } else {
+                        0.0
+                    };
+                    let draw_pos = point(
+                        origin_x + px(f32::from(x) * cw + dx),
+                        cell_y + px(optical_dy),
+                    );
                     let _ = shaped.paint(draw_pos, cell_lh, TextAlign::Left, None, window, cx);
                     x = x.saturating_add(sym.width().max(2) as u16);
                 }
@@ -1605,6 +1961,14 @@ fn paint_row_content(
                         Some((s, e, _, _)) if start_x >= s && start_x < e => e.min(cols),
                         Some((s, _, _, _)) if start_x < s => s.min(cols),
                         _ => cols,
+                    };
+                    let run_limit = match row_meta.context_bar {
+                        Some(bar) if start_x < bar.start_col => run_limit.min(bar.start_col),
+                        _ => run_limit,
+                    };
+                    let run_limit = match row_meta.compact_text_from_col {
+                        Some(ccol) if start_x < ccol => run_limit.min(ccol),
+                        _ => run_limit,
                     };
                     let mut text_buf = String::new();
                     while x < run_limit {
@@ -1636,6 +2000,7 @@ fn paint_row_content(
                             underline,
                             strikethrough,
                         };
+                        let use_grid_advance = !in_tail_compact;
                         let shaped = shapes.shape(
                             RowRunKey {
                                 text: SharedString::from(trimmed_end.to_owned()),
@@ -1643,48 +2008,31 @@ fn paint_row_content(
                                 modifiers: modifier.bits(),
                                 columns: trimmed_end.width() as u16,
                                 wide: false,
-                                monospaced: true,
-                                font_size_bits: row_font_size_px.to_bits(),
+                                monospaced: use_grid_advance,
+                                font_size_bits: cell_font_size_px.to_bits(),
                             },
-                            row_font_size,
+                            cell_font_size,
                             m.cell_w,
                             run,
                             window,
                         );
-                        let draw_pos = point(origin_x + px(f32::from(start_x) * cw), cell_y);
+                        let dx = if in_tail_compact {
+                            ((trimmed_end.width() as f32 * cw) - f32::from(shaped.width())).max(0.0)
+                        } else {
+                            0.0
+                        };
+                        let draw_pos =
+                            point(origin_x + px(f32::from(start_x) * cw + dx), cell_y);
                         let _ = shaped.paint(draw_pos, cell_lh, TextAlign::Left, None, window, cx);
                     }
                 }
             }
         }
     }
-
-    // Continuous 2px blockquote left rail (seamless across 1.5x rows)
-    if let Some(qcol) = row_meta.quote_rail_col
-        && qcol < cols
-    {
-        let rail_w = px((2.0 * m.scale_factor).round().max(1.0) / m.scale_factor);
-        let rail_x = origin_x + px(f32::from(qcol) * cw);
-        window.paint_quad(fill(
-            bounds(point(rail_x, row_y), size(rail_w, m.cell_h)),
-            rgb_to_hsla(palette.text_muted),
-        ));
-    }
-
-    // Continuous 1px process-body left guide rail (`$border-subtle`, `jYuqn` / `W9FAp` / `Ld6j9`)
-    if let Some(gcol) = row_meta.guide_rail_col
-        && gcol < cols
-    {
-        let rail_x = origin_x + px(f32::from(gcol) * cw);
-        window.paint_quad(fill(
-            bounds(point(rail_x, row_y), size(m.pixel_stroke(), m.cell_h)),
-            rgb_to_hsla(palette.border_subtle),
-        ));
-    }
 }
 
-/// Paints full-row physical `1px` decorations (section hairlines and card outer borders)
-/// anchored strictly to the row's exact vertical span `(row_y, rh)` across scrolling and spacers.
+/// Paints full-row physical `1px` decorations (section hairlines, vertical rails, and sharp card
+/// outer borders) anchored strictly to the row's exact vertical span `(row_y, rh)`.
 #[allow(clippy::too_many_arguments)]
 fn paint_row_decorations(
     origin_x: Pixels,
@@ -1694,10 +2042,34 @@ fn paint_row_decorations(
     cols: u16,
     m: CellMetrics,
     row_meta: RowRenderMeta,
+    palette: TuiPalette,
     window: &mut Window,
 ) {
     let stroke = m.pixel_stroke();
     let stroke_f = f32::from(stroke);
+
+    // Continuous 2px blockquote left rail (seamless across tall/scaled rows)
+    if let Some(qcol) = row_meta.quote_rail_col
+        && qcol < cols
+    {
+        let rail_w = px((2.0 * m.scale_factor).round().max(1.0) / m.scale_factor);
+        let rail_x = origin_x + px(f32::from(qcol) * cw);
+        window.paint_quad(fill(
+            bounds(point(rail_x, row_y), size(rail_w, px(rh))),
+            rgb_to_hsla(palette.text_muted),
+        ));
+    }
+
+    // Continuous 1px process-body left guide rail (`$border-subtle`, seamless across H1-H3 rows)
+    if let Some(gcol) = row_meta.guide_rail_col
+        && gcol < cols
+    {
+        let rail_x = origin_x + px(f32::from(gcol) * cw);
+        window.paint_quad(fill(
+            bounds(point(rail_x, row_y), size(stroke, px(rh))),
+            rgb_to_hsla(palette.border_subtle),
+        ));
+    }
 
     // Crisp 1px bottom hairline for Process headers, queue rows, completion footers, and card dividers
     if let Some((start_col, end_col, rule_color)) = row_meta.bottom_rule
@@ -1721,8 +2093,44 @@ fn paint_row_decorations(
         }
     }
 
-    // Crisp 1px outer card border (left, right, optional top/bottom) aligned to exact row bounds
+    // Active `/tree` filter tab 2px bottom underline (`IoYJe > SYWJO > MDd6G`, `T-20`)
+    if let Some((start_col, end_col, tab_color)) = row_meta.active_tab_underline
+        && start_col < end_col
+        && start_col < cols
+    {
+        let clamped_end = end_col.min(cols);
+        let rx = f32::from(origin_x) + f32::from(start_col) * cw;
+        let rw = f32::from(clamped_end - start_col) * cw;
+        let bar_h = (2.0 * m.scale_factor).round().max(2.0) / m.scale_factor;
+        let ry = row_y + px((rh - bar_h).max(0.0));
+        if rw > 0.0 {
+            window.paint_quad(fill(
+                bounds(point(px(rx), ry), size(px(rw), px(bar_h))),
+                rgb_to_hsla(tab_color),
+            ));
+        }
+    }
+
+    // Expanded `/tree` node geometric `5×5px` `$accent-ink` circle (`IoYJe > SYWJO > kJ1TG`, `T-20`)
+    if let Some((dot_col, dot_color)) = row_meta.tree_dot
+        && dot_col < cols
+    {
+        let snap = |v: f32| (v * m.scale_factor).round() / m.scale_factor;
+        let dot_d = snap(5.0).max(3.0 / m.scale_factor);
+        let dx = snap(f32::from(origin_x) + f32::from(dot_col) * cw + (cw - dot_d) * 0.5);
+        let dy = snap(f32::from(row_y) + (rh - dot_d) * 0.5);
+        window.paint_quad(
+            fill(
+                bounds(point(px(dx), px(dy)), size(px(dot_d), px(dot_d))),
+                rgb_to_hsla(dot_color),
+            )
+            .corner_radii(Corners::all(px(dot_d * 0.5))),
+        );
+    }
+
+    // Crisp 1px sharp outer card border aligned to exact row bounds (rounded cards paint in pass 2b-2)
     if let Some(cb) = row_meta.card_border
+        && cb.corner_radius_px == 0
         && cb.left_col < cb.right_col
         && cb.left_col < cols
     {
@@ -1765,6 +2173,7 @@ fn paint_scaled_heading_row(
     cw: f32,
     m: CellMetrics,
     font_size_px: f32,
+    line_height_px: f32,
     palette: TuiPalette,
     mono_family: &SharedString,
     ui_family: &SharedString,
@@ -1773,6 +2182,7 @@ fn paint_scaled_heading_row(
     cx: &mut App,
 ) {
     let font_size = px(font_size_px);
+    let line_height = px(line_height_px);
     let mut x = 0u16;
     while x < cols && buf[(x, y)].symbol() == " " {
         x += 1;
@@ -1861,9 +2271,14 @@ fn paint_scaled_heading_row(
             run,
             window,
         );
+        let optical_dy = if is_wide {
+            cjk_optical_y_offset_px(font_size_px, m.scale_factor)
+        } else {
+            0.0
+        };
         let _ = shaped.paint(
-            point(px(pen_x), row_y),
-            m.line_height,
+            point(px(pen_x), row_y + px(optical_dy)),
+            line_height,
             TextAlign::Left,
             None,
             window,
@@ -2098,8 +2513,84 @@ fn rgb_to_hsla(c: Rgb) -> Hsla {
 
 #[cfg(test)]
 mod tests {
-    use super::SmoothScrollState;
+    use super::{
+        SmoothScrollState, cjk_optical_y_offset_px, completion_top_offset_px, cursor_geometry_px,
+        layout_context_bar_slices, row_font_and_line_height_px,
+    };
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn heading_font_and_line_height_match_pen_ratios_and_fit_three_units() {
+        for base in [12.0_f32, 16.0, 24.0] {
+            let base_lh = base * 1.5;
+            let three_units_h = base_lh * 1.5;
+            for (level, delta, ratio) in [(1u8, 8.0, 1.35), (2, 4.0, 1.4), (3, 2.0, 1.45)] {
+                let (fs, lh) =
+                    row_font_and_line_height_px(Some(level), false, false, base, base_lh);
+                assert!((fs - (base + delta)).abs() < 1e-5);
+                assert!((lh - fs * ratio).abs() < 1e-4);
+                assert!(
+                    lh <= three_units_h + 1e-4,
+                    "H{level} at base={base}: lh={lh} must fit inside 3 half-row units ({three_units_h})"
+                );
+            }
+        }
+        // T-16 / T-20: compact_text & caption_text stay strictly on the 12/14/16px scale (never 11/13px).
+        assert_eq!(row_font_and_line_height_px(None, true, false, 16.0, 24.0).0, 14.0);
+        assert_eq!(row_font_and_line_height_px(None, true, true, 16.0, 24.0).0, 12.0);
+        assert_eq!(row_font_and_line_height_px(None, true, false, 12.0, 18.0).0, 12.0);
+        assert_eq!(row_font_and_line_height_px(None, true, true, 12.0, 18.0).0, 12.0);
+    }
+
+    #[test]
+    fn t09_t10_t11_t18_cjk_optical_offset_scroll_blur_cursor_and_completion_gap() {
+        // T-09: CJK optical downward shift is 1px at <=16px and 2px above 16px.
+        assert_eq!(cjk_optical_y_offset_px(16.0, 1.0), 1.0);
+        assert_eq!(cjk_optical_y_offset_px(14.0, 1.0), 1.0);
+        assert_eq!(cjk_optical_y_offset_px(20.0, 1.0), 2.0);
+        assert_eq!(cjk_optical_y_offset_px(24.0, 1.0), 2.0);
+
+        // T-11: Two-state cursor geometry (2x20 bar, 2x14 compact bar, 20x20 square block even on ASCII).
+        assert_eq!(cursor_geometry_px(true, false, 1.0, 16.0, 9.6, 24.0, 1.0), (2.0, 20.0, 2.0));
+        assert_eq!(cursor_geometry_px(true, true, 1.0, 16.0, 9.6, 24.0, 1.0), (2.0, 14.0, 5.0));
+        assert_eq!(cursor_geometry_px(false, false, 1.0, 16.0, 9.6, 24.0, 1.0), (20.0, 20.0, 2.0));
+        assert_eq!(cursor_geometry_px(false, false, 2.0, 16.0, 9.6, 24.0, 1.0), (20.0, 20.0, 2.0));
+
+        // T-18: Completion top gap is 16px when footer gap row exists, 0px when tightly packed.
+        assert_eq!(completion_top_offset_px(5, 25, 28, 24.0, 1.0), 16.0);
+        assert_eq!(completion_top_offset_px(5, 25, 27, 24.0, 1.0), 0.0);
+
+        // T-10: Directional vertical scroll blur respects deadzone (<= 1400 px/s), reduce_motion, and 0.85px cap.
+        let mut s = SmoothScrollState::new();
+        assert_eq!(s.directional_blur_y_px(24.0, false), 0.0);
+        s.active = true;
+        s.physics.active = true;
+        s.physics.velocity = 40.0; // 960 px/s <= 1400 px/s deadzone
+        assert_eq!(s.directional_blur_y_px(24.0, false), 0.0);
+        s.physics.velocity = 120.0; // 2880 px/s -> mid ramp
+        let mid = s.directional_blur_y_px(24.0, false);
+        assert!(mid > 0.08 && mid < 0.85, "expected mid blur, got {mid}");
+        assert_eq!(s.directional_blur_y_px(24.0, true), 0.0);
+        s.physics.velocity = -250.0; // 6000 px/s -> capped at 0.85px
+        assert!((s.directional_blur_y_px(24.0, false) - 0.85).abs() < 1e-5);
+    }
+
+    #[test]
+    fn context_bar_slices_respect_one_px_gaps_and_fill_exact_width() {
+        let weights = [30_000u64, 19_000, 10_000, 7_000, 2_400, 138_448, 16_384, 32_768];
+        let slices = layout_context_bar_slices(&weights, 500.0, 1.0, 1.0);
+        assert_eq!(slices.len(), 8);
+        assert!((slices[0].1).abs() < 1e-5);
+        let last = slices.last().unwrap();
+        assert!((last.1 + last.2 - 500.0).abs() < 1e-4);
+        for pair in slices.windows(2) {
+            let gap = pair[1].1 - (pair[0].1 + pair[0].2);
+            assert!(
+                (gap - 1.0).abs() < 1e-4,
+                "expected 1px gap between segments, got {gap}"
+            );
+        }
+    }
 
     #[test]
     fn smooth_scroll_single_notch_is_precise_without_overshoot() {

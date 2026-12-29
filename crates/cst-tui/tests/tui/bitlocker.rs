@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
+use cst_client::bitlocker::BitLockerRequestKind;
 use cst_client::{ClientSnapshot, ComposerDraft, SessionViewSnapshot};
-use cst_tui::{ResolvedTuiTheme, TuiAction, TuiEngine, TuiKey, TuiRenderContext};
+use cst_tui::{
+    ResolvedTuiTheme, TuiAction, TuiBitlockerModal, TuiEngine, TuiKey, TuiRenderContext,
+};
 use serde_json::json;
 
 fn fixture() -> (ClientSnapshot, Arc<SessionViewSnapshot>) {
@@ -115,4 +118,142 @@ fn password_is_drained_once_and_invalid_input_can_be_reentered() {
     assert!(engine.selection.is_none());
     assert!(matches!(key(&mut engine, TuiKey::Escape).as_slice(),
         [TuiAction::AbortSession(sid)] if sid == "s1"));
+}
+
+#[test]
+fn t14_non_password_bitlocker_uses_unified_modal_without_inline_confirm_buttons() {
+    let session = Arc::new(
+        SessionViewSnapshot::from_http_payload(
+            json!({
+                "id": "s-bl-confirm",
+                "running": true,
+                "messages": [{"role": "assistant", "content": [
+                    {"type":"toolCall","id":"call-decrypt","name":"bitlocker","arguments":{"scope":"decrypt"}}
+                ]}],
+                "bitlocker": {"requests": [
+                    {"requestId":"dec-1","toolCallId":"call-decrypt","kind":"decrypt","prompt":"将对 F: 启动完整解密","expiresAt":u64::MAX,"targets":[{"drive":"F:"}]}
+                ]}
+            }),
+            1,
+        )
+        .unwrap(),
+    );
+    let mut snapshot = ClientSnapshot::default();
+    Arc::make_mut(&mut snapshot.loaded_sessions).insert(session.id.clone(), session.clone());
+    let draft = ComposerDraft::default();
+    let context = TuiRenderContext {
+        snapshot: &snapshot,
+        active_session: Some(&session),
+        active_session_id: Some("s-bl-confirm"),
+        draft: &draft,
+        outbox_items: &[],
+        cwd: "C:/demo",
+        resolved_theme: ResolvedTuiTheme::Dark,
+        font_size: 16,
+        animations_frozen: true,
+        focused: true,
+        cursor_blink_on: true,
+    };
+
+    let mut engine = TuiEngine::new(100, 30);
+    engine.resize_and_render(100, 30, &context);
+
+    // Inline `[确认解密]` button must NOT appear in the conversation buffer.
+    let mut screen = String::new();
+    let buf = engine.buffer();
+    for y in 0..buf.area.height {
+        for x in 0..buf.area.width {
+            screen.push_str(buf[(x, y)].symbol());
+        }
+        screen.push('\n');
+    }
+    assert!(
+        !screen.contains("[确认解密]") && !screen.contains("[确认解锁]"),
+        "inline BitLocker confirm buttons must be replaced by unified modal:\n{screen}"
+    );
+
+    // Unified Level 2 modal auto-opens for non-password BitLocker request.
+    assert!(engine.is_bitlocker_modal_active());
+    assert!(engine.is_bitlocker_confirm_modal_active());
+    assert!(!engine.accepts_ime());
+    assert!(matches!(
+        engine.active_bitlocker_modal(),
+        Some(TuiBitlockerModal::Confirm {
+            ref request_id,
+            kind: BitLockerRequestKind::Decrypt,
+            selected: 0,
+            ..
+        }) if request_id == "dec-1"
+    ));
+
+    // Esc dismisses modal without aborting the running session; Tab re-opens it.
+    let esc_actions = engine.handle_key(
+        TuiKey::Escape,
+        &snapshot,
+        Some(&session),
+        Some("s-bl-confirm"),
+        false,
+        16,
+    );
+    assert!(esc_actions.is_empty());
+    assert!(!engine.is_bitlocker_modal_active());
+    engine.resize_and_render(100, 30, &context);
+    assert!(
+        !engine.is_bitlocker_modal_active(),
+        "dismissed modal must stay closed across re-renders until re-opened"
+    );
+
+    engine.handle_key(
+        TuiKey::Tab,
+        &snapshot,
+        Some(&session),
+        Some("s-bl-confirm"),
+        false,
+        16,
+    );
+    assert!(engine.is_bitlocker_confirm_modal_active());
+
+    // Right moves focus to Cancel (index 1); Left moves back to Confirm (index 0); Enter dispatches action.
+    engine.handle_key(
+        TuiKey::Right,
+        &snapshot,
+        Some(&session),
+        Some("s-bl-confirm"),
+        false,
+        16,
+    );
+    let cancel_actions = engine.handle_key(
+        TuiKey::Enter,
+        &snapshot,
+        Some(&session),
+        Some("s-bl-confirm"),
+        false,
+        16,
+    );
+    assert!(matches!(
+        cancel_actions.as_slice(),
+        [TuiAction::CancelBitlocker { request_id }] if request_id == "dec-1"
+    ));
+
+    // Re-open and confirm directly on index 0.
+    engine.handle_key(
+        TuiKey::Tab,
+        &snapshot,
+        Some(&session),
+        Some("s-bl-confirm"),
+        false,
+        16,
+    );
+    let confirm_actions = engine.handle_key(
+        TuiKey::Enter,
+        &snapshot,
+        Some(&session),
+        Some("s-bl-confirm"),
+        false,
+        16,
+    );
+    assert!(matches!(
+        confirm_actions.as_slice(),
+        [TuiAction::ConfirmBitlockerDecrypt { request_id }] if request_id == "dec-1"
+    ));
 }

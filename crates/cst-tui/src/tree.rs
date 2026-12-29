@@ -152,7 +152,6 @@ pub struct TuiTreePanel {
     entry_idx_by_id: BTreeMap<String, usize>,
     tool_calls: BTreeMap<String, ToolCallMeta>,
     leaf_id: Option<String>,
-    active_path_ids: BTreeSet<String>,
     flat_nodes: Vec<FlatNode>,
     filtered_nodes: Vec<FlatNode>,
     visible_parent: BTreeMap<String, Option<String>>,
@@ -183,7 +182,6 @@ impl TuiTreePanel {
             entry_idx_by_id: BTreeMap::new(),
             tool_calls: BTreeMap::new(),
             leaf_id: None,
-            active_path_ids: BTreeSet::new(),
             flat_nodes: Vec::new(),
             filtered_nodes: Vec::new(),
             visible_parent: BTreeMap::new(),
@@ -209,7 +207,6 @@ impl TuiTreePanel {
         self.entries.clear();
         self.entry_idx_by_id.clear();
         self.tool_calls.clear();
-        self.active_path_ids.clear();
         self.flat_nodes.clear();
         self.filtered_nodes.clear();
         self.visible_parent.clear();
@@ -252,7 +249,6 @@ impl TuiTreePanel {
         }
 
         self.rebuild_flat_tree();
-        self.build_active_path();
         self.apply_filter();
 
         let target = self
@@ -859,20 +855,6 @@ impl TuiTreePanel {
                     is_virtual_root_child: false,
                 });
             }
-        }
-    }
-
-    fn build_active_path(&mut self) {
-        self.active_path_ids.clear();
-        let mut cur = self.leaf_id.clone();
-        while let Some(id) = cur {
-            if !self.active_path_ids.insert(id.clone()) {
-                break;
-            }
-            cur = self
-                .entry_idx_by_id
-                .get(&id)
-                .and_then(|&i| self.entries[i].parent_id.clone());
         }
     }
 
@@ -1510,10 +1492,12 @@ impl TuiTreePanel {
             dock_rect,
         );
 
-        // Compact text size across the entire tree dock so rows read tighter than chat body
+        // Normative 5-tier scale inside tree dock (`T-16`/`T-20`, zero 11/13px):
+        // Row 0 header & filter tabs -> 14px (`compact_text`), body/search/hints -> 12px (`caption_text`).
         for y in dock_rect.y..dock_rect.bottom() {
             if let Some(meta) = row_meta.get_mut(y as usize) {
                 meta.compact_text = true;
+                meta.caption_text = y > dock_rect.y;
             }
         }
         // Top separator above tree dock
@@ -1565,6 +1549,12 @@ impl TuiTreePanel {
             let mut fx = dock_rect.x + (left_w + pad) as u16;
             for (f, text, active) in filter_spans {
                 let tw = text.width() as u16;
+                if active
+                    && let Some(meta) = row_meta.get_mut(cursor_y as usize)
+                {
+                    meta.active_tab_underline =
+                        Some((fx, fx.saturating_add(tw), palette.accent_ink));
+                }
                 let st = if active {
                     Style::default()
                         .fg(palette.accent_ink.to_ratatui())
@@ -1598,11 +1588,7 @@ impl TuiTreePanel {
         } else {
             &self.search_query
         };
-        let right_hint = if self.search_query.is_empty() {
-            "任意输入过滤 · Esc 关闭 "
-        } else {
-            "Esc 清空搜索 "
-        };
+        let right_hint = "任意输入过滤 · Esc 清空 ";
         let prefix_w = search_prefix.width();
         let hint_w = right_hint.width();
         let query_budget = w.saturating_sub(prefix_w + hint_w + 2).max(4);
@@ -1709,7 +1695,6 @@ impl TuiTreePanel {
                     let entry = &self.entries[flat.entry_idx];
                     let is_sel = idx == self.selected_index;
                     let is_leaf = self.leaf_id.as_deref() == Some(entry.id.as_str());
-                    let is_on_active = self.active_path_ids.contains(&entry.id);
                     let is_folded = self.folded_ids.contains(&entry.id);
                     let foldable = self.is_foldable(&entry.id);
 
@@ -1773,9 +1758,15 @@ impl TuiTreePanel {
                         fold_col_in_body = Some(col_now);
                         prefix_spans.push(("⊞ ".to_owned(), palette.accent_ink, false));
                     }
-                    if is_on_active {
-                        prefix_spans.push(("• ".to_owned(), palette.accent_ink, false));
-                    }
+                    // Every expanded non-summary node gets a geometric `5×5px` `$accent-ink` dot
+                    // (`IoYJe > SYWJO > kJ1TG > conn_dot`), painted via `row_meta.tree_dot`.
+                    let dot_col_in_body = if !is_folded && entry.entry_type != "branch_summary" {
+                        let col_now: usize = prefix_spans.iter().map(|(t, _, _)| t.width()).sum();
+                        prefix_spans.push(("  ".to_owned(), palette.accent_ink, false));
+                        Some(col_now)
+                    } else {
+                        None
+                    };
 
                     let anchor_col: usize = prefix_spans.iter().map(|(t, _, _)| t.width()).sum();
                     let mut body_spans = prefix_spans;
@@ -1802,6 +1793,7 @@ impl TuiTreePanel {
                         body_spans,
                         badge,
                         fold_col_in_body,
+                        dot_col_in_body,
                     ));
                 }
 
@@ -1816,7 +1808,7 @@ impl TuiTreePanel {
                 }
 
                 let mut rendered_lines = Vec::with_capacity(rows_built.len());
-                for (rel_y, (idx, entry_id, is_sel, body_spans, badge, fold_col)) in
+                for (rel_y, (idx, entry_id, is_sel, body_spans, badge, fold_col, dot_col)) in
                     rows_built.into_iter().enumerate()
                 {
                     let screen_y = list_rect.y + rel_y as u16;
@@ -1832,6 +1824,16 @@ impl TuiTreePanel {
 
                     let badge_w = badge.as_ref().map_or(0, |(b, _)| b.width() + 2);
                     let body_budget = viewport_w.saturating_sub(badge_w);
+                    if let Some(dc) = dot_col
+                        && dc >= hscroll
+                        && dc - hscroll < body_budget
+                        && let Some(meta) = row_meta.get_mut(screen_y as usize)
+                    {
+                        meta.tree_dot = Some((
+                            list_rect.x + (gutter_w + (dc - hscroll)) as u16,
+                            palette.accent_ink,
+                        ));
+                    }
                     let sliced = slice_styled_spans(&body_spans, hscroll, body_budget);
                     let sliced_w: usize = sliced.iter().map(|(t, _, _)| t.width()).sum();
 

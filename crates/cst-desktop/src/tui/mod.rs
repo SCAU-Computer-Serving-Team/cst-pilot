@@ -10,11 +10,12 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
+use cst_client::bitlocker::BitLockerRequestKind;
 use cst_client::{
     ClientError, ClientHandle, DraftKey, OutboxItemState, SendMode, ThemeModeDto,
     TuiSettingsPatchDto,
 };
-use cst_tui::{ResolvedTuiTheme, TreeModalState, TuiAction, TuiKey};
+use cst_tui::{ResolvedTuiTheme, TreeModalState, TuiAction, TuiBitlockerModal, TuiKey};
 use gpui::{
     ClipboardEntry, ClipboardItem, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ScrollDelta, ScrollEvent, StatefulInteractiveElement, WindowAppearance,
@@ -65,7 +66,7 @@ pub struct TuiView {
     queue_mutation_pending: bool,
     blink_task: Option<Task<()>>,
     branding_task: Option<Task<()>>,
-    last_bitlocker_modal: Option<(String, String, Option<String>)>,
+    last_bitlocker_modal: Option<TuiBitlockerModal>,
     last_tree_modal: Option<TreeModalState>,
     _window_subscriptions: [gpui::Subscription; 4],
 }
@@ -647,7 +648,7 @@ impl TuiView {
                 cache.smooth_scroll.cancel();
             }
             let was_composing = cache.engine.ime_input().is_composing();
-            let was_secret = cache.engine.is_secret_input_active();
+            let was_bl_modal = cache.engine.is_bitlocker_modal_active();
             let actions = cache.engine.handle_key(
                 tui_key,
                 snap.as_ref(),
@@ -660,7 +661,7 @@ impl TuiView {
             (
                 actions,
                 target_changed
-                    || (was_secret != cache.engine.is_secret_input_active())
+                    || (was_bl_modal != cache.engine.is_bitlocker_modal_active())
                     || (was_composing && !cache.engine.ime_input().is_composing()),
             )
         };
@@ -688,7 +689,7 @@ impl TuiView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.cache.borrow().engine.is_secret_input_active() {
+        if self.cache.borrow().engine.is_bitlocker_modal_active() {
             cx.stop_propagation();
             return;
         }
@@ -739,8 +740,8 @@ impl TuiView {
             }
         };
         self.execute_actions(actions, window, cx);
-        let secret_active = self.cache.borrow().engine.is_secret_input_active();
-        self.notify_text_services(secret_active, window, cx);
+        let bl_modal_active = self.cache.borrow().engine.is_bitlocker_modal_active();
+        self.notify_text_services(bl_modal_active, window, cx);
         cx.notify();
     }
 
@@ -798,7 +799,7 @@ impl TuiView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.cache.borrow().engine.is_secret_input_active() {
+        if self.cache.borrow().engine.is_bitlocker_modal_active() {
             cx.stop_propagation();
             return;
         }
@@ -910,6 +911,9 @@ impl TuiView {
                 self.execute_actions(actions, window, cx);
                 cx.notify();
             }
+            return;
+        }
+        if self.cache.borrow().engine.is_bitlocker_confirm_modal_active() {
             return;
         }
 
@@ -2430,10 +2434,15 @@ impl Render for TuiView {
                 |session| session.title.as_str(),
             );
         let a11y_label = format!("终端：{title}，{rows} 行 {cols} 列");
-        let editor_label = if self.cache.borrow().engine.is_secret_input_active() {
-            "BitLocker 恢复密码，内容已隐藏"
-        } else {
-            "终端编辑区"
+        let editor_label = {
+            let cache_ref = self.cache.borrow();
+            if cache_ref.engine.is_secret_input_active() {
+                "BitLocker 恢复密码，内容已隐藏"
+            } else if cache_ref.engine.is_bitlocker_confirm_modal_active() {
+                "BitLocker 安全确认窗口"
+            } else {
+                "终端编辑区"
+            }
         };
 
         let viewport = TuiViewportElement {
@@ -2449,22 +2458,7 @@ impl Render for TuiView {
             cursor_blink_on: self.cursor_blink_on,
         };
 
-        let bitlocker_modal = {
-            let cache_ref = self.cache.borrow();
-            cache_ref
-                .engine
-                .active_bitlocker_password_prompt()
-                .map(|(info, buf)| {
-                    let drive = if info.drive.is_empty() {
-                        "目标卷".to_owned()
-                    } else {
-                        info.drive.clone()
-                    };
-                    let mask = buf.masked_display();
-                    let err = buf.error_message.clone();
-                    (drive, mask, err)
-                })
-        };
+        let bitlocker_modal = self.cache.borrow().engine.active_bitlocker_modal();
         let tree_modal = self.cache.borrow().engine.active_tree_modal_view();
 
         let bitlocker_open = bitlocker_modal.is_some();
@@ -2525,11 +2519,10 @@ impl Render for TuiView {
             );
 
         if show_bitlocker
-            && let Some((drive, mask, err)) =
-                bitlocker_modal.or_else(|| self.last_bitlocker_modal.clone())
+            && let Some(modal) = bitlocker_modal.or_else(|| self.last_bitlocker_modal.clone())
         {
             let interactive = bitlocker_open;
-            let dark_palette = DesktopPalette::for_mode(if resolved_theme.is_dark() {
+            let palette = DesktopPalette::for_mode(if resolved_theme.is_dark() {
                 ResolvedTheme::Dark
             } else {
                 ResolvedTheme::Light
@@ -2539,54 +2532,158 @@ impl Render for TuiView {
             let mono = theme_global.mono_font_family.clone();
             let ui = theme_global.ui_font_family.clone();
 
-            let mut slot = div()
-                .w_full()
-                .min_h(gpui::px(48.0))
-                .py(gpui::px(12.0))
-                .px(gpui::px(14.0))
-                .bg(dark_palette.bg_surface)
-                .border_1()
-                .border_color(dark_palette.border_strong)
+            let is_confirm_modal = matches!(modal, TuiBitlockerModal::Confirm { .. });
+            let lock_icon = div()
+                .w(gpui::px(14.0))
+                .h(gpui::px(14.0))
                 .flex()
                 .items_center()
-                .gap(gpui::px(2.0));
-            if !mask.is_empty() {
-                slot = slot.child(
-                    div()
-                        .font_family(mono.clone())
-                        .text_size(gpui::px(16.0))
-                        .text_color(dark_palette.text_primary)
-                        .child(mask),
-                );
-            }
-            slot = slot.child(if interactive && self.cursor_blink_on {
-                div()
-                    .w(gpui::px(2.0))
-                    .h(gpui::px(20.0))
-                    .bg(dark_palette.text_primary)
-            } else {
-                div().w(gpui::px(2.0)).h(gpui::px(20.0))
-            });
+                .justify_center()
+                .font_family(mono.clone())
+                .text_size(gpui::px(14.0))
+                .text_color(palette.text_secondary)
+                .child("\u{EA75}");
 
-            let mut card = div()
-                .id(if interactive {
-                    "tui-bitlocker-modal"
-                } else {
-                    "tui-bitlocker-modal-exit"
-                })
-                .w(gpui::px(480.0))
-                .p(gpui::px(24.0))
-                .bg(dark_palette.bg_workspace)
-                .border_1()
-                .border_color(dark_palette.text_primary)
-                .flex()
-                .flex_col()
-                .gap(gpui::px(16.0))
-                .child(
-                    div()
+            let card = match modal {
+                TuiBitlockerModal::Password {
+                    drive,
+                    masked_display: mask,
+                    error_message: err,
+                    ..
+                } => {
+                    let slot_border = if err.is_some() {
+                        palette.status_danger
+                    } else {
+                        palette.border_strong
+                    };
+                    let mut slot = div()
+                        .w_full()
+                        .min_h(gpui::px(48.0))
+                        .py(gpui::px(12.0))
+                        .px(gpui::px(14.0))
+                        .bg(palette.bg_surface)
+                        .border_1()
+                        .border_color(slot_border)
                         .flex()
                         .items_center()
-                        .justify_between()
+                        .gap(gpui::px(2.0));
+                    if !mask.is_empty() {
+                        slot = slot.child(
+                            div()
+                                .font_family(mono.clone())
+                                .text_size(gpui::px(16.0))
+                                .text_color(palette.text_primary)
+                                .child(mask),
+                        );
+                    }
+                    slot = slot.child(if interactive && self.cursor_blink_on {
+                        div()
+                            .w(gpui::px(2.0))
+                            .h(gpui::px(20.0))
+                            .bg(palette.text_primary)
+                    } else {
+                        div().w(gpui::px(2.0)).h(gpui::px(20.0))
+                    });
+
+                    let mut card = div()
+                        .id(if interactive {
+                            "tui-bitlocker-modal"
+                        } else {
+                            "tui-bitlocker-modal-exit"
+                        })
+                        .w(gpui::px(480.0))
+                        .p(gpui::px(24.0))
+                        .bg(palette.bg_workspace)
+                        .border_1()
+                        .border_color(palette.text_primary)
+                        .flex()
+                        .flex_col()
+                        .gap(gpui::px(16.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(gpui::px(8.0))
+                                        .child(lock_icon)
+                                        .child(
+                                            div()
+                                                .font_family(mono.clone())
+                                                .text_size(gpui::px(16.0))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(palette.text_primary)
+                                                .child(format!("BitLocker · {drive}")),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .text_size(gpui::px(14.0))
+                                        .text_color(palette.text_muted)
+                                        .child(div().font_family(mono.clone()).child("48 "))
+                                        .child(div().font_family(ui.clone()).child("位恢复密码")),
+                                ),
+                        )
+                        .child(slot);
+                    if let Some(err_text) = err {
+                        card = card.child(
+                            div()
+                                .text_size(gpui::px(14.0))
+                                .font_family(ui.clone())
+                                .text_color(palette.status_danger)
+                                .child(err_text),
+                        );
+                    }
+                    card.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_size(gpui::px(14.0))
+                            .text_color(palette.text_muted)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .child(div().font_family(mono.clone()).child("Enter "))
+                                    .child(div().font_family(ui.clone()).child("解锁"))
+                                    .child(div().font_family(mono).child("  ·  Esc "))
+                                    .child(div().font_family(ui.clone()).child("取消")),
+                            )
+                            .child(div().font_family(ui).child("支持粘贴")),
+                    )
+                }
+                TuiBitlockerModal::Confirm {
+                    kind,
+                    volumes,
+                    prompt,
+                    selected,
+                    ..
+                } => {
+                    let vols = if volumes.is_empty() {
+                        "全部可枚举加密卷".to_owned()
+                    } else {
+                        volumes.join(", ")
+                    };
+                    let (title_suffix, confirm_label) = match kind {
+                        BitLockerRequestKind::Parameter => ("参数解锁", "确认解锁"),
+                        _ => ("完整解密", "确认解密"),
+                    };
+                    let mut info_slot = div()
+                        .w_full()
+                        .py(gpui::px(12.0))
+                        .px(gpui::px(14.0))
+                        .bg(palette.bg_surface)
+                        .border_1()
+                        .border_color(palette.border_strong)
+                        .flex()
+                        .flex_col()
+                        .gap(gpui::px(6.0))
                         .child(
                             div()
                                 .flex()
@@ -2594,75 +2691,215 @@ impl Render for TuiView {
                                 .gap(gpui::px(8.0))
                                 .child(
                                     div()
-                                        .font_family(mono.clone())
-                                        .text_size(gpui::px(16.0))
-                                        .text_color(dark_palette.text_secondary)
-                                        .child("\u{EA75}"),
+                                        .font_family(ui.clone())
+                                        .text_size(gpui::px(14.0))
+                                        .text_color(palette.text_muted)
+                                        .child("目标卷"),
                                 )
                                 .child(
                                     div()
                                         .font_family(mono.clone())
                                         .text_size(gpui::px(16.0))
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(dark_palette.text_primary)
-                                        .child(format!("BitLocker · {drive}")),
+                                        .text_color(palette.text_primary)
+                                        .child(vols),
                                 ),
-                        )
-                        .child(
+                        );
+                    if !prompt.trim().is_empty() {
+                        info_slot = info_slot.child(
                             div()
-                                .flex()
-                                .items_center()
+                                .font_family(ui.clone())
                                 .text_size(gpui::px(14.0))
-                                .text_color(dark_palette.text_muted)
-                                .child(div().font_family(mono.clone()).child("48 "))
-                                .child(div().font_family(ui.clone()).child("位恢复密码")),
-                        ),
-                )
-                .child(slot);
-            if let Some(err_text) = err {
-                card = card.child(
-                    div()
-                        .text_size(gpui::px(13.0))
+                                .text_color(palette.text_secondary)
+                                .child(prompt),
+                        );
+                    }
+
+                    let mut confirm_btn = div()
+                        .id(if interactive {
+                            "tui-bitlocker-confirm-btn"
+                        } else {
+                            "tui-bitlocker-confirm-btn-exit"
+                        })
+                        .px(gpui::px(16.0))
+                        .py(gpui::px(8.0))
+                        .border_1()
                         .font_family(ui.clone())
-                        .text_color(dark_palette.status_danger)
-                        .child(err_text),
-                );
-            }
-            card = card.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .text_size(gpui::px(14.0))
-                    .text_color(dark_palette.text_muted)
+                        .text_size(gpui::px(14.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .bg(if selected == 0 {
+                            palette.accent_solid
+                        } else {
+                            palette.bg_surface
+                        })
+                        .border_color(if selected == 0 {
+                            palette.accent_solid
+                        } else {
+                            palette.border_strong
+                        })
+                        .text_color(if selected == 0 {
+                            palette.text_on_accent
+                        } else {
+                            palette.text_primary
+                        })
+                        .child(confirm_label);
+                    let mut cancel_btn = div()
+                        .id(if interactive {
+                            "tui-bitlocker-cancel-btn"
+                        } else {
+                            "tui-bitlocker-cancel-btn-exit"
+                        })
+                        .px(gpui::px(16.0))
+                        .py(gpui::px(8.0))
+                        .border_1()
+                        .font_family(ui.clone())
+                        .text_size(gpui::px(14.0))
+                        .bg(if selected == 1 {
+                            palette.bg_item_active
+                        } else {
+                            palette.bg_surface
+                        })
+                        .border_color(if selected == 1 {
+                            palette.accent_ink
+                        } else {
+                            palette.border_strong
+                        })
+                        .text_color(if selected == 1 {
+                            palette.text_primary
+                        } else {
+                            palette.text_secondary
+                        })
+                        .child("取消");
+                    if interactive {
+                        confirm_btn = confirm_btn
+                            .on_hover(cx.listener(|this, hovered, _, cx| {
+                                if *hovered
+                                    && this
+                                        .cache
+                                        .borrow_mut()
+                                        .engine
+                                        .select_bitlocker_confirm_option(0)
+                                {
+                                    cx.notify();
+                                }
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    let actions = this
+                                        .cache
+                                        .borrow_mut()
+                                        .engine
+                                        .confirm_bitlocker_modal();
+                                    this.execute_actions(actions, window, cx);
+                                    cx.notify();
+                                }),
+                            );
+                        cancel_btn = cancel_btn
+                            .on_hover(cx.listener(|this, hovered, _, cx| {
+                                if *hovered
+                                    && this
+                                        .cache
+                                        .borrow_mut()
+                                        .engine
+                                        .select_bitlocker_confirm_option(1)
+                                {
+                                    cx.notify();
+                                }
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    let actions = this
+                                        .cache
+                                        .borrow_mut()
+                                        .engine
+                                        .cancel_bitlocker_modal();
+                                    this.execute_actions(actions, window, cx);
+                                    cx.notify();
+                                }),
+                            );
+                    }
+
+                    let mut card = div()
+                        .id(if interactive {
+                            "tui-bitlocker-modal"
+                        } else {
+                            "tui-bitlocker-modal-exit"
+                        })
+                        .w(gpui::px(480.0))
+                        .p(gpui::px(24.0))
+                        .bg(palette.bg_workspace)
+                        .border_1()
+                        .border_color(palette.text_primary)
+                        .flex()
+                        .flex_col()
+                        .gap(gpui::px(16.0));
+                    if interactive {
+                        card = card
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                    }
+                    card.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(gpui::px(8.0))
+                                    .child(lock_icon)
+                                    .child(
+                                        div()
+                                            .font_family(ui.clone())
+                                            .text_size(gpui::px(16.0))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(palette.text_primary)
+                                            .child(format!("BitLocker · {title_suffix}")),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .font_family(ui.clone())
+                                    .text_size(gpui::px(14.0))
+                                    .text_color(palette.text_muted)
+                                    .child("需人工确认"),
+                            ),
+                    )
+                    .child(info_slot)
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .child(div().font_family(mono.clone()).child("Enter "))
-                            .child(div().font_family(ui.clone()).child("解锁"))
-                            .child(div().font_family(mono.clone()).child("  ·  Esc "))
-                            .child(div().font_family(ui.clone()).child("取消")),
+                            .justify_end()
+                            .gap(gpui::px(12.0))
+                            .child(cancel_btn)
+                            .child(confirm_btn),
                     )
-                    .child(div().font_family(ui).child("支持粘贴")),
-            );
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .text_size(gpui::px(14.0))
+                            .text_color(palette.text_muted)
+                            .child(div().font_family(mono.clone()).child("←→ "))
+                            .child(div().font_family(ui.clone()).child("切换"))
+                            .child(div().font_family(mono.clone()).child("  ·  Enter "))
+                            .child(div().font_family(ui.clone()).child("确认"))
+                            .child(div().font_family(mono).child("  ·  Esc "))
+                            .child(div().font_family(ui).child("关闭")),
+                    )
+                }
+            };
             let animated_card = motion::apply_modal_motion(
                 card,
                 bl_p,
                 scale_factor,
-                dark_palette.craft_stack_shadows(),
+                palette.craft_stack_shadows(),
             );
-            let scrim_spec = FrostedGlassSpec {
-                blur_px: 14.0,
-                refract_px: 0.0,
-                vibrancy: 1.02,
-                grain: 0.0,
-                tint_rgb: [4.0 / 255.0, 4.0 / 255.0, 6.0 / 255.0],
-                tint_opacity: 0.36,
-                specular: 0.0,
-                corner_radius_px: 0.0,
-                opacity: bl_p,
-            };
+            let scrim_spec = tui_modal_scrim_spec(&palette, bl_p);
             let mut scrim = render_frosted_scrim(
                 if interactive {
                     "tui-bitlocker-scrim"
@@ -2670,7 +2907,7 @@ impl Render for TuiView {
                     "tui-bitlocker-scrim-exit"
                 },
                 scrim_spec,
-                dark_palette.bg_scrim,
+                palette.bg_scrim,
                 transparency_enabled,
                 scale_factor,
             )
@@ -2686,7 +2923,17 @@ impl Render for TuiView {
             if interactive {
                 scrim = scrim
                     .occlude()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if is_confirm_modal
+                                && this.cache.borrow_mut().engine.dismiss_bitlocker_modal()
+                            {
+                                cx.notify();
+                            }
+                        }),
+                    )
                     .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_move(|_, _, cx| cx.stop_propagation())
                     .on_scroll(|_, _, cx| cx.stop_propagation());
@@ -2695,7 +2942,7 @@ impl Render for TuiView {
         } else if show_tree && let Some(modal) = tree_modal.or_else(|| self.last_tree_modal.clone())
         {
             let interactive = tree_open;
-            let dark_palette = DesktopPalette::for_mode(if resolved_theme.is_dark() {
+            let palette = DesktopPalette::for_mode(if resolved_theme.is_dark() {
                 ResolvedTheme::Dark
             } else {
                 ResolvedTheme::Light
@@ -2737,9 +2984,9 @@ impl Render for TuiView {
                             marker = marker.child(
                                 div()
                                     .font_family(mono.clone())
-                                    .text_size(gpui::px(13.0))
+                                    .text_size(gpui::px(14.0))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(dark_palette.accent_ink)
+                                    .text_color(palette.accent_ink)
                                     .child("›"),
                             );
                         }
@@ -2762,16 +3009,16 @@ impl Render for TuiView {
                             .child(
                                 div()
                                     .font_family(ui.clone())
-                                    .text_size(gpui::px(13.0))
+                                    .text_size(gpui::px(14.0))
                                     .font_weight(if is_sel {
                                         gpui::FontWeight::SEMIBOLD
                                     } else {
                                         gpui::FontWeight::NORMAL
                                     })
                                     .text_color(if is_sel {
-                                        dark_palette.text_primary
+                                        palette.text_primary
                                     } else {
-                                        dark_palette.text_secondary
+                                        palette.text_secondary
                                     })
                                     .child(*label),
                             );
@@ -2803,7 +3050,7 @@ impl Render for TuiView {
                                 );
                         }
                         if is_sel {
-                            item_row = item_row.bg(dark_palette.bg_item_active);
+                            item_row = item_row.bg(palette.bg_item_active);
                         }
                         list = list.child(item_row);
                     }
@@ -2814,10 +3061,10 @@ impl Render for TuiView {
                             .top(gpui::px(rail_y))
                             .w(gpui::px(3.0))
                             .h(gpui::px(30.0))
-                            .bg(dark_palette.accent_ink),
+                            .bg(palette.accent_ink),
                     );
 
-                    // Strict `cst-pilot-desktop.pen` `SdLZG` layout
+                    // Strict `cst-pilot-desktop.pen` `SdLZG` layout with 5-tier font scale (`12/14px`)
                     let mut modal_card = div()
                         .id(if interactive {
                             "tui-tree-confirm-modal"
@@ -2827,9 +3074,9 @@ impl Render for TuiView {
                         .w(gpui::px(360.0))
                         .pt(gpui::px(12.0))
                         .pb(gpui::px(10.0))
-                        .bg(dark_palette.bg_surface)
+                        .bg(palette.bg_surface)
                         .border_1()
-                        .border_color(dark_palette.border_strong)
+                        .border_color(palette.border_strong)
                         .flex()
                         .flex_col()
                         .gap(gpui::px(8.0));
@@ -2844,23 +3091,23 @@ impl Render for TuiView {
                                 .px(gpui::px(14.0))
                                 .pb(gpui::px(8.0))
                                 .border_b_1()
-                                .border_color(dark_palette.border_subtle)
+                                .border_color(palette.border_subtle)
                                 .flex()
                                 .items_center()
                                 .justify_between()
                                 .child(
                                     div()
                                         .font_family(ui.clone())
-                                        .text_size(gpui::px(13.0))
+                                        .text_size(gpui::px(14.0))
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(dark_palette.text_primary)
+                                        .text_color(palette.text_primary)
                                         .child("分支回退"),
                                 )
                                 .child(
                                     div()
                                         .font_family(ui.clone())
-                                        .text_size(gpui::px(11.0))
-                                        .text_color(dark_palette.text_muted)
+                                        .text_size(gpui::px(12.0))
+                                        .text_color(palette.text_muted)
                                         .child("是否总结离开分支"),
                                 ),
                         )
@@ -2871,11 +3118,11 @@ impl Render for TuiView {
                                 .pt(gpui::px(6.0))
                                 .px(gpui::px(14.0))
                                 .border_t_1()
-                                .border_color(dark_palette.border_subtle)
+                                .border_color(palette.border_subtle)
                                 .flex()
                                 .items_center()
-                                .text_size(gpui::px(11.0))
-                                .text_color(dark_palette.text_muted)
+                                .text_size(gpui::px(12.0))
+                                .text_color(palette.text_muted)
                                 .child(div().font_family(mono.clone()).child("↑↓ "))
                                 .child(div().font_family(ui.clone()).child("选择"))
                                 .child(div().font_family(mono.clone()).child(" · Enter "))
@@ -2890,9 +3137,9 @@ impl Render for TuiView {
                         .min_h(gpui::px(36.0))
                         .px(gpui::px(10.0))
                         .py(gpui::px(6.0))
-                        .bg(dark_palette.bg_workspace)
+                        .bg(palette.bg_workspace)
                         .border_1()
-                        .border_color(dark_palette.accent_ink)
+                        .border_color(palette.accent_ink)
                         .flex()
                         .items_center()
                         .gap(gpui::px(2.0));
@@ -2902,15 +3149,15 @@ impl Render for TuiView {
                                 div()
                                     .w(gpui::px(2.0))
                                     .h(gpui::px(16.0))
-                                    .bg(dark_palette.text_primary)
+                                    .bg(palette.text_primary)
                             } else {
                                 div().w(gpui::px(2.0)).h(gpui::px(16.0))
                             })
                             .child(
                                 div()
                                     .font_family(ui.clone())
-                                    .text_size(gpui::px(13.0))
-                                    .text_color(dark_palette.text_muted)
+                                    .text_size(gpui::px(14.0))
+                                    .text_color(palette.text_muted)
                                     .child("输入聚焦要点，留空按默认规则总结…"),
                             );
                     } else {
@@ -2918,15 +3165,15 @@ impl Render for TuiView {
                             .child(
                                 div()
                                     .font_family(ui.clone())
-                                    .text_size(gpui::px(13.0))
-                                    .text_color(dark_palette.text_primary)
+                                    .text_size(gpui::px(14.0))
+                                    .text_color(palette.text_primary)
                                     .child(instructions),
                             )
                             .child(if interactive && self.cursor_blink_on {
                                 div()
                                     .w(gpui::px(2.0))
                                     .h(gpui::px(16.0))
-                                    .bg(dark_palette.text_primary)
+                                    .bg(palette.text_primary)
                             } else {
                                 div().w(gpui::px(2.0)).h(gpui::px(16.0))
                             });
@@ -2941,9 +3188,9 @@ impl Render for TuiView {
                         .w(gpui::px(420.0))
                         .pt(gpui::px(12.0))
                         .pb(gpui::px(10.0))
-                        .bg(dark_palette.bg_surface)
+                        .bg(palette.bg_surface)
                         .border_1()
-                        .border_color(dark_palette.border_strong)
+                        .border_color(palette.border_strong)
                         .flex()
                         .flex_col()
                         .gap(gpui::px(10.0));
@@ -2958,23 +3205,23 @@ impl Render for TuiView {
                                 .px(gpui::px(14.0))
                                 .pb(gpui::px(8.0))
                                 .border_b_1()
-                                .border_color(dark_palette.border_subtle)
+                                .border_color(palette.border_subtle)
                                 .flex()
                                 .items_center()
                                 .justify_between()
                                 .child(
                                     div()
                                         .font_family(ui.clone())
-                                        .text_size(gpui::px(13.0))
+                                        .text_size(gpui::px(14.0))
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(dark_palette.text_primary)
+                                        .text_color(palette.text_primary)
                                         .child("自定义总结提示词"),
                                 )
                                 .child(
                                     div()
                                         .font_family(ui.clone())
-                                        .text_size(gpui::px(11.0))
-                                        .text_color(dark_palette.text_muted)
+                                        .text_size(gpui::px(12.0))
+                                        .text_color(palette.text_muted)
                                         .child("总结离开分支"),
                                 ),
                         )
@@ -2985,11 +3232,11 @@ impl Render for TuiView {
                                 .pt(gpui::px(6.0))
                                 .px(gpui::px(14.0))
                                 .border_t_1()
-                                .border_color(dark_palette.border_subtle)
+                                .border_color(palette.border_subtle)
                                 .flex()
                                 .items_center()
-                                .text_size(gpui::px(11.0))
-                                .text_color(dark_palette.text_muted)
+                                .text_size(gpui::px(12.0))
+                                .text_color(palette.text_muted)
                                 .child(div().font_family(mono.clone()).child("Enter "))
                                 .child(div().font_family(ui.clone()).child("执行总结"))
                                 .child(div().font_family(mono).child(" · Esc "))
@@ -3003,19 +3250,9 @@ impl Render for TuiView {
                 card,
                 tree_p,
                 scale_factor,
-                dark_palette.craft_stack_shadows(),
+                palette.craft_stack_shadows(),
             );
-            let scrim_spec = FrostedGlassSpec {
-                blur_px: 14.0,
-                refract_px: 0.0,
-                vibrancy: 1.02,
-                grain: 0.0,
-                tint_rgb: [4.0 / 255.0, 4.0 / 255.0, 6.0 / 255.0],
-                tint_opacity: 0.42,
-                specular: 0.0,
-                corner_radius_px: 0.0,
-                opacity: tree_p,
-            };
+            let scrim_spec = tui_modal_scrim_spec(&palette, tree_p);
             let mut scrim = render_frosted_scrim(
                 if interactive {
                     "tui-tree-modal-scrim"
@@ -3023,7 +3260,7 @@ impl Render for TuiView {
                     "tui-tree-modal-scrim-exit"
                 },
                 scrim_spec,
-                dark_palette.bg_scrim,
+                palette.bg_scrim,
                 transparency_enabled,
                 scale_factor,
             )
@@ -3056,6 +3293,25 @@ impl Render for TuiView {
         }
 
         root
+    }
+}
+
+/// Builds the theme-aware frosted scrim spec for TUI Level 2 overlays (`IoYJe > oJKiY > zW9Yc`):
+/// reads `$bg-scrim` (`#111114` light / `#09090D` dark) instead of hardcoded `#040406`.
+fn tui_modal_scrim_spec(palette: &DesktopPalette, opacity: f32) -> FrostedGlassSpec {
+    FrostedGlassSpec {
+        blur_px: 14.0,
+        refract_px: 0.0,
+        vibrancy: 1.02,
+        grain: 0.0,
+        tint_rgb: palette.bg_scrim_rgb,
+        tint_opacity: match palette.mode {
+            ResolvedTheme::Dark => 0.36,
+            ResolvedTheme::Light => palette.bg_scrim_opacity,
+        },
+        specular: 0.0,
+        corner_radius_px: 0.0,
+        opacity,
     }
 }
 
@@ -3153,4 +3409,30 @@ fn is_supported_image_extension(path: &std::path::Path) -> bool {
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase())
         .is_some_and(|ext| matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DesktopPalette, tui_modal_scrim_spec};
+
+    #[test]
+    fn t07_tui_modal_scrim_reads_theme_bg_scrim_tokens() {
+        let dark = DesktopPalette::dark();
+        let dark_spec = tui_modal_scrim_spec(&dark, 1.0);
+        assert_eq!(dark_spec.tint_rgb, dark.bg_scrim_rgb);
+        assert!((dark_spec.tint_rgb[0] - 9.0 / 255.0).abs() < 1e-6);
+        assert!((dark_spec.tint_rgb[1] - 9.0 / 255.0).abs() < 1e-6);
+        assert!((dark_spec.tint_rgb[2] - 13.0 / 255.0).abs() < 1e-6);
+        assert!((dark_spec.tint_opacity - 0.36).abs() < 1e-6);
+        assert_eq!(dark_spec.blur_px, 14.0);
+
+        let light = DesktopPalette::light();
+        let light_spec = tui_modal_scrim_spec(&light, 0.75);
+        assert_eq!(light_spec.tint_rgb, light.bg_scrim_rgb);
+        assert!((light_spec.tint_rgb[0] - 17.0 / 255.0).abs() < 1e-6);
+        assert!((light_spec.tint_rgb[1] - 17.0 / 255.0).abs() < 1e-6);
+        assert!((light_spec.tint_rgb[2] - 20.0 / 255.0).abs() < 1e-6);
+        assert!((light_spec.tint_opacity - light.bg_scrim_opacity).abs() < 1e-6);
+        assert_eq!(light_spec.opacity, 0.75);
+    }
 }
