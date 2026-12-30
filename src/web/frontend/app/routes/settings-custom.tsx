@@ -465,7 +465,13 @@ function CustomServiceForm({ editing }: { editing: string | null }) {
 								<span className="settings-custom-field-label">API Key</span>
 								<div className="settings-custom-field-control">
 									{!editingKey && keyPresent ? (
-										<span className="settings-description">{keyMasked ?? "已配置（••••••••••••••••）"}</span>
+										<span className="settings-description">
+											{keyMasked ?? (
+												<>
+													已配置（<span className="settings-key-mask">••••••••</span>）
+												</>
+											)}
+										</span>
 									) : (
 										<span className="settings-custom-key">
 											<input
@@ -530,7 +536,7 @@ function CustomServiceForm({ editing }: { editing: string | null }) {
 						</div>
 					</SettingsSection>
 					<SettingsSection
-						title="模型列表"
+						title="模型"
 						action={
 							<div className="settings-section-actions">
 								<button
@@ -587,7 +593,7 @@ function CustomServiceForm({ editing }: { editing: string | null }) {
 							<div className="settings-custom-table-head" aria-hidden="true">
 								<span>模型 ID</span>
 								<span>显示名称</span>
-								<span>上下文</span>
+								<span>上下文窗口</span>
 								<span>最大输出</span>
 								<span>思考</span>
 								<span>图片</span>
@@ -683,21 +689,22 @@ function CustomServiceForm({ editing }: { editing: string | null }) {
 										</Checkbox>
 									</div>
 									<div className="settings-table-remove">
-										{form.models.length > 1 && (
-											<button
-												type="button"
-												className="btn-icon sm-28 btn-icon--danger"
-												aria-label={`移除模型 ${index + 1}`}
-												onClick={() =>
-													setForm((current) => ({
-														...current,
-														models: current.models.filter((_, i) => i !== index),
-													}))
-												}
-											>
-												<Trash2 size={14} aria-hidden="true" />
-											</button>
-										)}
+										{form.models.length > 1 &&
+											!(index === form.models.length - 1 && !model.id.trim() && !model.name.trim()) && (
+												<button
+													type="button"
+													className="btn-icon sm-28 btn-icon--danger"
+													aria-label={`移除模型 ${index + 1}`}
+													onClick={() =>
+														setForm((current) => ({
+															...current,
+															models: current.models.filter((_, i) => i !== index),
+														}))
+													}
+												>
+													<Trash2 size={14} aria-hidden="true" />
+												</button>
+											)}
 									</div>
 								</div>
 							))}

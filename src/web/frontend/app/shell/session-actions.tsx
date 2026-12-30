@@ -360,7 +360,7 @@ export function SessionActionsOverlay({ actions }: { actions: ReturnType<typeof 
 									onClick={() => {
 										if (menuPresence.exiting) return;
 										setMenu(null);
-										management.start(activeMenu.id);
+										management.start();
 										actions.focusSession(activeMenu.id);
 									}}
 								>

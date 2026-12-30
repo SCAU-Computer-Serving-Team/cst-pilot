@@ -1,6 +1,7 @@
 import {
 	ArrowLeft,
 	ArrowRight,
+	Braces,
 	Check,
 	ChevronRight,
 	CircleAlert,
@@ -200,9 +201,7 @@ function ExportCodemodeCard({ view, index, total }: { view: CodemodeView; index:
 												</div>
 											)}
 											{item.detail && (
-												<div
-													className={`cm-detail-box${item.status === "error" ? " cm-detail-box--error" : ""}`}
-												>
+												<div className="cm-detail-box">
 													<pre className="cm-detail-text">{item.detail}</pre>
 												</div>
 											)}
@@ -227,19 +226,22 @@ function ExportCodemodeCard({ view, index, total }: { view: CodemodeView; index:
 				</div>
 			)}
 			{view.raw && (
-				<div className={`cm-detail-box${view.status === "error" ? " cm-detail-box--error" : ""}`}>
+				<div className="cm-detail-box">
 					<pre className="cm-detail-text">{view.raw}</pre>
 				</div>
 			)}
-			{!view.raw.trim() && view.status === "error" && view.errors.length > 0 && (
-				<p className="special-tool-result-error">
+			{view.status === "error" && view.errors.length > 0 && (
+				<p className="special-tool-result-error" data-danger="true">
 					<CircleAlert size={14} aria-hidden="true" />
 					<span>{view.errors[0]}</span>
 				</p>
 			)}
 			{metaParts.length > 0 && (
 				<footer className="special-tool-footer cm-footer">
-					<small className="cm-footer-meta">{metaParts.join(" · ")}</small>
+					<small className="cm-footer-meta">
+						<Clock3 size={12} aria-hidden="true" />
+						<RunningLight active={false}>{metaParts.join(" · ")}</RunningLight>
+					</small>
 				</footer>
 			)}
 		</section>
@@ -418,8 +420,12 @@ export const CodemodeGroupCard = memo(function CodemodeGroupCard({
 						data-streaming={view.streamingCode || undefined}
 						style={{ maxHeight: `${sourceExpanded ? expandedTargetH : collapsedHeight}px` }}
 					>
-						{sourceExpanded && view.code && (
-							<div className="cm-code-copy">
+						{view.code && (
+							<div
+								className="cm-code-copy"
+								data-shown={sourceExpanded ? "true" : "false"}
+								aria-hidden={!sourceExpanded || undefined}
+							>
 								<CompactCopyButton value={view.code} label="复制脚本源码" />
 							</div>
 						)}
@@ -500,9 +506,7 @@ export const CodemodeGroupCard = memo(function CodemodeGroupCard({
 														</div>
 													)}
 													{(item.detail || callImages.length === 0) && (
-														<div
-															className={`cm-detail-box${item.status === "error" ? " cm-detail-box--error" : ""}`}
-														>
+														<div className="cm-detail-box">
 															<pre className="cm-detail-text">{item.detail || "已返回空结果"}</pre>
 															{item.detail && (
 																<CompactCopyButton
@@ -550,7 +554,7 @@ export const CodemodeGroupCard = memo(function CodemodeGroupCard({
 				)}
 
 				{view.status === "error" && view.errors.length > 0 && (
-					<p className="special-tool-result-error">
+					<p className="special-tool-result-error" data-danger="true">
 						<CircleAlert size={14} aria-hidden="true" />
 						<span>{view.errors[0]}</span>
 					</p>
@@ -558,7 +562,18 @@ export const CodemodeGroupCard = memo(function CodemodeGroupCard({
 			</div>
 
 			<footer className="special-tool-footer cm-footer">
-				<small className="cm-footer-meta">{metaParts.join(" · ")}</small>
+				<small className="cm-footer-meta">
+					{metaParts.length > 0 && (
+						<>
+							{view.streamingCode ? (
+								<Braces size={12} aria-hidden="true" />
+							) : (
+								<Clock3 size={12} aria-hidden="true" />
+							)}
+							<RunningLight active={false}>{metaParts.join(" · ")}</RunningLight>
+						</>
+					)}
+				</small>
 				<div className="cm-footer-actions">
 					{(view.code || hasReturnOutput) && (
 						<button

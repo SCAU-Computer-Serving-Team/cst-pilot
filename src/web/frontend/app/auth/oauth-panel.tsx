@@ -1,5 +1,5 @@
 import { Input, Label, ListBox, Select, TextField } from "@heroui/react";
-import { ChevronDown, ExternalLink, RefreshCw } from "lucide-react";
+import { ChevronDown, ClipboardPaste, ExternalLink, RefreshCw } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { type FormEvent, type MouseEvent, useEffect, useRef, useState } from "react";
 import { type OauthPrompt, respondOauthLogin } from "../data/api";
@@ -90,13 +90,47 @@ function PromptField({
 			) : (
 				<TextField className="login-field" value={value} onChange={setValue} isDisabled={busy}>
 					<Label>{prompt.type === "manual_code" ? "授权码或回调地址" : prompt.message}</Label>
-					<Input
-						className="login-input"
-						type={prompt.type === "secret" ? "password" : "text"}
-						placeholder={prompt.type === "manual_code" ? "粘贴授权码或回调地址" : prompt.placeholder}
-						autoComplete="off"
-						spellCheck={false}
-					/>
+					{prompt.type === "manual_code" ? (
+						<div className="login-key-field">
+							<Input
+								className="login-input"
+								type="text"
+								placeholder="粘贴授权码或回调地址"
+								autoComplete="off"
+								spellCheck={false}
+							/>
+							<button
+								type="button"
+								className="btn-icon xs-24 login-key-visibility"
+								aria-label="从剪贴板粘贴"
+								disabled={busy}
+								onClick={() => {
+									void navigator.clipboard
+										?.readText()
+										.then((text) => {
+											const trimmed = text.trim();
+											if (trimmed) {
+												setValue(trimmed);
+												setError("");
+											}
+										})
+										.catch(() => {
+											setError("无法读取剪贴板，请手动粘贴。");
+										});
+								}}
+							>
+								<ClipboardPaste size={16} aria-hidden="true" />
+							</button>
+						</div>
+					) : (
+						<Input
+							className="login-input"
+							type={prompt.type === "secret" ? "password" : "text"}
+							placeholder={prompt.placeholder}
+							autoComplete="off"
+							spellCheck={false}
+						/>
+					)}
 				</TextField>
 			)}
 			{error && (
@@ -265,7 +299,7 @@ export function OAuthPanel({
 								<div className="login-qr-status">
 									<span className="login-qr-dot" aria-hidden="true" />
 									<span className="login-qr-countdown">
-										剩余 {String(Math.floor(remaining / 60)).padStart(2, "0")}:
+										等待扫码 · {String(Math.floor(remaining / 60)).padStart(2, "0")}:
 										{String(remaining % 60).padStart(2, "0")}
 									</span>
 									<span className="login-qr-sep" aria-hidden="true" />

@@ -10,7 +10,7 @@ function detectLanguage(children: ReactNode): string {
 		const match = /(?:^|\s)language-([\w#+-]+)(?:\s|$)/i.exec(child.props.className ?? "");
 		if (match?.[1]) return match[1].toLowerCase();
 	}
-	return "code";
+	return "";
 }
 
 /** 只复制正文节点，保留缩进与换行；点击时读取当前流式内容。 */

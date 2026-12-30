@@ -1,4 +1,4 @@
-const PREVIEW_ROWS = 6;
+const PREVIEW_ROWS = 7;
 
 export function modelListRows(ids: string[], unavailable: string[], expanded: boolean) {
 	const total = ids.length + unavailable.length;

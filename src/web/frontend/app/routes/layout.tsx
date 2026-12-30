@@ -402,6 +402,11 @@ function WorkspaceShell({
 	}, []);
 	const aiRenameSchedulerRef = useRef(createAiRenameScheduler(MAX_AI_RENAME_CONCURRENCY));
 	const aiRenameAbortRef = useRef<AbortController | null>(null);
+	const autoRenameFailBatchRef = useRef<{ count: number; expiresAt: number; keys: Set<string> }>({
+		count: 0,
+		expiresAt: 0,
+		keys: new Set(),
+	});
 	const mountedRef = useRef(true);
 	useEffect(() => {
 		mountedRef.current = true;
@@ -513,6 +518,9 @@ function WorkspaceShell({
 			}
 			setPaletteMode(null);
 			setTitleFailureState(null);
+			autoRenameFailBatchRef.current.count = 0;
+			autoRenameFailBatchRef.current.expiresAt = 0;
+			autoRenameFailBatchRef.current.keys.clear();
 			return;
 		}
 		if (pendingStandbyForkRef.current) {
@@ -538,8 +546,22 @@ function WorkspaceShell({
 				typeof payload.reason === "string" ? payload.reason : "",
 				"自动生成会话标题失败，请稍后重试。",
 			);
-			// Q6：后台自动命名失败降级为顶部通知，避免全屏遮罩弹窗打断输入。
-			showShellToast("warning", `会话「${title}」自动命名失败：${reason}`, 5000);
+			// Q6：后台自动命名失败降级为顶部通知，短窗口内连续失败做合并计数。
+			const now = Date.now();
+			const batch = autoRenameFailBatchRef.current;
+			if (now > batch.expiresAt) {
+				batch.count = 0;
+				batch.keys.clear();
+			}
+			const dedupKey = sessionId || `${title}:${reason}`;
+			if (!batch.keys.has(dedupKey)) {
+				batch.keys.add(dedupKey);
+				batch.count += 1;
+			}
+			batch.expiresAt = now + 4500;
+			const message =
+				batch.count > 1 ? `${batch.count} 个会话自动命名失败：${reason}` : `自动命名失败（${title}）：${reason}`;
+			showShellToast("warning", message, 4500);
 		} catch {
 			/* 忽略与标题生成无关的事件负载。 */
 		}
@@ -932,7 +954,12 @@ function WorkspaceShell({
 								kind={shellToast.kind}
 								duration={shellToast.duration}
 								lifetimeKey={shellToast.key}
-								onDismiss={() => setShellToast(null)}
+								onDismiss={() => {
+									autoRenameFailBatchRef.current.count = 0;
+									autoRenameFailBatchRef.current.expiresAt = 0;
+									autoRenameFailBatchRef.current.keys.clear();
+									setShellToast(null);
+								}}
 							>
 								{shellToast.kind === "success" ? (
 									<CheckCircle2 size={16} aria-hidden="true" />

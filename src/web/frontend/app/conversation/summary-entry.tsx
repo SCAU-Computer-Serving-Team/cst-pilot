@@ -19,11 +19,6 @@ export const SummaryEntry = memo(function SummaryEntry({
 		if (forceOpen) setOpen(true);
 	}, [forceOpen]);
 	const isCompaction = entry.message.role === "compactionSummary";
-	const tokensBefore = entry.message.tokensBefore ?? 0;
-	const tokensText =
-		isCompaction && tokensBefore > 0
-			? ` · 压缩前 ${tokensBefore >= 1000 ? `${Math.round(tokensBefore / 1000)}k` : tokensBefore} tokens`
-			: "";
 	return (
 		<article className="assistant-block summary-block">
 			<TranscriptDisclosure
@@ -38,7 +33,7 @@ export const SummaryEntry = memo(function SummaryEntry({
 						) : (
 							<GitBranch size={16} className="summary-icon summary-icon--branch" aria-hidden="true" />
 						)}
-						<span className="summary-title">{isCompaction ? `上下文已压缩${tokensText}` : "分支已总结"}</span>
+						<span className="summary-title">{isCompaction ? "上下文已压缩" : "分支已总结"}</span>
 					</>
 				}
 				suffix={

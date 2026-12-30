@@ -51,8 +51,8 @@
   background: transparent;
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: var(--font-body);
-  line-height: var(--line-body);
+  font-size: var(--font-ui);
+  line-height: var(--line-ui);
 }
 
 .palette-input::placeholder {
@@ -83,7 +83,7 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  padding: var(--space-tight) var(--space-inline);
+  padding: var(--space-inline);
   display: flex;
   flex-direction: column;
   gap: var(--space-micro);
@@ -156,7 +156,7 @@
 
 .palette-row[aria-disabled="true"] {
   opacity: 0.45;
-  cursor: not-allowed;
+  cursor: default;
 }
 
 .palette-row:focus-visible {

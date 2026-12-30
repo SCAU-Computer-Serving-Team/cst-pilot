@@ -16,7 +16,7 @@
   flex-shrink: 0;
   width: 100%;
   height: 36px;
-  padding: 0 var(--space-component);
+  padding: 0 var(--space-tight) 0 var(--space-component);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-control);
   background: transparent;
@@ -107,7 +107,7 @@
   align-items: center;
   justify-content: space-between;
   height: var(--h-compact);
-  padding: 0 var(--space-component);
+  padding: 0 var(--space-tight) 0 var(--space-component);
   color: var(--text-muted);
   font-size: var(--font-caption);
   font-weight: 500;
@@ -132,7 +132,7 @@
   background: transparent;
   width: 100%;
   min-width: 0;
-  padding: 0 var(--space-component);
+  padding: 0 var(--space-tight) 0 var(--space-component);
   border-radius: var(--radius-control);
   text-align: left;
   cursor: default;
@@ -240,7 +240,7 @@
   background: transparent;
   width: 100%;
   height: var(--h-control);
-  padding: 0 var(--space-component);
+  padding: 0 var(--space-tight) 0 var(--space-component);
   border-radius: var(--radius-control);
   display: inline-flex;
   align-items: center;
@@ -306,7 +306,7 @@
   justify-content: center;
   gap: var(--space-inline);
   height: var(--h-control);
-  padding: 0 var(--space-component);
+  padding: 0 var(--space-tight) 0 var(--space-component);
   background: var(--bg-workspace);
 }
 
@@ -323,7 +323,7 @@
   background: transparent;
   width: 100%;
   height: 36px;
-  padding: 0 var(--space-component);
+  padding: 0 var(--space-tight) 0 var(--space-component);
   border-radius: var(--radius-control);
   display: flex;
   align-items: center;
@@ -366,7 +366,7 @@
 .sidebar-nav-item:disabled,
 .sidebar-dashboard:disabled {
   color: var(--text-muted);
-  cursor: not-allowed;
+  cursor: default;
   opacity: 0.65;
 }
 .sidebar-dashboard:disabled > svg {
@@ -389,7 +389,7 @@
   gap: var(--space-tight);
   flex-shrink: 0;
   height: var(--h-compact);
-  padding: 0 var(--space-component);
+  padding: 0 var(--space-tight) 0 var(--space-component);
 }
 .sidebar-recent-heading {
   display: inline-flex;
@@ -602,15 +602,15 @@
 .session-list-content:not([data-kbd-active]) .session-list-item:hover .session-list-more,
 .session-list-item:focus-within .session-list-more,
 .session-list-item[data-menu-open="true"] .session-list-more { color: var(--text-primary); }
-.session-list-manage { color: var(--text-secondary); height: var(--h-compact); min-height: var(--h-compact); }
-.session-list-delete { color: var(--status-danger); height: var(--h-compact); min-height: var(--h-compact); }
+.session-list-manage { color: var(--text-secondary); height: var(--h-control); min-height: var(--h-control); }
+.session-list-delete { color: var(--status-danger); height: var(--h-control); min-height: var(--h-control); }
 .session-list-delete > svg { color: var(--status-danger); }
 .btn-ghost.session-list-delete:is(:hover, [data-hovered="true"]):not(:disabled),
 .btn-ghost.session-list-delete:is(:active, [data-pressed="true"]):not(:disabled) { background: var(--status-danger-tint); color: var(--status-danger); }
 .btn-ghost.session-list-delete:is(:focus-visible, [data-focus-visible="true"]):not(:disabled) { color: var(--status-danger); }
 .session-list-header-actions { margin-left: auto; display: inline-flex; align-items: center; gap: var(--space-inline); flex-shrink: 0; color: var(--text-secondary); font-size: var(--font-ui); line-height: var(--line-ui); font-variant-numeric: tabular-nums; }
 .session-list-count { white-space: nowrap; }
-.session-list-toolbar-action { color: var(--text-primary); height: var(--h-compact); min-height: var(--h-compact); }
+.session-list-toolbar-action { color: var(--text-primary); height: var(--h-control); min-height: var(--h-control); }
 .session-list-empty { color: var(--text-secondary); font-size: var(--font-body); line-height: var(--line-body); padding: var(--space-section) var(--space-component); margin: 0; }
 .session-list-empty-state { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-section); max-width: 360px; padding: var(--space-group) 0 112px; text-align: center; }
 .session-list-empty-icon { width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--radius-row); border: 1px solid var(--border-subtle); background: var(--bg-surface); color: var(--text-secondary); }

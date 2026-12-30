@@ -66,7 +66,6 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 	const [error, setError] = useState("");
 	const [previewError, setPreviewError] = useState("");
 	const [previewPending, setPreviewPending] = useState(true);
-	const [openSelect, setOpenSelect] = useState<"format" | "theme" | null>(null);
 	const [kbdIdx, setKbdIdx] = useState<number | null>(null);
 	const key = useRef<string | undefined>(undefined);
 	const active = useRef(true);
@@ -176,7 +175,7 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 		[isImageExport, hasOpenButton],
 	);
 	const maxIdx = visibleKeys.length - 1;
-	const overlayBlocked = !!shell?.appActive || !!shell?.overlay || openSelect !== null;
+	const overlayBlocked = !!shell?.appActive || !!shell?.overlay;
 	const activeKbdKey: ExportFocusKey | null =
 		!overlayBlocked && kbdIdx !== null ? (visibleKeys[Math.min(kbdIdx, maxIdx)] ?? null) : null;
 	useEffect(() => {
@@ -264,9 +263,7 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 			if (target !== controls && target !== document.body && target.closest("a, button, input")) return;
 			event.preventDefault();
 			const focused = visibleKeys[Math.min(kbdIdx, maxIdx)];
-			if (focused === "format" && !running) setOpenSelect("format");
-			else if (focused === "theme" && !running) setOpenSelect("theme");
-			else if (focused === "thinking" && !running)
+			if (focused === "thinking" && !running)
 				setOptions((prev) => ({ ...prev, includeThinking: !prev.includeThinking }));
 			else if (focused === "tools" && !running)
 				setOptions((prev) => ({ ...prev, includeTools: !prev.includeTools }));
@@ -316,16 +313,12 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 							label="格式"
 							value={options.format}
 							items={[
-								{ id: "png", label: "PNG 图片" },
-								{ id: "webp", label: "WebP 图片" },
-								{ id: "jpeg", label: "JPEG 图片" },
-								{ id: "html", label: "离线 HTML" },
+								{ id: "png", label: "PNG" },
+								{ id: "webp", label: "WebP" },
+								{ id: "jpeg", label: "JPEG" },
+								{ id: "html", label: "HTML" },
 							]}
 							disabled={running}
-							open={openSelect === "format"}
-							onOpenChange={(next) =>
-								setOpenSelect(next ? "format" : openSelect === "format" ? null : openSelect)
-							}
 							triggerRef={setItemRef("format")}
 							kbdHint={activeKbdKey === "format"}
 							onChange={(format) => {
@@ -340,55 +333,33 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 							aria-hidden={!isImageExport || undefined}
 						>
 							<div className="export-quality-collapse-inner">
-								<div className="export-quality-field">
-									<div className="export-label-row">
-										<span className="export-field-label" id="export-quality-label">
-											图像质量
-										</span>
-										{activeKbdKey === "preset" && <span className="export-kbd-hint">← → 切换</span>}
-									</div>
-									<div
-										ref={setItemRef("preset")}
-										className="export-quality-segmented"
-										role="toolbar"
-										aria-labelledby="export-quality-label"
-									>
-										{QUALITY_TIERS.map((tier) => {
-											const selected = activePreset === tier.id;
-											const tierDisabled = running || (isJpeg && tier.id === "lossless");
-											return (
-												<button
-													key={tier.id}
-													type="button"
-													aria-pressed={selected}
-													disabled={tierDisabled}
-													title={isJpeg && tier.id === "lossless" ? "JPEG 不支持无损图像质量" : undefined}
-													className="export-quality-option"
-													data-selected={selected || undefined}
-													onClick={() => {
-														if (tierDisabled) return;
-														clearKeyboard();
-														setUserOverridePreset(tier.id);
-													}}
-												>
-													{tier.label}
-												</button>
-											);
-										})}
-									</div>
-								</div>
+								<ExportSelect
+									label="图像质量"
+									value={activePreset ?? "medium"}
+									items={QUALITY_TIERS.map((tier) => ({
+										id: tier.id,
+										label: tier.label,
+										disabled: isJpeg && tier.id === "lossless",
+										title: isJpeg && tier.id === "lossless" ? "JPEG 不支持无损图像质量" : undefined,
+									}))}
+									disabled={running}
+									triggerRef={setItemRef("preset")}
+									kbdHint={activeKbdKey === "preset"}
+									onChange={(tier) => {
+										clearKeyboard();
+										setUserOverridePreset(tier);
+									}}
+								/>
 							</div>
 						</div>
 						<ExportSelect
-							label="主题"
+							label="文档主题"
 							value={options.theme}
 							items={[
 								{ id: "light", label: "日间" },
 								{ id: "dark", label: "夜间" },
 							]}
 							disabled={running}
-							open={openSelect === "theme"}
-							onOpenChange={(next) => setOpenSelect(next ? "theme" : openSelect === "theme" ? null : openSelect)}
 							triggerRef={setItemRef("theme")}
 							kbdHint={activeKbdKey === "theme"}
 							onChange={(theme) => {
@@ -445,7 +416,9 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 						{isFailed && (
 							<p className="export-inline-error" role="alert">
 								<CircleAlert size={14} aria-hidden="true" />
-								<span>{failedMessage}</span>
+								<span>
+									{failedMessage.startsWith("导出失败：") ? failedMessage : `导出失败：${failedMessage}`}
+								</span>
 							</p>
 						)}
 					</div>

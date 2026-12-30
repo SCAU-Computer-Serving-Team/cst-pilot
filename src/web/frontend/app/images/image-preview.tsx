@@ -73,12 +73,10 @@ function formatEnvCopyText(env: CapturedEnvContext): string {
 	if (sys) {
 		const loadParts: string[] = [];
 		if (sys.cpuUsedPercent !== undefined) loadParts.push(`CPU ${sys.cpuUsedPercent}%`);
-		if (sys.memoryUsedPercent !== undefined) {
-			loadParts.push(
-				sys.memoryUsedMb !== undefined && sys.memoryTotalMb !== undefined
-					? `内存 ${sys.memoryUsedPercent}% (${sys.memoryUsedMb}/${sys.memoryTotalMb} MB)`
-					: `内存 ${sys.memoryUsedPercent}%`,
-			);
+		if (sys.memoryUsedMb !== undefined && sys.memoryTotalMb !== undefined) {
+			loadParts.push(`内存 ${(sys.memoryUsedMb / 1024).toFixed(1)} / ${(sys.memoryTotalMb / 1024).toFixed(1)} GB`);
+		} else if (sys.memoryUsedPercent !== undefined) {
+			loadParts.push(`内存 ${sys.memoryUsedPercent}%`);
 		}
 		if (loadParts.length) lines.push(`负载：${loadParts.join(" · ")}`);
 		if (sys.networkSummary) lines.push(`网络：${sys.networkSummary}`);
@@ -556,6 +554,29 @@ function ImagePreview({
 				handleCopyImage();
 				return;
 			}
+			if (!event.ctrlKey && !event.metaKey && !event.altKey) {
+				if (event.key === "+" || event.key === "=") {
+					event.preventDefault();
+					setView((prev) => ({
+						...prev,
+						scale: Math.min(LIGHTBOX_MAX_ZOOM, Math.max(LIGHTBOX_MIN_ZOOM, prev.scale * 1.25)),
+					}));
+					return;
+				}
+				if (event.key === "-" || event.key === "_") {
+					event.preventDefault();
+					setView((prev) => ({
+						...prev,
+						scale: Math.min(LIGHTBOX_MAX_ZOOM, Math.max(LIGHTBOX_MIN_ZOOM, prev.scale / 1.25)),
+					}));
+					return;
+				}
+				if (event.key === "0") {
+					event.preventDefault();
+					resetView();
+					return;
+				}
+			}
 			if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
 			if (event.key === "ArrowLeft") {
 				if (queue.length > 1) {
@@ -588,7 +609,7 @@ function ImagePreview({
 			window.removeEventListener("keyup", onKeyUp, true);
 			window.removeEventListener("blur", onWindowBlur);
 		};
-	}, [queue.length, stepQueue, handleCopyImage]);
+	}, [queue.length, stepQueue, handleCopyImage, resetView]);
 
 	useEffect(() => {
 		const canvasEl = canvasRef.current;
@@ -875,12 +896,10 @@ function ImagePreview({
 		if (!sys) return "";
 		const parts: string[] = [];
 		if (sys.cpuUsedPercent !== undefined) parts.push(`CPU ${sys.cpuUsedPercent}%`);
-		if (sys.memoryUsedPercent !== undefined) {
-			parts.push(
-				sys.memoryUsedMb !== undefined && sys.memoryTotalMb !== undefined
-					? `内存 ${sys.memoryUsedPercent}% (${sys.memoryUsedMb}/${sys.memoryTotalMb} MB)`
-					: `内存 ${sys.memoryUsedPercent}%`,
-			);
+		if (sys.memoryUsedMb !== undefined && sys.memoryTotalMb !== undefined) {
+			parts.push(`内存 ${(sys.memoryUsedMb / 1024).toFixed(1)} / ${(sys.memoryTotalMb / 1024).toFixed(1)} GB`);
+		} else if (sys.memoryUsedPercent !== undefined) {
+			parts.push(`内存 ${sys.memoryUsedPercent}%`);
 		}
 		return parts.join(" · ");
 	})();
@@ -921,14 +940,14 @@ function ImagePreview({
 			<div ref={scrim} className="tier-3-scrim image-preview-scrim" aria-hidden="true" />
 			<button
 				type="button"
-				className="btn-icon sm-28 image-preview-close"
+				className="btn-icon image-preview-close"
 				aria-label="关闭预览"
 				onClick={(event) => {
 					event.stopPropagation();
 					requestClose.current(false);
 				}}
 			>
-				<X size={16} aria-hidden="true" />
+				<X size={18} aria-hidden="true" />
 			</button>
 			<div ref={stackRef} className="image-preview-stack">
 				{queue.length > 1 && (
@@ -1156,20 +1175,14 @@ function ImagePreview({
 												</button>
 											</ActionTooltip>
 										)}
-										{envContext ? (
-											onStripEnvAt ? (
-												<button
-													type="button"
-													className="image-env-strip-btn cjk"
-													onClick={() => onStripEnvAt(clampedIndex)}
-												>
-													移除文本
-												</button>
-											) : (
-												<span className="image-env-readonly-tag">只读</span>
-											)
-										) : (
-											<span className="image-env-readonly-tag">空白</span>
+										{envContext && onStripEnvAt && (
+											<button
+												type="button"
+												className="image-env-strip-btn cjk"
+												onClick={() => onStripEnvAt(clampedIndex)}
+											>
+												移除文本
+											</button>
 										)}
 									</div>
 								</header>

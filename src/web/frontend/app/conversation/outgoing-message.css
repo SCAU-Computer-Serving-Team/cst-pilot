@@ -19,5 +19,17 @@
 .outgoing-status p { margin: var(--space-tight) 0 0; max-width: 65ch; white-space: pre-wrap; overflow-wrap: anywhere; }
 .outgoing-status[data-state="failed"] > p { color: var(--status-danger); }
 .outgoing-status[data-state="failed"] > .outgoing-actions > output { color: var(--status-danger); }
-.home-outgoing { display: flex; flex-direction: column; gap: var(--space-component); width: 100%; max-height: min(32vh, 220px); overflow-y: auto; margin-bottom: var(--space-component); flex-shrink: 1; }
+.home-outgoing { display: flex; flex-direction: column; gap: var(--space-inline); width: 100%; max-height: min(32vh, 220px); overflow-y: auto; margin-top: var(--space-inline); margin-bottom: 0; flex-shrink: 1; }
+.home-outbox-notice { display: flex; align-items: center; justify-content: space-between; gap: var(--space-inline); width: 100%; padding: var(--space-inline) var(--space-component); border: 1px solid var(--border-subtle); border-radius: var(--radius-row); background: var(--bg-modal); }
+.home-outbox-notice-copy { display: flex; align-items: center; gap: var(--space-inline); min-width: 0; flex: 1; }
+.home-outbox-icon { flex: none; }
+.home-outbox-icon--danger { color: var(--status-danger); }
+.home-outbox-icon--warning { color: var(--status-warning); }
+.home-outbox-notice-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); font-size: var(--font-caption); line-height: var(--line-caption); }
+.home-outbox-notice-actions { display: flex; align-items: center; gap: var(--space-tight); flex-shrink: 0; }
+.home-outbox-btn { appearance: none; display: inline-flex; align-items: center; justify-content: center; height: var(--h-inline); min-height: var(--h-inline); padding: 0 var(--space-inline); border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--bg-elevated); color: var(--text-primary); font-family: var(--font-sans); font-size: var(--font-caption); font-weight: 500; line-height: var(--line-caption); cursor: default; transition: background-color var(--fast) var(--ease-out); }
+.home-outbox-btn:hover:not(:disabled) { background: var(--bg-hover); }
+.home-outbox-btn:disabled { opacity: 0.45; cursor: default; }
+.home-outbox-btn--danger { color: var(--status-danger); }
+.home-outbox-btn--danger:hover:not(:disabled) { background: var(--status-danger-tint); }
 .composer-saved-draft { align-self: flex-start; height: var(--h-compact); min-height: var(--h-compact); padding: 0 var(--space-inline); font-size: var(--font-caption); line-height: var(--line-caption); }

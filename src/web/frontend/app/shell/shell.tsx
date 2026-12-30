@@ -1,25 +1,27 @@
 import { Popover } from "@heroui/react";
 import {
 	ChevronDown,
-	CircleUserRound,
+	CircleAlert,
 	History,
 	LayoutDashboard,
-	MessageSquareWarning,
+	LogOut,
+	MessageSquare,
 	Monitor,
 	Moon,
 	PanelLeft,
-	Power,
 	Search,
 	Settings,
 	SquarePen,
 	Sun,
 	SunMoon,
+	TriangleAlert,
 	User,
 	X,
 } from "lucide-react";
 import {
 	type CSSProperties,
 	Fragment,
+	type KeyboardEvent as ReactKeyboardEvent,
 	useCallback,
 	useEffect,
 	useLayoutEffect,
@@ -38,12 +40,13 @@ import {
 	setOutboxImageMeta,
 	setOutboxImagePreviews,
 } from "../composer/draft-images";
-import { UserMessage } from "../conversation/user-message";
+import { EDIT_OUTGOING_EVENT } from "../conversation/outgoing-message";
 import { apiJson, type ProviderStatus, sessionPath } from "../data/api";
 import { presentError } from "../data/error-presenter";
 import { enterEventStreamStandby } from "../data/event-stream";
+import type { OutgoingMessage } from "../data/message-outbox";
 import { attachTelemetryHints } from "../data/telemetry-hints";
-import { outgoingFor, useMessageOutbox } from "../data/use-message-outbox";
+import { messageOutbox, outgoingFor, useMessageOutbox } from "../data/use-message-outbox";
 import { updateCachedWebSettings, useWebSettings } from "../data/web-settings-store";
 import {
 	type ContentSearchMatch,
@@ -58,6 +61,7 @@ import { extractActiveSessionId } from "../palette/palette-model";
 import { BlueHour } from "./blue-hour";
 import { ExitDialog } from "./exit-dialog";
 import { handleTextFieldVerticalArrow } from "./input-shortcuts";
+import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "./kbd-focus";
 import { usePanelDismiss } from "./panel-dismiss";
 import { sampleSessions } from "./sample-sessions";
 import { cleanSearchSnippet, matchQuery } from "./search-matcher";
@@ -492,10 +496,26 @@ export function Sidebar({
 	const teamRequiresLogin = team?.requiresLogin || cstoaAccount?.requiresLogin;
 	const footerRowRef = useRef<HTMLDivElement>(null);
 	const accountOpenerRef = useRef<HTMLButtonElement | null>(null);
+	const accountMenuRef = useRef<HTMLDivElement>(null);
+	const accountMenuItemRefs = useRef<Map<string, HTMLElement>>(new Map());
+	const kbdStyle = useKeyboardFocusStyle();
+	const [accountMenuKbdActive, setAccountMenuKbdActive] = useState(false);
+	const [accountMenuActiveId, setAccountMenuActiveId] = useState<string | null>(null);
+	const clearAccountMenuKbd = useCallback(() => setAccountMenuKbdActive(false), []);
+	usePointerMutex(accountMenuOpen && accountMenuKbdActive, clearAccountMenuKbd);
+	const registerAccountMenuItem = useCallback(
+		(id: string) => (node: HTMLElement | null) => {
+			if (node) accountMenuItemRefs.current.set(id, node);
+			else accountMenuItemRefs.current.delete(id);
+		},
+		[],
+	);
 	const closeAccountMenuOnly = useCallback((restoreFocus = false) => {
 		const hadFocusInside =
 			typeof document !== "undefined" && Boolean(document.activeElement?.closest(".sidebar-account-popover"));
 		setAccountMenuOpen(false);
+		setAccountMenuKbdActive(false);
+		setAccountMenuActiveId(null);
 		if (restoreFocus || hadFocusInside) {
 			requestAnimationFrame(() => accountOpenerRef.current?.focus({ preventScroll: true }));
 		}
@@ -503,6 +523,8 @@ export function Sidebar({
 	usePanelDismiss(accountMenuOpen, () => closeAccountMenuOnly(true), footerRowRef);
 	function closeAccountMenu() {
 		setAccountMenuOpen(false);
+		setAccountMenuKbdActive(false);
+		setAccountMenuActiveId(null);
 		onNavigate?.();
 	}
 	function toggleAccountMenu(opener: HTMLButtonElement | null) {
@@ -510,8 +532,37 @@ export function Sidebar({
 		setAccountMenuOpen((open) => {
 			const next = !open;
 			if (next) void refreshCstoaAccount();
+			else {
+				setAccountMenuKbdActive(false);
+				setAccountMenuActiveId(null);
+			}
 			return next;
 		});
+	}
+	function handleAccountMenuKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
+		if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+		if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+		const container = accountMenuRef.current;
+		if (!container) return;
+		const items = Array.from(
+			container.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled):not([aria-disabled="true"])'),
+		);
+		if (!items.length) return;
+		event.preventDefault();
+		event.stopPropagation();
+		const activeEl = document.activeElement as HTMLElement | null;
+		const curIdx = activeEl ? items.indexOf(activeEl) : -1;
+		let nextIdx = 0;
+		if (event.key === "Home") nextIdx = 0;
+		else if (event.key === "End") nextIdx = items.length - 1;
+		else if (event.key === "ArrowDown") nextIdx = curIdx < 0 ? 0 : (curIdx + 1) % items.length;
+		else nextIdx = curIdx <= 0 ? items.length - 1 : curIdx - 1;
+		const nextItem = items[nextIdx];
+		if (!nextItem) return;
+		const key = nextItem.dataset.menuId ?? null;
+		setAccountMenuKbdActive(true);
+		setAccountMenuActiveId(key);
+		nextItem.focus({ preventScroll: true });
 	}
 	const [previewTheme, setPreviewTheme] = useState<Theme>(currentTheme);
 	const topRef = useRef<HTMLDivElement>(null);
@@ -664,22 +715,22 @@ export function Sidebar({
 							<button
 								ref={collapseButtonRef}
 								type="button"
-								className="btn-icon sidebar-icon"
+								className="btn-icon sm-28 sidebar-icon"
 								aria-label="收起侧栏"
 								onClick={onCollapse}
 							>
-								<PanelLeft size={18} aria-hidden="true" />
+								<PanelLeft size={16} aria-hidden="true" />
 							</button>
 						</ActionTooltip>
 						<ActionTooltip label="新建对话" placement="bottom">
 							<Link
-								className={`btn-icon sidebar-new ${!management.managing && location.pathname === "/" ? "is-home" : ""}`}
+								className={`btn-icon sm-28 sidebar-new ${!management.managing && location.pathname === "/" ? "is-home" : ""}`}
 								to={homeHref}
 								aria-label="新建对话"
 								viewTransition
 								onClick={onNavigate}
 							>
-								<SquarePen size={18} aria-hidden="true" />
+								<SquarePen size={16} aria-hidden="true" />
 							</Link>
 						</ActionTooltip>
 					</div>
@@ -929,7 +980,7 @@ export function Sidebar({
 											/>
 										))}
 										{!sessions.length && (state.stage || preview) && (
-											<p className="sidebar-empty">暂无会话</p>
+											<p className="sidebar-empty">暂无历史会话</p>
 										)}
 									</div>
 								</div>
@@ -962,20 +1013,18 @@ export function Sidebar({
 						</span>
 						<span className="sidebar-account-label cjk">{accountDisplayName}</span>
 					</button>
-					<ActionTooltip label="设置" placement="top">
-						<Link
-							to={preview ? "/settings?preview=1" : "/settings"}
-							viewTransition
+					<ActionTooltip label="账号与设置菜单" placement="top">
+						<button
+							type="button"
 							className="btn-icon sidebar-settings-btn sidebar-account-trigger"
-							aria-label="打开设置"
-							data-active={location.pathname.startsWith("/settings") || undefined}
-							onClick={() => {
-								setAccountMenuOpen(false);
-								onNavigate?.();
-							}}
+							aria-label="账号与设置菜单"
+							aria-haspopup="menu"
+							aria-expanded={accountMenuOpen}
+							data-active={accountMenuOpen || location.pathname.startsWith("/settings") || undefined}
+							onClick={(event) => toggleAccountMenu(event.currentTarget)}
 						>
 							<Settings size={18} aria-hidden="true" />
-						</Link>
+						</button>
 					</ActionTooltip>
 				</div>
 				<Popover.Content
@@ -989,115 +1038,174 @@ export function Sidebar({
 						void refreshCstoaAccount();
 					}}
 					triggerRef={footerRowRef}
-					placement="top start"
-					offset={8}
+					placement="right bottom"
+					offset={20}
 					containerPadding={16}
 					className="tier-2-glass tier-2-menu sidebar-account-popover"
 				>
-					<Popover.Dialog aria-label="账号菜单" className="tier-2-menu-list sidebar-account-menu">
-						{(() => {
-							const showIdentity = Boolean(cstoaSummary || preview);
-							const identityText = preview
-								? "示例账号 · 设计预览"
-								: cstoaAccount?.signedIn
-									? [cstoaAccount.profile.name, cstoaAccount.profile.studentId].filter(Boolean).join(" · ") ||
-										cstoaSummary?.identity
-									: cstoaSummary?.identity;
-							const ThemeIcon = theme === "light" ? Sun : theme === "dark" ? Moon : SunMoon;
-							const signedInActive = teamSignedIn && !teamRequiresLogin;
-							return (
-								<>
-									{showIdentity && identityText && (
-										<>
-											<div className="sidebar-account-identity">
-												<strong title={identityText}>{identityText}</strong>
-											</div>
-											<hr className="menu-sep" />
-										</>
-									)}
-									{signedInActive ? (
+					<Popover.Dialog aria-label="账号与设置菜单" className="tier-2-menu-list">
+						<div
+							ref={accountMenuRef}
+							role="menu"
+							aria-label="账号与设置菜单"
+							className="tier-2-menu-list sidebar-account-menu"
+							data-kbd-active={accountMenuKbdActive ? "true" : undefined}
+							onKeyDown={handleAccountMenuKeyDown}
+						>
+							{(() => {
+								const showIdentity = Boolean(cstoaSummary || preview);
+								const identityText = preview
+									? "示例账号 · 设计预览"
+									: cstoaAccount?.signedIn
+										? [cstoaAccount.profile.name, cstoaAccount.profile.studentId]
+												.filter(Boolean)
+												.join(" · ") || cstoaSummary?.identity
+										: cstoaSummary?.identity;
+								const ThemeIcon = theme === "light" ? Sun : theme === "dark" ? Moon : SunMoon;
+								const signedInActive = teamSignedIn && !teamRequiresLogin;
+								return (
+									<>
+										{showIdentity && identityText && (
+											<>
+												<div className="sidebar-account-identity">
+													<strong title={identityText}>{identityText}</strong>
+												</div>
+												<hr className="menu-sep" />
+											</>
+										)}
+										{signedInActive ? (
+											<Link
+												ref={registerAccountMenuItem("account")}
+												role="menuitem"
+												data-menu-id="account"
+												className="menu-row"
+												to="/account"
+												data-active={location.pathname === "/account" || undefined}
+												aria-current={location.pathname === "/account" ? "page" : undefined}
+												viewTransition
+												onFocus={() => setAccountMenuActiveId("account")}
+												onClick={closeAccountMenu}
+											>
+												<User size={16} aria-hidden="true" />
+												<span className="cjk">账号信息</span>
+											</Link>
+										) : (
+											<Link
+												ref={registerAccountMenuItem("account")}
+												role="menuitem"
+												data-menu-id="account"
+												className="menu-row"
+												to={loginPath("cstoa", "oauth", "/account")}
+												data-active={location.pathname === "/account" || undefined}
+												viewTransition={location.pathname.endsWith("/export")}
+												onFocus={() => setAccountMenuActiveId("account")}
+												onClick={closeAccountMenu}
+											>
+												<User size={16} aria-hidden="true" />
+												<span className="cjk">{teamRequiresLogin ? "重新登录 CSTOA" : "登录 CSTOA"}</span>
+											</Link>
+										)}
 										<Link
+											ref={registerAccountMenuItem("settings")}
+											role="menuitem"
+											data-menu-id="settings"
 											className="menu-row"
-											to="/account"
-											data-active={location.pathname === "/account" || undefined}
-											aria-current={location.pathname === "/account" ? "page" : undefined}
+											to={preview ? "/settings?preview=1" : "/settings"}
+											data-active={location.pathname.startsWith("/settings") || undefined}
+											aria-current={location.pathname.startsWith("/settings") ? "page" : undefined}
 											viewTransition
+											onFocus={() => setAccountMenuActiveId("settings")}
 											onClick={closeAccountMenu}
 										>
-											<CircleUserRound size={16} aria-hidden="true" />
-											<span className="cjk">账号信息</span>
+											<Settings size={16} aria-hidden="true" />
+											<span className="cjk">设置</span>
 										</Link>
-									) : (
-										<Link
-											className="menu-row"
-											to={loginPath("cstoa", "oauth", "/account")}
-											data-active={location.pathname === "/account" || undefined}
-											viewTransition={location.pathname.endsWith("/export")}
-											onClick={closeAccountMenu}
-										>
-											<CircleUserRound size={16} aria-hidden="true" />
-											<span className="cjk">{teamRequiresLogin ? "重新登录 CSTOA" : "登录 CSTOA"}</span>
-										</Link>
-									)}
-									<button
-										type="button"
-										className="menu-row"
-										aria-disabled={accountWorking || undefined}
-										aria-label={`主题，当前${themeLabels[theme]}，切换为${themeLabels[nextTheme[theme]]}`}
-										onClick={() => {
-											if (accountWorking) return;
-											void changeTheme();
-										}}
-									>
-										<ThemeIcon size={16} aria-hidden="true" />
-										<span className="cjk">主题</span>
-										<small className="menu-row-suffix">{themeLabels[theme]}</small>
-									</button>
-									<a
-										className="menu-row"
-										href="https://github.com/SCAU-Computer-Serving-Team/cst-pilot/issues/new"
-										onClick={closeAccountMenu}
-										target="_blank"
-										rel="noopener noreferrer"
-									>
-										<MessageSquareWarning size={16} aria-hidden="true" />
-										<span className="cjk">反馈问题</span>
-									</a>
-									<hr className="menu-sep" />
-									{state.desktopAttached ? (
 										<button
+											ref={registerAccountMenuItem("theme")}
+											role="menuitem"
+											data-menu-id="theme"
 											type="button"
 											className="menu-row"
 											aria-disabled={accountWorking || undefined}
+											aria-label={`主题，当前${themeLabels[theme]}，切换为${themeLabels[nextTheme[theme]]}`}
+											onFocus={() => setAccountMenuActiveId("theme")}
 											onClick={() => {
 												if (accountWorking) return;
-												void returnToDesktop();
+												void changeTheme();
 											}}
 										>
-											<Monitor size={16} aria-hidden="true" />
-											<span className="cjk">返回桌面端</span>
+											<ThemeIcon size={16} aria-hidden="true" />
+											<span className="cjk">主题</span>
+											<small className="menu-row-suffix">{themeLabels[theme]}</small>
 										</button>
-									) : (
-										<button
-											type="button"
-											className="menu-row danger"
-											onClick={() => {
-												setAccountMenuOpen(false);
-												setExitOpen(true);
-											}}
+										<a
+											ref={registerAccountMenuItem("feedback")}
+											role="menuitem"
+											data-menu-id="feedback"
+											className="menu-row"
+											href="https://github.com/SCAU-Computer-Serving-Team/cst-pilot/issues/new"
+											onFocus={() => setAccountMenuActiveId("feedback")}
+											onClick={closeAccountMenu}
+											target="_blank"
+											rel="noopener noreferrer"
 										>
-											<Power size={16} aria-hidden="true" />
-											<span className="cjk">退出 CST Pilot</span>
-										</button>
-									)}
-									{accountError && (
-										<p role="alert" className="sidebar-error">
-											{accountError}
-										</p>
-									)}
-								</>
-							);
-						})()}
+											<MessageSquare size={16} aria-hidden="true" />
+											<span className="cjk">反馈问题</span>
+										</a>
+										<hr className="menu-sep" />
+										{state.desktopAttached ? (
+											<button
+												ref={registerAccountMenuItem("desktop")}
+												role="menuitem"
+												data-menu-id="desktop"
+												type="button"
+												className="menu-row"
+												aria-disabled={accountWorking || undefined}
+												onFocus={() => setAccountMenuActiveId("desktop")}
+												onClick={() => {
+													if (accountWorking) return;
+													void returnToDesktop();
+												}}
+											>
+												<Monitor size={16} aria-hidden="true" />
+												<span className="cjk">返回桌面端</span>
+											</button>
+										) : (
+											<button
+												ref={registerAccountMenuItem("exit")}
+												role="menuitem"
+												data-menu-id="exit"
+												type="button"
+												className="menu-row danger"
+												onFocus={() => setAccountMenuActiveId("exit")}
+												onClick={() => {
+													setAccountMenuOpen(false);
+													setAccountMenuKbdActive(false);
+													setAccountMenuActiveId(null);
+													setExitOpen(true);
+												}}
+											>
+												<LogOut size={16} aria-hidden="true" />
+												<span className="cjk">退出 CST Pilot</span>
+											</button>
+										)}
+										{accountError && (
+											<p role="alert" className="sidebar-error">
+												{accountError}
+											</p>
+										)}
+										<KbdFocusOverlay
+											containerRef={accountMenuRef}
+											itemRefs={accountMenuItemRefs}
+											targetId={accountMenuOpen && accountMenuKbdActive ? accountMenuActiveId : null}
+											style={kbdStyle}
+											tone={accountMenuActiveId === "exit" ? "danger" : "neutral"}
+											railPlacement="inside"
+										/>
+									</>
+								);
+							})()}
+						</div>
 					</Popover.Dialog>
 				</Popover.Content>
 			</div>
@@ -1127,6 +1235,74 @@ export function BrandArcs() {
 				strokeWidth="3.5"
 			/>
 		</svg>
+	);
+}
+
+function HomeOutboxNotice({ item }: { item: OutgoingMessage }) {
+	const [busy, setBusy] = useState(false);
+	const box = messageOutbox();
+	const isUncertain = item.state === "unknown";
+	const formatted = item.error ? presentError(item.error, { input: true }) : null;
+	const statusText = formatted
+		? formatted.description
+			? `${formatted.title}：${formatted.description}`
+			: formatted.title
+		: isUncertain
+			? "发送结果待确认，请核对会话后再操作。"
+			: "新建会话失败，请重试、取回编辑或移除。";
+	async function run(action: () => Promise<void> | void) {
+		if (busy) return;
+		setBusy(true);
+		try {
+			await action();
+		} finally {
+			setBusy(false);
+		}
+	}
+	return (
+		<output className="home-outbox-notice" data-state={item.state}>
+			<div className="home-outbox-notice-copy">
+				{isUncertain ? (
+					<TriangleAlert size={14} className="home-outbox-icon home-outbox-icon--warning" aria-hidden="true" />
+				) : (
+					<CircleAlert size={14} className="home-outbox-icon home-outbox-icon--danger" aria-hidden="true" />
+				)}
+				<span className="home-outbox-notice-text" title={statusText}>
+					{statusText}
+				</span>
+			</div>
+			<div className="home-outbox-notice-actions">
+				<button
+					type="button"
+					className="home-outbox-btn"
+					disabled={busy}
+					onClick={() => void run(() => (isUncertain ? box.check(item.id) : box.retry(item.id)))}
+				>
+					<span className="cjk">{isUncertain ? "核对" : "重试"}</span>
+				</button>
+				{!isUncertain && (
+					<button
+						type="button"
+						className="home-outbox-btn"
+						disabled={busy}
+						onClick={() => {
+							if (busy) return;
+							window.dispatchEvent(new CustomEvent(EDIT_OUTGOING_EVENT, { detail: item.id }));
+						}}
+					>
+						<span className="cjk">编辑</span>
+					</button>
+				)}
+				<button
+					type="button"
+					className="home-outbox-btn home-outbox-btn--danger"
+					disabled={busy}
+					onClick={() => void run(() => box.remove(item.id))}
+				>
+					<span className="cjk">移除</span>
+				</button>
+			</div>
+		</output>
 	);
 }
 
@@ -1168,23 +1344,14 @@ export function HomeSurface({
 					<BrandArcs />
 					<h1>我该如何协助您？</h1>
 				</div>
+				<Composer home onSend={preview || paused ? undefined : send} />
 				{!!outgoing.length && (
 					<section className="home-outgoing" aria-label="待发送消息">
 						{outgoing.map((item) => (
-							<UserMessage
-								key={item.id}
-								outgoing={item}
-								message={{
-									role: "user",
-									content: item.text,
-									timestamp: item.createdAt,
-									clientMessageId: item.id,
-								}}
-							/>
+							<HomeOutboxNotice key={item.id} item={item} />
 						))}
 					</section>
 				)}
-				<Composer home onSend={preview || paused ? undefined : send} />
 			</div>
 			<span className="home-footnote">@cst-pilot</span>
 		</main>

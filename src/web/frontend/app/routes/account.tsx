@@ -1,4 +1,4 @@
-import { ArrowLeft, CircleUserRound } from "lucide-react";
+import { ArrowLeft, User } from "lucide-react";
 import { useEffect } from "react";
 import { useNavigate } from "react-router";
 import { AccountView } from "../account/account-view";
@@ -61,13 +61,13 @@ export default function Account() {
 				</div>
 				<div className="subpage-header-center">
 					<div className="subpage-header-title">
-						<CircleUserRound size={16} aria-hidden="true" />
+						<User size={16} aria-hidden="true" />
 						<h1>账号信息</h1>
 					</div>
 				</div>
 				<div className="subpage-header-right" aria-hidden="true" />
 			</header>
-			<AccountView {...state} onRetry={() => void state.refresh(true)} onLogout={() => void state.logout()} />
+			<AccountView {...state} onRetry={() => void state.refresh(true)} onLogout={() => state.logout()} />
 		</main>
 	);
 }

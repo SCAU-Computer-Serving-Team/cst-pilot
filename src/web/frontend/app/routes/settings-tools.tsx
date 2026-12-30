@@ -358,7 +358,11 @@ export default function ToolsSettings() {
 					: "未配置";
 
 		return (
-			<div key={`subpage-${subpage}`} className="settings-subpage-enter" data-settings-subpage="true">
+			<div
+				key={`subpage-${subpage}`}
+				className="settings-subpage-enter settings-tools-subpage"
+				data-settings-subpage="true"
+			>
 				<div className="settings-subpage-head">
 					<button ref={backButtonRef} type="button" className="settings-back" onClick={closeSubpage}>
 						<ArrowLeft size={14} aria-hidden="true" />
@@ -480,7 +484,7 @@ export default function ToolsSettings() {
 									</span>
 								)}
 							</div>
-							<div className="settings-section-actions">
+							<div className="settings-section-actions settings-tools-key-actions">
 								<button
 									type="button"
 									className="settings-inline-action"
@@ -509,7 +513,7 @@ export default function ToolsSettings() {
 								{hasSavedKey && (
 									<button
 										type="button"
-										className="settings-inline-action settings-inline-action--danger"
+										className="settings-inline-action"
 										aria-disabled={busy || undefined}
 										onClick={(event) => {
 											if (busy) return;
@@ -545,8 +549,8 @@ export default function ToolsSettings() {
 								</div>
 							</header>
 							<div className="settings-custom-fields">
-								<div className="settings-flat-row" style={{ opacity: effectiveExaHasKey ? 1 : 0.45 }}>
-									<div className="settings-row-copy">
+								<div className="settings-flat-row">
+									<div className="settings-row-copy" style={{ opacity: effectiveExaHasKey ? 1 : 0.45 }}>
 										<span>启用深度检索</span>
 										<span className="settings-description">允许调用 Exa 深度检索模式</span>
 									</div>

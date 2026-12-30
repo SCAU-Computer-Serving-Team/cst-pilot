@@ -2,7 +2,7 @@ import { ChevronRight } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import type { SessionTotalsSummary } from "../data/insights-api";
-import { fmtCostInline } from "../insights/format";
+import { fmtCostParts } from "../insights/format";
 import { usePanelDismiss } from "../shell/panel-dismiss";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
 import { buildContextBreakdownSegments, formatContextCapacityText } from "./context-spring";
@@ -18,6 +18,7 @@ export function ContextMeter({
 	cacheHitRate,
 	sessionTotals,
 	provider,
+	openSignal = 0,
 	onOpen,
 }: {
 	sessionId?: string;
@@ -25,6 +26,7 @@ export function ContextMeter({
 	cacheHitRate: number | null;
 	sessionTotals?: SessionTotalsSummary | null;
 	provider: string;
+	openSignal?: number;
 	onOpen?: () => void;
 }) {
 	const rawPercent = Math.max(0, Math.min(100, usage?.percent ?? 0));
@@ -51,6 +53,11 @@ export function ContextMeter({
 	const estimated = usage?.source === "estimated";
 	const barWarn = (animated.percent ?? 0) >= 85;
 	const ringWarn = rawPercent >= 85;
+	useEffect(() => {
+		if (!openSignal) return;
+		setDismissed(false);
+		setPinned(true);
+	}, [openSignal]);
 	useEffect(() => {
 		if (open) onOpen?.();
 	}, [open, onOpen]);
@@ -239,7 +246,12 @@ export function ContextMeter({
 				<span className="context-row context-row--sub">
 					<span className="context-label">API 计费</span>
 					<span className="context-value context-value--strong">
-						{sessionTotals ? fmtCostInline(sessionTotals.apiCost) : "—"}
+						{sessionTotals
+							? (() => {
+									const { primary, secondary } = fmtCostParts(sessionTotals.apiCost);
+									return secondary ? `${primary} · ${secondary}` : primary;
+								})()
+							: "—"}
 					</span>
 				</span>
 				{showCstoaPoints && (

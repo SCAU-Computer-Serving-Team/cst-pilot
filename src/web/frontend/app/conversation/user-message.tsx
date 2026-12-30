@@ -25,8 +25,8 @@ const BUBBLE_MIN_CONTENT_W = 40;
 const BUBBLE_MAX_W = 640;
 const BUBBLE_GAP = 8;
 const BUBBLE_LINE_H = 24;
-const BUBBLE_IMAGE_W = 120;
-const BUBBLE_IMAGE_H = 88;
+const BUBBLE_IMAGE_W = 88;
+const BUBBLE_IMAGE_H = 68;
 
 /** 乐观气泡与正式气泡共享组件和 key；确认只更新内容，不重新播放入场。 */
 export function UserMessage({

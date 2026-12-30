@@ -638,7 +638,7 @@ export const EvolutionChart = memo(function EvolutionChart({ evolution, mode, dn
 	}
 
 	return (
-		<div className="ci-evo-wrap">
+		<div className="ci-evo-wrap" data-mode={mode}>
 			<div className="ci-y-evo" data-mode={mode}>
 				{mode === "total" ? (
 					<>
@@ -665,6 +665,7 @@ export const EvolutionChart = memo(function EvolutionChart({ evolution, mode, dn
 						<div
 							ref={evoStageRef}
 							className="ci-evo-bars"
+							data-mode={mode}
 							style={evolution.length > 64 ? { gap: "2px" } : undefined}
 							data-has-hover={hoverEvoIdx !== null ? "true" : undefined}
 							data-scrub={hoverEvoScrub ? "true" : undefined}
@@ -673,12 +674,12 @@ export const EvolutionChart = memo(function EvolutionChart({ evolution, mode, dn
 							onPointerLeave={clearEvoHover}
 						>
 							<div className="ci-evo-grid" data-show={mode === "delta" ? "true" : "false"} aria-hidden="true">
-								<span style={{ top: "24px" }} />
-								<span style={{ top: "54.25px" }} />
-								<span style={{ top: "114.75px" }} />
-								<span style={{ top: "145px" }} />
+								<span style={{ top: "16px" }} />
+								<span style={{ top: "49.5px" }} />
+								<span style={{ top: "116.5px" }} />
+								<span style={{ top: "150px" }} />
 							</div>
-							<div className="ci-zero-line" data-show={mode === "delta" ? "true" : "false"} />
+							<div className="ci-zero-line" data-mode={mode} data-show={mode === "delta" ? "true" : "false"} />
 							{evolution.map((step, idx) => {
 								const isLast = idx === evolution.length - 1;
 								const isNeg = step.deltaTokens < 0;
@@ -697,7 +698,7 @@ export const EvolutionChart = memo(function EvolutionChart({ evolution, mode, dn
 									const topPx = 121 - hPx;
 									clipPath =
 										hPx > 0
-											? `inset(${topPx}px 0px 0px 0px round 2px 2px 0px 0px)`
+											? `inset(${topPx}px 0px 0px 0px round 3px 3px 0px 0px)`
 											: "inset(121px 0px 0px 0px)";
 									barBg = step.isCompaction
 										? "var(--insight-cat-summary)"
@@ -709,27 +710,27 @@ export const EvolutionChart = memo(function EvolutionChart({ evolution, mode, dn
 									isCompactTone = step.isCompaction;
 								} else if (isNeg) {
 									const denom = Math.max(1, evoMaxNegDelta);
-									const hPx = Math.max(4, Math.round((Math.abs(step.deltaTokens) / denom) * 42));
-									clipPath = `inset(60.5px 0px ${Math.max(0, 60.5 - hPx)}px 0px round 0px 0px 2px 2px)`;
+									const hPx = Math.max(4, Math.round((Math.abs(step.deltaTokens) / denom) * 62));
+									clipPath = `inset(84px 0px ${Math.max(0, 172 - (84 + hPx))}px 0px round 0px 0px 3px 3px)`;
 									barBg = step.isCompaction ? "var(--insight-cat-summary)" : "var(--insight-reserve-compact)";
-									valTop = 36.5;
+									valTop = 61;
 									valText = fmtDeltaTokens(step.deltaTokens);
 									isCompactTone = true;
 									if (step.isCompaction) {
-										compactTagTop = 60.5 + hPx + 3;
+										compactTagTop = Math.min(172 - 20, 84 + hPx + 4);
 									}
 								} else if (step.deltaTokens > 0) {
 									const denom = Math.max(1, evoMaxPosDelta);
-									const hPx = Math.max(4, Math.round((step.deltaTokens / denom) * 56));
-									const topPx = Math.max(0, 60.5 - hPx);
-									clipPath = `inset(${topPx}px 0px 60.5px 0px round 2px 2px 0px 0px)`;
-									barBg = buildDeltaBarGradient(idx, topPx, 60.5, evolution, dna, breakdown);
-									valTop = topPx - 24;
+									const hPx = Math.max(4, Math.round((step.deltaTokens / denom) * 62));
+									const topPx = Math.max(0, 83 - hPx);
+									clipPath = `inset(${topPx}px 0px 89px 0px round 3px 3px 0px 0px)`;
+									barBg = buildDeltaBarGradient(idx, topPx, 83, evolution, dna, breakdown);
+									valTop = Math.max(0, topPx - 20);
 									valText = fmtDeltaTokens(step.deltaTokens);
 								} else {
-									clipPath = "inset(60.5px 0px 60.5px 0px)";
+									clipPath = "inset(83px 0px 89px 0px)";
 									barBg = "var(--insight-bar-2)";
-									valTop = 36.5;
+									valTop = 61;
 									valText = "0";
 								}
 

@@ -271,15 +271,6 @@ export default function CaptureSettings() {
 				</div>
 			)}
 
-			{unelevated && (
-				<output className="settings-capture-alert settings-capture-alert--info">
-					<div className="settings-capture-alert-copy">
-						<TriangleAlert size={14} aria-hidden="true" />
-						<span>当前处于普通权限模式，无法直接捕获管理员权限窗口（如任务管理器、设备管理器）。</span>
-					</div>
-				</output>
-			)}
-
 			<section className="settings-section" aria-label="截图与热键">
 				<header>
 					<div className="settings-section-title-row">
@@ -289,12 +280,19 @@ export default function CaptureSettings() {
 				<div className="settings-flat-list">
 					<div className="settings-flat-row">
 						<div className="settings-row-copy">
-							<span>启用全局截图热键</span>
-							<span className="settings-description">在任意应用内一键框选或快速截图</span>
+							<span>全局截图快捷键</span>
+							{unelevated ? (
+								<span className="settings-description settings-description--warn">
+									<TriangleAlert size={14} aria-hidden="true" />
+									当前以普通权限降级运行，仅支持捕获非管理员窗口
+								</span>
+							) : (
+								<span className="settings-description">启动时生效，退出后自动释放</span>
+							)}
 						</div>
 						<SettingsSwitch
 							buttonRef={registerControl("enabled")}
-							label="启用全局截图热键"
+							label="全局截图快捷键"
 							checked={cap.enabled}
 							disabled={captureDisabled}
 							busy={busy || captureState.loading}
@@ -362,14 +360,14 @@ export default function CaptureSettings() {
 					</div>
 					<div className="settings-flat-row">
 						<div className="settings-row-copy">
-							<span>快速截图并采集环境</span>
+							<span>快速截图并收集环境</span>
 							{quickConflict ? (
 								<span className="settings-description settings-description--warn">
 									<TriangleAlert size={14} aria-hidden="true" />
 									{quickConflict}
 								</span>
 							) : (
-								<span className="settings-description">无弹窗静默截取并附带前台窗口信息，便于 AI 排障</span>
+								<span className="settings-description">直接截屏并粘贴到输入框，不打断当前操作</span>
 							)}
 						</div>
 						<div className="settings-hotkey-control">
@@ -419,10 +417,10 @@ export default function CaptureSettings() {
 					</div>
 					<div className="settings-flat-row">
 						<div className="settings-row-copy">
-							<span>快截默认范围</span>
+							<span>快速截图范围</span>
 						</div>
 						<SettingsSegment
-							label="快截默认范围"
+							label="快速截图范围"
 							value={cap.quickScope ?? "cursorMonitor"}
 							items={QUICK_SCOPE_ITEMS}
 							busy={busy || captureState.loading}

@@ -24,6 +24,7 @@ export function AssistantContent({
 	deprecatedRunbooks,
 	onRunbookExecution,
 	firstProcessLabel = "已完成",
+	durationMs = 0,
 	autoRetry = null,
 	nowMs,
 	format,
@@ -40,6 +41,7 @@ export function AssistantContent({
 	deprecatedRunbooks?: Record<string, string | undefined>;
 	onRunbookExecution?: (execution: RunbookExecution) => void;
 	firstProcessLabel?: string;
+	durationMs?: number;
 	autoRetry?: AutoRetryState | null;
 	nowMs?: number;
 	format?: TranscriptFormat;
@@ -151,14 +153,16 @@ export function AssistantContent({
 					);
 				}
 				if (index === 0 && hideWaitingRow) return null;
-				if (index === 0 && !live && errors.length > 0 && !finalText.trim() && segment.parts.length === 0) {
+				if (
+					index === 0 &&
+					!format &&
+					!live &&
+					segment.parts.length === 0 &&
+					(durationMs === 0 || errors.length > 0)
+				) {
 					return null;
 				}
-				const resolvedFirstLabel =
-					!live && errors.length > 0 && !finalText.trim() && firstProcessLabel === "已完成"
-						? "请求失败"
-						: firstProcessLabel;
-				const label = index === 0 ? resolvedFirstLabel : processSegmentLabel(segment.parts, resultsByTurn, live);
+				const label = index === 0 ? firstProcessLabel : processSegmentLabel(segment.parts, resultsByTurn, live);
 				const segmentHasLocate = Boolean(
 					(locateToolCallId &&
 						segment.parts.some(

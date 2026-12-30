@@ -183,7 +183,7 @@ export function ExitDialog({ onClose }: { onClose: () => void }) {
 							onFocus={() => actionNav.onButtonFocus("confirm")}
 							onClick={() => void confirm()}
 						>
-							<span className="cjk">{busy ? "正在退出…" : hasTasks ? "停止任务并退出" : "退出程序"}</span>
+							<span className="cjk">{busy ? "正在退出…" : "退出"}</span>
 						</button>
 						<KbdFocusOverlay
 							containerRef={actionNav.containerRef}

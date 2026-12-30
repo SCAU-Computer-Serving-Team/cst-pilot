@@ -2,7 +2,6 @@ import {
 	Archive,
 	Check,
 	ChevronRight,
-	CircleAlert,
 	CircleCheck,
 	CircleHelp,
 	CircleX,
@@ -15,7 +14,7 @@ import {
 	Play,
 	ShieldAlert,
 	Square,
-	SquareTerminal,
+	TriangleAlert,
 } from "lucide-react";
 import { type ReactNode, type RefObject, useEffect, useRef } from "react";
 import { RunningCorner, RunningLight } from "../conversation/running-light";
@@ -112,7 +111,7 @@ function riskTierPlainLabel(level: string): string {
 	if (lower === "safe" || lower === "安全") return "安全";
 	if (lower === "low" || lower === "低风险" || lower === "较安全") return "较安全";
 	if (lower === "confirm" || lower === "需确认" || lower === "需人工确认") return "需确认";
-	return level || "安全";
+	return "安全";
 }
 
 function formatRunbookDuration(durationMs: number, startedAt: string, isRunning: boolean, nowMs: number): string {
@@ -168,17 +167,27 @@ function RunbookOrbitBorder({ boxRef }: { boxRef: RefObject<HTMLDivElement | nul
 		let visible = false;
 		let disposed = false;
 		let perim = 0;
-		const rects = Array.from(svg.querySelectorAll("rect"));
+		let topLen = 0;
+		const glowRects = Array.from(svg.querySelectorAll("rect[data-glow]"));
+		const trailRects = Array.from(svg.querySelectorAll("rect[data-trail]"));
 		const canAnimate = () => !disposed && visible && !document.hidden && !mq.matches;
 		const paint = () => {
 			if (!perim) return;
 			const { head, span } = fluentOrbitWindow(phase);
-			const arcLen = Math.min(perim * 0.45, Math.max(48, perim * span));
-			const headDist = head * perim;
-			const segLen = arcLen / rects.length + 0.8;
+			const arcLen = Math.min(260, Math.min(perim * 0.45, Math.max(48, perim * span)));
+			const headDist = topLen * 0.5 + head * perim;
+			const glowLen = arcLen * 0.22;
+			const glowStart = headDist - glowLen;
+			const glowOffset = -(((glowStart % perim) + perim) % perim);
+			const glowPattern = `${glowLen.toFixed(2)} ${perim.toFixed(2)}`;
+			for (const rect of glowRects) {
+				rect.setAttribute("stroke-dasharray", glowPattern);
+				rect.setAttribute("stroke-dashoffset", glowOffset.toFixed(2));
+			}
+			const segLen = arcLen / trailRects.length + 0.8;
 			const pattern = `${segLen.toFixed(2)} ${perim.toFixed(2)}`;
-			for (const [index, rect] of rects.entries()) {
-				const segStart = headDist - (1 - index / rects.length) * arcLen;
+			for (const [index, rect] of trailRects.entries()) {
+				const segStart = headDist - (1 - index / trailRects.length) * arcLen;
 				const offset = -(((segStart % perim) + perim) % perim);
 				rect.setAttribute("stroke-dasharray", pattern);
 				rect.setAttribute("stroke-dashoffset", offset.toFixed(2));
@@ -189,16 +198,21 @@ function RunbookOrbitBorder({ boxRef }: { boxRef: RefObject<HTMLDivElement | nul
 			const h = box.clientHeight + 2;
 			if (w < 8 || h < 8) {
 				perim = 0;
+				topLen = 0;
 				return;
 			}
-			const r = 4.0;
-			perim = 2 * Math.max(0, w - 2 * r - 1) + 2 * Math.max(0, h - 2 * r - 1) + 2 * Math.PI * r;
+			const rw = Math.max(1, w - 1.5);
+			const rh = Math.max(1, h - 1.5);
+			const r = Math.max(0, Math.min(3.5, rw * 0.5, rh * 0.5));
+			topLen = Math.max(0, rw - 2 * r);
+			const sideLen = Math.max(0, rh - 2 * r);
+			perim = 2 * topLen + 2 * sideLen + 2 * Math.PI * r;
 			svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
-			const rw = String(Math.max(1, w - 1.5));
-			const rh = String(Math.max(1, h - 1.5));
-			for (const rect of rects) {
-				rect.setAttribute("width", rw);
-				rect.setAttribute("height", rh);
+			const rwStr = String(rw);
+			const rhStr = String(rh);
+			for (const rect of [...glowRects, ...trailRects]) {
+				rect.setAttribute("width", rwStr);
+				rect.setAttribute("height", rhStr);
 			}
 			paint();
 		};
@@ -255,9 +269,36 @@ function RunbookOrbitBorder({ boxRef }: { boxRef: RefObject<HTMLDivElement | nul
 
 	return (
 		<svg ref={svgRef} className="rb-orbit-svg" aria-hidden="true">
+			<rect
+				data-glow="true"
+				x="0.75"
+				y="0.75"
+				rx="3.5"
+				ry="3.5"
+				strokeDasharray="0 1000"
+				strokeLinecap="round"
+				strokeWidth="5"
+				stroke="var(--text-primary)"
+				fill="none"
+				opacity="0.08"
+			/>
+			<rect
+				data-glow="true"
+				x="0.75"
+				y="0.75"
+				rx="3.5"
+				ry="3.5"
+				strokeDasharray="0 1000"
+				strokeLinecap="round"
+				strokeWidth="3"
+				stroke="var(--text-primary)"
+				fill="none"
+				opacity="0.18"
+			/>
 			{orbitSlices.map(({ index, opacity }) => (
 				<rect
 					key={index}
+					data-trail="true"
 					x="0.75"
 					y="0.75"
 					rx="3.5"
@@ -268,30 +309,10 @@ function RunbookOrbitBorder({ boxRef }: { boxRef: RefObject<HTMLDivElement | nul
 					stroke="var(--text-primary)"
 					fill="none"
 					opacity={opacity}
-					className={index >= orbitSlices.length - 2 ? "rb-orbit-head-glow" : undefined}
 				/>
 			))}
 		</svg>
 	);
-}
-
-function RunbookCommandStateIcon({ stepState }: { stepState: RunbookVisualState }) {
-	if (stepState === "running") {
-		return <LoaderCircle size={14} className="rb-cmd-state-ico rb-exec-ico--running" aria-hidden="true" />;
-	}
-	if (stepState === "succeeded") {
-		return <CircleCheck size={14} className="rb-cmd-state-ico rb-exec-ico--succeeded" aria-hidden="true" />;
-	}
-	if (stepState === "failed") {
-		return <CircleX size={14} className="rb-cmd-state-ico rb-exec-ico--failed" aria-hidden="true" />;
-	}
-	if (stepState === "blocked") {
-		return <ShieldAlert size={14} className="rb-cmd-state-ico rb-exec-ico--blocked" aria-hidden="true" />;
-	}
-	if (stepState === "confirming") {
-		return <CircleHelp size={14} className="rb-cmd-state-ico rb-cmd-state-ico--confirming" aria-hidden="true" />;
-	}
-	return null;
 }
 
 function RunbookCommandLine({
@@ -309,7 +330,6 @@ function RunbookCommandLine({
 	return (
 		<div ref={boxRef} className="special-tool-command-line" data-step-state={stepState}>
 			{runningOrbit && <RunbookOrbitBorder boxRef={boxRef} />}
-			<RunbookCommandStateIcon stepState={stepState} />
 			<code>{command}</code>
 			{children}
 		</div>
@@ -363,8 +383,6 @@ export function RunbookCard({
 		cancelRun,
 		openFile,
 		exportAndOpen,
-		openShell,
-		shellBusy,
 	} = useRunbookCard({ view, call, sessionId, entryId, runbookExecutions, onRunbookExecution, format });
 	const serverElevated = useServerElevated();
 	const resolvedElevated = view.elevated ?? serverElevated;
@@ -400,7 +418,8 @@ export function RunbookCard({
 		headerSummary = "已废弃";
 	} else if (view.status === "error") {
 		headerStatus = "error";
-		headerSummary = "生成失败";
+		headerSummary = "已安全拦截";
+		headerBlockedIcon = true;
 	} else if (view.status === "running" || view.status === "pending") {
 		headerStatus = view.status;
 		headerSummary = "生成中";
@@ -501,11 +520,27 @@ export function RunbookCard({
 			<header className="special-tool-heading">
 				<FileTerminal size={18} aria-hidden="true" />
 				<h3>{view.title || "修复命令清单"}</h3>
-				<output className="special-tool-status" key={`${headerStatus}-${headerSummary}`}>
+				<output
+					className="special-tool-status"
+					data-running-phase={
+						headerStatus === "running" || headerStatus === "pending"
+							? runningCount > 0
+								? "step"
+								: "card"
+							: undefined
+					}
+					key={`${headerStatus}-${headerSummary}`}
+				>
 					{isDeprecated ? (
 						<Archive size={12} className="special-tool-state rb-deprecated-state" aria-hidden="true" />
 					) : headerBlockedIcon ? (
 						<ShieldAlert size={12} className="special-tool-state special-tool-state--error" aria-hidden="true" />
+					) : headerStatus === "running" || headerStatus === "pending" ? (
+						<LoaderCircle
+							size={12}
+							className="special-tool-state special-tool-state--running"
+							aria-hidden="true"
+						/>
 					) : (
 						<StateIcon status={headerStatus} />
 					)}
@@ -515,7 +550,7 @@ export function RunbookCard({
 			{view.status === "success" && (
 				<div className="special-tool-runbook-meta">
 					<span>{riskTierPlainLabel(view.level)}</span>
-					<span>{view.count ?? view.commands.length} 条命令</span>
+					<span>{view.commands.length} 条命令</span>
 					{modeText && <span>{modeText}</span>}
 				</div>
 			)}
@@ -624,64 +659,138 @@ export function RunbookCard({
 							>
 								{!format && (
 									<div className="rb-cmd-actions">
-										<RunbookStepLeftAction
-											command={command.command}
-											isPs={isPs && !view.legacyEngine}
-											index={index}
-											buttonRef={(el) => {
-												if (el) {
-													leftBtnRefs.current.set(index, el);
-													kbdItemRefs.current.set(`left-${index}`, el);
-												} else {
-													leftBtnRefs.current.delete(index);
-													kbdItemRefs.current.delete(`left-${index}`);
-												}
-											}}
-										/>
-										{isPs && !isDeprecated && (
-											<ActionTooltip
-												label={isConfirming ? "待下方确认" : isRunning ? "中止运行" : playTitle}
-											>
+										{isConfirming ? (
+											<>
+												<button
+													ref={(el) => {
+														if (el) {
+															leftBtnRefs.current.set(index, el);
+															kbdItemRefs.current.set(`confirm-cancel-${index}`, el);
+														} else {
+															leftBtnRefs.current.delete(index);
+															kbdItemRefs.current.delete(`confirm-cancel-${index}`);
+														}
+													}}
+													type="button"
+													className="tier-1-btn-outline rb-confirm-btn cjk"
+													data-rb-kbd-id={`confirm-cancel-${index}`}
+													data-rb-kbd-tone="neutral"
+													data-rb-kbd-rail="bottom"
+													aria-label="取消确认"
+													onKeyDown={(event) => {
+														if (
+															event.key === "ArrowRight" &&
+															!event.altKey &&
+															!event.ctrlKey &&
+															!event.metaKey
+														) {
+															event.preventDefault();
+															focusKbdControl(
+																`confirm-run-${index}`,
+																playBtnRefs.current.get(index),
+																"accent",
+																"bottom",
+															);
+														}
+													}}
+													onClick={() => cancelConfirm(index, true)}
+												>
+													取消
+												</button>
 												<button
 													ref={(el) => {
 														if (el) {
 															playBtnRefs.current.set(index, el);
-															kbdItemRefs.current.set(`right-${index}`, el);
+															kbdItemRefs.current.set(`confirm-run-${index}`, el);
 														} else {
 															playBtnRefs.current.delete(index);
-															kbdItemRefs.current.delete(`right-${index}`);
+															kbdItemRefs.current.delete(`confirm-run-${index}`);
 														}
 													}}
 													type="button"
-													data-rb-kbd-id={`right-${index}`}
-													data-rb-kbd-tone={isConfirming ? "accent" : "neutral"}
+													className="tier-1-btn-danger solid-danger rb-confirm-btn rb-confirm-btn--run cjk"
+													data-rb-kbd-id={`confirm-run-${index}`}
+													data-rb-kbd-tone="accent"
 													data-rb-kbd-rail="bottom"
-													className={`btn-icon rb-action-btn ${
-														isRunning ? "rb-action-btn--stop" : "rb-action-btn--play"
-													}`}
-													aria-label={
-														isConfirming ? "等待下方确认运行" : isRunning ? "中止运行中的命令" : playTitle
-													}
-													disabled={
-														Boolean(pendingStep[index]) ||
-														isConfirming ||
-														(!(isRunning && exec) && !canExecute)
-													}
-													onClick={() => {
-														if (isRunning && exec) void cancelRun(exec.runId);
-														else if (requiresConfirm) openConfirm(index);
-														else void runStep(index, false);
+													aria-label="确认运行此命令"
+													disabled={Boolean(pendingStep[index])}
+													onKeyDown={(event) => {
+														if (
+															event.key === "ArrowLeft" &&
+															!event.altKey &&
+															!event.ctrlKey &&
+															!event.metaKey
+														) {
+															event.preventDefault();
+															focusKbdControl(
+																`confirm-cancel-${index}`,
+																leftBtnRefs.current.get(index),
+																"neutral",
+																"bottom",
+															);
+														}
 													}}
+													onClick={() => void runStep(index, true)}
 												>
-													<TriIconSwap
-														active={isRunning ? "stop" : "play"}
-														items={[
-															{ key: "play", icon: <Play size={16} aria-hidden="true" /> },
-															{ key: "stop", icon: <Square size={16} aria-hidden="true" /> },
-														]}
-													/>
+													确认运行
 												</button>
-											</ActionTooltip>
+											</>
+										) : (
+											<>
+												<RunbookStepLeftAction
+													command={command.command}
+													isPs={isPs && !view.legacyEngine}
+													index={index}
+													buttonRef={(el) => {
+														if (el) {
+															leftBtnRefs.current.set(index, el);
+															kbdItemRefs.current.set(`left-${index}`, el);
+														} else {
+															leftBtnRefs.current.delete(index);
+															kbdItemRefs.current.delete(`left-${index}`);
+														}
+													}}
+												/>
+												{isPs && !isDeprecated && (
+													<ActionTooltip label={isRunning ? "中止运行" : playTitle}>
+														<button
+															ref={(el) => {
+																if (el) {
+																	playBtnRefs.current.set(index, el);
+																	kbdItemRefs.current.set(`right-${index}`, el);
+																} else {
+																	playBtnRefs.current.delete(index);
+																	kbdItemRefs.current.delete(`right-${index}`);
+																}
+															}}
+															type="button"
+															data-rb-kbd-id={`right-${index}`}
+															data-rb-kbd-tone="neutral"
+															data-rb-kbd-rail="bottom"
+															className={`btn-icon rb-action-btn ${
+																isRunning ? "rb-action-btn--stop" : "rb-action-btn--play"
+															}`}
+															aria-label={isRunning ? "中止运行中的命令" : playTitle}
+															disabled={
+																Boolean(pendingStep[index]) || (!(isRunning && exec) && !canExecute)
+															}
+															onClick={() => {
+																if (isRunning && exec) void cancelRun(exec.runId);
+																else if (requiresConfirm) openConfirm(index);
+																else void runStep(index, false);
+															}}
+														>
+															<TriIconSwap
+																active={isRunning ? "stop" : "play"}
+																items={[
+																	{ key: "play", icon: <Play size={16} aria-hidden="true" /> },
+																	{ key: "stop", icon: <Square size={14} aria-hidden="true" /> },
+																]}
+															/>
+														</button>
+													</ActionTooltip>
+												)}
+											</>
 										)}
 									</div>
 								)}
@@ -696,72 +805,6 @@ export function RunbookCard({
 										>
 											<CircleHelp size={14} aria-hidden="true" />
 											<span>此命令有不可逆的影响，请确认是否选择运行</span>
-											{isConfirming && (
-												<div className="rb-confirm-actions">
-													<button
-														ref={(el) => {
-															if (el) {
-																leftBtnRefs.current.set(index, el);
-																kbdItemRefs.current.set(`confirm-cancel-${index}`, el);
-															} else {
-																leftBtnRefs.current.delete(index);
-																kbdItemRefs.current.delete(`confirm-cancel-${index}`);
-															}
-														}}
-														type="button"
-														className="tier-1-btn-outline rb-confirm-btn cjk"
-														data-rb-kbd-id={`confirm-cancel-${index}`}
-														data-rb-kbd-tone="neutral"
-														data-rb-kbd-rail="bottom"
-														onKeyDown={(event) => {
-															if (
-																event.key === "ArrowRight" &&
-																!event.altKey &&
-																!event.ctrlKey &&
-																!event.metaKey
-															) {
-																event.preventDefault();
-																const runEl = cardRef.current?.querySelector<HTMLElement>(
-																	`[data-rb-kbd-id="confirm-run-${index}"]`,
-																);
-																if (runEl) {
-																	focusKbdControl(`confirm-run-${index}`, runEl, "danger", "bottom");
-																}
-															}
-														}}
-														onClick={() => cancelConfirm(index, true)}
-													>
-														取消
-													</button>
-													<button
-														type="button"
-														className="tier-1-btn-danger solid-danger rb-confirm-btn cjk"
-														data-rb-kbd-id={`confirm-run-${index}`}
-														data-rb-kbd-tone="danger"
-														data-rb-kbd-rail="bottom"
-														disabled={Boolean(pendingStep[index])}
-														onKeyDown={(event) => {
-															if (
-																event.key === "ArrowLeft" &&
-																!event.altKey &&
-																!event.ctrlKey &&
-																!event.metaKey
-															) {
-																event.preventDefault();
-																focusKbdControl(
-																	`confirm-cancel-${index}`,
-																	leftBtnRefs.current.get(index),
-																	"neutral",
-																	"bottom",
-																);
-															}
-														}}
-														onClick={() => void runStep(index, true)}
-													>
-														确认运行
-													</button>
-												</div>
-											)}
 										</div>
 									</div>
 								</div>
@@ -882,7 +925,7 @@ export function RunbookCard({
 																<CopyButton
 																	value={exec.output}
 																	label={`复制第 ${index + 1} 条命令输出`}
-																	compact
+																	size="sm-28"
 																/>
 															</div>
 														)}
@@ -917,14 +960,21 @@ export function RunbookCard({
 					);
 				})}
 			</ol>
-			<output className={feedback ? "special-tool-feedback" : "visually-hidden"}>{feedback}</output>
-			{(view.status === "error" || view.status === "unknown" || view.status === "degraded") &&
-				view.errors.length > 0 && (
-					<p className="special-tool-result-error">
-						<CircleAlert size={14} aria-hidden="true" />
-						<span>{view.errors[0]}</span>
-					</p>
-				)}
+			<output className="visually-hidden">{feedback}</output>
+			{view.errors.map((err, errIdx) => (
+				<p
+					className="special-tool-result-error"
+					data-danger={view.status === "error" ? "true" : undefined}
+					key={`${errIdx}-${err}`}
+				>
+					{view.status === "error" ? (
+						<ShieldAlert size={14} aria-hidden="true" />
+					) : (
+						<TriangleAlert size={14} aria-hidden="true" />
+					)}
+					<span>{err}</span>
+				</p>
+			))}
 			<footer className="special-tool-footer">
 				{isDeprecated ? (
 					<small className="rb-deprecated-reason" title={view.deprecatedReason}>
@@ -951,22 +1001,6 @@ export function RunbookCard({
 								<FileText size={14} aria-hidden="true" />
 								<span>{busy ? (delivery ? "打开中" : "导出中") : footerFileLabel}</span>
 								<ExternalLink size={12} aria-hidden="true" />
-							</button>
-							<button
-								ref={(el) => {
-									if (el) kbdItemRefs.current.set("footer-shell", el);
-									else kbdItemRefs.current.delete("footer-shell");
-								}}
-								type="button"
-								className="special-tool-footer-action special-tool-footer-action--subtle"
-								data-rb-kbd-id="footer-shell"
-								data-rb-kbd-tone="neutral"
-								data-rb-kbd-rail="bottom"
-								disabled={shellBusy}
-								onClick={() => void openShell()}
-							>
-								<SquareTerminal size={14} aria-hidden="true" />
-								<span>{shellBusy ? "启动中" : "打开内置 Pwsh 7 终端"}</span>
 							</button>
 						</div>
 					)

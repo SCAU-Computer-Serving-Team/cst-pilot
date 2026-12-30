@@ -5,6 +5,30 @@ import { type BitLockerSnapshot, normalizeRecoveryPassword, type PendingBitLocke
 import { IconSwap } from "../shell/icon-swap";
 import { conversionLabel, lockLabel } from "./special-tool-data";
 
+/** 按 6 位一组自动插入连字符，退格清理尾随连字符并拒绝非数字非连字符输入。 */
+function formatRecoveryPasswordInput(prev: string, nextRaw: string): { value: string; error: string } {
+	const trimmed = nextRaw.trim();
+	if (/^\d{48}$/.test(trimmed)) {
+		return { value: normalizeRecoveryPassword(trimmed), error: "" };
+	}
+	if (/[^0-9-]/.test(nextRaw)) {
+		return { value: prev, error: "仅允许输入数字与连字符。" };
+	}
+	if (nextRaw.length < prev.length) {
+		const digits = nextRaw.replace(/-/g, "").slice(0, 48);
+		return { value: digits.replace(/(\d{6})(?=\d)/g, "$1-"), error: "" };
+	}
+	if (nextRaw === `${prev}-`) {
+		const digits = prev.replace(/-/g, "");
+		if (digits.length > 0 && digits.length < 48 && digits.length % 6 === 0) {
+			return { value: nextRaw, error: "" };
+		}
+		return { value: prev, error: "" };
+	}
+	const digits = nextRaw.replace(/-/g, "").slice(0, 48);
+	return { value: digits.replace(/(\d{6})(?=\d)/g, "$1-"), error: "" };
+}
+
 export function BitLockerInput({ id, request, onDone }: { id: string; request: PendingBitLocker; onDone: () => void }) {
 	const [password, setPassword] = useState("");
 	const [show, setShow] = useState(false);
@@ -152,7 +176,8 @@ export function BitLockerInput({ id, request, onDone }: { id: string; request: P
 							type={show ? "text" : "password"}
 							autoComplete="off"
 							spellCheck={false}
-							placeholder="••••••-••••••-••••••-••••••-••••••-••••••-••••••-••••••"
+							maxLength={55}
+							placeholder="输入 48 位数字恢复密码（自动添加连字符）"
 							value={password}
 							disabled={busy || uncertain || !seconds}
 							aria-invalid={!!error}
@@ -160,9 +185,9 @@ export function BitLockerInput({ id, request, onDone }: { id: string; request: P
 							onCopy={(e) => e.preventDefault()}
 							onCut={(e) => e.preventDefault()}
 							onChange={(e) => {
-								const raw = e.target.value;
-								setPassword(/^\d{48}$/.test(raw.trim()) ? normalizeRecoveryPassword(raw) : raw);
-								if (error) setError("");
+								const formatted = formatRecoveryPasswordInput(password, e.target.value);
+								setPassword(formatted.value);
+								setError(formatted.error);
 							}}
 						/>
 						<button
@@ -231,12 +256,15 @@ export function BitLockerInput({ id, request, onDone }: { id: string; request: P
 								? "确认解锁"
 								: "解锁"}
 				</button>
-				<small className={!seconds ? "special-tool-expired-tag" : undefined}>
+				<small
+					className={!seconds ? "special-tool-expired-tag" : undefined}
+					data-expiring={seconds > 0 && seconds <= 30 ? "true" : undefined}
+				>
 					{seconds
 						? `剩余 ${Math.floor(seconds / 60)
 								.toString()
 								.padStart(2, "0")}:${(seconds % 60).toString().padStart(2, "0")}`
-						: "已过期"}
+						: "请求已过期"}
 				</small>
 			</div>
 			{request.kind === "password" && (

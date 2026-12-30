@@ -253,13 +253,8 @@ export function DateRangePicker({ value, onChange, loading = false }: DateRangeP
 	};
 
 	const handleReset = () => {
-		setDraftFrom("");
-		setDraftTo("");
-		setFromText("");
-		setToText("");
-		setUntilNow(true);
-		onChange({ from: null, to: null, date: null });
-		closePopover();
+		const defaultPreset = PRESETS.find((p) => p.key === "30d") ?? PRESETS[0];
+		applyPreset(defaultPreset);
 	};
 
 	const triggerParts = fmtRangeTriggerParts(value.from, value.to, value.date);
@@ -406,7 +401,7 @@ export function DateRangePicker({ value, onChange, loading = false }: DateRangeP
 							className="ci-date-input"
 							aria-label="结束日期"
 							placeholder="YYYY/MM/DD"
-							value={untilNow ? "" : toText}
+							value={untilNow ? fmtDateSlash(today) : toText}
 							disabled={untilNow}
 							onChange={(ev) => {
 								const raw = ev.target.value;

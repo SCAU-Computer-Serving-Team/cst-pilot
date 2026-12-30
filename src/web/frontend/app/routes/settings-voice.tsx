@@ -1,4 +1,4 @@
-import { Check, ChevronDown, TriangleAlert } from "lucide-react";
+import { Check, ChevronDown, Download, TriangleAlert } from "lucide-react";
 import { type FocusEvent as ReactFocusEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { apiJson } from "../data/api";
 import { cachedSetting, patchSetting, updateVoicePackage, voicePackageRevision } from "../data/settings-resource-cache";
@@ -40,12 +40,12 @@ const TRIGGER_MODE_ITEMS = [
 ] as const;
 
 const METER_BARS = [
-	{ id: "m0", height: 5 },
+	{ id: "m0", height: 4 },
 	{ id: "m1", height: 8 },
-	{ id: "m2", height: 11 },
-	{ id: "m3", height: 14 },
-	{ id: "m4", height: 11 },
-	{ id: "m5", height: 8 },
+	{ id: "m2", height: 12 },
+	{ id: "m3", height: 9 },
+	{ id: "m4", height: 6 },
+	{ id: "m5", height: 4 },
 ] as const;
 
 export default function VoiceSettings() {
@@ -463,7 +463,7 @@ export default function VoiceSettings() {
 	const pkgState = pkg.state;
 	const isCustomHotkey = settings.hotkey.trim().toLowerCase() !== "ralt";
 
-	let statusDesc = "未安装 · 约 140 MB";
+	let statusDesc = "约 140 MB";
 	let isErrorState = false;
 	let progressRatio: number | null = null;
 	if (pkgState === "checking") {
@@ -485,14 +485,15 @@ export default function VoiceSettings() {
 			isErrorState = true;
 			statusDesc = pkg.message.trim();
 		} else {
-			const ver = pkg.installedVersion || "已安装";
-			const sizePart = pkg.installedBytes ? ` · ${Math.round(pkg.installedBytes / 1_048_576)} MB` : "";
+			const ver = pkg.installedVersion || "";
+			const sizePart = pkg.installedBytes ? `${Math.round(pkg.installedBytes / 1_048_576)} MB` : "";
+			const metaParts = [ver, sizePart].filter(Boolean).join(" · ");
 			const updPart = pkg.updateAvailable
 				? pkg.availableVersion
-					? ` · 发现新版本 ${pkg.availableVersion}`
-					: " · 发现新版本"
+					? `发现新版本 ${pkg.availableVersion}`
+					: "发现新版本"
 				: "";
-			statusDesc = `已安装 ${ver}${sizePart}${updPart}`;
+			statusDesc = [metaParts, updPart].filter(Boolean).join(" · ");
 		}
 	} else if (pkgState === "error") {
 		isErrorState = true;
@@ -561,11 +562,19 @@ export default function VoiceSettings() {
 						<div className="settings-row-copy">
 							<span className="settings-voice-pkg-title">
 								<span className="settings-voice-dot" data-state={pkgState} aria-hidden="true" />
-								<span>离线语音输入包</span>
+								<span>
+									{pkgState === "ready"
+										? "已安装并就绪"
+										: pkgState === "uninstalled" || pkgState === "error"
+											? "尚未安装语音输入包"
+											: "离线语音输入包"}
+								</span>
 							</span>
-							<span className={`settings-description${isErrorState ? " settings-description--warn" : ""}`}>
-								{statusDesc}
-							</span>
+							{statusDesc && (
+								<span className={`settings-description${isErrorState ? " settings-description--warn" : ""}`}>
+									{statusDesc}
+								</span>
+							)}
 							{progressRatio !== null && (
 								<div className="settings-voice-progress" aria-hidden="true">
 									<div
@@ -588,7 +597,8 @@ export default function VoiceSettings() {
 										void runPackageAction("/api/voice/package/install", "POST");
 									}}
 								>
-									{pkgState === "error" ? "重试下载" : "下载语音包"}
+									<Download size={16} aria-hidden="true" />
+									{pkgState === "error" ? "重试下载" : "下载并安装"}
 								</button>
 							)}
 							{(pkgState === "checking" || pkgState === "verifying") && (
@@ -628,7 +638,7 @@ export default function VoiceSettings() {
 										className={
 											pkg.updateAvailable
 												? "tier-1-btn-primary settings-voice-primary-btn"
-												: "settings-btn-subtle"
+												: "tier-1-btn-outline"
 										}
 										disabled={pkgBusy}
 										{...controlFocusProps("voice-pkg-primary")}
@@ -654,7 +664,7 @@ export default function VoiceSettings() {
 									<button
 										ref={registerControl("voice-pkg-remove")}
 										type="button"
-										className={`tier-1-btn-danger${removeArmed ? " solid-danger" : ""}`}
+										className={`settings-inline-action settings-inline-action--danger settings-voice-remove-btn${removeArmed ? " is-armed" : ""}`}
 										disabled={pkgBusy}
 										{...controlFocusProps("voice-pkg-remove")}
 										onClick={(event) => {
@@ -678,10 +688,7 @@ export default function VoiceSettings() {
 				</div>
 			</SettingsSection>
 
-			<SettingsSection title="使用方式">
-				{!installed && (
-					<p className="settings-description settings-voice-hint">安装离线语音输入包后即可配置以下选项</p>
-				)}
+			<SettingsSection title="使用方式" summary={!installed ? "安装语音包后可启用" : undefined}>
 				<div className="settings-flat-list" data-disabled-section={!installed || undefined}>
 					<div className="settings-flat-row">
 						<div className="settings-row-copy">
@@ -724,16 +731,18 @@ export default function VoiceSettings() {
 							)}
 						</div>
 						<div className="settings-voice-mic-control">
-							<div className="settings-voice-meter" aria-hidden="true">
-								{METER_BARS.map((bar, idx) => (
-									<span
-										key={bar.id}
-										className="settings-voice-meter-bar"
-										data-active={idx < activeBars || undefined}
-										style={{ height: `${bar.height}px` }}
-									/>
-								))}
-							</div>
+							{installed && (
+								<div className="settings-voice-meter" aria-hidden="true">
+									{METER_BARS.map((bar, idx) => (
+										<span
+											key={bar.id}
+											className="settings-voice-meter-bar"
+											data-active={idx < activeBars || undefined}
+											style={{ height: `${bar.height}px` }}
+										/>
+									))}
+								</div>
+							)}
 							<div
 								className="settings-format-dropdown"
 								ref={micMenuRef}
@@ -845,6 +854,29 @@ export default function VoiceSettings() {
 												</button>
 											);
 										})}
+										<div className="settings-voice-menu-divider" aria-hidden="true" />
+										<button
+											ref={(node) => {
+												if (node) micOptionRefs.current.set("__refresh__", node);
+												else micOptionRefs.current.delete("__refresh__");
+											}}
+											type="button"
+											role="option"
+											aria-selected={false}
+											data-option-key="__refresh__"
+											disabled={controlsDisabled || !micMenuOpen}
+											className="settings-format-option"
+											onFocus={() => setMicFocusedKey("__refresh__")}
+											onClick={() => {
+												setMicMenuOpen(false);
+												focusSettingsStop(micTriggerRef.current);
+												void refreshDevices();
+												feedback("已刷新麦克风列表");
+											}}
+										>
+											<span>刷新设备列表</span>
+											<span className="settings-voice-check-slot" aria-hidden="true" />
+										</button>
 										<KbdFocusOverlay
 											containerRef={micListRef}
 											itemRefs={micOptionRefs}
@@ -883,7 +915,21 @@ export default function VoiceSettings() {
 							>
 								{recordingHotkey ? "按下快捷键…（Esc 取消）" : formatVoiceHotkeyLabel(settings.hotkey)}
 							</button>
-							{isCustomHotkey && (
+							<button
+								ref={registerControl("voice-hotkey-change")}
+								type="button"
+								className={`settings-link-btn${recordingHotkey ? " settings-inline-action--accent" : ""}`}
+								disabled={controlsDisabled}
+								{...controlFocusProps("voice-hotkey-change")}
+								onClick={(event) => {
+									syncClickPointerState(event.detail);
+									if (!installed) return;
+									setRecordingHotkey((prev) => !prev);
+								}}
+							>
+								{recordingHotkey ? "取消" : "更改"}
+							</button>
+							{isCustomHotkey && !recordingHotkey && (
 								<button
 									ref={registerControl("voice-hotkey-reset")}
 									type="button"

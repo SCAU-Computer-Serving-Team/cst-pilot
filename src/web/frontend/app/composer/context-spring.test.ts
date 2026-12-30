@@ -65,9 +65,9 @@ test("上下文容量文案采用紧凑单位并在估算态附带 ~ 前缀与�
 	assert.equal(formatCompactTokens(1_048_576), "1.05M");
 
 	assert.equal(formatContextCapacityText(null, 131_072, null, false), "用量未知");
-	assert.equal(formatContextCapacityText(68_400, 256_000, 26.7, false), "68.4k / 256k (26.7%)");
-	assert.equal(formatContextCapacityText(24_180, 131_072, 18.44, false), "24.2k / 131k (18.4%)");
-	assert.equal(formatContextCapacityText(1_840, 131_072, 1.4, true), "~1.8k / 131k (~1.4%)");
+	assert.equal(formatContextCapacityText(68_400, 256_000, 26.7, false), "68.4k / 256k（26.7%）");
+	assert.equal(formatContextCapacityText(24_180, 131_072, 18.44, false), "24.2k / 131k（18.4%）");
+	assert.equal(formatContextCapacityText(1_840, 131_072, 1.4, true), "~1.8k / 131k（~1.4%）");
 });
 
 test("上下文堆叠条按真实非零字段正序动态着色，不硬造零值字段", () => {
@@ -88,10 +88,10 @@ test("上下文堆叠条按真实非零字段正序动态着色，不硬造零�
 	assert.deepEqual(
 		segments.map((seg) => [seg.key, seg.label, seg.pctLabel, seg.color]),
 		[
-			["system", "系统", "8%", "var(--context-cat-sys)"],
+			["system", "系统提示词", "8%", "var(--context-cat-sys)"],
 			["tool_definitions", "工具定义", "12%", "var(--context-cat-tool-def)"],
-			["skills", "技能", "4%", "var(--context-cat-skill)"],
-			["messages", "对话", "36%", "var(--context-cat-dialog)"],
+			["skills", "技能注入", "4%", "var(--context-cat-skill)"],
+			["messages", "对话消息", "36%", "var(--context-cat-dialog)"],
 			["tool_results", "工具结果", "40%", "var(--context-cat-tool-result)"],
 		],
 	);

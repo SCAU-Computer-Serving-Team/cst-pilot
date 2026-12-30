@@ -937,6 +937,7 @@ export function FloatingCaptureProvider({
 									<Plus size={14} aria-hidden="true" />
 								</button>
 							</ActionTooltip>
+							<span className="floating-capture-actions-sep" aria-hidden="true" />
 							<ActionTooltip label="关闭并删除">
 								<button
 									type="button"

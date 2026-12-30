@@ -504,4 +504,21 @@ test("tokenizeJsLines 跨行注释保持配色且流式追加时前序行偏移�
 		lines2.slice(0, 3).map((l) => l.offset),
 		lines1.map((l) => l.offset),
 	);
+
+	const opLines = tokenizeJsLines("const fn = (a, b) => (a || b) && (a | b);");
+	const operators = opLines[0]!.tokens.filter((t) => t.kind === "operator").map((t) => t.text);
+	assert.deepEqual(operators, ["=>", "||", "&&", "|", ";"]);
+});
+
+test("整机概览成功态统一显示已采集，BitLocker 空卷成功回包转未确认", () => {
+	const sysCall = call("sys");
+	const sysRes = result({ overview: { cpuTotalPct: 42, mem: { usedPct: 50, totalMB: 16384, usedMB: 8192 } } });
+	assert.equal(mapSpecialTool(sysCall, sysRes, true)?.summary, "已采集");
+	assert.equal(mapSpecialTool(sysCall, sysRes, false)?.summary, "已采集");
+
+	const blCall = call("bitlocker", { scope: "unlock", drive: "D:" });
+	const blEmpty = result({ bitlocker: { scope: "unlock", volumes: [] } });
+	const blView = mapSpecialTool(blCall, blEmpty, false);
+	assert.equal(blView?.status, "unknown");
+	assert.equal(blView?.summary, "结果未确认");
 });

@@ -1,4 +1,4 @@
-import { Brain, ChevronDown } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { AnimatedCollapse } from "../cards/animated-collapse";
 import { ToolGroup } from "../cards/tool-card";
@@ -52,10 +52,9 @@ function Thinking({
 				if (value) setOpened(true);
 			}}
 			heading={
-				<>
-					<Brain size={16} aria-hidden="true" />
-					<RunningLight active={live}>{`已思考${part.redacted ? " · 内容不可用" : ""}`}</RunningLight>
-				</>
+				<RunningLight active={live}>
+					{part.redacted ? "思考内容已按模型策略省略。" : live ? "正在思考" : "已思考"}
+				</RunningLight>
 			}
 		>
 			{opened && !part.redacted && (

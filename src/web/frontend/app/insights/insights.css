@@ -630,7 +630,7 @@
   background: var(--bg-surface);
   color: var(--text-secondary);
   font-family: inherit;
-  font-size: var(--font-caption);
+  font-size: var(--font-ui);
   line-height: 1;
   white-space: nowrap;
   cursor: default;
@@ -686,7 +686,8 @@
 .ci-cal-grid {
   display: grid;
   grid-template-columns: repeat(7, 1fr);
-  gap: 3px;
+  row-gap: 4px;
+  column-gap: 0;
   font-variant-numeric: tabular-nums;
 }
 
@@ -695,7 +696,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: var(--font-caption);
+  font-size: var(--font-ui);
   color: var(--text-muted);
 }
 
@@ -706,7 +707,7 @@
   background: transparent;
   color: var(--text-primary);
   font-family: inherit;
-  font-size: var(--font-caption);
+  font-size: var(--font-ui);
   cursor: default;
   transition:
     background-color calc(100ms * var(--motion-scale)) ease,
@@ -726,7 +727,7 @@
 .ci-cal-day[data-in-range="true"] {
   background: var(--accent-tint);
   color: var(--accent-ink);
-  border-radius: 2px;
+  border-radius: 0;
 }
 
 .ci-cal-day[data-edge="true"] {
@@ -757,7 +758,7 @@
   background: var(--bg-workspace);
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: var(--font-caption);
+  font-size: var(--font-ui);
   font-variant-numeric: tabular-nums;
   text-align: center;
   outline: none;
@@ -1157,6 +1158,11 @@
   min-width: 0;
 }
 
+.ci-evo-wrap[data-mode="delta"] {
+  height: auto;
+  min-height: 204px;
+}
+
 .ci-y-evo {
   display: flex;
   flex-direction: column;
@@ -1170,6 +1176,12 @@
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
+}
+
+.ci-y-evo[data-mode="delta"] {
+  height: 172px;
+  margin-top: 0;
+  padding: 8px 0;
 }
 
 .ci-evo-right {
@@ -1194,6 +1206,11 @@
   gap: 6px;
 }
 
+.ci-evo-bars[data-mode="delta"] {
+  height: 172px;
+  padding-top: 0;
+}
+
 .ci-evo-col {
   flex: 1;
   min-width: 4px;
@@ -1207,6 +1224,10 @@
   background: transparent;
   cursor: default;
   transition: opacity calc(120ms * var(--motion-scale)) ease;
+}
+
+.ci-evo-bars[data-mode="delta"] .ci-evo-col {
+  height: 172px;
 }
 
 .ci-evo-col:focus-visible {
@@ -1248,6 +1269,11 @@
   transition: clip-path var(--normal) var(--ease-out), background-color var(--fast) ease, opacity var(--fast) ease;
 }
 
+.ci-evo-bars[data-mode="delta"] .ci-evo-bar {
+  max-width: 36px;
+  height: 172px;
+}
+
 .ci-evo-bar[data-compaction-delta="true"] {
   opacity: 0.85;
 }
@@ -1276,9 +1302,6 @@
   position: absolute;
   left: 50%;
   top: 0;
-  padding: 1px 6px;
-  border-radius: var(--radius-control);
-  background: var(--insight-tint-warning);
   font-size: var(--font-caption);
   line-height: var(--line-caption);
   font-weight: 500;
@@ -1299,6 +1322,10 @@
   pointer-events: none;
   opacity: 0;
   transition: opacity var(--fast) var(--ease-out);
+}
+
+.ci-zero-line[data-mode="delta"] {
+  top: 83px;
 }
 
 .ci-zero-line[data-show="true"] {
@@ -1453,7 +1480,7 @@
 }
 
 .ci-dna-bar[data-expanded="true"] {
-  height: 18px;
+  height: 8px;
 }
 
 .ci-dna-head-left {
@@ -2234,69 +2261,53 @@
 .ci-dna-seq-list {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 0;
 }
 
 .ci-dna-seq-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 34px;
-  padding: 0 10px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-control);
-  background: var(--bg-workspace);
+  justify-content: space-between;
+  gap: var(--space-component);
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background: transparent;
   font-size: var(--font-ui);
-  line-height: 1.4286;
+  line-height: var(--line-ui);
   font-variant-numeric: tabular-nums;
-  transition: opacity calc(120ms * var(--motion-scale)) ease, border-color var(--fast) var(--ease-out);
+  transition: opacity calc(120ms * var(--motion-scale)) ease;
 }
 
-.ci-dna-seq-row[data-hot="true"] {
-  border-color: var(--border-strong);
-}
-
-.ci-dna-seq-idx {
-  width: 56px;
-  flex-shrink: 0;
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
+.ci-dna-seq-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-inline);
 }
 
 .ci-dna-seq-cat {
-  width: 96px;
   flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--text-secondary);
+  color: var(--text-primary);
   font-size: var(--font-ui);
   font-weight: 400;
   line-height: var(--line-ui);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .ci-dna-seq-preview {
   flex: 1;
   min-width: 0;
-  color: var(--text-primary);
+  color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.ci-dna-seq-step {
-  flex-shrink: 0;
-  color: var(--text-muted);
-  font-size: var(--font-caption);
-  line-height: var(--line-caption);
-  white-space: nowrap;
-}
-
 .ci-dna-seq-tok {
-  width: 52px;
   flex-shrink: 0;
   text-align: right;
   color: var(--text-secondary);

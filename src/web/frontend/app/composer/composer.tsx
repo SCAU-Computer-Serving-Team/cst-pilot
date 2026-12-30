@@ -1,5 +1,28 @@
 import { Button } from "@heroui/react";
-import { AlertTriangle, Check, Command, FileText, Layers, PencilLine, Sparkles, X } from "lucide-react";
+import {
+	Activity,
+	AlertTriangle,
+	Check,
+	FileClock,
+	FileCode,
+	FileDown,
+	FileTerminal,
+	FileText,
+	Folder,
+	FolderOpen,
+	GitBranch,
+	GitFork,
+	HardDrive,
+	Image as ImageIcon,
+	Layers,
+	Mic,
+	PencilLine,
+	Play,
+	Settings2,
+	Shield,
+	SquareTerminal,
+	X,
+} from "lucide-react";
 import { type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { ModelKeyDialog } from "../auth/model-key-dialog";
@@ -62,26 +85,115 @@ export type ComposerConfig = {
 	serialized: string;
 	skill?: string;
 };
-const FALLBACK_COMMANDS = ["/shell", "/compact", "/fork"] as const;
+const FALLBACK_COMMANDS = ["/shell", "/compact", "/context", "/tree", "/export", "/fork"] as const;
 const commandLabels: Record<string, string> = {
-	"/shell": "打开内置 Pwsh 7 终端",
-	"/compact": "压缩上下文",
-	"/fork": "派生当前会话",
-	"/tree": "打开分支树",
-	"/skill:bitlocker": "BitLocker 状态、解锁与解密",
-	"/skill:codemode": "只读脚本沙箱",
-	"/skill:disk": "磁盘容量、型号与健康",
-	"/skill:driver": "设备识别与驱动状态",
-	"/skill:eventlog": "崩溃、蓝屏与服务历史",
+	"/skill:disk": "分区容量、磁盘健康与目录空间排查",
+	"/skill:ls": "浏览指定目录结构与文件属性",
+	"/skill:sys": "整机硬件、处理器、内存、显卡与传感器采样",
+	"/skill:startup": "开机自启项、计划任务与第三方服务审查",
+	"/skill:eventlog": "系统与应用程序关键事件日志检索",
+	"/skill:driver": "异常设备、驱动版本与硬件连接排查",
 	"/skill:files": "查找文件和检索正文",
-	"/skill:ls": "目录索引与文件列表",
-	"/skill:pwsh": "只读内置 Pwsh 7 诊断与网络排障",
-	"/skill:runbook": "内置 Pwsh 7 修复命令清单",
-	"/skill:startup": "开机启动项",
-	"/skill:sys": "系统概览",
 	"/skill:web-search": "联网检索错误码与技术资料",
+	"/skill:runbook": "生成可审阅的内置 Pwsh 7 修复命令清单",
+	"/skill:bitlocker": "BitLocker 卷状态核查、解锁与关闭加密",
+	"/skill:codemode": "在只读脚本沙箱内并发排查与汇总结果",
+	"/skill:pwsh": "只读内置 Pwsh 7 诊断与网络排障",
+	"/shell": "打开内置 Pwsh 7 终端",
+	"/compact": "压缩当前会话上下文历史",
+	"/context": "查看当前会话的上下文容量与明细",
+	"/tree": "打开会话分支树视图",
+	"/export": "预览并导出当前会话",
+	"/fork": "从当前对话节点派生新会话",
 };
 const knownCommands = Object.keys(commandLabels);
+
+function slashItemIcon(command: string) {
+	const key = command.startsWith("/skill:") ? command.slice("/skill:".length) : command.slice(1);
+	switch (key) {
+		case "disk":
+			return HardDrive;
+		case "ls":
+			return FolderOpen;
+		case "sys":
+		case "context":
+			return Activity;
+		case "startup":
+			return Play;
+		case "eventlog":
+			return FileClock;
+		case "driver":
+			return Settings2;
+		case "pwsh":
+			return FileTerminal;
+		case "runbook":
+			return FileText;
+		case "shell":
+			return SquareTerminal;
+		case "bitlocker":
+			return Shield;
+		case "tree":
+			return GitBranch;
+		case "export":
+			return FileDown;
+		case "fork":
+			return GitFork;
+		default:
+			return Layers;
+	}
+}
+
+const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "ico", "avif"]);
+const CODE_EXTS = new Set([
+	"rs",
+	"ts",
+	"tsx",
+	"js",
+	"jsx",
+	"mjs",
+	"cjs",
+	"py",
+	"go",
+	"java",
+	"kt",
+	"c",
+	"h",
+	"cpp",
+	"hpp",
+	"cs",
+	"ps1",
+	"psm1",
+	"sh",
+	"bash",
+	"bat",
+	"cmd",
+	"json",
+	"jsonc",
+	"toml",
+	"yaml",
+	"yml",
+	"xml",
+	"html",
+	"css",
+	"scss",
+	"sql",
+	"glsl",
+	"hlsl",
+	"wgsl",
+	"lua",
+	"rb",
+	"php",
+	"swift",
+]);
+
+function filePathIcon(path: string) {
+	if (path.endsWith("/") || path.endsWith("\\")) return Folder;
+	const dot = path.lastIndexOf(".");
+	const ext = dot > 0 ? path.slice(dot + 1).toLowerCase() : "";
+	if (IMAGE_EXTS.has(ext)) return ImageIcon;
+	if (CODE_EXTS.has(ext)) return FileCode;
+	return FileText;
+}
 const COMPOSER_INPUT_MIN_H = 24;
 const COMPOSER_INPUT_MAX_H = 192;
 
@@ -148,7 +260,13 @@ export function Composer({
 	});
 	const shell = useWorkspaceShell();
 	const rawCommands = useCommands(FALLBACK_COMMANDS);
-	const commands = useMemo(() => rawCommands.filter((name) => name in commandLabels), [rawCommands]);
+	const commands = useMemo(() => {
+		const present = new Set(rawCommands.filter((name) => name in commandLabels));
+		present.add("/context");
+		present.add("/export");
+		return knownCommands.filter((name) => present.has(name));
+	}, [rawCommands]);
+	const [contextOpenSignal, setContextOpenSignal] = useState(0);
 	const [commandIndex, setCommandIndex] = useState(0);
 	const [suggestionsVisible, setSuggestionsVisible] = useState(true);
 	const [files, setFiles] = useState<{ path: string; dir: string }[]>([]);
@@ -165,10 +283,14 @@ export function Composer({
 	const fileListRef = useRef<HTMLFieldSetElement>(null);
 	const fileBodyRef = useRef<HTMLDivElement>(null);
 	const fileItemRefs = useRef<Map<string, HTMLElement>>(new Map());
-	const suggestions =
+	const rawSlashSuggestions =
 		chipCount === 0 && suggestionsVisible && /^\/[\w:-]*$/.test(text)
 			? commands.filter((item) => item.startsWith(text) && !(summaryTag && item === "/shell"))
 			: [];
+	const suggestions = [
+		...rawSlashSuggestions.filter((item) => item.startsWith("/skill:")),
+		...rawSlashSuggestions.filter((item) => !item.startsWith("/skill:")),
+	];
 	// `@` 文件引用：光标位于行尾的 @query 时列出项目文件。
 	const fileMatch = filesVisible ? /(?:^|\s)@([^\s@]*)$/.exec(text) : null;
 	const inputSlotRef = useRef<HTMLDivElement>(null);
@@ -326,7 +448,7 @@ export function Composer({
 			active = false;
 		};
 	}, [filesOpen, files.length, fileScope, sessionId]);
-	// 视图类命令（/tree、/fork）在补全面板里选中即执行，不折叠成标记，也不等回车。
+	// 视图类命令（/context、/export、/tree、/fork）在补全面板里选中即执行，不折叠成标记，也不等回车。
 	function selectCommand(name: string, activate = true) {
 		setSuggestionsVisible(false);
 		setCommandIndex(0);
@@ -334,7 +456,12 @@ export function Composer({
 			void submit(true);
 			return;
 		}
-		if (name === "/fork" || name === "/tree") {
+		if (name === "/context" && activate) {
+			renderEditor("");
+			setContextOpenSignal((value) => value + 1);
+			return;
+		}
+		if (name === "/export" || name === "/fork" || name === "/tree") {
 			if (!sessionId) {
 				renderEditor("");
 				setError("请先进入会话，再使用此命令。");
@@ -342,6 +469,7 @@ export function Composer({
 			}
 			renderEditor("");
 			if (name === "/tree") navigate(`/s/${sessionId}/tree`);
+			else if (name === "/export") navigate(`/s/${sessionId}/export`);
 			else onFork?.();
 			return;
 		}
@@ -561,6 +689,11 @@ export function Composer({
 		try {
 			if (intent === "open") {
 				await openPwshShell();
+			} else if (command === "/context") {
+				setContextOpenSignal((value) => value + 1);
+			} else if (command === "/export") {
+				if (!sessionId) throw new Error("请先进入会话，再使用此命令。");
+				navigate(`/s/${sessionId}/export`);
 			} else if (command === "/tree") {
 				if (!sessionId) throw new Error("请先进入会话，再使用此命令。");
 				navigate(`/s/${sessionId}/tree`);
@@ -959,7 +1092,9 @@ export function Composer({
 			{voice.missingPackOpen && (
 				<ConfirmDialog
 					title="未安装语音输入包"
-					description="离线语音识别需要先下载语音输入包（约 140 MB），下载并安全校验通过后即可本地使用。当前输入框内的草稿内容已保留。"
+					titleIcon={<Mic size={16} aria-hidden="true" />}
+					titleTone="warning"
+					description="下载离线语音包（约 140 MB）后即可使用语音输入，当前草稿会保留。"
 					confirmLabel="前往设置"
 					onCancel={() => voice.setMissingPackOpen(false)}
 					onConfirm={() => {
@@ -1237,35 +1372,46 @@ export function Composer({
 						aria-hidden={slashPresence.exiting || undefined}
 						aria-label="命令补全"
 					>
+						<div className="command-group-title">
+							<span>命令与诊断技能</span>
+							<span className="command-group-hint">↑↓ 选择 · Tab 补全 · Esc 关闭</span>
+						</div>
 						<div ref={slashBodyRef} className="command-suggestions-body">
-							{([false, true] as const).map((skill) => {
-								const group = renderedSlashSuggestions.filter((item) => item.startsWith("/skill:") === skill);
-								return group.length ? (
-									<div key={String(skill)} className="command-group">
-										<span className="command-group-title">{skill ? "技能" : "命令"}</span>
-										{group.map((item) => (
-											<Button
-												key={item}
-												ref={(node) => {
-													if (node) slashItemRefs.current.set(item, node);
-													else slashItemRefs.current.delete(item);
-												}}
-												className={`command-option ${renderedSlashSuggestions.indexOf(item) === commandIndex ? "command-active" : ""}`}
-												variant="ghost"
-												onPress={() => selectCommand(item)}
-											>
-												{skill ? (
-													<Sparkles size={14} aria-hidden="true" />
-												) : (
-													<Command size={14} aria-hidden="true" />
-												)}
-												<span>{skill ? item.slice("/skill:".length) : item.slice(1)}</span>
-												<small>{commandLabels[item]}</small>
-											</Button>
-										))}
-									</div>
-								) : null;
-							})}
+							{(() => {
+								const skillItems = renderedSlashSuggestions.filter((item) => item.startsWith("/skill:"));
+								const cmdItems = renderedSlashSuggestions.filter((item) => !item.startsWith("/skill:"));
+								const renderOption = (item: string) => {
+									const isSkill = item.startsWith("/skill:");
+									const Icon = slashItemIcon(item);
+									return (
+										<Button
+											key={item}
+											ref={(node) => {
+												if (node) slashItemRefs.current.set(item, node);
+												else slashItemRefs.current.delete(item);
+											}}
+											className={`command-option ${renderedSlashSuggestions.indexOf(item) === commandIndex ? "command-active" : ""}`}
+											variant="ghost"
+											onPress={() => selectCommand(item)}
+										>
+											<Icon size={14} aria-hidden="true" />
+											<span>{isSkill ? item.slice("/skill:".length) : item.slice(1)}</span>
+											<small>{commandLabels[item]}</small>
+										</Button>
+									);
+								};
+								return (
+									<>
+										{skillItems.length > 0 && (
+											<div className="command-group">{skillItems.map(renderOption)}</div>
+										)}
+										{skillItems.length > 0 && cmdItems.length > 0 && (
+											<div className="command-suggestions-sep" aria-hidden="true" />
+										)}
+										{cmdItems.length > 0 && <div className="command-group">{cmdItems.map(renderOption)}</div>}
+									</>
+								);
+							})()}
 						</div>
 						<KbdFocusOverlay
 							containerRef={slashListRef}
@@ -1293,25 +1439,34 @@ export function Composer({
 						aria-hidden={filePresence.exiting || undefined}
 						aria-label="文件引用补全"
 					>
+						<div className="command-group-title">
+							<span>
+								{fileMatch?.[1] ? `工作目录文件 · 匹配 "@${fileMatch[1]}"` : '工作目录文件 · 匹配 "@"'}
+							</span>
+							<span className="command-group-hint">↑↓ 选择 · Tab 引用 · Esc 关闭</span>
+						</div>
 						<div ref={fileBodyRef} className="command-suggestions-body">
 							<div className="command-group">
-								<span className="command-group-title">最近文件</span>
-								{renderedFileSuggestions.map((file, index) => (
-									<Button
-										key={file.path}
-										ref={(node) => {
-											if (node) fileItemRefs.current.set(file.path, node);
-											else fileItemRefs.current.delete(file.path);
-										}}
-										className={`command-option ${index === fileIndex ? "command-active" : ""}`}
-										variant="ghost"
-										onPress={() => selectFile(file.path)}
-									>
-										<FileText size={14} aria-hidden="true" />
-										<span>{file.path.split("/").pop()}</span>
-										<small>{file.dir}</small>
-									</Button>
-								))}
+								{renderedFileSuggestions.map((file, index) => {
+									const FileIcon = filePathIcon(file.path);
+									return (
+										<Button
+											key={file.path}
+											ref={(node) => {
+												if (node) fileItemRefs.current.set(file.path, node);
+												else fileItemRefs.current.delete(file.path);
+											}}
+											className={`command-option command-option--file ${index === fileIndex ? "command-active" : ""}`}
+											variant="ghost"
+											onPress={() => selectFile(file.path)}
+										>
+											<FileIcon size={14} aria-hidden="true" />
+											<span className="command-file-path" title={file.path}>
+												{file.path}
+											</span>
+										</Button>
+									);
+								})}
 							</div>
 						</div>
 						<KbdFocusOverlay
@@ -1370,6 +1525,7 @@ export function Composer({
 							cacheHitRate={cacheHitRate}
 							sessionTotals={sessionUsage?.sessionTotals ?? null}
 							provider={selected?.provider ?? ""}
+							openSignal={contextOpenSignal}
 							onOpen={sessionId && onSend ? refreshUsage : undefined}
 						/>
 						<ModelPicker

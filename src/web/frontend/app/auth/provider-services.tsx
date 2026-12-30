@@ -7,7 +7,7 @@ import { providerDescription } from "../settings/provider-list";
 import { focusSettingsStop, querySettingsRouteStops, SettingsLink } from "../settings/settings-frame";
 import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
 import { resolveListNavKey } from "../shell/keyboard-navigation";
-import { configurationPath, initialLogin } from "./providers";
+import { CSTOA_PROVIDER, configurationPath, initialLogin } from "./providers";
 
 export function ProviderServices({
 	providers,
@@ -132,12 +132,26 @@ export function ProviderServices({
 		>
 			{providers.map((item) => {
 				const provider = item.id === "cstoa" && account?.requiresLogin ? { ...item, requiresLogin: true } : item;
+				const isCstoa = provider.id === CSTOA_PROVIDER;
+				const displayName = isCstoa ? "计维CSTOA" : provider.name;
+				const cstoaSignedIn =
+					isCstoa && Boolean(provider.type || provider.configured || account?.signedIn) && !provider.requiresLogin;
 				const initial = initialLogin([provider], provider.id, provider.type);
 				const status = providerDescription(provider);
-				const actionLabel = adding ? "连接" : provider.requiresLogin ? "重新登录" : "管理";
-				const targetHref = provider.custom
-					? `/settings/custom?provider=${encodeURIComponent(provider.id)}`
-					: configurationPath(provider.id, initial?.method ?? "api_key");
+				const actionLabel = adding
+					? "连接"
+					: provider.requiresLogin
+						? "重新登录"
+						: isCstoa && !cstoaSignedIn
+							? "扫码登录"
+							: "管理";
+				const targetHref = isCstoa
+					? cstoaSignedIn
+						? "/account"
+						: "/login?provider=cstoa"
+					: provider.custom
+						? `/settings/custom?provider=${encodeURIComponent(provider.id)}`
+						: configurationPath(provider.id, initial?.method ?? "api_key");
 				return (
 					<div
 						ref={(node) => {
@@ -150,24 +164,22 @@ export function ProviderServices({
 					>
 						{adding ? (
 							<div className="settings-row-inline">
-								<span className="settings-service-name">{provider.name}</span>
+								<span className="settings-service-name">{displayName}</span>
 								<span className="settings-description">{status}</span>
 							</div>
 						) : (
 							<div className="settings-row-copy">
-								<span className="settings-service-name">{provider.name}</span>
+								<span className="settings-service-name">{displayName}</span>
 								<span className="settings-description" data-warning={provider.requiresLogin || undefined}>
 									{provider.requiresLogin && <TriangleAlert size={14} aria-hidden="true" />}
-									{provider.id === "cstoa" && identity && !provider.requiresLogin
-										? `${identity.identity} · ${status}`
-										: status}
+									{isCstoa && identity && cstoaSignedIn ? `${identity.identity} · ${status}` : status}
 								</span>
 							</div>
 						)}
 						<SettingsLink
 							className={`settings-inline-action${!adding && provider.requiresLogin ? " settings-inline-action--warning" : ""}`}
 							to={targetHref}
-							aria-label={`${actionLabel} ${provider.name}`}
+							aria-label={`${actionLabel} ${displayName}`}
 							onFocus={(event) => {
 								setActiveId(provider.id);
 								if (event.currentTarget.matches(":focus-visible")) setKbdActive(true);

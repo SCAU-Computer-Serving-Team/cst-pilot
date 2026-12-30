@@ -1,11 +1,10 @@
 import { ChevronDown, ChevronRight, GitBranch, MessageSquare } from "lucide-react";
-import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import type { ContextInsightsSessionDetail, InsightsSessionRow } from "../data/insights-api";
 import { stripMarkdownSummary } from "../data/markdown-plain";
 import { useSmoothWheel } from "../shell/smooth-wheel";
 import { DnaStrip, EvolutionChart, type EvoMode } from "./charts";
-import { resolveDnaSourceStep } from "./evolution-helpers";
 import {
 	computeCapacityRuler,
 	fmtBytes,
@@ -713,7 +712,6 @@ export function SessionTab({
 
 							<DnaStrip
 								dna={detail.dna}
-								expanded={breakdownView === "dna"}
 								externalHotIndex={breakdownView === "dna" ? hoveredDna : null}
 								onHoverChange={handleDnaStripHover}
 							/>
@@ -902,31 +900,23 @@ export function SessionTab({
 													? cleanPreview
 														? `${cleanLabel} · ${cleanPreview}`
 														: cleanLabel
-													: cleanPreview || cleanLabel;
-											const sourceStep = resolveDnaSourceStep(seg, detail.evolution);
+													: cleanPreview || (cleanLabel !== catLabel ? cleanLabel : "");
 											return (
 												<div
 													key={seg.index}
 													className="ci-dna-seq-row"
 													data-hot={hoveredDna === seg.index ? "true" : undefined}
-													style={
-														{
-															opacity: hoveredDna !== null && hoveredDna !== seg.index ? 0.42 : 1,
-															"--dna-color": catColor,
-														} as CSSProperties
-													}
+													style={{
+														opacity: hoveredDna !== null && hoveredDna !== seg.index ? 0.42 : 1,
+													}}
 													onPointerEnter={() => setHoveredDna(seg.index)}
 													onPointerLeave={() => setHoveredDna(null)}
 												>
-													<span className="ci-dna-seq-idx ci-num">
-														#{String(seg.index).padStart(2, "0")}
-													</span>
-													<span className="ci-dna-seq-cat">
+													<span className="ci-dna-seq-main">
 														<i className="ci-sq6" style={{ background: catColor }} aria-hidden="true" />
-														<span>{catLabel}</span>
+														<span className="ci-dna-seq-cat">{catLabel}</span>
+														{summary && <span className="ci-dna-seq-preview">{summary}</span>}
 													</span>
-													<span className="ci-dna-seq-preview">{summary}</span>
-													<span className="ci-dna-seq-step ci-num">{sourceStep}</span>
 													<span className="ci-dna-seq-tok ci-num">
 														{seg.estimated ? "≈" : ""}
 														{fmtTokens(seg.tokens)}

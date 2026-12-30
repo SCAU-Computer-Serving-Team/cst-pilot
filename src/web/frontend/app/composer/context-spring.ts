@@ -86,7 +86,7 @@ export function formatContextCapacityText(
 	const roundedTokens = Math.max(0, Math.round(tokens));
 	const prefix = estimated ? "~" : "";
 	const pctText = percent == null ? "占比未知" : `${prefix}${Math.max(0, Math.min(100, percent)).toFixed(1)}%`;
-	return `${prefix}${formatCompactTokens(roundedTokens)} / ${formatCompactTokens(contextWindow)} (${pctText})`;
+	return `${prefix}${formatCompactTokens(roundedTokens)} / ${formatCompactTokens(contextWindow)}（${pctText}）`;
 }
 
 /** 按真实返回的非零字段正序生成堆叠条与明细段，映射与上下文洞察一致的语义色，不伪造空字段。 */
@@ -97,24 +97,38 @@ export function buildContextBreakdownSegments(breakdown: ContextBreakdownInput |
 	if (!breakdown) return { segments: [], total: 0 };
 	const compaction = Math.max(0, breakdown.compactionSummary ?? 0);
 	const branch = Math.max(0, breakdown.branchSummary ?? 0);
-	const summary = compaction + branch;
-	const summaryLabel = compaction > 0 && branch > 0 ? "摘要" : branch > 0 ? "分支摘要" : "压缩摘要";
 	const dialog = Math.max(0, breakdown.messages ?? 0) + Math.max(0, breakdown.streamingDelta ?? 0);
 	const raw = [
-		{ key: "system", label: "系统", value: Math.max(0, breakdown.system ?? 0), color: "var(--context-cat-sys)" },
+		{
+			key: "system",
+			label: "系统提示词",
+			value: Math.max(0, breakdown.system ?? 0),
+			color: "var(--context-cat-sys)",
+		},
 		{
 			key: "tool_definitions",
 			label: "工具定义",
 			value: Math.max(0, breakdown.toolDefinitions ?? 0),
 			color: "var(--context-cat-tool-def)",
 		},
-		{ key: "skills", label: "技能", value: Math.max(0, breakdown.skills ?? 0), color: "var(--context-cat-skill)" },
-		{ key: "hooks", label: "注入", value: Math.max(0, breakdown.hooks ?? 0), color: "var(--context-cat-inject)" },
-		{ key: "summary", label: summaryLabel, value: summary, color: "var(--context-cat-summary)" },
-		{ key: "messages", label: "对话", value: dialog, color: "var(--context-cat-dialog)" },
+		{
+			key: "skills",
+			label: "技能注入",
+			value: Math.max(0, breakdown.skills ?? 0),
+			color: "var(--context-cat-skill)",
+		},
+		{
+			key: "hooks",
+			label: "Hooks 注入",
+			value: Math.max(0, breakdown.hooks ?? 0),
+			color: "var(--context-cat-inject)",
+		},
+		{ key: "compaction_summary", label: "压缩摘要", value: compaction, color: "var(--context-cat-summary)" },
+		{ key: "branch_summary", label: "分支摘要", value: branch, color: "var(--context-cat-summary)" },
+		{ key: "messages", label: "对话消息", value: dialog, color: "var(--context-cat-dialog)" },
 		{
 			key: "thinking",
-			label: "思考",
+			label: "模型思考",
 			value: Math.max(0, breakdown.thinking ?? 0),
 			color: "var(--context-cat-thinking)",
 		},

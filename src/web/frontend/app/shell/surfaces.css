@@ -67,7 +67,7 @@ a:is(.tier-1-btn-primary, .tier-1-btn-outline, .tier-1-btn-danger, .btn-ghost, .
 .tier-1-btn-primary:is(:disabled, [aria-disabled="true"], [data-disabled="true"]) {
   opacity: 0.45;
   pointer-events: auto;
-  cursor: not-allowed;
+  cursor: default;
   transform: none;
 }
 
@@ -110,7 +110,7 @@ a:is(.tier-1-btn-primary, .tier-1-btn-outline, .tier-1-btn-danger, .btn-ghost, .
 .tier-1-btn-outline:is(:disabled, [aria-disabled="true"], [data-disabled="true"]) {
   opacity: 0.45;
   pointer-events: auto;
-  cursor: not-allowed;
+  cursor: default;
   transform: none;
 }
 
@@ -162,7 +162,7 @@ a:is(.tier-1-btn-primary, .tier-1-btn-outline, .tier-1-btn-danger, .btn-ghost, .
 .tier-1-btn-danger:is(:disabled, [aria-disabled="true"], [data-disabled="true"]) {
   opacity: 0.45;
   pointer-events: auto;
-  cursor: not-allowed;
+  cursor: default;
   transform: none;
 }
 
@@ -203,7 +203,7 @@ a:is(.tier-1-btn-primary, .tier-1-btn-outline, .tier-1-btn-danger, .btn-ghost, .
 .btn-ghost:is(:disabled, [aria-disabled="true"], [data-disabled="true"]) {
   opacity: 0.45;
   pointer-events: auto;
-  cursor: not-allowed;
+  cursor: default;
   transform: none;
 }
 
@@ -268,7 +268,7 @@ a:is(.tier-1-btn-primary, .tier-1-btn-outline, .tier-1-btn-danger, .btn-ghost, .
 .btn-icon:is(:disabled, [aria-disabled="true"], [data-disabled="true"]) {
   opacity: 0.45;
   pointer-events: auto;
-  cursor: not-allowed;
+  cursor: default;
   transform: none;
 }
 .btn-icon.btn-icon--danger {
@@ -373,7 +373,7 @@ a.menu-row[target="_blank"] {
 .menu-row:is(:disabled, [aria-disabled="true"], [data-disabled="true"]) {
   opacity: 0.45;
   pointer-events: auto;
-  cursor: not-allowed;
+  cursor: default;
   background: transparent;
 }
 
@@ -724,7 +724,7 @@ a.menu-row[target="_blank"] {
 }
 .custom-checkbox:disabled {
   opacity: 0.45;
-  cursor: not-allowed;
+  cursor: default;
 }
 
 .model-opt-select {
@@ -785,7 +785,7 @@ a.menu-row[target="_blank"] {
 }
 .model-opt-trigger:disabled {
   opacity: 0.45;
-  cursor: not-allowed;
+  cursor: default;
   transform: none;
 }
 .model-opt-trigger-main {
@@ -809,10 +809,10 @@ a.menu-row[target="_blank"] {
 .model-opt-trigger-meta {
   flex-shrink: 1;
   min-width: 0;
-  font-size: var(--font-caption);
+  font-size: var(--font-ui);
   font-weight: 400;
-  line-height: var(--line-caption);
-  color: var(--text-muted);
+  line-height: var(--line-ui);
+  color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -829,7 +829,7 @@ a.menu-row[target="_blank"] {
   position: absolute;
   top: calc(100% + 6px);
   z-index: 40;
-  width: min(340px, calc(100vw - 32px));
+  width: min(320px, calc(100vw - 32px));
   display: flex;
   flex-direction: column;
   gap: var(--space-tight);

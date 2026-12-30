@@ -71,6 +71,7 @@
 }
 .composer-actions .model-name {
   min-width: 0;
+  max-width: 148px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -98,14 +99,8 @@
   transform: translateX(-4px);
   pointer-events: none;
 }
-@media (max-width: 520px) {
-  .composer-actions .model-current-strength {
-    opacity: 0;
-    max-width: 0;
-    margin-left: calc(var(--space-tight) * -1);
-    transform: translateX(-4px);
-    pointer-events: none;
-  }
+.composer-actions[data-voice-state="recording"][data-voice-compact="true"] .composer-model-controls {
+  display: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .composer-actions .model-current-strength {
@@ -156,7 +151,9 @@
 .model-picker-main > .menu-row {
   justify-content: space-between;
   gap: var(--space-component);
-  font-size: var(--font-ui);
+  font-size: var(--font-caption);
+  font-weight: 500;
+  line-height: var(--line-caption);
 }
 .model-picker-row-label {
   flex-shrink: 0;
@@ -188,7 +185,14 @@
   flex-shrink: 0;
   color: var(--text-secondary);
   font-size: var(--font-caption);
+  font-weight: 500;
+  line-height: var(--line-caption);
   gap: var(--space-tight);
+}
+.model-picker-sep {
+  height: 1px;
+  background: var(--border-subtle);
+  flex-shrink: 0;
 }
 .model-picker-back > svg {
   width: 14px;
@@ -218,9 +222,9 @@
   padding: 0 var(--space-inline);
   border-radius: var(--radius-control);
   color: var(--text-primary);
-  font-size: var(--font-ui);
-  line-height: var(--line-ui);
-  font-weight: 400;
+  font-size: var(--font-caption);
+  line-height: var(--line-caption);
+  font-weight: 500;
   cursor: default;
   transform: none;
   transition: background-color var(--fast) var(--ease-out), color var(--fast) var(--ease-out);

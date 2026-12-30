@@ -3,9 +3,9 @@ import { test } from "node:test";
 import { modelListRows } from "./model-list.ts";
 
 const ids = Array.from({ length: 28 }, (_, i) => `model-${i}`);
-test("模型列表默认显示六项，展开保留全部条目与顺序", () => {
+test("模型列表默认显示七项，展开保留全部条目与顺序", () => {
 	const collapsed = modelListRows(ids, ["missing-model"], false);
-	assert.deepEqual(collapsed.ids, ids.slice(0, 6));
+	assert.deepEqual(collapsed.ids, ids.slice(0, 7));
 	assert.deepEqual(collapsed.unavailable, []);
 	assert.equal(collapsed.total, 29);
 	assert.equal(collapsed.hasMore, true);
@@ -15,12 +15,12 @@ test("模型列表默认显示六项，展开保留全部条目与顺序", () =>
 	assert.deepEqual(modelListRows(ids, ["missing-model"], false), collapsed);
 });
 test("可用与不可用模型共用预览上限，短列表不提供多余折叠操作", () => {
-	assert.deepEqual(modelListRows(ids.slice(0, 4), ["missing-a", "missing-b", "missing-c"], false), {
-		ids: ids.slice(0, 4),
+	assert.deepEqual(modelListRows(ids.slice(0, 5), ["missing-a", "missing-b", "missing-c"], false), {
+		ids: ids.slice(0, 5),
 		unavailable: ["missing-a", "missing-b"],
-		total: 7,
+		total: 8,
 		hasMore: true,
 	});
-	assert.equal(modelListRows(ids.slice(0, 3), ["missing-model"], false).hasMore, false);
+	assert.equal(modelListRows(ids.slice(0, 4), ["missing-model"], false).hasMore, false);
 	assert.deepEqual(modelListRows([], [], false), { ids: [], unavailable: [], total: 0, hasMore: false });
 });

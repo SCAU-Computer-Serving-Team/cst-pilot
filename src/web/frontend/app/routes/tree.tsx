@@ -1,5 +1,6 @@
 import { Label, ListBox, Select } from "@heroui/react";
 import {
+	Bookmark,
 	Bot,
 	Check,
 	ChevronDown,
@@ -8,12 +9,12 @@ import {
 	ChevronsUpDown,
 	CircleAlert,
 	Copy,
-	CornerUpLeft,
 	GitBranch,
-	HardDrive,
 	Info,
+	MessageSquare,
 	Minimize2,
 	PencilLine,
+	RotateCcw,
 	Search,
 	Sparkles,
 	Tag,
@@ -26,17 +27,25 @@ import { useLocation, useNavigate, useParams, useSearchParams } from "react-rout
 import { draftKey } from "../composer/drafts";
 import { apiJson, sessionPath } from "../data/api";
 import { invalidateCachedSessionDetail, useSessionTitle, useSessionTree } from "../data/web-state";
-import { focusableElements, resolveDialogTabTarget } from "../shell/dialog-focus";
+import { restorePreviousFocus, useAnimatedDialogClose, useStandbyDialogClose } from "../shell/app-dialogs";
+import { focusableElements, resolveDialogTabTarget, useDialogFocusTrap } from "../shell/dialog-focus";
 import { IconSwap } from "../shell/icon-swap";
-import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
+import {
+	type DialogActionItem,
+	KbdFocusOverlay,
+	useDialogActionNav,
+	useKeyboardFocusStyle,
+	usePointerMutex,
+} from "../shell/kbd-focus";
 import { isNavigationKeyEvent, scrollRowIntoView } from "../shell/keyboard-navigation";
+import { ModalShell } from "../shell/modal-shell";
 import { Notification } from "../shell/notification";
 import { usePanelDismiss } from "../shell/panel-dismiss";
 import { useSmoothWheel } from "../shell/smooth-wheel";
 import { ActionTooltip } from "../shell/tooltip-group";
 import { usePresenceExit } from "../shell/use-presence-exit";
 import { SidebarHeaderToggle, useWorkspaceShell } from "../shell/workspace-shell-context";
-import { branchSummaryHref } from "../tree/branch-summary";
+import { branchSummaryHref, type NavigateResult, summaryBody } from "../tree/branch-summary";
 import {
 	applyFold,
 	applyTreeLabelOverrides,
@@ -68,15 +77,171 @@ function RowIcon({ kind, summary }: { kind: RowText["kind"]; summary: boolean })
 	return <Icon size={16} aria-hidden="true" className={`tree-icon tree-icon-${summary ? "summary" : kind}`} />;
 }
 
-/** 行前缀：每个缩进列一格，连接符列画方块，其余按 gutter 画竖线或留空。 */
-function RowPrefix({ row }: { row: TreeRow }) {
+function formatLabelHhmm(raw?: string): string | null {
+	const trimmed = raw?.trim();
+	if (!trimmed) return null;
+	const ms = /^\d+$/.test(trimmed) ? Number(trimmed) : Date.parse(trimmed);
+	if (!Number.isFinite(ms) || ms <= 0) return null;
+	const d = new Date(ms);
+	return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+const LABEL_DIALOG_ACTIONS: readonly DialogActionItem[] = [
+	{ id: "cancel", tone: "neutral" },
+	{ id: "confirm", tone: "accent" },
+];
+
+function LabelEditDialog({
+	draft,
+	saving,
+	error,
+	onDraftChange,
+	onCancel,
+	onSave,
+}: {
+	draft: string;
+	saving: boolean;
+	error: string;
+	onDraftChange: (value: string) => void;
+	onCancel: () => void;
+	onSave: () => Promise<boolean>;
+}) {
+	const dialog = useRef<HTMLDialogElement>(null);
+	const inputRef = useRef<HTMLInputElement>(null);
+	const cancelRef = useRef<HTMLButtonElement>(null);
+	const { requestClose, closing } = useAnimatedDialogClose(dialog);
+	const actionNav = useDialogActionNav(LABEL_DIALOG_ACTIONS, { initialId: "confirm", disabled: saving || closing });
+	useDialogFocusTrap(dialog, inputRef);
+	useStandbyDialogClose(dialog, onCancel);
+	useEffect(() => {
+		const previous = document.activeElement;
+		const element = dialog.current;
+		element?.showModal();
+		inputRef.current?.focus();
+		inputRef.current?.select();
+		return () => restorePreviousFocus(element, previous);
+	}, []);
+	const handleSave = () => {
+		if (saving || closing) return;
+		void onSave().then((ok) => {
+			if (ok) requestClose(onCancel);
+		});
+	};
+	return (
+		<ModalShell
+			dialogRef={dialog}
+			size="compact"
+			titleId="tree-label-title"
+			title="编辑节点标记"
+			titleIcon={<Bookmark size={16} style={{ color: "var(--accent-ink)" }} aria-hidden="true" />}
+			hasCancel
+			closing={closing}
+			onKeyDown={actionNav.onDialogKeyDown}
+			onCancel={() => {
+				if (!saving && !closing) requestClose(onCancel);
+			}}
+			footerRef={actionNav.containerRef}
+			footerKbdActive={actionNav.kbdActive}
+			footer={
+				<>
+					<button
+						type="button"
+						ref={actionNav.registerButton("cancel", cancelRef)}
+						className="tier-1-btn-outline cjk"
+						disabled={saving || closing}
+						onPointerDown={actionNav.onButtonPointerDown}
+						onFocus={() => actionNav.onButtonFocus("cancel")}
+						onClick={() => requestClose(onCancel)}
+					>
+						取消
+					</button>
+					<button
+						type="button"
+						ref={actionNav.registerButton("confirm")}
+						className="tier-1-btn-primary cjk"
+						disabled={saving || closing}
+						onPointerDown={actionNav.onButtonPointerDown}
+						onFocus={() => actionNav.onButtonFocus("confirm")}
+						onClick={handleSave}
+					>
+						{saving ? "保存中…" : "保存"}
+					</button>
+					<KbdFocusOverlay
+						containerRef={actionNav.containerRef}
+						itemRefs={actionNav.itemRefs}
+						targetId={actionNav.targetId}
+						style={actionNav.kbdStyle}
+						tone={actionNav.activeTone}
+						railPlacement="bottom"
+						bracketOutset={3}
+					/>
+				</>
+			}
+		>
+			<input
+				ref={inputRef}
+				type="text"
+				className="tree-label-input"
+				aria-label="节点标记"
+				placeholder="输入节点标记，留空可清除"
+				maxLength={LABEL_MAX_LENGTH}
+				value={draft}
+				disabled={saving || closing}
+				onChange={(event) => onDraftChange(event.target.value)}
+				onKeyDown={(event) => {
+					if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+					if (event.key === "Enter") {
+						event.preventDefault();
+						handleSave();
+					}
+				}}
+			/>
+			{error && (
+				<p className="tree-label-error" role="alert">
+					{error}
+				</p>
+			)}
+		</ModalShell>
+	);
+}
+
+/** 行前缀：每个缩进列一格，连接符列按上下连接状态分段画竖线与直角方块，其余按 gutter 画竖线或留空。 */
+function RowPrefix({ row, hasPrevBranchSibling }: { row: TreeRow; hasPrevBranchSibling: boolean }) {
 	return (
 		<>
 			{Array.from({ length: row.displayIndent }, (_, column) => {
 				const mark = slotMark(row, column);
 				return (
 					<span key={`${column}-${mark.kind}`} className="tree-slot" aria-hidden="true">
-						{mark.kind === "square" && <span className="tree-square" />}
+						{mark.kind === "square" && (
+							<>
+								{hasPrevBranchSibling && (
+									<span
+										style={{
+											position: "absolute",
+											left: 4,
+											top: 0,
+											width: 2,
+											height: 15,
+											background: "var(--border-strong)",
+										}}
+									/>
+								)}
+								<span className="tree-square" style={{ borderRadius: 0 }} />
+								{!row.isLast && (
+									<span
+										style={{
+											position: "absolute",
+											left: 4,
+											top: 25,
+											width: 2,
+											height: 15,
+											background: "var(--border-strong)",
+										}}
+									/>
+								)}
+							</>
+						)}
 						{mark.kind === "line" && <span className="tree-line" />}
 					</span>
 				);
@@ -114,15 +279,17 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 	const choicePresence = usePresenceExit(choice || null);
 	// 键盘光标在三个选项间的位置；对话框打开时重置。
 	const [choiceIndex, setChoiceIndex] = useState(0);
+	const [customMode, setCustomMode] = useState(false);
+	const [customPrompt, setCustomPrompt] = useState("");
+	const [customBusy, setCustomBusy] = useState(false);
+	const [customError, setCustomError] = useState("");
 	const choiceDialogRef = useRef<HTMLDivElement>(null);
+	const customTextareaRef = useRef<HTMLTextAreaElement>(null);
 	const [labelOverrides, setLabelOverrides] = useState<Map<string, string | null>>(() => new Map());
 	const [editingLabel, setEditingLabel] = useState<{ entryId: string; initial: string } | null>(null);
-	const labelPresence = usePresenceExit(editingLabel);
 	const [labelDraft, setLabelDraft] = useState("");
 	const [labelSaving, setLabelSaving] = useState(false);
 	const [labelError, setLabelError] = useState("");
-	const labelDialogRef = useRef<HTMLDivElement>(null);
-	const labelInputRef = useRef<HTMLInputElement>(null);
 	const [copiedRowId, setCopiedRowId] = useState<string | null>(null);
 	const copyResetTimerRef = useRef<number | null>(null);
 	const shell = useWorkspaceShell();
@@ -226,10 +393,17 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 		},
 		[sessionId, preview, navigate, refresh],
 	);
-	/** 三种选择：不总结在这里直接导航；总结与自定义提示词把目标条目交给聊天页，导航与总结必须同一次调用。 */
+	/** 三种选择：不总结直接导航；默认总结交给聊天页；自定义提示词在当前弹窗内原地输入并调用 /tree/navigate。 */
 	const choose = useCallback(
 		async (mode: "none" | "summarize" | "custom") => {
 			if (!sessionId || !choice || jumpingRef.current) return;
+			if (mode === "custom") {
+				setCustomMode(true);
+				setCustomPrompt("");
+				setCustomError("");
+				requestAnimationFrame(() => customTextareaRef.current?.focus({ preventScroll: true }));
+				return;
+			}
 			const entryId = choice;
 			setChoice("");
 			if (mode === "none") await jump(entryId);
@@ -237,14 +411,61 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 		},
 		[sessionId, choice, jump, navigate],
 	);
+	const submitCustomSummary = useCallback(async () => {
+		if (!sessionId || !choice || customBusy || jumpingRef.current) return;
+		if (preview) {
+			setChoice("");
+			showToast("已模拟自定义提示词总结");
+			return;
+		}
+		jumpingRef.current = true;
+		setCustomBusy(true);
+		setCustomError("");
+		const revision = ++jumpRevision.current;
+		try {
+			const result = await apiJson<NavigateResult>(sessionPath(sessionId, "/tree/navigate"), {
+				method: "POST",
+				idempotencyKey: crypto.randomUUID(),
+				body: summaryBody(choice, customPrompt.trim() || undefined),
+			});
+			if (revision !== jumpRevision.current) return;
+			if (result.cancelled) {
+				setChoice("");
+				showToast("已取消分支总结，会话位置没有变化。");
+				await refresh();
+				return;
+			}
+			invalidateCachedSessionDetail(sessionId);
+			setChoice("");
+			navigate(`/s/${encodeURIComponent(sessionId)}`, { viewTransition: true });
+		} catch (cause) {
+			if (revision !== jumpRevision.current) return;
+			setCustomError(cause instanceof Error ? cause.message : "分支总结未完成");
+		} finally {
+			if (revision === jumpRevision.current) {
+				jumpingRef.current = false;
+				setCustomBusy(false);
+			}
+		}
+	}, [sessionId, choice, customBusy, preview, customPrompt, showToast, refresh, navigate]);
 	useEffect(() => {
-		if (choice) setChoiceIndex(0);
+		if (choice) {
+			setChoiceIndex(0);
+			setCustomMode(false);
+			setCustomPrompt("");
+			setCustomBusy(false);
+			setCustomError("");
+		}
 	}, [choice]);
 	// 选择对话框打开时记录焦点并在关闭后归还；箭头键移动光标不重置焦点。
 	const choiceIndexRef = useRef(choiceIndex);
 	choiceIndexRef.current = choiceIndex;
 	const chooseRef = useRef(choose);
 	chooseRef.current = choose;
+	const customModeRef = useRef(customMode);
+	customModeRef.current = customMode;
+	const customBusyRef = useRef(customBusy);
+	customBusyRef.current = customBusy;
 	useLayoutEffect(() => {
 		if (!choice) return;
 		const previous = document.activeElement;
@@ -262,7 +483,7 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 				return;
 			if (event.key === "Escape") {
 				event.preventDefault();
-				setChoice("");
+				if (!customBusyRef.current) setChoice("");
 				return;
 			}
 			if (event.key === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey) {
@@ -279,6 +500,7 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 				}
 				return;
 			}
+			if (customModeRef.current) return;
 			if (!isNavigationKeyEvent(event)) return;
 			if (event.key === "ArrowUp" || event.key === "ArrowDown") {
 				const options = [...dialog.querySelectorAll<HTMLButtonElement>(".summary-option")];
@@ -327,6 +549,16 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 		() => layoutTree(buildVisibleTree(effectiveTree ?? [], leafId, filter), leafId),
 		[effectiveTree, leafId, filter],
 	);
+	const prevBranchSiblings = useMemo(() => {
+		const seenParents = new Set<number>();
+		const set = new Set<string>();
+		for (const r of allRows) {
+			if (!r.showConnector) continue;
+			if (seenParents.has(r.parentIndex)) set.add(r.node.entry.id);
+			seenParents.add(r.parentIndex);
+		}
+		return set;
+	}, [allRows]);
 	// 行文案预计算：搜索过滤与渲染复用，避免每次输入都重算整棵树的文案。
 	const rowTexts = useMemo(
 		() => new Map(allRows.map((row) => [row.node.entry.id, rowText(row.node, toolCalls)])),
@@ -371,12 +603,12 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 		setLabelError("");
 	}, [labelSaving]);
 
-	const saveLabel = useCallback(async () => {
-		if (!editingLabel || labelSaving) return;
+	const saveLabel = useCallback(async (): Promise<boolean> => {
+		if (!editingLabel || labelSaving) return false;
 		const trimmed = labelDraft.trim();
 		if (Array.from(trimmed).length > LABEL_MAX_LENGTH) {
 			setLabelError(`节点标记不能超过 ${LABEL_MAX_LENGTH} 个字符`);
-			return;
+			return false;
 		}
 		const nextLabel = trimmed.length > 0 ? trimmed : null;
 		if (preview) {
@@ -385,11 +617,10 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 				next.set(editingLabel.entryId, nextLabel);
 				return next;
 			});
-			setEditingLabel(null);
 			showToast(nextLabel ? "已更新节点标记" : "已清除节点标记");
-			return;
+			return true;
 		}
-		if (!sessionId) return;
+		if (!sessionId) return false;
 		setLabelSaving(true);
 		setLabelError("");
 		try {
@@ -406,11 +637,12 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 				next.set(editingLabel.entryId, confirmed);
 				return next;
 			});
-			setEditingLabel(null);
 			showToast(confirmed ? "已更新节点标记" : "已清除节点标记");
 			void refresh();
+			return true;
 		} catch (cause) {
 			setLabelError(cause instanceof Error ? cause.message : "节点标记保存未完成，请重试");
+			return false;
 		} finally {
 			setLabelSaving(false);
 		}
@@ -435,64 +667,6 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 		[toolCalls, showToast],
 	);
 
-	// 编辑节点标记弹窗焦点管理与 Esc/Tab 拦截。
-	const labelSavingRef = useRef(labelSaving);
-	labelSavingRef.current = labelSaving;
-	useLayoutEffect(() => {
-		if (!editingLabel) return;
-		const previous = document.activeElement;
-		const list = listRef.current;
-		const input = labelInputRef.current;
-		if (input) {
-			input.focus({ preventScroll: true });
-			input.select();
-		}
-		const onKey = (event: KeyboardEvent) => {
-			const dialog = labelDialogRef.current;
-			if (
-				!dialog ||
-				dialog.closest("[inert]") ||
-				event.defaultPrevented ||
-				event.isComposing ||
-				event.keyCode === 229
-			) {
-				return;
-			}
-			if (event.key === "Escape") {
-				event.preventDefault();
-				if (!labelSavingRef.current) setEditingLabel(null);
-				return;
-			}
-			if (event.key === "Tab" && !event.ctrlKey && !event.altKey && !event.metaKey) {
-				const items = focusableElements(dialog);
-				const active =
-					document.activeElement instanceof HTMLElement && dialog.contains(document.activeElement)
-						? document.activeElement
-						: null;
-				const target = resolveDialogTabTarget(items, active, event.shiftKey);
-				if (target) {
-					event.preventDefault();
-					if (target === "dialog") dialog.focus();
-					else target.focus();
-				}
-			}
-		};
-		window.addEventListener("keydown", onKey, true);
-		return () => {
-			window.removeEventListener("keydown", onKey, true);
-			if (document.querySelector("dialog[open], .standby-scrim, .palette-scrim")) return;
-			if (
-				previous instanceof HTMLElement &&
-				previous !== document.body &&
-				previous.isConnected &&
-				!previous.closest("[inert]")
-			) {
-				previous.focus({ preventScroll: true });
-			} else if (list?.isConnected && !list.closest("[inert]")) {
-				list.focus({ preventScroll: true });
-			}
-		};
-	}, [editingLabel]);
 	const [narrowViewport, setNarrowViewport] = useState(
 		() =>
 			typeof window !== "undefined" &&
@@ -647,7 +821,7 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 		<main className="chat-main tree-main">
 			<header className="chat-header">
 				<SidebarHeaderToggle />
-				<HardDrive size={16} aria-hidden="true" />
+				<MessageSquare size={16} aria-hidden="true" />
 				<h1>
 					{title}
 					<span className="tree-suffix">· 分支树</span>
@@ -688,7 +862,7 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 			)}
 			<div className="tree-toolbar">
 				<div className="tree-search">
-					<Search size={16} aria-hidden="true" />
+					<Search size={14} aria-hidden="true" />
 					<input
 						aria-label="搜索条目"
 						placeholder="搜索条目"
@@ -710,6 +884,11 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 							}
 						}}
 					/>
+					{query && (
+						<button type="button" className="btn-icon xs-24" aria-label="清空搜索" onClick={() => setQuery("")}>
+							<X size={14} aria-hidden="true" />
+						</button>
+					)}
 				</div>
 				<Select
 					aria-label="视图过滤"
@@ -756,7 +935,7 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 						aria-label="全部展开"
 						onClick={() => setFolded(new Set())}
 					>
-						<ChevronsUpDown size={16} aria-hidden="true" />
+						<ChevronsUpDown size={16} style={{ color: "var(--accent-ink)" }} aria-hidden="true" />
 						全部展开
 					</button>
 				</ActionTooltip>
@@ -767,7 +946,7 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 						aria-label="全部折叠"
 						onClick={() => setFolded(new Set(foldableRows.map((row) => row.node.entry.id)))}
 					>
-						<ChevronsDownUp size={16} aria-hidden="true" />
+						<ChevronsDownUp size={16} style={{ color: "var(--accent-ink)" }} aria-hidden="true" />
 						全部折叠
 					</button>
 				</ActionTooltip>
@@ -833,10 +1012,7 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 									selectRow(id);
 								}}
 							>
-								<RowPrefix row={row} />
-								{row.showConnector && row.childCount > 0 && (
-									<span className="tree-branch-offset" aria-hidden="true" />
-								)}
+								<RowPrefix row={row} hasPrevBranchSibling={prevBranchSiblings.has(id)} />
 								<RowIcon kind={text.kind} summary={summary} />
 								{text.role && <span className="tree-role">{text.role}</span>}
 								<span
@@ -844,35 +1020,21 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 								>
 									{text.text}
 								</span>
-								{row.node.label && (
-									<span className="tree-label-badge" title={row.node.label}>
-										{row.node.label}
-									</span>
-								)}
-								{foldable(row) && (
-									<button
-										type="button"
-										className="tree-fold"
-										aria-expanded={!isFolded}
-										aria-label={isFolded ? "展开分支" : "折叠分支"}
-										onClick={(event) => {
-											event.stopPropagation();
-											toggleFold(row);
-										}}
-									>
-										<ChevronRight
-											size={14}
-											className="tree-fold-chevron"
-											data-expanded={!isFolded ? "true" : "false"}
-											aria-hidden="true"
-										/>
-										{isFolded && (
-											<span className="tree-fold-count">
-												已隐藏 {foldResult.hiddenCounts.get(id) ?? 0} 条
+								{row.node.label &&
+									(() => {
+										const ts = formatLabelHhmm(row.node.labelTimestamp ?? row.node.entry.timestamp);
+										const badgeText = ts ? `${row.node.label} · ${ts}` : row.node.label;
+										return (
+											<span
+												className="tree-label-badge"
+												style={{ borderRadius: "var(--radius-full)", gap: "var(--space-tight)" }}
+												title={badgeText}
+											>
+												<Bookmark size={12} style={{ flexShrink: 0 }} aria-hidden="true" />
+												<span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{badgeText}</span>
 											</span>
-										)}
-									</button>
-								)}
+										);
+									})()}
 								<span className="tree-row-actions">
 									<ActionTooltip label="编辑节点标记">
 										<button
@@ -908,6 +1070,30 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 									</ActionTooltip>
 								</span>
 								{isCurrentLeaf && <span className="tree-current">当前位置</span>}
+								{foldable(row) && (
+									<button
+										type="button"
+										className="tree-fold"
+										aria-expanded={!isFolded}
+										aria-label={isFolded ? "展开分支" : "折叠分支"}
+										onClick={(event) => {
+											event.stopPropagation();
+											toggleFold(row);
+										}}
+									>
+										<ChevronRight
+											size={14}
+											className="tree-fold-chevron"
+											data-expanded={!isFolded ? "true" : "false"}
+											aria-hidden="true"
+										/>
+										{isFolded && (
+											<span className="tree-fold-count">
+												已隐藏 {foldResult.hiddenCounts.get(id) ?? 0} 条
+											</span>
+										)}
+									</button>
+								)}
 							</li>
 						);
 					})
@@ -938,137 +1124,131 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 								: "summary-scrim summary-backdrop tier-3-scrim"
 						}
 						role="none"
-						onMouseDown={choicePresence.exiting ? undefined : () => setChoice("")}
+						onMouseDown={choicePresence.exiting || customBusy ? undefined : () => setChoice("")}
 					/>
 					<div
 						ref={choiceDialogRef}
 						tabIndex={choicePresence.exiting ? undefined : -1}
 						className="summary-dialog tier-3-dialog"
+						style={{ width: "min(440px, calc(100vw - 32px))" }}
 						role="dialog"
 						aria-modal="true"
-						aria-label="切换分支节点"
+						aria-label={customMode ? "自定义提示词总结" : "切换分支节点"}
 						onMouseDown={(event) => event.stopPropagation()}
 					>
-						<div className="summary-dialog-head">
-							<h2>切换分支节点</h2>
-							<button
-								type="button"
-								className="btn-icon sm-28"
-								aria-label="关闭"
-								onClick={() => {
-									if (!choicePresence.exiting) setChoice("");
-								}}
-							>
-								<X size={16} aria-hidden="true" />
-							</button>
-						</div>
-						<div className="summary-dialog-options">
-							{[
-								{ mode: "none" as const, icon: CornerUpLeft, label: "直接回退" },
-								{ mode: "summarize" as const, icon: Sparkles, label: "总结后回退" },
-								{ mode: "custom" as const, icon: PencilLine, label: "自定义提示词总结" },
-							].map((option, index) => (
-								<button
-									type="button"
-									key={option.mode}
-									className={`menu-row summary-option cjk ${index === choiceIndex ? "summary-option-active" : ""}`}
-									onFocus={() => {
-										if (!choicePresence.exiting) setChoiceIndex(index);
+						{customMode ? (
+							<div className="tree-label-form">
+								<h2 className="tree-label-title">自定义提示词总结</h2>
+								<textarea
+									ref={customTextareaRef}
+									aria-label="分支总结附加提示词"
+									placeholder="输入分支总结附加提示词（可选）"
+									value={customPrompt}
+									disabled={customBusy}
+									onChange={(event) => {
+										setCustomPrompt(event.target.value);
+										if (customError) setCustomError("");
 									}}
-									onMouseEnter={() => {
-										if (!choicePresence.exiting) setChoiceIndex(index);
+									style={{
+										width: "100%",
+										height: 96,
+										padding: "10px 12px",
+										border: "1px solid var(--border-strong)",
+										borderRadius: "var(--radius-control)",
+										background: "var(--bg-workspace)",
+										color: "var(--text-primary)",
+										fontFamily: "var(--font-sans)",
+										fontSize: "var(--font-ui)",
+										lineHeight: "var(--line-ui)",
+										resize: "none",
+										outline: "none",
 									}}
-									onClick={() => {
-										if (!choicePresence.exiting) void choose(option.mode);
-									}}
-								>
-									<option.icon size={16} aria-hidden="true" />
-									<span>{option.label}</span>
-								</button>
-							))}
-						</div>
+								/>
+								{customError && (
+									<p className="tree-label-error" role="alert">
+										{customError}
+									</p>
+								)}
+								<div className="tree-label-actions">
+									<button
+										type="button"
+										className="tier-1-btn-outline cjk"
+										disabled={customBusy}
+										onClick={() => {
+											if (!choicePresence.exiting && !customBusy) setChoice("");
+										}}
+									>
+										取消
+									</button>
+									<button
+										type="button"
+										className="tier-1-btn-primary cjk"
+										disabled={customBusy}
+										onClick={() => {
+											if (!choicePresence.exiting) void submitCustomSummary();
+										}}
+									>
+										{customBusy ? "正在总结…" : "总结后回退"}
+									</button>
+								</div>
+							</div>
+						) : (
+							<>
+								<div className="summary-dialog-head">
+									<h2>切换分支节点</h2>
+									<button
+										type="button"
+										className="btn-icon sm-28"
+										aria-label="关闭"
+										onClick={() => {
+											if (!choicePresence.exiting) setChoice("");
+										}}
+									>
+										<X size={16} aria-hidden="true" />
+									</button>
+								</div>
+								<div className="summary-dialog-options">
+									{[
+										{ mode: "none" as const, icon: RotateCcw, label: "直接回退" },
+										{ mode: "summarize" as const, icon: Sparkles, label: "总结后回退" },
+										{ mode: "custom" as const, icon: PencilLine, label: "自定义提示词总结" },
+									].map((option, index) => (
+										<button
+											type="button"
+											key={option.mode}
+											className={`menu-row summary-option cjk ${index === choiceIndex ? "summary-option-active" : ""}`}
+											onFocus={() => {
+												if (!choicePresence.exiting) setChoiceIndex(index);
+											}}
+											onMouseEnter={() => {
+												if (!choicePresence.exiting) setChoiceIndex(index);
+											}}
+											onClick={() => {
+												if (!choicePresence.exiting) void choose(option.mode);
+											}}
+										>
+											<option.icon size={16} aria-hidden="true" />
+											<span>{option.label}</span>
+										</button>
+									))}
+								</div>
+							</>
+						)}
 					</div>
 				</div>
 			)}
-			{labelPresence.mounted && (
-				<div
-					ref={labelPresence.surfaceRef}
-					className="summary-layer"
-					data-state={labelPresence.state}
-					data-exiting={labelPresence.exiting ? "true" : undefined}
-					inert={labelPresence.exiting || undefined}
-					aria-hidden={labelPresence.exiting || undefined}
-				>
-					<div
-						className={
-							labelPresence.exiting
-								? "summary-backdrop tier-3-scrim"
-								: "summary-scrim summary-backdrop tier-3-scrim"
-						}
-						role="none"
-						onMouseDown={labelPresence.exiting ? undefined : closeLabelEditor}
-					/>
-					<div
-						ref={labelDialogRef}
-						tabIndex={labelPresence.exiting ? undefined : -1}
-						className="summary-dialog tree-label-dialog tier-3-dialog"
-						role="dialog"
-						aria-modal="true"
-						aria-labelledby="tree-label-title"
-						onMouseDown={(event) => event.stopPropagation()}
-					>
-						<form
-							className="tree-label-form"
-							onSubmit={(event) => {
-								event.preventDefault();
-								if (!labelPresence.exiting) void saveLabel();
-							}}
-						>
-							<h2 id="tree-label-title" className="tree-label-title">
-								编辑节点标记
-							</h2>
-							<input
-								ref={labelInputRef}
-								type="text"
-								className="tree-label-input"
-								aria-label="节点标记"
-								placeholder="输入节点标记，留空可清除"
-								maxLength={LABEL_MAX_LENGTH}
-								value={labelDraft}
-								disabled={labelSaving}
-								onChange={(event) => {
-									setLabelDraft(event.target.value);
-									if (labelError) setLabelError("");
-								}}
-								onKeyDown={(event) => {
-									if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-									if (event.key === "Escape") {
-										event.preventDefault();
-										closeLabelEditor();
-									}
-								}}
-							/>
-							{labelError && (
-								<p className="tree-label-error" role="alert">
-									{labelError}
-								</p>
-							)}
-							<div className="tree-label-actions">
-								<button
-									type="button"
-									className="tier-1-btn-outline cjk"
-									disabled={labelSaving}
-									onClick={closeLabelEditor}
-								>
-									取消
-								</button>
-								<button type="submit" className="tier-1-btn-primary cjk" disabled={labelSaving}>
-									{labelSaving ? "保存中…" : "保存"}
-								</button>
-							</div>
-						</form>
-					</div>
-				</div>
+			{editingLabel && (
+				<LabelEditDialog
+					draft={labelDraft}
+					saving={labelSaving}
+					error={labelError}
+					onDraftChange={(value) => {
+						setLabelDraft(value);
+						if (labelError) setLabelError("");
+					}}
+					onCancel={closeLabelEditor}
+					onSave={saveLabel}
+				/>
 			)}
 			{toast && (
 				<Notification

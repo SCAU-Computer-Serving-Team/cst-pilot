@@ -1,4 +1,4 @@
-import { ChevronRight, CircleAlert, Info, KeyRound, WifiOff } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleAlert, Info, KeyRound, WifiOff } from "lucide-react";
 import { Link } from "react-router";
 import type { TranscriptFormat } from "../conversation/transcript-disclosure";
 import { type AutoRetryState, presentError } from "../data/error-presenter";
@@ -77,7 +77,7 @@ export function ErrorNotice({
 					>
 						<summary className="assistant-error-summary">
 							<span>详情</span>
-							<ChevronRight size={14} aria-hidden="true" />
+							<ChevronDown size={14} aria-hidden="true" />
 						</summary>
 						<CodeBlock className="assistant-error-raw">{error.detail}</CodeBlock>
 					</details>

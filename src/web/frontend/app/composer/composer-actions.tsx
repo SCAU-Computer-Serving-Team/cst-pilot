@@ -4,6 +4,7 @@ import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useLayoutEf
 import { IconSwap } from "../shell/icon-swap";
 import { KbdFocusOverlay, type KeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
 import { resolveToolbarNavKey } from "../shell/keyboard-navigation";
+import { ActionTooltip } from "../shell/tooltip-group";
 import type { VoiceUiPhase } from "../voice/use-voice-input";
 
 const VOICE_WAVE_KEYS = [
@@ -66,20 +67,6 @@ function useWindowMotionActive(): boolean {
 	return active;
 }
 
-function useNarrowVoiceWave(): boolean {
-	const [narrow, setNarrow] = useState(() =>
-		typeof window === "undefined" ? false : window.matchMedia("(max-width: 520px)").matches,
-	);
-	useEffect(() => {
-		const list = window.matchMedia("(max-width: 520px)");
-		setNarrow(list.matches);
-		const onChange = () => setNarrow(list.matches);
-		list.addEventListener("change", onChange);
-		return () => list.removeEventListener("change", onChange);
-	}, []);
-	return narrow;
-}
-
 export function ComposerActions({
 	attachmentDisabled,
 	captureDisabled,
@@ -110,25 +97,28 @@ export function ComposerActions({
 	const footerItemRefs = useRef<Map<string, HTMLElement>>(new Map());
 	const [footerKbdActive, setFooterKbdActive] = useState(false);
 	const [footerActiveId, setFooterActiveId] = useState<string | null>(null);
-	const [isNarrowFooter, setIsNarrowFooter] = useState(false);
+	const [composerWidth, setComposerWidth] = useState(600);
 	const clearFooterKbd = useCallback(() => setFooterKbdActive(false), []);
 	usePointerMutex(footerKbdActive, clearFooterKbd);
 	const windowActive = useWindowMotionActive();
-	const narrowVoiceWave = useNarrowVoiceWave();
 
 	useLayoutEffect(() => {
 		const el = footerRef.current;
 		if (!el) return;
+		const target = el.closest<HTMLElement>(".composer") ?? el;
 		const sync = () => {
-			const w = el.getBoundingClientRect().width;
-			if (w > 0) setIsNarrowFooter(w <= 440);
+			const w = target.getBoundingClientRect().width;
+			if (w > 0) setComposerWidth(w);
 		};
 		sync();
 		if (typeof ResizeObserver !== "function") return;
 		const observer = new ResizeObserver(sync);
-		observer.observe(el);
+		observer.observe(target);
 		return () => observer.disconnect();
 	}, []);
+	const isNarrowFooter = composerWidth <= 460;
+	const narrowVoiceWave = composerWidth < 520;
+	const showVoiceStatusText = composerWidth >= 420;
 
 	function activeToolbarButtons(container: HTMLDivElement): HTMLButtonElement[] {
 		return Array.from(container.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")).filter(
@@ -197,6 +187,7 @@ export function ComposerActions({
 			aria-label="输入框操作栏"
 			className="composer-actions"
 			data-narrow={isNarrowFooter ? "true" : undefined}
+			data-voice-compact={narrowVoiceWave ? "true" : undefined}
 			data-voice-state={voicePhase}
 			data-voice-paused={!windowActive || undefined}
 			data-kbd-active={footerKbdActive && footerActiveId !== null ? "true" : undefined}
@@ -241,79 +232,96 @@ export function ComposerActions({
 					inert={isRecording || undefined}
 				>
 					<span className="composer-tool-item" data-idx="0">
-						<Button
-							variant="ghost"
-							isIconOnly
-							className="btn-icon xs-24 composer-icon"
-							aria-label="添加图片"
-							isDisabled={attachmentDisabled}
-							onPress={() => fileInput.current?.click()}
-						>
-							<Plus size={16} aria-hidden="true" />
-						</Button>
-					</span>
-					{onCapture && (
-						<span className="composer-tool-item" data-idx="1">
+						<ActionTooltip label="添加图片附件">
 							<Button
 								variant="ghost"
 								isIconOnly
 								className="btn-icon xs-24 composer-icon"
-								aria-label="框选截图"
-								isDisabled={attachmentDisabled || captureDisabled}
-								onPress={onCapture}
+								aria-label="添加图片"
+								isDisabled={attachmentDisabled}
+								onPress={() => fileInput.current?.click()}
 							>
-								<Scissors size={16} className="capture-scissors-icon" aria-hidden="true" />
+								<Plus size={16} aria-hidden="true" />
 							</Button>
+						</ActionTooltip>
+					</span>
+					{onCapture && (
+						<span className="composer-tool-item" data-idx="1">
+							<ActionTooltip label="框选截图">
+								<Button
+									variant="ghost"
+									isIconOnly
+									className="btn-icon xs-24 composer-icon"
+									aria-label="框选截图"
+									isDisabled={attachmentDisabled || captureDisabled}
+									onPress={onCapture}
+								>
+									<Scissors size={16} className="capture-scissors-icon" aria-hidden="true" />
+								</Button>
+							</ActionTooltip>
 						</span>
 					)}
 					{voice && (
 						<span className="composer-tool-item" data-idx="2">
-							<Button
-								variant="ghost"
-								isIconOnly
-								className="btn-icon xs-24 composer-icon composer-voice-btn"
-								aria-label={
+							<ActionTooltip
+								label={
 									isPolishing ? "正在整理文本" : isFlushing ? "正在识别" : `语音输入（${voice.hotkeyLabel}）`
 								}
-								isDisabled={voice.disabled && !showMicLoader}
-								onPress={voice.onToggle}
 							>
-								<span className="composer-mic-swap">
-									<span className="composer-mic-ico" aria-hidden="true">
-										<Mic size={16} />
+								<Button
+									variant="ghost"
+									isIconOnly
+									className="btn-icon xs-24 composer-icon composer-voice-btn"
+									aria-label={
+										isPolishing
+											? "正在整理文本"
+											: isFlushing
+												? "正在识别"
+												: `语音输入（${voice.hotkeyLabel}）`
+									}
+									isDisabled={voice.disabled && !showMicLoader}
+									onPress={voice.onToggle}
+								>
+									<span className="composer-mic-swap">
+										<span className="composer-mic-ico" aria-hidden="true">
+											<Mic size={16} />
+										</span>
+										<span className="composer-mic-loader" aria-hidden="true">
+											<svg
+												className="composer-mic-ring-spin"
+												width="16"
+												height="16"
+												viewBox="0 0 14 14"
+												aria-hidden="true"
+											>
+												<circle
+													cx="7"
+													cy="7"
+													r="5.5"
+													fill="none"
+													stroke="var(--border-strong)"
+													strokeWidth="2"
+												/>
+												<circle
+													cx="7"
+													cy="7"
+													r="5.5"
+													fill="none"
+													stroke="var(--accent-solid)"
+													strokeWidth="2"
+													strokeDasharray="10.4 24.2"
+													strokeLinecap="round"
+													transform="rotate(-90 7 7)"
+												/>
+											</svg>
+										</span>
 									</span>
-									<span className="composer-mic-loader" aria-hidden="true">
-										<svg
-											className="composer-mic-ring-spin"
-											width="16"
-											height="16"
-											viewBox="0 0 14 14"
-											aria-hidden="true"
-										>
-											<circle
-												cx="7"
-												cy="7"
-												r="5.5"
-												fill="none"
-												stroke="var(--border-strong)"
-												strokeWidth="2"
-											/>
-											<circle
-												cx="7"
-												cy="7"
-												r="5.5"
-												fill="none"
-												stroke="var(--accent-solid)"
-												strokeWidth="2"
-												strokeDasharray="10.4 24.2"
-												strokeLinecap="round"
-												transform="rotate(-90 7 7)"
-											/>
-										</svg>
-									</span>
-								</span>
-							</Button>
+								</Button>
+							</ActionTooltip>
 						</span>
+					)}
+					{!isRecording && showMicLoader && showVoiceStatusText && (
+						<span className="composer-voice-status-text cjk">{isPolishing ? "正在整理文本…" : "正在识别…"}</span>
 					)}
 				</div>
 				{voice && (

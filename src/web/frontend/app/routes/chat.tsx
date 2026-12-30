@@ -1,6 +1,22 @@
 import { Button, Popover } from "@heroui/react";
-import { CheckCircle2, CircleAlert, Download, EllipsisVertical, HardDrive, ListTree, Share2 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+	CheckCircle2,
+	CircleAlert,
+	EllipsisVertical,
+	ExternalLink,
+	FileDown,
+	GitBranch,
+	MessageSquare,
+} from "lucide-react";
+import {
+	type KeyboardEvent as ReactKeyboardEvent,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams, useViewTransitionState } from "react-router";
 import { Composer, type ComposerConfig } from "../composer/composer";
 import {
@@ -18,6 +34,7 @@ import type { UserImagePart } from "../conversation/user-message";
 import { apiJson, sessionPath } from "../data/api";
 import type { PendingBitLocker } from "../data/bitlocker-state";
 import { presentError } from "../data/error-presenter";
+import { subscribeSessionEvents } from "../data/event-stream";
 import { outgoingFor, useMessageOutbox } from "../data/use-message-outbox";
 import {
 	invalidateCachedSessionDetail,
@@ -27,6 +44,7 @@ import {
 } from "../data/web-state";
 import { ErrorNotice } from "../shell/error-notice";
 import { consumeFirstTurnHandoff } from "../shell/first-turn-transition";
+import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
 import { readDurationMs } from "../shell/motion-tokens";
 import { Notification } from "../shell/notification";
 import { hasOpenDismissiblePanel, usePanelDismiss } from "../shell/panel-dismiss";
@@ -130,13 +148,78 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 	}, []);
 	const [messageMenuOpen, setMessageMenuOpen] = useState(false);
 	const messageMenuTrigger = useRef<HTMLButtonElement>(null);
+	const messageMenuRef = useRef<HTMLDivElement>(null);
+	const messageMenuItemRefs = useRef<Map<string, HTMLElement>>(new Map());
+	const kbdStyle = useKeyboardFocusStyle();
+	const [messageMenuKbdActive, setMessageMenuKbdActive] = useState(false);
+	const [messageMenuActiveId, setMessageMenuActiveId] = useState<string | null>(null);
+	const clearMessageMenuKbd = useCallback(() => setMessageMenuKbdActive(false), []);
+	usePointerMutex(messageMenuOpen && messageMenuKbdActive, clearMessageMenuKbd);
+	const registerMessageMenuItem = useCallback(
+		(id: string) => (node: HTMLElement | null) => {
+			if (node) messageMenuItemRefs.current.set(id, node);
+			else messageMenuItemRefs.current.delete(id);
+		},
+		[],
+	);
 	const shell = useWorkspaceShell();
 	const appActiveRef = useRef(Boolean(shell?.appActive));
 	appActiveRef.current = Boolean(shell?.appActive);
 	usePanelDismiss(messageMenuOpen, () => setMessageMenuOpen(false), messageMenuTrigger, messageMenuTrigger);
 	useEffect(() => {
+		if (!messageMenuOpen) {
+			setMessageMenuKbdActive(false);
+			setMessageMenuActiveId(null);
+		}
+	}, [messageMenuOpen]);
+	useEffect(() => {
 		if (shell?.appActive) setMessageMenuOpen(false);
 	}, [shell?.appActive]);
+	function handleMessageMenuKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
+		if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+		if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+		const container = messageMenuRef.current;
+		if (!container) return;
+		const items = Array.from(
+			container.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled):not([aria-disabled="true"])'),
+		);
+		if (!items.length) return;
+		event.preventDefault();
+		event.stopPropagation();
+		const activeEl = document.activeElement as HTMLElement | null;
+		const curIdx = activeEl ? items.indexOf(activeEl) : -1;
+		let nextIdx = 0;
+		if (event.key === "Home") nextIdx = 0;
+		else if (event.key === "End") nextIdx = items.length - 1;
+		else if (event.key === "ArrowDown") nextIdx = curIdx < 0 ? 0 : (curIdx + 1) % items.length;
+		else nextIdx = curIdx <= 0 ? items.length - 1 : curIdx - 1;
+		const nextItem = items[nextIdx];
+		if (!nextItem) return;
+		setMessageMenuKbdActive(true);
+		setMessageMenuActiveId(nextItem.dataset.menuId ?? null);
+		nextItem.focus({ preventScroll: true });
+	}
+	const [liveCompacting, setLiveCompacting] = useState<boolean | null>(null);
+	const snapshotCompacting = Boolean((detail as { compacting?: boolean } | undefined)?.compacting);
+	useEffect(() => {
+		if (!sessionId || example) return;
+		const sub = subscribeSessionEvents(sessionId, (name, data) => {
+			if (name === "reset") {
+				setLiveCompacting(null);
+				return;
+			}
+			if (name !== "session") return;
+			try {
+				const change = JSON.parse(data ?? "null");
+				if (change?.type === "compaction_start") setLiveCompacting(true);
+				else if (change?.type === "compaction_end") setLiveCompacting(false);
+			} catch {
+				/* 忽略无关事件 */
+			}
+		});
+		return () => sub.close();
+	}, [sessionId, example]);
+	const compacting = liveCompacting ?? snapshotCompacting;
 	const location = useLocation();
 	const [toast, setToast] = useState<ChatToast | null>(null);
 	const [locateRequest, setLocateRequest] = useState<LocateRequest | null>(null);
@@ -501,7 +584,7 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 			)}
 			<header className="chat-header">
 				<SidebarHeaderToggle />
-				<HardDrive size={16} aria-hidden="true" />
+				<MessageSquare size={16} aria-hidden="true" />
 				<h1>{title}</h1>
 				{example && <span className="preview-tag">设计预览 · 示例数据</span>}
 				{!example && (
@@ -522,28 +605,62 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 							className="tier-2-glass tier-2-menu chat-more-popover"
 						>
 							<Popover.Dialog aria-label="消息菜单" className="tier-2-menu-list">
-								<Link
-									className="menu-row"
-									to={`/s/${sessionId}/tree`}
-									viewTransition
-									onClick={() => setMessageMenuOpen(false)}
+								<div
+									ref={messageMenuRef}
+									role="menu"
+									aria-label="消息菜单"
+									className="tier-2-menu-list"
+									data-kbd-active={messageMenuKbdActive ? "true" : undefined}
+									onKeyDown={handleMessageMenuKeyDown}
 								>
-									<ListTree size={16} aria-hidden="true" />
-									<span>分支树</span>
-								</Link>
-								<Link
-									className="menu-row"
-									to={`/s/${sessionId}/export`}
-									viewTransition
-									onClick={() => setMessageMenuOpen(false)}
-								>
-									<Download size={16} aria-hidden="true" />
-									<span>导出会话</span>
-								</Link>
-								<button type="button" className="menu-row" disabled title="计划中">
-									<Share2 size={16} aria-hidden="true" />
-									<span>分享</span>
-								</button>
+									<Link
+										ref={registerMessageMenuItem("tree")}
+										role="menuitem"
+										data-menu-id="tree"
+										className="menu-row"
+										to={`/s/${sessionId}/tree`}
+										viewTransition
+										onFocus={() => setMessageMenuActiveId("tree")}
+										onClick={() => setMessageMenuOpen(false)}
+									>
+										<GitBranch size={16} aria-hidden="true" />
+										<span>分支树</span>
+									</Link>
+									<Link
+										ref={registerMessageMenuItem("export")}
+										role="menuitem"
+										data-menu-id="export"
+										className="menu-row"
+										to={`/s/${sessionId}/export`}
+										viewTransition
+										onFocus={() => setMessageMenuActiveId("export")}
+										onClick={() => setMessageMenuOpen(false)}
+									>
+										<FileDown size={16} aria-hidden="true" />
+										<span>导出会话</span>
+									</Link>
+									<hr className="menu-sep" />
+									<button
+										ref={registerMessageMenuItem("share")}
+										role="menuitem"
+										data-menu-id="share"
+										type="button"
+										className="menu-row"
+										disabled
+										title="计划中"
+									>
+										<ExternalLink size={16} aria-hidden="true" />
+										<span>分享</span>
+									</button>
+									<KbdFocusOverlay
+										containerRef={messageMenuRef}
+										itemRefs={messageMenuItemRefs}
+										targetId={messageMenuOpen && messageMenuKbdActive ? messageMenuActiveId : null}
+										style={kbdStyle}
+										tone="neutral"
+										railPlacement="inside"
+									/>
+								</div>
 							</Popover.Dialog>
 						</Popover.Content>
 					</Popover>
@@ -585,6 +702,7 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 							autoRetry={detail.autoRetry ?? null}
 							actionBusy={sessionMutationBusy}
 							summarizing={summarizing}
+							compacting={compacting}
 							locate={locateRequest}
 							refresh={refresh}
 							onCancelSummary={cancelSummary}

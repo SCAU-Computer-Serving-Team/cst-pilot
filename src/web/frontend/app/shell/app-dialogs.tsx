@@ -1,5 +1,15 @@
-import { TriangleAlert } from "lucide-react";
-import { type FormEvent, type RefObject, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { CircleAlert, TriangleAlert } from "lucide-react";
+import {
+	type FormEvent,
+	type ReactNode,
+	type RefObject,
+	useCallback,
+	useEffect,
+	useId,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { useDialogFocusTrap } from "./dialog-focus";
 import { ErrorNotice } from "./error-notice";
 import { handleTextFieldVerticalArrow } from "./input-shortcuts";
@@ -183,6 +193,8 @@ export function ConfirmDialog({
 	cancelLabel = "取消",
 	confirmLabel,
 	danger = false,
+	titleIcon,
+	titleTone,
 	busy = false,
 	onCancel,
 	onConfirm,
@@ -192,6 +204,8 @@ export function ConfirmDialog({
 	cancelLabel?: string;
 	confirmLabel: string;
 	danger?: boolean;
+	titleIcon?: ReactNode;
+	titleTone?: "info" | "warning" | "danger";
 	busy?: boolean;
 	onCancel: () => void;
 	onConfirm: () => void;
@@ -226,8 +240,8 @@ export function ConfirmDialog({
 			titleId={titleId}
 			descriptionId={descId}
 			title={title}
-			titleIcon={danger ? <TriangleAlert size={16} aria-hidden="true" /> : undefined}
-			titleTone={danger ? "danger" : "info"}
+			titleIcon={titleIcon ?? (danger ? <TriangleAlert size={16} aria-hidden="true" /> : undefined)}
+			titleTone={titleTone ?? (danger ? "danger" : "info")}
 			hasCancel
 			closing={closing}
 			onKeyDown={actionNav.onDialogKeyDown}
@@ -433,13 +447,13 @@ export function TitleGenerationFailureDialog({
 	return (
 		<ModalShell
 			dialogRef={dialog}
-			size={copy.rows.length > 0 ? "wide" : "compact"}
+			size="compact"
 			className="title-failure-dialog"
 			titleId={titleId}
 			descriptionId={descId}
 			title={copy.heading}
-			titleIcon={<TriangleAlert size={16} aria-hidden="true" />}
-			titleTone="warning"
+			titleIcon={<CircleAlert size={16} aria-hidden="true" />}
+			titleTone="danger"
 			closing={closing}
 			onKeyDown={actionNav.onDialogKeyDown}
 			onCancel={() => {

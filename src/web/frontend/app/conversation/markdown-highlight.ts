@@ -4,6 +4,8 @@ import { common } from "lowlight";
 import type { Options as RehypeHighlightOptions } from "rehype-highlight";
 
 export const MARKDOWN_HIGHLIGHT_OPTIONS: RehypeHighlightOptions = {
+	detect: false,
+	plainText: ["text", "plain", "tree", "markdown"],
 	languages: {
 		...common,
 		powershell,

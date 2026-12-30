@@ -220,7 +220,7 @@ export function SessionDeleteDialog({
 					onFocus={() => actionNav.onButtonFocus("confirm")}
 					onClick={() => requestClose(onConfirm)}
 				>
-					删除
+					确认删除
 				</button>
 				<KbdFocusOverlay
 					containerRef={actionNav.containerRef}

@@ -1,4 +1,3 @@
-import { LayoutDashboard } from "lucide-react";
 import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import {
@@ -317,16 +316,22 @@ export default function InsightsRoute() {
 
 	return (
 		<main className="ci-page" aria-label="上下文洞察">
-			<header className="chat-header">
-				<SidebarHeaderToggle />
-				<LayoutDashboard size={16} aria-hidden="true" />
-				<h1 className="ci-title cjk">上下文洞察</h1>
-				{activeOverview && (
-					<span className="ci-head-stat">
-						<span aria-hidden="true">·</span>
-						<span>{activeOverview.range.sessionCount} 个会话</span>
-					</span>
-				)}
+			<header className="chat-header subpage-header">
+				<div className="subpage-header-left">
+					<SidebarHeaderToggle />
+				</div>
+				<div className="subpage-header-center">
+					<div className="subpage-header-title">
+						<h1 className="ci-title cjk">上下文洞察</h1>
+						{activeOverview && (
+							<span className="ci-head-stat">
+								<span aria-hidden="true">·</span>
+								<span>{activeOverview.range.sessionCount} 个会话</span>
+							</span>
+						)}
+					</div>
+				</div>
+				<div className="subpage-header-right" aria-hidden="true" />
 			</header>
 
 			<div

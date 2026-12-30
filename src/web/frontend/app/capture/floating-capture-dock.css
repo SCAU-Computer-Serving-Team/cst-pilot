@@ -111,13 +111,19 @@
 }
 .floating-capture-icon-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
 .floating-capture-icon-btn:active { transform: scale(var(--scale-press)); }
+.floating-capture-actions-sep {
+	width: 1px;
+	height: 12px;
+	background: var(--border-subtle);
+	flex: none;
+}
 .floating-capture-icon-btn--add {
 	background: var(--accent-tint);
 	color: var(--accent-ink);
 }
 .floating-capture-icon-btn--add:hover {
-	background: var(--accent-solid);
-	color: var(--text-on-accent);
+	background: color-mix(in srgb, var(--accent-solid) 20%, transparent);
+	color: var(--accent-ink);
 }
 .floating-capture-icon-btn--close:hover {
 	background: var(--status-danger-tint);
@@ -135,14 +141,14 @@
 	width: var(--dock-thumb-w);
 	height: calc(var(--dock-u) * 68);
 	padding: 0;
-	border: 1px solid var(--border-subtle);
+	border: 0;
 	border-radius: var(--radius-control);
 	background: var(--bg-surface);
 	overflow: hidden;
 	cursor: default;
 	transition: border-color var(--fast) var(--ease-out), transform var(--duration-press) var(--ease-out);
 }
-.floating-capture-thumb--has-env { border-color: var(--accent-ink); }
+.floating-capture-thumb--has-env { border: 1px solid var(--accent-ink); }
 .floating-capture-thumb:active { transform: scale(0.985); }
 .floating-capture-thumb img {
 	width: 100%;
@@ -166,18 +172,18 @@
 	min-width: calc(var(--dock-u) * 36);
 	height: calc(var(--dock-u) * 68);
 	padding: 0 calc(var(--dock-u) * 6);
+	border: 0;
 	border-radius: var(--radius-control);
 	background: var(--bg-surface);
-	border: 1px solid var(--border-subtle);
-	color: var(--text-primary);
+	color: var(--text-secondary);
 	font-family: var(--font-sans);
 	font-size: clamp(12px, calc(var(--dock-u) * 12), 16px);
 	font-weight: 600;
 	font-variant-numeric: tabular-nums;
 	cursor: default;
-	transition: background-color var(--fast) var(--ease-out), border-color var(--fast) var(--ease-out), transform var(--duration-press) var(--ease-out);
+	transition: background-color var(--fast) var(--ease-out), transform var(--duration-press) var(--ease-out);
 }
-.floating-capture-more:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+.floating-capture-more:hover { background: var(--bg-hover); }
 .floating-capture-more:active { transform: scale(var(--scale-press)); }
 
 /* 拖拽悬浮窗到左侧会话栏或输入框目标高亮（对齐 rWDPV / EzOKx） */
