@@ -203,6 +203,16 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 			if (active.current) setBusy(false);
 		}
 	}, [running, snapshot, previewPending, sessionId, options, activePreset]);
+	const triggerGenerateOrResume = useCallback(() => {
+		if (running || !snapshot || previewPending) return;
+		clearKeyboard();
+		if (error && result && result.status !== "failed") {
+			setError("");
+			setResult({ ...result });
+		} else {
+			void generate();
+		}
+	}, [running, snapshot, previewPending, clearKeyboard, error, result, generate]);
 	useEffect(() => {
 		if (overlayBlocked) return;
 		const onKey = (event: KeyboardEvent) => {
@@ -271,7 +281,7 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 				setOptions((prev) => ({ ...prev, includeThinking: !prev.includeThinking }));
 			else if (focused === "tools" && !running)
 				setOptions((prev) => ({ ...prev, includeTools: !prev.includeTools }));
-			else if (focused === "save") void generate();
+			else if (focused === "save") triggerGenerateOrResume();
 			else if (focused === "open" && hasOpenButton) itemRefs.current.get("open")?.click();
 		};
 		window.addEventListener("keydown", onKey);
@@ -284,7 +294,7 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 		maxIdx,
 		running,
 		hasOpenButton,
-		generate,
+		triggerGenerateOrResume,
 		visibleKeys,
 		activePreset,
 		isJpeg,
@@ -403,16 +413,7 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 							className="tier-1-btn-primary export-generate cjk"
 							disabled={!snapshot || previewPending}
 							aria-disabled={running || undefined}
-							onClick={() => {
-								if (running) return;
-								clearKeyboard();
-								if (error && result && result.status !== "failed") {
-									setError("");
-									setResult({ ...result });
-								} else {
-									void generate();
-								}
-							}}
+							onClick={triggerGenerateOrResume}
 						>
 							{isFailed ? <RefreshCw size={16} aria-hidden="true" /> : <Download size={16} aria-hidden="true" />}
 							{running ? "正在生成…" : isFailed ? "重新生成" : "生成并保存"}

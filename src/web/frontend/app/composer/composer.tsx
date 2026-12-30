@@ -698,16 +698,9 @@ export function Composer({
 			return;
 		}
 		if ((!body.trim() && !images.length && !command) || (!onSend && !onCommand)) return;
-		submitLock.current = true;
-		onSubmittingChangeRef.current?.(true);
-		const revision = editorRevision.current;
-		const submittedImages = [...images];
-		setSending(true);
-		setError("");
-		try {
-			if (intent === "open") {
-				await openPwshShell();
-			} else if (command === "/context" || command === "/export" || command === "/tree" || command === "/fork") {
+		if (command === "/context" || command === "/export" || command === "/tree" || command === "/fork") {
+			setError("");
+			try {
 				if (command === "/context") {
 					setContextOpenSignal((value) => value + 1);
 				} else if (command === "/export") {
@@ -720,14 +713,25 @@ export function Composer({
 					if (!sessionId || !onFork) throw new Error("请先进入会话，再使用此命令。");
 					onFork();
 				}
-				// 视图类命令不发送消息，保留未发送的正文和已选图片附件，仅移除命令前缀。
-				if (editorRevision.current === revision) {
-					const preservedBody = body.trim() ? body : "";
-					renderEditor(preservedBody);
-					if (preservedBody) sessionStorage.setItem(draftKey, preservedBody);
-					else sessionStorage.removeItem(draftKey);
-				}
-				return;
+				// 视图类命令不发送消息且不占用消息提交锁，保留未发送的正文和已选图片附件，仅移除命令前缀。
+				const preservedBody = body.trim() ? body : "";
+				renderEditor(preservedBody);
+				if (preservedBody) sessionStorage.setItem(draftKey, preservedBody);
+				else sessionStorage.removeItem(draftKey);
+			} catch (cause) {
+				setError(cause instanceof Error ? cause.message : "命令执行失败");
+			}
+			return;
+		}
+		submitLock.current = true;
+		onSubmittingChangeRef.current?.(true);
+		const revision = editorRevision.current;
+		const submittedImages = [...images];
+		setSending(true);
+		setError("");
+		try {
+			if (intent === "open") {
+				await openPwshShell();
 			} else if (command === "/compact") {
 				if (!onCommand) throw new Error("请先进入会话，再使用此命令。");
 				if (!(await ensureCredentials())) return;

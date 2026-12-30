@@ -418,7 +418,9 @@ export function entryCopyText(
 		}
 		if (entry.message.errorMessage?.trim()) return entry.message.errorMessage.trim();
 	}
-	if (entry.type === "branch_summary" && entry.summary?.trim()) return entry.summary.trim();
+	if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.summary?.trim()) {
+		return entry.summary.trim();
+	}
 	if (entry.type === "custom_message") {
 		const raw = textContent(entry.content).trim();
 		if (raw) return raw;

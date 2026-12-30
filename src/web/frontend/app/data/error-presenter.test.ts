@@ -264,4 +264,17 @@ test("sanitizeErrorDetail 完整脱敏带引号分隔符凭据、Basic Auth、UR
 	});
 	assert.ok(!modelSecret.title.includes("example-secret-2"));
 	assert.ok(!modelSecret.detail.includes("example-secret-2"));
+
+	const unclosedDouble = sanitizeErrorDetail('error: password="demo-secret-unclosed');
+	assert.equal(unclosedDouble, 'error: password="[已隐藏]');
+	const unclosedSingle = sanitizeErrorDetail("error: secret='demo-secret-single");
+	assert.equal(unclosedSingle, "error: secret='[已隐藏]");
+	const escapedQuote = sanitizeErrorDetail('api_key="a\\"b&c" tail');
+	assert.equal(escapedQuote, 'api_key="[已隐藏]" tail');
+
+	const t0 = performance.now();
+	const redosProbe = sanitizeErrorDetail(`password="${"\\".repeat(80)}tail-secret`);
+	const elapsed = performance.now() - t0;
+	assert.equal(redosProbe, 'password="[已隐藏]');
+	assert.ok(elapsed < 200, `expected linear redaction, took ${elapsed}ms`);
 });

@@ -78,12 +78,12 @@ export function sanitizeErrorDetail(message: string): string {
 			"$1[已隐藏]",
 		)
 		.replace(
-			/((?:app[_-]?token|access[_-]?token|api[_-]?key|x-api-key|cst-web-session|ticket|token|secret|password)["']?\s*[:=]\s*")(?:\[已隐藏\]|(?:\\.|[^"\r\n])*")/gi,
-			'$1[已隐藏]"',
+			/((?:app[_-]?token|access[_-]?token|api[_-]?key|x-api-key|cst-web-session|ticket|token|secret|password)["']?\s*[:=]\s*")(?:\[已隐藏\]|(?:\\[^\r\n]|[^"\\\r\n])*\\?)(")?/gi,
+			(_match, prefix: string, closingQuote?: string) => `${prefix}[已隐藏]${closingQuote ?? ""}`,
 		)
 		.replace(
-			/((?:app[_-]?token|access[_-]?token|api[_-]?key|x-api-key|cst-web-session|ticket|token|secret|password)["']?\s*[:=]\s*')(?:\[已隐藏\]|(?:\\.|[^'\r\n])*')/gi,
-			"$1[已隐藏]'",
+			/((?:app[_-]?token|access[_-]?token|api[_-]?key|x-api-key|cst-web-session|ticket|token|secret|password)["']?\s*[:=]\s*')(?:\[已隐藏\]|(?:\\[^\r\n]|[^'\\\r\n])*\\?)(')?/gi,
+			(_match, prefix: string, closingQuote?: string) => `${prefix}[已隐藏]${closingQuote ?? ""}`,
 		)
 		.replace(
 			/((?:app[_-]?token|access[_-]?token|api[_-]?key|x-api-key|cst-web-session|ticket|token|secret|password)["']?\s*[:=]\s*)(?!["']|\[已隐藏\])[^\s"',&;)}\]]+/gi,

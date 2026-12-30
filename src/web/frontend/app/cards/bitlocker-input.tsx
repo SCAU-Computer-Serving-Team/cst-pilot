@@ -192,6 +192,14 @@ export function BitLockerInput({ id, request, onDone }: { id: string; request: P
 								const start = input.selectionStart ?? password.length;
 								const end = input.selectionEnd ?? password.length;
 								const merged = `${password.slice(0, start)}${pasted.trim()}${password.slice(end)}`;
+								if (/[^0-9-]/.test(merged.trim())) {
+									setError("仅允许输入数字与连字符。");
+									return;
+								}
+								if (merged.replace(/-/g, "").length > 48) {
+									setError("恢复密码为 48 位数字，超出长度限制。");
+									return;
+								}
 								const formatted = formatRecoveryPasswordInput(password, merged);
 								setPassword(formatted.value);
 								setError(formatted.error);

@@ -405,6 +405,8 @@ function WorkspaceShell({
 	const [optimisticTitleEntries, setOptimisticTitleEntries] = useState<
 		ReadonlyMap<string, { title: string; prevTitle: string }>
 	>(() => new Map());
+	const optimisticTitleEntriesRef = useRef(optimisticTitleEntries);
+	optimisticTitleEntriesRef.current = optimisticTitleEntries;
 	const aiRenameOptimisticTitles = useMemo<ReadonlyMap<string, string>>(() => {
 		const map = new Map<string, string>();
 		for (const [id, entry] of optimisticTitleEntries) {
@@ -481,9 +483,21 @@ function WorkspaceShell({
 
 	// 列表刷新后自动清理已落地的乐观标题，并检测首屏加载后的自动命名（空/「新对话」 -> 非空新标题）。
 	useEffect(() => {
+		const byId = new Map(sessionsState.sessions.map((row) => [row.id, (row.title ?? "").trim()]));
+		const supersededIds: string[] = [];
+		for (const [id, entry] of optimisticTitleEntriesRef.current) {
+			const serverTitle = byId.get(id);
+			if (
+				serverTitle !== undefined &&
+				serverTitle !== "" &&
+				serverTitle !== entry.title &&
+				serverTitle !== entry.prevTitle
+			) {
+				supersededIds.push(id);
+			}
+		}
 		setOptimisticTitleEntries((current) => {
 			if (!current.size) return current;
-			const byId = new Map(sessionsState.sessions.map((row) => [row.id, (row.title ?? "").trim()]));
 			let changed = false;
 			const next = new Map(current);
 			for (const [id, entry] of current) {
@@ -499,15 +513,36 @@ function WorkspaceShell({
 			}
 			return changed ? next : current;
 		});
+		for (const id of supersededIds) {
+			clearAiRenameReveal(id);
+		}
+		// 若活跃揭示动画期间服务端标题已被手动改写为另一值，立即清除过期揭示动画。
+		const prevTitlesSnapshot = prevSessionTitlesRef.current;
+		if (prevTitlesSnapshot) {
+			for (const [id, nextTitle] of byId) {
+				const prevTitle = prevTitlesSnapshot.get(id);
+				if (prevTitle !== undefined && nextTitle !== prevTitle) {
+					setAiRenameReveals((current) => {
+						const existing = current.get(id);
+						if (!existing || existing.title === nextTitle) return current;
+						const timer = revealTimersRef.current.get(id);
+						if (timer !== undefined) {
+							window.clearTimeout(timer);
+							revealTimersRef.current.delete(id);
+						}
+						const next = new Map(current);
+						next.delete(id);
+						return next;
+					});
+				}
+			}
+		}
 
 		if (preview || appActive || sessionsState.stage === "" || sessionsState.stage === "app_active") {
 			prevSessionTitlesRef.current = null;
 			return;
 		}
-		const nextTitles = new Map<string, string>();
-		for (const row of sessionsState.sessions) {
-			nextTitles.set(row.id, (row.title ?? "").trim());
-		}
+		const nextTitles = byId;
 		const prevTitles = prevSessionTitlesRef.current;
 		prevSessionTitlesRef.current = nextTitles;
 		if (!prevTitles) return;
@@ -526,7 +561,7 @@ function WorkspaceShell({
 				}
 			}
 		}
-	}, [appActive, preview, sessionsState.sessions, sessionsState.stage, triggerAiRenameReveal]);
+	}, [appActive, clearAiRenameReveal, preview, sessionsState.sessions, sessionsState.stage, triggerAiRenameReveal]);
 
 	const runAiRename = useCallback(
 		(targets: readonly AiRenameTarget[]) => {

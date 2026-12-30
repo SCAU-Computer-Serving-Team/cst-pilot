@@ -947,7 +947,7 @@ fn redact_bare_jwts(mut text: String) -> String {
             text.replace_range(idx..idx + token.len(), REDACTED_PLACEHOLDER);
             cursor = idx + REDACTED_PLACEHOLDER.len();
         } else {
-            cursor = idx + 3;
+            cursor = idx + token_len.max(3);
         }
     }
     text
