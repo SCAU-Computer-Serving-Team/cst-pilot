@@ -106,7 +106,7 @@ function contrastRatio(fg, bg) {
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
 }
 
-test("Storybook 全部 21 项静态非颜色变量与 desktop.pen 精确一致且无未定义静态变量", () => {
+test("Storybook 全部 28 项静态非颜色变量与 desktop.pen 精确一致且无未定义静态变量", () => {
   const desktopPen = JSON.parse(readText("design/cst-pilot-desktop.pen"));
   const storybook = readText("design/storybook.html");
   const penNonColor = Object.fromEntries(
@@ -114,7 +114,7 @@ test("Storybook 全部 21 项静态非颜色变量与 desktop.pen 精确一致�
       .filter(([, def]) => def.type === "number")
       .map(([k, def]) => [k, `${def.value}px`]),
   );
-  assert.equal(Object.keys(penNonColor).length, 21);
+  assert.equal(Object.keys(penNonColor).length, 28);
 
   const lightBlock = storybook.match(/\[data-theme="light"\]\s*\{([\s\S]*?)\n\s*\}/)?.[1] || "";
   assert.ok(lightBlock, "storybook.html 缺少 light 变量块");
@@ -170,32 +170,44 @@ test("Storybook @agent-index 列出的全部母版 ID 在 cst-pilot-desktop.pen 
   assert.deepEqual(issues, []);
 });
 
-test("cst-desktop/src/theme/mod.rs 间距、圆角与固定盒高常量与 desktop.pen 对齐", () => {
+test("cst-desktop/src/theme/generated_tokens.rs 间距、圆角、固定盒高、图标与字号常量与 desktop.pen 对齐", () => {
   const penVars = JSON.parse(readText("design/cst-pilot-desktop.pen")).variables;
-  const themeRs = readText("crates/cst-desktop/src/theme/mod.rs");
+  const genRs = readText("crates/cst-desktop/src/theme/generated_tokens.rs");
   const expectedMap = [
-    ["pub const MICRO: Pixels = px(", "space-micro"],
-    ["pub const TIGHT: Pixels = px(", "space-tight"],
-    ["pub const DETAIL: Pixels = px(", "space-detail"],
-    ["pub const INLINE: Pixels = px(", "space-inline"],
-    ["pub const COMPONENT: Pixels = px(", "space-component"],
-    ["pub const SECTION: Pixels = px(", "space-section"],
-    ["pub const GROUP: Pixels = px(", "space-group"],
-    ["pub const CONTROL: Pixels = px(", "radius-control"],
-    ["pub const ROW: Pixels = px(", "radius-row"],
-    ["pub const SPECIAL: Pixels = px(", "radius-special"],
-    ["pub const FULL: Pixels = px(", "radius-full"],
-    ["pub const INLINE: Pixels = px(", "h-inline"],
-    ["pub const COMPACT: Pixels = px(", "h-compact"],
-    ["pub const CONTROL: Pixels = px(", "h-control"],
-    ["pub const FIELD: Pixels = px(", "h-field"],
-    ["pub const HEADER: Pixels = px(", "h-header"],
+    ["pub const SPACE_MICRO: Pixels = px(", "space-micro"],
+    ["pub const SPACE_TIGHT: Pixels = px(", "space-tight"],
+    ["pub const SPACE_DETAIL: Pixels = px(", "space-detail"],
+    ["pub const SPACE_INLINE: Pixels = px(", "space-inline"],
+    ["pub const SPACE_COMPONENT: Pixels = px(", "space-component"],
+    ["pub const SPACE_SECTION: Pixels = px(", "space-section"],
+    ["pub const SPACE_GROUP: Pixels = px(", "space-group"],
+    ["pub const RADIUS_CONTROL: Pixels = px(", "radius-control"],
+    ["pub const RADIUS_ROW: Pixels = px(", "radius-row"],
+    ["pub const RADIUS_SPECIAL: Pixels = px(", "radius-special"],
+    ["pub const RADIUS_FULL: Pixels = px(", "radius-full"],
+    ["pub const H_INLINE: Pixels = px(", "h-inline"],
+    ["pub const H_COMPACT: Pixels = px(", "h-compact"],
+    ["pub const H_CONTROL: Pixels = px(", "h-control"],
+    ["pub const H_FIELD: Pixels = px(", "h-field"],
+    ["pub const H_HEADER: Pixels = px(", "h-header"],
+    ["pub const ICON_XS: Pixels = px(", "icon-xs"],
+    ["pub const ICON_SM: Pixels = px(", "icon-sm"],
+    ["pub const ICON_MD: Pixels = px(", "icon-md"],
+    ["pub const ICON_LG: Pixels = px(", "icon-lg"],
+    ["pub const FONT_CAPTION: Pixels = px(", "font-caption"],
+    ["pub const FONT_UI: Pixels = px(", "font-ui"],
+    ["pub const FONT_BODY: Pixels = px(", "font-body"],
+    ["pub const FONT_HEADING: Pixels = px(", "font-heading"],
+    ["pub const FONT_TITLE: Pixels = px(", "font-title"],
+    ["pub const FONT_DISPLAY: Pixels = px(", "font-display"],
+    ["pub const FONT_KPI: Pixels = px(", "font-kpi"],
+    ["pub const FONT_HERO: Pixels = px(", "font-hero"],
   ];
   for (const [prefix, penKey] of expectedMap) {
     const val = penVars[penKey]?.value;
     assert.ok(val !== undefined, `desktop.pen 缺少 ${penKey}`);
     const needle = `${prefix}${val}.0);`;
-    assert.ok(themeRs.includes(needle), `theme/mod.rs 缺少与 ${penKey}=${val}px 匹配的常量：${needle}`);
+    assert.ok(genRs.includes(needle), `generated_tokens.rs 缺少与 ${penKey}=${val}px 匹配的常量：${needle}`);
   }
 });
 
