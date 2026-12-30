@@ -243,8 +243,24 @@ export function DateRangePicker({ value, onChange, loading = false }: DateRangeP
 	};
 
 	const handleApply = () => {
-		let f = parseSlashOrIsoDate(fromText) ?? normalizeYmd(draftFrom);
-		let t = untilNow ? null : (parseSlashOrIsoDate(toText) ?? normalizeYmd(draftTo) ?? f);
+		const trimmedFrom = fromText.trim();
+		const trimmedTo = toText.trim();
+		let f: string | null = null;
+		if (trimmedFrom) {
+			const parsedFrom = parseSlashOrIsoDate(trimmedFrom);
+			if (!parsedFrom) return;
+			f = parsedFrom;
+		}
+		let t: string | null = null;
+		if (!untilNow) {
+			if (trimmedTo) {
+				const parsedTo = parseSlashOrIsoDate(trimmedTo);
+				if (!parsedTo) return;
+				t = parsedTo;
+			} else {
+				t = f;
+			}
+		}
 		if (f && t && f > t) {
 			[f, t] = [t, f];
 		}
@@ -376,6 +392,10 @@ export function DateRangePicker({ value, onChange, loading = false }: DateRangeP
 							onChange={(ev) => {
 								const raw = ev.target.value;
 								setFromText(raw);
+								if (!raw.trim()) {
+									setDraftFrom("");
+									return;
+								}
 								const parsed = parseSlashOrIsoDate(raw);
 								if (parsed) {
 									setDraftFrom(parsed);
@@ -406,6 +426,10 @@ export function DateRangePicker({ value, onChange, loading = false }: DateRangeP
 							onChange={(ev) => {
 								const raw = ev.target.value;
 								setToText(raw);
+								if (!raw.trim()) {
+									setDraftTo("");
+									return;
+								}
 								const parsed = parseSlashOrIsoDate(raw);
 								if (parsed) {
 									setDraftTo(parsed);

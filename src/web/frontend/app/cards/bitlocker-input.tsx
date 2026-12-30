@@ -11,21 +11,21 @@ function formatRecoveryPasswordInput(prev: string, nextRaw: string): { value: st
 	if (/^\d{48}$/.test(trimmed)) {
 		return { value: normalizeRecoveryPassword(trimmed), error: "" };
 	}
-	if (/[^0-9-]/.test(nextRaw)) {
+	if (/[^0-9-]/.test(trimmed)) {
 		return { value: prev, error: "仅允许输入数字与连字符。" };
 	}
-	if (nextRaw.length < prev.length) {
-		const digits = nextRaw.replace(/-/g, "").slice(0, 48);
+	if (trimmed.length < prev.length) {
+		const digits = trimmed.replace(/-/g, "").slice(0, 48);
 		return { value: digits.replace(/(\d{6})(?=\d)/g, "$1-"), error: "" };
 	}
-	if (nextRaw === `${prev}-`) {
+	if (trimmed === `${prev}-`) {
 		const digits = prev.replace(/-/g, "");
 		if (digits.length > 0 && digits.length < 48 && digits.length % 6 === 0) {
-			return { value: nextRaw, error: "" };
+			return { value: trimmed, error: "" };
 		}
 		return { value: prev, error: "" };
 	}
-	const digits = nextRaw.replace(/-/g, "").slice(0, 48);
+	const digits = trimmed.replace(/-/g, "").slice(0, 48);
 	return { value: digits.replace(/(\d{6})(?=\d)/g, "$1-"), error: "" };
 }
 
@@ -184,6 +184,18 @@ export function BitLockerInput({ id, request, onDone }: { id: string; request: P
 							aria-describedby={error ? `error-${request.requestId}` : undefined}
 							onCopy={(e) => e.preventDefault()}
 							onCut={(e) => e.preventDefault()}
+							onPaste={(e) => {
+								const pasted = e.clipboardData?.getData("text");
+								if (!pasted) return;
+								e.preventDefault();
+								const input = e.currentTarget;
+								const start = input.selectionStart ?? password.length;
+								const end = input.selectionEnd ?? password.length;
+								const merged = `${password.slice(0, start)}${pasted.trim()}${password.slice(end)}`;
+								const formatted = formatRecoveryPasswordInput(password, merged);
+								setPassword(formatted.value);
+								setError(formatted.error);
+							}}
 							onChange={(e) => {
 								const formatted = formatRecoveryPasswordInput(password, e.target.value);
 								setPassword(formatted.value);

@@ -479,7 +479,7 @@ export function Composer({
 			setContextOpenSignal((value) => value + 1);
 			return;
 		}
-		if (name === "/export" || name === "/fork" || name === "/tree") {
+		if ((name === "/export" || name === "/fork" || name === "/tree") && activate) {
 			if (!sessionId) {
 				renderEditor("");
 				setError("请先进入会话，再使用此命令。");
@@ -707,17 +707,27 @@ export function Composer({
 		try {
 			if (intent === "open") {
 				await openPwshShell();
-			} else if (command === "/context") {
-				setContextOpenSignal((value) => value + 1);
-			} else if (command === "/export") {
-				if (!sessionId) throw new Error("请先进入会话，再使用此命令。");
-				navigate(`/s/${sessionId}/export`);
-			} else if (command === "/tree") {
-				if (!sessionId) throw new Error("请先进入会话，再使用此命令。");
-				navigate(`/s/${sessionId}/tree`);
-			} else if (command === "/fork") {
-				if (!sessionId || !onFork) throw new Error("请先进入会话，再使用此命令。");
-				onFork();
+			} else if (command === "/context" || command === "/export" || command === "/tree" || command === "/fork") {
+				if (command === "/context") {
+					setContextOpenSignal((value) => value + 1);
+				} else if (command === "/export") {
+					if (!sessionId) throw new Error("请先进入会话，再使用此命令。");
+					navigate(`/s/${sessionId}/export`);
+				} else if (command === "/tree") {
+					if (!sessionId) throw new Error("请先进入会话，再使用此命令。");
+					navigate(`/s/${sessionId}/tree`);
+				} else {
+					if (!sessionId || !onFork) throw new Error("请先进入会话，再使用此命令。");
+					onFork();
+				}
+				// 视图类命令不发送消息，保留未发送的正文和已选图片附件，仅移除命令前缀。
+				if (editorRevision.current === revision) {
+					const preservedBody = body.trim() ? body : "";
+					renderEditor(preservedBody);
+					if (preservedBody) sessionStorage.setItem(draftKey, preservedBody);
+					else sessionStorage.removeItem(draftKey);
+				}
+				return;
 			} else if (command === "/compact") {
 				if (!onCommand) throw new Error("请先进入会话，再使用此命令。");
 				if (!(await ensureCredentials())) return;

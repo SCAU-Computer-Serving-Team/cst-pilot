@@ -371,8 +371,11 @@ impl AppShell {
             last_missing_key: None,
             last_missing_voice_pack: None,
             ai_rename_in_flight: HashMap::new(),
+            ai_rename_in_flight_tokens: HashMap::new(),
+            ai_rename_next_token: 1,
             ai_rename_reveals: HashMap::new(),
             ai_rename_optimistic_titles: HashMap::new(),
+            ai_rename_optimistic_prev_titles: HashMap::new(),
             ai_rename_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 title_failure_modal::AI_RENAME_BATCH_CONCURRENCY,
             )),
@@ -810,8 +813,10 @@ impl AppShell {
                         if this.snapshot.channel_mode == ChannelModeDto::WebActive {
                             this.last_title_failure_seq = this.snapshot.title_failure_revision;
                             this.ai_rename_in_flight.clear();
+                            this.ai_rename_in_flight_tokens.clear();
                             this.ai_rename_reveals.clear();
                             this.ai_rename_optimistic_titles.clear();
+                            this.ai_rename_optimistic_prev_titles.clear();
                             this.sidebar_batch_delete_confirm = None;
                             this.last_sidebar_batch_delete_count = None;
                             this.client
@@ -884,11 +889,25 @@ impl AppShell {
                         !std::sync::Arc::ptr_eq(&prev_snap.sessions, &this.snapshot.sessions);
                     if sessions_changed {
                         this.ai_rename_optimistic_titles.retain(|sid, opt_title| {
-                            this.snapshot
+                            let keep = this
+                                .snapshot
                                 .sessions
                                 .iter()
                                 .find(|s| &s.id == sid)
-                                .is_some_and(|s| s.title.trim() != opt_title.trim())
+                                .is_some_and(|s| {
+                                    let current = s.title.trim();
+                                    let prev = this
+                                        .ai_rename_optimistic_prev_titles
+                                        .get(sid)
+                                        .map(String::as_str)
+                                        .unwrap_or("");
+                                    current != opt_title.trim()
+                                        && (current.is_empty() || current == prev)
+                                });
+                            if !keep {
+                                this.ai_rename_optimistic_prev_titles.remove(sid);
+                            }
+                            keep
                         });
                         if (prev_snap.connected || !prev_snap.sessions.is_empty())
                             && this.snapshot.channel_mode != ChannelModeDto::WebActive

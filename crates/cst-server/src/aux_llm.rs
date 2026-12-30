@@ -446,6 +446,14 @@ fn skip_ows(text: &str, start: usize) -> usize {
             .count()
 }
 
+fn skip_ws(text: &str, start: usize) -> usize {
+    start
+        + text.as_bytes()[start..]
+            .iter()
+            .take_while(|&&b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+            .count()
+}
+
 fn quoted_value_end(rest: &str, closing_quote: char) -> usize {
     let mut escaped = false;
     for (i, ch) in rest.char_indices() {
@@ -459,14 +467,22 @@ fn quoted_value_end(rest: &str, closing_quote: char) -> usize {
 
 fn value_after_key(text: &str, key_end: usize) -> Option<(usize, Option<char>)> {
     let mut p = skip_ows(text, key_end);
-    if matches!(text.as_bytes().get(p), Some(b'"' | b'\'')) {
-        p = skip_ows(text, p + 1);
+    let quoted_key = matches!(text.as_bytes().get(p), Some(b'"' | b'\''));
+    if quoted_key {
+        p = skip_ws(text, p + 1);
     }
     let sep_char = text[p..].chars().next()?;
     if !matches!(sep_char, ':' | '=' | '：' | '＝') {
         return None;
     }
-    p = skip_ows(text, p + sep_char.len_utf8());
+    let after_sep = p + sep_char.len_utf8();
+    p = skip_ows(text, after_sep);
+    if sep_char == ':' && matches!(text.as_bytes().get(p), Some(b'\r' | b'\n')) {
+        let multiline_p = skip_ws(text, p);
+        if matches!(text.as_bytes().get(multiline_p), Some(b'"' | b'\'')) {
+            p = multiline_p;
+        }
+    }
     let quote_char = text[p..].chars().next();
     match quote_char {
         Some('"') => Some((p + 1, Some('"'))),
@@ -490,7 +506,6 @@ fn is_url_authority_stop(ch: char) -> bool {
                 | '<'
                 | '>'
                 | '`'
-                | ')'
                 | ']'
                 | '}'
                 | '，'
@@ -1698,5 +1713,32 @@ mod tests {
         assert!(sanitized.contains("Authorization: Digest [已隐藏]"));
         assert!(sanitized.contains("Authorization: Bearer [已隐藏]"));
         assert!(sanitized.contains("Cookie: [已隐藏]"));
+    }
+
+    #[test]
+    fn sanitizes_url_userinfo_with_parens_and_multiline_json_secrets() {
+        let raw = concat!(
+            "proxy failed: https://user:abc)def@example.com/v1 ",
+            "(https://bob:pw123@example.org/test)\n",
+            "{\n  \"api_key\":\n    \"opaque-multiline-secret\",\n  \"token\"\n  :\n  \"tok-multiline-2\"\n}",
+        );
+        let sanitized = sanitize_error_text(raw);
+        for leaked in [
+            "user",
+            "abc)def",
+            "bob",
+            "pw123",
+            "opaque-multiline-secret",
+            "tok-multiline-2",
+        ] {
+            assert!(
+                !sanitized.contains(leaked),
+                "leaked `{leaked}` in:\n{sanitized}"
+            );
+        }
+        assert!(sanitized.contains("https://[已隐藏]@example.com/v1"));
+        assert!(sanitized.contains("(https://[已隐藏]@example.org/test)"));
+        assert!(sanitized.contains("\"api_key\":\n    \"[已隐藏]\""));
+        assert!(sanitized.contains("\"token\"\n  :\n  \"[已隐藏]\""));
     }
 }

@@ -127,6 +127,7 @@ pub enum AllSessionsEvent {
     NewSession,
     OpenSession(String),
     SessionDeleted(String),
+    SessionRenamed(String),
     AiRenameSessions(Vec<String>),
     Notice(String),
     ErrorMessage(String),
@@ -753,6 +754,10 @@ impl AllSessionsView {
                 // The snapshot is authoritative after refresh (including server normalization
                 // and edits made from another view). Never retain a completed title override.
                 this.optimistic_titles.remove(&sid);
+                let rename_ok = res.is_ok();
+                if rename_ok {
+                    cx.emit(AllSessionsEvent::SessionRenamed(sid.clone()));
+                }
                 if let Some(err) = res.err().or_else(|| refresh.err()) {
                     cx.emit(AllSessionsEvent::ErrorMessage(err.to_string()));
                 }

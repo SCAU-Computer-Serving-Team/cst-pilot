@@ -350,12 +350,14 @@ test("formatTitleFailureNotice 覆盖手动与自动 5 种失败文案分支且�
 	);
 });
 
-test("splitStreamTokens、collectTitleWordEndIndices 与 computeTitleRevealStepMs 正确切分中英混排标题并夹紧步长", () => {
+test("splitStreamTokens、collectTitleWordEndIndices 与 computeTitleRevealStepMs 正确切分中英混排标题与组合字素簇并夹紧步长", () => {
 	const tokens = splitStreamTokens("修复 React19 状态同步！");
 	assert.deepEqual(tokens, ["修", "复", " ", "React19", " ", "状", "态", "同", "步！"]);
 	const wordEnds = collectTitleWordEndIndices(tokens);
 	assert.deepEqual(wordEnds, [1, 2, 4, 6, 7, 8, 9]);
 	assert.equal(tokens.slice(0, wordEnds[2]).join(""), "修复 React19");
+
+	assert.deepEqual(splitStreamTokens("👍🏽🇨🇳 cafe\u0301"), ["👍🏽", "🇨🇳", " ", "caf", "e\u0301"]);
 
 	assert.equal(computeTitleRevealStepMs(1), 48);
 	assert.equal(computeTitleRevealStepMs(10), 42);

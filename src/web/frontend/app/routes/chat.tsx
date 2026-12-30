@@ -204,9 +204,10 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 	const [liveCompacting, setLiveCompacting] = useState<boolean | null>(null);
 	const snapshotCompacting = Boolean((detail as { compacting?: boolean } | undefined)?.compacting);
 	useEffect(() => {
+		setLiveCompacting(null);
 		if (!sessionId || example) return;
 		const sub = subscribeSessionEvents(sessionId, (name, data) => {
-			if (name === "reset") {
+			if (name === "reset" || name === "open") {
 				setLiveCompacting(null);
 				return;
 			}

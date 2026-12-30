@@ -107,11 +107,12 @@ function RunbookStepLeftAction({
 }
 
 function riskTierPlainLabel(level: string): string {
-	const lower = level.trim().toLowerCase();
+	const trimmed = level.trim();
+	const lower = trimmed.toLowerCase();
 	if (lower === "safe" || lower === "安全") return "安全";
 	if (lower === "low" || lower === "低风险" || lower === "较安全") return "较安全";
 	if (lower === "confirm" || lower === "需确认" || lower === "需人工确认") return "需确认";
-	return "安全";
+	return trimmed || "风险档未知";
 }
 
 function formatRunbookDuration(durationMs: number, startedAt: string, isRunning: boolean, nowMs: number): string {

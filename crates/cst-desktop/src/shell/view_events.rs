@@ -167,6 +167,10 @@ impl AppShell {
                     .detach();
                 }
             }
+            AllSessionsEvent::SessionRenamed(sid) => {
+                self.clear_ai_rename_optimistic_override(sid);
+                cx.notify();
+            }
             AllSessionsEvent::AiRenameSessions(ids) => {
                 self.trigger_ai_rename_sessions(ids.clone(), window, cx);
             }

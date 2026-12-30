@@ -739,6 +739,7 @@ export function QueuePanel({
 																if (event.currentTarget.matches(":focus-visible")) setKbdActive(true);
 															}}
 															onPress={() => {
+																itemRefs.current.get(rowKey)?.focus({ preventScroll: true });
 																const ids = [...queuedIds];
 																[ids[queuePos - 1], ids[queuePos]] = [
 																	ids[queuePos]!,
@@ -772,6 +773,7 @@ export function QueuePanel({
 																if (event.currentTarget.matches(":focus-visible")) setKbdActive(true);
 															}}
 															onPress={() => {
+																itemRefs.current.get(rowKey)?.focus({ preventScroll: true });
 																const ids = [...queuedIds];
 																[ids[queuePos], ids[queuePos + 1]] = [
 																	ids[queuePos + 1]!,

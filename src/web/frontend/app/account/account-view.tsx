@@ -203,6 +203,7 @@ export function AccountView({
 											onClick={() => {
 												if (working) return;
 												onRetry();
+												if (quotaFailed && !quotaLoading) retryQuota();
 											}}
 										>
 											<span className="cjk">重试</span>

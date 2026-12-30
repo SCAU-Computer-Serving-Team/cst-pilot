@@ -53,7 +53,6 @@ const protocols = [
 	["openai-responses", "OpenAI Responses"],
 	["anthropic-messages", "Anthropic Messages"],
 	["google-generative-ai", "Google Gemini"],
-	["google-vertex", "Google Vertex AI"],
 ] as const;
 
 export default function CustomModelService() {
@@ -689,22 +688,21 @@ function CustomServiceForm({ editing }: { editing: string | null }) {
 										</Checkbox>
 									</div>
 									<div className="settings-table-remove">
-										{form.models.length > 1 &&
-											!(index === form.models.length - 1 && !model.id.trim() && !model.name.trim()) && (
-												<button
-													type="button"
-													className="btn-icon sm-28 btn-icon--danger"
-													aria-label={`移除模型 ${index + 1}`}
-													onClick={() =>
-														setForm((current) => ({
-															...current,
-															models: current.models.filter((_, i) => i !== index),
-														}))
-													}
-												>
-													<Trash2 size={14} aria-hidden="true" />
-												</button>
-											)}
+										{form.models.length > 1 && (
+											<button
+												type="button"
+												className="btn-icon sm-28 btn-icon--danger"
+												aria-label={`移除模型 ${index + 1}`}
+												onClick={() =>
+													setForm((current) => ({
+														...current,
+														models: current.models.filter((_, i) => i !== index),
+													}))
+												}
+											>
+												<Trash2 size={14} aria-hidden="true" />
+											</button>
+										)}
 									</div>
 								</div>
 							))}

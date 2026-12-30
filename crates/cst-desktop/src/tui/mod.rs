@@ -566,12 +566,18 @@ impl TuiView {
 
         // Desktop BitLocker confirm modal renders Cancel on the left (index 1) and Confirm on the
         // right (index 0), whereas `cst_tui::TuiEngine` binds Left=0 / Right=1.
+        // Also ignore held key repeats while the confirm modal is active so a held Enter key
+        // cannot accidentally submit an irreversible BitLocker confirmation immediately on popup.
         if self
             .cache
             .borrow()
             .engine
             .is_bitlocker_confirm_modal_active()
         {
+            if event.is_held {
+                cx.stop_propagation();
+                return;
+            }
             tui_key = match tui_key {
                 TuiKey::Left => TuiKey::Right,
                 TuiKey::Right => TuiKey::Left,

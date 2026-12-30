@@ -392,11 +392,12 @@ function WorkspaceShell({
 	const compactBusyRef = useRef(false);
 	const forkBusyRef = useRef(false);
 	const exportOpenBusyRef = useRef(false);
-	const aiRenameInFlightRef = useRef(new Set<string>());
+	const aiRenameInFlightRef = useRef(new Map<string, number>());
+	const aiRenameNextTokenRef = useRef(1);
 	const [aiRenamingIds, setAiRenamingIds] = useState<ReadonlySet<string>>(() => new Set());
 	const syncAiRenamingIds = useCallback(() => {
 		if (!mountedRef.current) return;
-		setAiRenamingIds(new Set(aiRenameInFlightRef.current));
+		setAiRenamingIds(new Set(aiRenameInFlightRef.current.keys()));
 	}, []);
 	const [aiRenameReveals, setAiRenameReveals] = useState<ReadonlyMap<string, AiRenameReveal>>(() => new Map());
 	const aiRenameRevealKeyRef = useRef(0);
@@ -541,7 +542,8 @@ function WorkspaceShell({
 				showShellToast("warning", "正在生成会话标题，请稍候", 2400);
 				return;
 			}
-			for (const item of eligible) aiRenameInFlightRef.current.add(item.id);
+			const batchToken = aiRenameNextTokenRef.current++;
+			for (const item of eligible) aiRenameInFlightRef.current.set(item.id, batchToken);
 			syncAiRenamingIds();
 			const originEpoch = channelEpochRef.current;
 			if (!aiRenameAbortRef.current || aiRenameAbortRef.current.signal.aborted) {
@@ -572,7 +574,8 @@ function WorkspaceShell({
 							}
 						},
 						onItemSettled: (id) => {
-							if (aiRenameInFlightRef.current.delete(id)) {
+							if (aiRenameInFlightRef.current.get(id) === batchToken) {
+								aiRenameInFlightRef.current.delete(id);
 								syncAiRenamingIds();
 							}
 						},
@@ -600,7 +603,10 @@ function WorkspaceShell({
 				} finally {
 					let changed = false;
 					for (const item of eligible) {
-						if (aiRenameInFlightRef.current.delete(item.id)) changed = true;
+						if (aiRenameInFlightRef.current.get(item.id) === batchToken) {
+							aiRenameInFlightRef.current.delete(item.id);
+							changed = true;
+						}
 					}
 					if (changed) syncAiRenamingIds();
 				}

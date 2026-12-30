@@ -1577,6 +1577,9 @@ impl TuiEngine {
     }
 
     pub fn wants_shift_tab(&self) -> bool {
+        if self.is_bitlocker_confirm_modal_active() {
+            return true;
+        }
         if self.is_bitlocker_modal_active() {
             return false;
         }

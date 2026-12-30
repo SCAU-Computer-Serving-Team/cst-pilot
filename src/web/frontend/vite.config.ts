@@ -7,6 +7,8 @@ import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, type Plugin } from "vite";
 
 const repoRoot = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
+const frontendRoot = resolve(fileURLToPath(new URL(".", import.meta.url)));
+const sharedAssetsDir = resolve(repoRoot, "design/asset");
 const sharedFontsDir = resolve(repoRoot, "assets/fonts");
 const defaultPenDevStateFile = resolve(repoRoot, ".state/pen-dev-bridge.json");
 
@@ -292,7 +294,15 @@ export default defineConfig({
   plugins: [...extraPlugins, sharedFontsDevPlugin(), tailwindcss(), reactRouter()],
   server: {
     fs: {
-      allow: [repoRoot],
+      allow: [frontendRoot, sharedAssetsDir, sharedFontsDir],
+      deny: [
+        ".env",
+        ".env.*",
+        "*.{crt,pem}",
+        "**/.git/**",
+        resolve(repoRoot, "data"),
+        resolve(repoRoot, ".state"),
+      ],
     },
   },
 });

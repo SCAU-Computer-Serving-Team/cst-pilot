@@ -234,3 +234,34 @@ test("自动重试期间展示倒计时与当前次数，结束后恢复终态�
 	const settled = presentError("HTTP 429: Resource exhausted", { model: true, provider: "google-vertex" });
 	assert.equal(settled.title, "Google Vertex 请求过于频繁，请稍后重试或切换其他模型。");
 });
+
+test("sanitizeErrorDetail 完整脱敏带引号分隔符凭据、Basic Auth、URL 用户信息与裸 JWT，中文标题同样不泄露凭据", () => {
+	const jwt =
+		"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+	const raw = [
+		`api_key="alpha&omega;tail"`,
+		`secret='foo&bar;baz'`,
+		"Authorization: Basic dXNlcjpwYXNzMTIz",
+		"proxy https://alice:abc)def@example.com/v1",
+		`jwt=${jwt}`,
+	].join(" ");
+	const detail = sanitizeErrorDetail(raw);
+	for (const leaked of ["alpha", "omega", "tail", "foo", "bar", "baz", "dXNlcjpwYXNzMTIz", "alice", "abc)def", jwt]) {
+		assert.ok(!detail.includes(leaked), `leaked ${leaked} in ${detail}`);
+	}
+	assert.ok(detail.includes('api_key="[已隐藏]"'));
+	assert.ok(detail.includes("secret='[已隐藏]'"));
+	assert.ok(detail.includes("Authorization: Basic [已隐藏]"));
+	assert.ok(detail.includes("https://[已隐藏]@example.com/v1"));
+
+	const inputPw = presentError("服务调用失败，password=example-secret-1", { input: true });
+	assert.ok(!inputPw.title.includes("example-secret-1"));
+	assert.ok(!inputPw.detail.includes("example-secret-1"));
+
+	const modelSecret = presentError("配置异常导致模型不可用，secret=example-secret-2", {
+		model: true,
+		provider: "openai",
+	});
+	assert.ok(!modelSecret.title.includes("example-secret-2"));
+	assert.ok(!modelSecret.detail.includes("example-secret-2"));
+});

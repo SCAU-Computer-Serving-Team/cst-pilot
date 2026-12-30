@@ -31,14 +31,28 @@ use super::title_failure_modal::{
 use super::{AppShell, RenameSessionModalState};
 
 impl AppShell {
+    fn clear_ai_rename_in_flight(&mut self, sid: &str, task_token: u64) {
+        if self.ai_rename_in_flight_tokens.get(sid) == Some(&task_token) {
+            self.ai_rename_in_flight_tokens.remove(sid);
+            self.ai_rename_in_flight.remove(sid);
+        }
+    }
+
+    pub(super) fn clear_ai_rename_optimistic_override(&mut self, sid: &str) {
+        self.ai_rename_optimistic_titles.remove(sid);
+        self.ai_rename_optimistic_prev_titles.remove(sid);
+    }
+
     fn apply_ai_rename_result(
         &mut self,
         sid: &str,
+        prev_title: &str,
+        task_token: u64,
         res: Result<cst_client::ResetSessionTitleResultDto, cst_client::ClientError>,
         run_epoch: u64,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        self.ai_rename_in_flight.remove(sid);
+        self.clear_ai_rename_in_flight(sid, task_token);
         match res {
             Ok(dto) => {
                 if *self.ai_rename_epoch_tx.borrow() == run_epoch
@@ -53,6 +67,8 @@ impl AppShell {
                     if !already_synced {
                         self.ai_rename_optimistic_titles
                             .insert(sid.to_owned(), new_name.to_owned());
+                        self.ai_rename_optimistic_prev_titles
+                            .insert(sid.to_owned(), prev_title.trim().to_owned());
                     }
                     let keep_existing = self
                         .ai_rename_reveals
@@ -106,8 +122,12 @@ impl AppShell {
             return;
         }
         let started_at = cx.background_executor().now();
+        let task_token = self.ai_rename_next_token;
+        self.ai_rename_next_token = self.ai_rename_next_token.wrapping_add(1).max(1);
         for (sid, _) in &targets {
             self.ai_rename_in_flight.insert(sid.clone(), started_at);
+            self.ai_rename_in_flight_tokens
+                .insert(sid.clone(), task_token);
         }
         cx.notify();
 
@@ -143,9 +163,9 @@ impl AppShell {
                 let _ = weak.update_in(cx, |this, _window, cx| {
                     match res {
                         Some(outcome) => {
-                            if let Err(reason) =
-                                this.apply_ai_rename_result(&done_sid, outcome, run_epoch, cx)
-                                && *this.ai_rename_epoch_tx.borrow() == run_epoch
+                            if let Err(reason) = this.apply_ai_rename_result(
+                                &done_sid, &title, task_token, outcome, run_epoch, cx,
+                            ) && *this.ai_rename_epoch_tx.borrow() == run_epoch
                                 && this.snapshot.channel_mode
                                     != cst_client::ChannelModeDto::WebActive
                             {
@@ -167,7 +187,7 @@ impl AppShell {
                             }
                         }
                         None => {
-                            this.ai_rename_in_flight.remove(&done_sid);
+                            this.clear_ai_rename_in_flight(&done_sid, task_token);
                         }
                     }
                     cx.notify();
@@ -244,7 +264,9 @@ impl AppShell {
                 let title_clone = title.clone();
                 let mut err_reason = None;
                 let _ = weak.update_in(cx, |this, _window, cx| {
-                    if let Err(reason) = this.apply_ai_rename_result(&sid, res, run_epoch, cx) {
+                    if let Err(reason) =
+                        this.apply_ai_rename_result(&sid, &title, task_token, res, run_epoch, cx)
+                    {
                         err_reason = Some(reason);
                     }
                     cx.notify();
@@ -271,7 +293,7 @@ impl AppShell {
                 .collect();
             let _ = weak.update_in(cx, |this, _window, cx| {
                 for sid in &tracked_ids {
-                    this.ai_rename_in_flight.remove(sid);
+                    this.clear_ai_rename_in_flight(sid, task_token);
                 }
                 if !failures.is_empty()
                     && *this.ai_rename_epoch_tx.borrow() == run_epoch

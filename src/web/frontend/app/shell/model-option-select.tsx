@@ -111,6 +111,18 @@ export function ModelOptionSelect({
 
 	usePanelDismiss(open, () => close(true), dropdownRef, triggerBtnRef);
 
+	useEffect(() => {
+		if (!open) return;
+		const onPointerDown = (event: PointerEvent) => {
+			const target = event.target as Node | null;
+			if (!target) return;
+			if (dropdownRef.current?.contains(target) || triggerBtnRef.current?.contains(target)) return;
+			close(false);
+		};
+		document.addEventListener("pointerdown", onPointerDown, true);
+		return () => document.removeEventListener("pointerdown", onPointerDown, true);
+	}, [open, close]);
+
 	const allOptions = topOption ? [topOption, ...options] : [...options];
 
 	useEffect(() => {

@@ -1509,11 +1509,24 @@ pub async fn handle_sessions_route(
                             sm.append_label_change(&entry_id, label_opt.clone())
                         })
                         .map_err(|err| match err {
-                            pi_session::SessionStoreError::InvalidOperation(_) => ApiError::new(
-                                StatusCode::NOT_FOUND,
-                                "not_found",
-                                "请求的分支节点不存在",
-                            ),
+                            pi_session::SessionStoreError::InvalidOperation(ref msg)
+                                if msg == &format!("Entry {entry_id} not found") =>
+                            {
+                                ApiError::new(
+                                    StatusCode::NOT_FOUND,
+                                    "not_found",
+                                    "请求的分支节点不存在",
+                                )
+                            }
+                            pi_session::SessionStoreError::InvalidOperation(msg)
+                                if msg.contains("closed") || msg.contains("closing") =>
+                            {
+                                ApiError::new(
+                                    StatusCode::CONFLICT,
+                                    "session_closed",
+                                    format!("会话已关闭，无法保存节点标记：{msg}"),
+                                )
+                            }
                             other => ApiError::new(
                                 StatusCode::INTERNAL_SERVER_ERROR,
                                 "session_store_error",

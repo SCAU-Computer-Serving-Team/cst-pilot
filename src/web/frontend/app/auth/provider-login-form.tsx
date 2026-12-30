@@ -44,7 +44,6 @@ const CUSTOM_PROTOCOLS = [
 	["openai-responses", "OpenAI Responses"],
 	["anthropic-messages", "Anthropic Messages"],
 	["google-generative-ai", "Google Gemini"],
-	["google-vertex", "Google Vertex AI"],
 ] as const;
 const trimSlash = (url: string) => url.trim().replace(/\/+$/, "");
 
@@ -95,6 +94,8 @@ export function ProviderLoginForm({
 	const [step, setStep] = useState<LoginStep>(() =>
 		standalone ? "cstoa" : inferInitialStep(requestedProvider, requestedMethod),
 	);
+	const stepRef = useRef<LoginStep>(step);
+	stepRef.current = step;
 	const [cameFromChoice, setCameFromChoice] = useState(!standalone && !hasDirectRequest);
 	const [mode, setMode] = useState<LoginTab>("cstoa");
 	const [provider, setProvider] = useState("");
@@ -361,7 +362,7 @@ export function ProviderLoginForm({
 					...(key ? { apiKey: key } : {}),
 				},
 			});
-			if (!exited.current) {
+			if (!exited.current && stepRef.current === "custom_gateway") {
 				setCustomServiceId("");
 				setCustomBaseUrl("");
 				setCustomModelId("");
@@ -370,7 +371,7 @@ export function ProviderLoginForm({
 				void navigate(destination);
 			}
 		} catch (cause) {
-			if (!exited.current) {
+			if (!exited.current && stepRef.current === "custom_gateway") {
 				setError(cause instanceof Error ? cause.message : "无法保存自定义网关，请检查填写内容。");
 			}
 		} finally {

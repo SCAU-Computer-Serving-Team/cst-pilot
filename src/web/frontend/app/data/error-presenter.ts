@@ -56,15 +56,37 @@ export function formatProviderDisplayName(provider?: string | null): string {
 	return PROVIDER_DISPLAY_NAMES[raw.toLowerCase()] ?? raw;
 }
 
+const SENSITIVE_CRED_KEYS =
+	"app[_-]?token|access[_-]?token|api[_-]?key|x-api-key|cst-web-session|ticket|token|secret|password";
+const SENSITIVE_CRED_RE = new RegExp(
+	`(?:${SENSITIVE_CRED_KEYS})["']?\\s*[:=]|\\bAuthorization\\s*:\\s*(?:Bearer|Basic|Digest|OAuth|Token|ApiKey)\\b|\\bBearer\\s+|://[^/\\s?#]+@|\\beyJ[A-Za-z0-9_-]{8,}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}`,
+	"i",
+);
+
 export function sanitizeErrorDetail(message: string): string {
 	return message
-		.replace(/(Bearer\s+)(?!\[已隐藏\])[^\s"',}&;)\]]+/gi, "$1[已隐藏]")
+		.replace(
+			/(\bAuthorization\s*:\s*(?:Digest|OAuth)\s+)(?!\[已隐藏\])(?:[A-Za-z0-9_.-]+\s*=\s*(?:"(?:\\.|[^"\r\n])*"|'(?:\\.|[^'\r\n])*'|[^\s,"';}\]]+)(?:\s*[,;]\s*)?)+/gi,
+			"$1[已隐藏]",
+		)
+		.replace(/(\bAuthorization\s*:\s*(?:Bearer|Basic|Token|ApiKey)\s+)(?!\[已隐藏\])[^\s"',}&;)\]]+/gi, "$1[已隐藏]")
+		.replace(/(\bBearer\s+)(?!\[已隐藏\])[^\s"',}&;)\]]+/gi, "$1[已隐藏]")
+		.replace(/(https?:\/\/)(?!\[已隐藏\]@)([^\s/?#"'<>`\]}]+)@/gi, "$1[已隐藏]@")
+		.replace(/\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, "[已隐藏]")
 		.replace(
 			/([?&](?:ticket|app[_-]?token|access[_-]?token|api[_-]?key|token|secret|password)=)(?!\[已隐藏\])[^&#\s"',)}\]]+/gi,
 			"$1[已隐藏]",
 		)
 		.replace(
-			/((?:app[_-]?token|access[_-]?token|api[_-]?key|x-api-key|cst-web-session|ticket|token|secret|password)["']?\s*[:=]\s*["']?)(?!\[已隐藏\])[^\s"',&;)}\]]+/gi,
+			/((?:app[_-]?token|access[_-]?token|api[_-]?key|x-api-key|cst-web-session|ticket|token|secret|password)["']?\s*[:=]\s*")(?:\[已隐藏\]|(?:\\.|[^"\r\n])*")/gi,
+			'$1[已隐藏]"',
+		)
+		.replace(
+			/((?:app[_-]?token|access[_-]?token|api[_-]?key|x-api-key|cst-web-session|ticket|token|secret|password)["']?\s*[:=]\s*')(?:\[已隐藏\]|(?:\\.|[^'\r\n])*')/gi,
+			"$1[已隐藏]'",
+		)
+		.replace(
+			/((?:app[_-]?token|access[_-]?token|api[_-]?key|x-api-key|cst-web-session|ticket|token|secret|password)["']?\s*[:=]\s*)(?!["']|\[已隐藏\])[^\s"',&;)}\]]+/gi,
 			"$1[已隐藏]",
 		)
 		.slice(0, 4000);
@@ -114,6 +136,7 @@ function isCleanChineseHeadline(raw: string): boolean {
 	if (trimmed.length < 6 || trimmed.length > 200 || trimmed.includes("\n")) return false;
 	const cjkCount = trimmed.match(/[\u4e00-\u9fff]/g)?.length ?? 0;
 	if (cjkCount < 4) return false;
+	if (SENSITIVE_CRED_RE.test(trimmed) || sanitizeErrorDetail(trimmed) !== trimmed) return false;
 	if (
 		/[{}[\]]|https?:\/\/|Bearer\s|ticket=|app[_-]?token|api[_-]?key|ENOSPC|ECONN|ETIMEDOUT|\b(?:4\d\d|5\d\d)\b|^[a-z0-9_.-]+:\s/i.test(
 			trimmed,

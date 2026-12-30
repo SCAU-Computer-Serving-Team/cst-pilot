@@ -154,7 +154,7 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 			controller.abort();
 		};
 	}, [result]);
-	const running = busy || result?.status === "queued" || result?.status === "rendering";
+	const running = busy || (!error && (result?.status === "queued" || result?.status === "rendering"));
 	const failedMessage = !running
 		? error || (result?.status === "failed" ? (result.error?.message ?? "导出未完成") : "")
 		: "";
@@ -221,8 +221,12 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 			const isArrowOrJump = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key);
 			if (isArrowOrJump) {
 				event.preventDefault();
+				const focusedFromTarget = visibleKeys.findIndex((key) => {
+					const el = itemRefs.current.get(key);
+					return Boolean(el && (el === target || el.contains(target)));
+				});
 				controls.focus({ preventScroll: true });
-				const cur = kbdIdx === null ? 0 : Math.min(kbdIdx, maxIdx);
+				const cur = focusedFromTarget >= 0 ? focusedFromTarget : kbdIdx === null ? 0 : Math.min(kbdIdx, maxIdx);
 				if (event.key === "ArrowDown") {
 					setKbdIdx(kbdIdx === null ? 0 : Math.min(maxIdx, cur + 1));
 				} else if (event.key === "ArrowUp") {

@@ -282,6 +282,7 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 	const [customMode, setCustomMode] = useState(false);
 	const [customPrompt, setCustomPrompt] = useState("");
 	const [customBusy, setCustomBusy] = useState(false);
+	const [customAborting, setCustomAborting] = useState(false);
 	const [customError, setCustomError] = useState("");
 	const choiceDialogRef = useRef<HTMLDivElement>(null);
 	const customTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -411,6 +412,17 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 		},
 		[sessionId, choice, jump, navigate],
 	);
+	const abortCustomSummary = useCallback(async () => {
+		if (!sessionId || !customBusy || customAborting) return;
+		setCustomAborting(true);
+		try {
+			await apiJson(sessionPath(sessionId, "/tree/abort"), { method: "POST" });
+		} catch (cause) {
+			setCustomError(cause instanceof Error ? cause.message : "取消分支总结失败，请重试");
+		} finally {
+			setCustomAborting(false);
+		}
+	}, [sessionId, customBusy, customAborting]);
 	const submitCustomSummary = useCallback(async () => {
 		if (!sessionId || !choice || customBusy || jumpingRef.current) return;
 		if (preview) {
@@ -420,6 +432,7 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 		}
 		jumpingRef.current = true;
 		setCustomBusy(true);
+		setCustomAborting(false);
 		setCustomError("");
 		const revision = ++jumpRevision.current;
 		try {
@@ -436,6 +449,16 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 				return;
 			}
 			invalidateCachedSessionDetail(sessionId);
+			if (result.editorText) {
+				const key = draftKey(sessionId);
+				const existingText = sessionStorage.getItem(key)?.trim() ?? "";
+				const existingImages = sessionStorage.getItem(`${key}:images`)?.trim() ?? "";
+				const hasImages = Boolean(existingImages && existingImages !== "[]");
+				if (!existingText && !hasImages) {
+					sessionStorage.setItem(key, result.editorText);
+					sessionStorage.removeItem(`${key}:id`);
+				}
+			}
 			setChoice("");
 			navigate(`/s/${encodeURIComponent(sessionId)}`, { viewTransition: true });
 		} catch (cause) {
@@ -445,6 +468,7 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 			if (revision === jumpRevision.current) {
 				jumpingRef.current = false;
 				setCustomBusy(false);
+				setCustomAborting(false);
 			}
 		}
 	}, [sessionId, choice, customBusy, preview, customPrompt, showToast, refresh, navigate]);
@@ -1173,12 +1197,17 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 									<button
 										type="button"
 										className="tier-1-btn-outline cjk"
-										disabled={customBusy}
+										disabled={customAborting}
 										onClick={() => {
-											if (!choicePresence.exiting && !customBusy) setChoice("");
+											if (choicePresence.exiting) return;
+											if (customBusy) {
+												void abortCustomSummary();
+											} else {
+												setChoice("");
+											}
 										}}
 									>
-										取消
+										{customAborting ? "正在取消…" : customBusy ? "取消分支总结" : "取消"}
 									</button>
 									<button
 										type="button"
