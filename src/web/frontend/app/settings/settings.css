@@ -516,7 +516,8 @@ button.settings-key-kbd:disabled { opacity: 0.45; cursor: default; }
 .settings-voice-mic-menu { width: 250px; left: auto; right: 0; max-height: 254px; overflow-y: auto; transform-origin: top right; }
 .settings-voice-mic-menu .settings-format-option { height: var(--h-control); padding: 0 8px; gap: 8px; }
 .settings-voice-polish-group { display: flex; flex-direction: column; }
-.settings-voice-polish-control { display: inline-flex; align-items: center; gap: var(--space-inline); flex: none; max-width: 100%; }
+.settings-voice-polish-control { display: inline-flex; align-items: center; gap: var(--space-inline); flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.settings-voice-polish-control > .model-opt-select { flex: 0 1 auto; min-width: 0; }
 .settings-voice-polish-trigger { max-width: 320px; }
 .settings-voice-polish-trigger .settings-voice-check-slot > svg { color: var(--text-secondary); transition: transform var(--normal) var(--ease-out); }
 .settings-voice-polish-trigger[aria-expanded="true"] .settings-voice-check-slot > svg { transform: rotate(180deg); }
@@ -528,7 +529,7 @@ button.settings-key-kbd:disabled { opacity: 0.45; cursor: default; }
 .settings-voice-check-slot { width: 14px; flex: none; display: inline-flex; align-items: center; justify-content: center; }
 .settings-voice-polish-option[aria-selected="true"] .settings-voice-check-slot > svg { color: var(--accent-ink); }
 .settings-voice-menu-divider { height: 1px; margin: 2px 0; background: var(--border-subtle); flex: none; }
-.settings-voice-test-btn { height: var(--h-control); padding: 0 12px; white-space: nowrap; }
+.settings-voice-test-btn { height: var(--h-control); padding: 0 12px; white-space: nowrap; flex: none; }
 .settings-voice-inline-error { padding-top: 6px; font-size: var(--font-ui); line-height: var(--line-ui); color: var(--status-danger); }
 
 @media (max-width: 960px) {

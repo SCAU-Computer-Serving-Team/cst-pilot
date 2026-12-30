@@ -357,7 +357,7 @@ function CustomServiceForm({ editing }: { editing: string | null }) {
 								<span className="settings-custom-field-control">
 									<input
 										required
-										pattern="[a-z][a-z0-9_-]{1,63}"
+										pattern="[a-z][a-z0-9_\-]{1,63}"
 										title="以小写字母开头，使用小写字母、数字、连字符或下划线"
 										maxLength={64}
 										disabled={!!editing}

@@ -309,6 +309,38 @@ pub fn atomic_replace_file_sync(tmp_path: &Path, target_path: &Path) -> Result<(
     Err(last_err.unwrap_or_else(|| std::io::Error::other("atomic_replace_file_sync failed")))
 }
 
+/// 打开既有文件时在 Windows 下对瞬态共享/锁冲突（`ERROR_SHARING_VIOLATION=32`、`ERROR_LOCK_VIOLATION=33`）退避重试。
+fn open_with_windows_sharing_retry(opts: &OpenOptions, path: &Path) -> std::io::Result<File> {
+    #[cfg(windows)]
+    {
+        let mut last_err = None;
+        for (idx, delay_ms) in std::iter::once(0u64)
+            .chain(WINDOWS_REPLACE_RETRY_DELAYS_MS)
+            .enumerate()
+        {
+            if idx > 0 {
+                std::thread::sleep(Duration::from_millis(delay_ms));
+            }
+            match opts.open(path) {
+                Ok(file) => return Ok(file),
+                Err(err) => {
+                    let retryable = matches!(err.raw_os_error(), Some(32 | 33));
+                    last_err = Some(err);
+                    if !retryable {
+                        break;
+                    }
+                }
+            }
+        }
+        Err(last_err
+            .unwrap_or_else(|| std::io::Error::other("open_with_windows_sharing_retry failed")))
+    }
+    #[cfg(not(windows))]
+    {
+        opts.open(path)
+    }
+}
+
 /// Sync directory entries on platforms supporting directory handles.
 fn sync_parent_directory(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
@@ -507,16 +539,15 @@ impl SessionStore for JsonlSessionStore {
                                 "Fault-injected tail repair newline sync failure".to_owned(),
                             ));
                         }
+                        let mut opts = OpenOptions::new();
+                        opts.append(true);
                         let mut file =
-                            OpenOptions::new()
-                                .append(true)
-                                .open(&self.path)
-                                .map_err(|err| {
-                                    self.poisoned = true;
-                                    SessionStoreError::Io(format!(
-                                        "Failed to open session file for newline repair: {err}"
-                                    ))
-                                })?;
+                            open_with_windows_sharing_retry(&opts, &self.path).map_err(|err| {
+                                self.poisoned = true;
+                                SessionStoreError::Io(format!(
+                                    "Failed to open session file for newline repair: {err}"
+                                ))
+                            })?;
                         file.write_all(b"\n")
                             .and_then(|()| file.sync_all())
                             .map_err(|err| {
@@ -555,16 +586,15 @@ impl SessionStore for JsonlSessionStore {
                             ));
                         }
                         let truncated_bytes = (e - s) as u64;
+                        let mut opts = OpenOptions::new();
+                        opts.write(true);
                         let file =
-                            OpenOptions::new()
-                                .write(true)
-                                .open(&self.path)
-                                .map_err(|err| {
-                                    self.poisoned = true;
-                                    SessionStoreError::Io(format!(
-                                        "Failed to open session file for tail truncation: {err}"
-                                    ))
-                                })?;
+                            open_with_windows_sharing_retry(&opts, &self.path).map_err(|err| {
+                                self.poisoned = true;
+                                SessionStoreError::Io(format!(
+                                    "Failed to open session file for tail truncation: {err}"
+                                ))
+                            })?;
                         file.set_len(s as u64)
                             .and_then(|()| file.sync_all())
                             .map_err(|err| {
@@ -587,10 +617,10 @@ impl SessionStore for JsonlSessionStore {
         if non_blank_indices.len() == 1 {
             let (_, _, has_newline) = line_spans[first_idx];
             if !has_newline {
-                let mut file = OpenOptions::new()
-                    .append(true)
-                    .open(&self.path)
-                    .map_err(|err| {
+                let mut opts = OpenOptions::new();
+                opts.append(true);
+                let mut file =
+                    open_with_windows_sharing_retry(&opts, &self.path).map_err(|err| {
                         self.poisoned = true;
                         SessionStoreError::Io(format!(
                             "Failed to open session file for header newline repair: {err}"
@@ -805,16 +835,14 @@ impl SessionStore for JsonlSessionStore {
         line.push('\n');
         let line_bytes = line.as_bytes();
 
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&self.path)
-            .map_err(|e| {
-                SessionStoreError::Io(format!(
-                    "Failed to open {} for append: {e}",
-                    self.path.display()
-                ))
-            })?;
+        let mut opts = OpenOptions::new();
+        opts.read(true).write(true);
+        let mut file = open_with_windows_sharing_retry(&opts, &self.path).map_err(|e| {
+            SessionStoreError::Io(format!(
+                "Failed to open {} for append: {e}",
+                self.path.display()
+            ))
+        })?;
 
         let orig_len = file
             .metadata()

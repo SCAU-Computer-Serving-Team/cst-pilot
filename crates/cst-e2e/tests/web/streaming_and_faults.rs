@@ -9,7 +9,7 @@ use super::*;
 const STOP: &str = "button[aria-label='停止生成']";
 const QUEUE: &str = "[aria-label='排队消息列表']";
 const NO_QUEUE: &str = "!document.querySelector('[aria-label=\"排队消息列表\"] [role=\"option\"]')";
-const ALERT: &str = ".assistant-turn .error-notice";
+const ALERT: &str = ".assistant-turn .assistant-error[role=\"alert\"]";
 
 #[tokio::test]
 async fn web_streaming_queue_abort_ime_and_fault_recovery() {

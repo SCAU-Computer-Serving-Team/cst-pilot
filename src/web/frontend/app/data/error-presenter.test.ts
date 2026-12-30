@@ -137,6 +137,10 @@ test("图片预算与导出尺寸超限映射为直白中文引导", () => {
 
 	const shellReceipt = presentError("无法确认内置 Pwsh 7 终端是否已打开。", { input: true });
 	assert.equal(shellReceipt.title, "无法确认内置 Pwsh 7 终端是否已打开。");
+
+	const voiceConfig = presentError("配置读取失败", { input: true });
+	assert.equal(voiceConfig.kind, "general");
+	assert.equal(voiceConfig.title, "配置读取失败");
 });
 
 test("模型 3A 报错按提供商映射品牌名，并按具体故障类型输出标准中文句式", () => {

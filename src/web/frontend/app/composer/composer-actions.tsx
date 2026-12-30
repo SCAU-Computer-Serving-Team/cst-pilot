@@ -122,7 +122,8 @@ export function ComposerActions({
 
 	function activeToolbarButtons(container: HTMLDivElement): HTMLButtonElement[] {
 		return Array.from(container.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")).filter(
-			(btn) => !btn.closest('[inert], [aria-hidden="true"], [aria-disabled="true"]'),
+			(btn) =>
+				!btn.closest('[inert], [aria-hidden="true"], [aria-disabled="true"]') && btn.getClientRects().length > 0,
 		);
 	}
 

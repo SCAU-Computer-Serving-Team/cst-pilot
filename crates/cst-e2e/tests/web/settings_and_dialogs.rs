@@ -74,6 +74,9 @@ async fn provider_key(page: &WebPage, server: &E2eServerHarness) {
     page.wait_for_selector("[aria-label='刷新可用模型']")
         .await
         .unwrap();
+    page.wait_for_selector("[aria-label='可用模型列表'] [role='option']")
+        .await
+        .unwrap();
     click_text(page, ".settings-danger-zone button", "移除").await;
     page.wait_for_selector("dialog[open]").await.unwrap();
     page.press_key("Escape").await.unwrap();
@@ -120,7 +123,7 @@ async fn custom_provider(page: &WebPage, server: &E2eServerHarness) {
     page.fill(PROVIDER_NAME, "已更新网页测试服务")
         .await
         .unwrap();
-    click_text(page, "button[type='submit']", "保存修改").await;
+    click_text(page, "button[type='submit']", "保存").await;
     page.wait_for_text("已更新网页测试服务").await.unwrap();
     page.click(CUSTOM_ROW).await.unwrap();
     click_text(page, ".settings-custom-remove button", "移除").await;
@@ -185,14 +188,14 @@ async fn persisted_settings(page: &WebPage, server: &E2eServerHarness) {
         assert_pro_model_enabled(page, true).await;
     }
     page.click(DEFAULT_MODEL).await.unwrap();
-    page.fill("input[aria-label='搜索默认模型']", "deepseek")
+    page.fill("input[aria-label='搜索已启用模型']", "deepseek")
         .await
         .unwrap();
     let option = "[data-option-id='deepseek/deepseek-v4-pro']";
     page.wait_for_selector(option).await.unwrap();
     let model: String = page
         .eval_json(&format!(
-            "document.querySelector(\"{option}\").querySelector('strong').innerText"
+            "document.querySelector(\"{option}\").querySelector('.model-opt-name').innerText"
         ))
         .await
         .unwrap();
@@ -202,7 +205,7 @@ async fn persisted_settings(page: &WebPage, server: &E2eServerHarness) {
     page.wait_for_selector(DEFAULT_MODEL).await.unwrap();
     assert_eq!(
         page.eval_json::<String>(&format!(
-            "document.querySelector(\"{DEFAULT_MODEL}\").querySelector('strong').innerText"
+            "document.querySelector(\"{DEFAULT_MODEL}\").querySelector('.model-opt-trigger-primary').innerText"
         ))
         .await
         .unwrap(),
@@ -218,24 +221,19 @@ async fn persisted_settings(page: &WebPage, server: &E2eServerHarness) {
         "脚本沙箱不应再暴露在工具配置页"
     );
     for label in ["启用联网检索", "放行 TUN 代理网段"] {
-        let group = format!("[aria-label='{label}']");
-        let selected = format!("{group} button[aria-pressed=true]");
-        page.wait_for_selector(&selected).await.unwrap();
-        let previous: String = page
+        let switch = format!("button[role='switch'][aria-label='{label}']");
+        page.wait_for_selector(&switch).await.unwrap();
+        let previous: bool = page
             .eval_json(&format!(
-                "document.querySelector(\"{selected}\").innerText.trim()"
+                "document.querySelector(\"{switch}\").getAttribute('aria-checked') === 'true'"
             ))
             .await
             .unwrap();
-        let desired = if previous == "开启" {
-            "关闭"
-        } else {
-            "开启"
-        };
-        click_text(page, &format!("{group} button"), desired).await;
-        assert_pressed(page, label, desired).await;
+        let desired = !previous;
+        page.click(&switch).await.unwrap();
+        assert_switch_checked(page, label, desired).await;
         page.reload().await.unwrap();
-        assert_pressed(page, label, desired).await;
+        assert_switch_checked(page, label, desired).await;
     }
 }
 
@@ -255,6 +253,17 @@ async fn assert_pro_model_enabled(page: &WebPage, enabled: bool) {
 
 async fn assert_pressed(page: &WebPage, label: &str, text: &str) {
     page.wait_for(&format!("{label} persists as {text}"), &format!("document.querySelector('[aria-label=\"{label}\"] button[aria-pressed=true]')?.innerText.trim() === '{text}'")).await.unwrap();
+}
+
+async fn assert_switch_checked(page: &WebPage, label: &str, checked: bool) {
+    page.wait_for(
+        &format!("{label} persists as {checked}"),
+        &format!(
+            "document.querySelector('button[role=\"switch\"][aria-label=\"{label}\"]')?.getAttribute('aria-checked') === '{checked}'"
+        ),
+    )
+    .await
+    .unwrap();
 }
 
 async fn shortcuts_and_dialogs(page: &WebPage, server: &E2eServerHarness) {

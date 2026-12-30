@@ -381,6 +381,14 @@ export function presentError(
 			action: "模型设置",
 			detail,
 		};
+	if (input && isCleanChineseHeadline(message))
+		return {
+			kind: "general",
+			title: message.trim(),
+			description: "",
+			action: "",
+			detail,
+		};
 	return {
 		kind: "general",
 		title: "操作未完成",
