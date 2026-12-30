@@ -9,10 +9,17 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         match event {
-            WorkbenchEvent::ActivatedSession(sid) => {
+            WorkbenchEvent::ActivatedSession {
+                session_id,
+                from_home_submit,
+            } => {
                 let route_changed = self.route != ShellRoute::Session
                     || self.session_subview != SessionSubView::Chat;
-                self.activate_session_by_id(sid.clone(), cx);
+                if *from_home_submit && self.route == ShellRoute::Home {
+                    self.activate_first_turn_session_by_id(session_id.clone(), cx);
+                } else {
+                    self.activate_session_by_id(session_id.clone(), cx);
+                }
                 if route_changed {
                     self.root_focus.focus(window, cx);
                 }

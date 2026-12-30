@@ -7568,7 +7568,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
       ["键鼠互斥", "按下方向键显现指示器；鼠标发生位移后平滑淡出并交回悬停态，避免界面同时出现两处高亮"]
     ],
     "motion-first-turn": [
-      ["首轮衔接", "欢迎页 150ms 淡出，输入框 250ms FLIP 落底；气泡 240ms ease-out 微缩上浮（translateY(14px) scale(0.985)）"],
+      ["首轮衔接", "仅限在欢迎开屏输入框发送首条消息开启新话题：欢迎页 150ms 淡出，输入框 250ms FLIP 落底；气泡 240ms ease-out 微缩上浮（translateY(14px) scale(0.985)）。从欢迎开屏跳转已有会话走常规页面切换（不触发输入框落底）"],
       ["工作中入场", "气泡后 +60ms 错位，220ms ease-out 展开，衔接 2000ms 单字扫光与计时"],
       ["首字保护", "首字 <300ms 跳过等待态；单条消息仅播一次"]
     ],
@@ -16239,10 +16239,11 @@ Next: 核对开机自启项与后台高负载进程。</div>
       requestAnimationFrame(() => updateSegPill(modeSeg));
     },
     hosts: {
-      gpui: { note: "首轮欢迎页切入对话时，Blue Hour 着色器淡出，ZWAs1 输入框按 250ms ease-in-out 从 600px 居中落底至 816px；用户气泡与「工作中」行各自绑定一次性 message_id 入场（240ms / +60ms 220ms），切换会话与重渲染不重播。", html: "" },
-      web: { note: "仅使用 GPU transform/opacity 入场（translateY + scale 0.985，严禁 scale(0)），「工作中」行入场后无缝接管 RunningLight 单字扫光与计时，完成后展示 VS7mw 操作栏。", html: "" }
+      gpui: { note: "仅在欢迎开屏输入框提交首条消息开启新话题时（HomeFirstTurn）执行：Blue Hour 着色器在背后淡出，ZWAs1 输入框按 250ms ease-in-out 从 600px 居中落底至 816px；用户气泡与「工作中」行各自绑定一次性 message_id 入场（240ms / +60ms 220ms）。从欢迎开屏点击或跳转已有会话时走常规 HomeToWorkspace 过场（幕布前景淡出 + 底部输入框轻上浮，不触发居中落底）。", html: "" },
+      web: { note: "仅在欢迎开屏提交新话题触发 captureFirstTurnHandoff 时执行 FLIP 落底与背后淡出，仅使用 GPU transform/opacity 入场（translateY + scale 0.985，严禁 scale(0)），「工作中」行入场后无缝接管 RunningLight 单字扫光与计时，完成后展示 VS7mw 操作栏。从欢迎开屏跳转已有会话沿用常规 View Transition（底部输入框 composer-in 入场）。", html: "" }
     },
     contracts: [
+      ["首轮作用域", "仅限欢迎开屏输入框开启新话题触发 250ms FLIP 落底", "跳转已有会话走常规页面切换，不触发居中落底"],
       ["首轮无瞬移", "欢迎页淡出，输入框 250ms FLIP 落底，气泡 240ms 微缩上浮", "单条消息仅播一次"],
       ["工作中错位", "气泡后 +60ms 触发 220ms 淡入并衔接扫光；首字 <300ms 跳过等待", "减少动态回退瞬显或轻淡入"]
     ]

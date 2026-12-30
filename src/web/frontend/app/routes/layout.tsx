@@ -1041,12 +1041,16 @@ function WorkspaceShell({
 	}, [collapsed]);
 
 	const standbyPresence = usePresenceExit(appActive ? true : null);
-	const [firstTurnExit, setFirstTurnExit] = useState<{ key: number; composerHeight: number } | null>(null);
+	const [firstTurnExit, setFirstTurnExit] = useState<{
+		key: number;
+		sessionId: string;
+		composerHeight: number;
+	} | null>(null);
 	useEffect(() => {
 		let timer: number | null = null;
-		const unsub = subscribeFirstTurnExit((composerHeight) => {
+		const unsub = subscribeFirstTurnExit(({ sessionId, composerHeight }) => {
 			if (timer !== null) window.clearTimeout(timer);
-			setFirstTurnExit((prev) => ({ key: (prev?.key ?? 0) + 1, composerHeight }));
+			setFirstTurnExit((prev) => ({ key: (prev?.key ?? 0) + 1, sessionId, composerHeight }));
 			timer = window.setTimeout(() => {
 				timer = null;
 				setFirstTurnExit(null);
@@ -1060,7 +1064,7 @@ function WorkspaceShell({
 	useEffect(() => {
 		if (home) setFirstTurnExit(null);
 	}, [home]);
-	const showFirstTurnExit = !home && firstTurnExit !== null;
+	const showFirstTurnExit = !home && firstTurnExit !== null && activeSessionId === firstTurnExit.sessionId;
 	const memoizedOutlet = useMemo(() => <Outlet />, []);
 
 	return (

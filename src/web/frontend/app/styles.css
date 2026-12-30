@@ -1672,19 +1672,19 @@ a.context-more[target="_blank"] { cursor: pointer; }
 :root:has(.home-layout:not([data-home-exit]))::view-transition-group(home-composer) { z-index: 9; }
 ::view-transition-old(home-background) { animation: home-background-out var(--normal) var(--ease-out) both; }
 ::view-transition-new(home-background) { animation: home-background-in var(--normal) var(--ease-out) var(--fast) both; }
-::view-transition-old(home-mark) { animation: home-mark-out calc(var(--fast) * var(--page-transition-time-scale)) var(--ease-out) both; }
+::view-transition-old(home-mark) { animation: home-mark-out calc(var(--normal) * var(--page-transition-time-scale)) var(--ease-out) both; }
 ::view-transition-new(home-mark) { animation: home-mark-in var(--normal) var(--ease-out) var(--fast) both; }
-::view-transition-old(home-greeting) { animation: home-text-out calc(var(--fast) * var(--page-transition-time-scale)) var(--ease-out) both; }
+::view-transition-old(home-greeting) { animation: home-text-out calc(var(--normal) * var(--page-transition-time-scale)) var(--ease-out) both; }
 ::view-transition-new(home-greeting) { animation: home-text-in var(--normal) var(--ease-out) var(--fast) both; }
 ::view-transition-old(home-composer) { animation: composer-out var(--fast) var(--ease-out) both; }
 ::view-transition-old(workspace-composer) { animation: composer-out var(--fast) var(--ease-out) both; }
 ::view-transition-new(home-composer) { animation: composer-in var(--normal) var(--ease-out) var(--fast) both; }
-::view-transition-new(workspace-composer) { animation: workspace-composer-dock var(--flip-move) var(--ease-in-out) both; }
-::view-transition-old(home-footer) { animation: composer-out calc(var(--fast) * var(--page-transition-time-scale)) var(--ease-out) both; }
+::view-transition-new(workspace-composer) { animation: composer-in var(--normal) var(--ease-out) var(--fast) both; }
+::view-transition-old(home-footer) { animation: composer-out calc(var(--normal) * var(--page-transition-time-scale)) var(--ease-out) both; }
 ::view-transition-new(home-footer) { animation: composer-in var(--normal) var(--ease-out) var(--fast) both; }
-::view-transition-new(workspace-header) { animation: workspace-header-in var(--normal) var(--ease-out) calc(60ms * var(--motion-scale)) both; }
+::view-transition-new(workspace-header) { animation: workspace-header-in var(--normal) var(--ease-out) var(--fast) both; }
 ::view-transition-old(workspace-header) { animation: workspace-header-out var(--fast) var(--ease-out) both; }
-::view-transition-new(workspace-messages) { animation: text-surface-in var(--fast) var(--ease-out) both; }
+::view-transition-new(workspace-messages) { animation: text-surface-in var(--fast) var(--ease-out) var(--fast) both; }
 ::view-transition-old(workspace-messages) { animation: text-surface-out var(--duration-micro) var(--ease-out) both; }
 @keyframes home-background-out { to { transform: translate3d(0, -100%, 0); } }
 @keyframes home-background-in { from { transform: translate3d(0, -100%, 0); opacity: 0; } }
@@ -1694,7 +1694,6 @@ a.context-more[target="_blank"] { cursor: pointer; }
 @keyframes home-text-in { from { transform: translateY(calc(-1 * var(--distance-medium))); opacity: 0; } }
 @keyframes composer-out { to { transform: translateY(var(--distance-medium)); opacity: 0; } }
 @keyframes composer-in { from { transform: translateY(var(--distance-medium)); opacity: 0; } }
-@keyframes workspace-composer-dock { from { transform: translateY(-28px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
 @keyframes workspace-header-in { from { transform: translateY(calc(-1 * var(--distance-base))); opacity: 0; } }
 @keyframes workspace-header-out { to { transform: translateY(calc(-1 * var(--distance-base))); opacity: 0; } }
 /* 直达与无快照导航只播放一次导出入场，原生转场结束后不补播。 */

@@ -42,7 +42,12 @@ use crate::workbench::queue_bar::VisibleQueueItem;
 
 #[derive(Debug, Clone)]
 pub enum WorkbenchEvent {
-    ActivatedSession(String),
+    ActivatedSession {
+        session_id: String,
+        /// `true` only when a brand-new session was created by submitting from the Home composer
+        /// (`motion-first-turn`); `false` when navigating to an existing session.
+        from_home_submit: bool,
+    },
     MissingCredentials {
         provider: String,
     },
@@ -607,7 +612,7 @@ impl WorkbenchView {
 
     fn on_composer_event(
         &mut self,
-        _composer: &Entity<ComposerView>,
+        composer: &Entity<ComposerView>,
         event: &ComposerHostEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -618,13 +623,18 @@ impl WorkbenchView {
                     return;
                 }
                 if self.active_session_id.as_deref() != Some(session_id.as_str()) {
-                    if self.active_session_id.is_none() {
+                    let from_home_submit =
+                        composer == &self.home_composer && self.active_session_id.is_none();
+                    if from_home_submit {
                         self.message_list.update(cx, |ml, _| {
                             ml.mark_first_turn_session(session_id.clone());
                         });
                     }
                     self.sync_route_and_sky(Some(session_id.clone()), self.sky_time, window, cx);
-                    cx.emit(WorkbenchEvent::ActivatedSession(session_id.clone()));
+                    cx.emit(WorkbenchEvent::ActivatedSession {
+                        session_id: session_id.clone(),
+                        from_home_submit,
+                    });
                 } else {
                     self.message_list
                         .update(cx, |ml, cx| ml.scroll_to_bottom_and_follow(cx));
@@ -716,7 +726,10 @@ impl WorkbenchView {
             }
             MessageListEvent::SwitchToSession(sid) => {
                 self.sync_route_and_sky(Some(sid.clone()), self.sky_time, window, cx);
-                cx.emit(WorkbenchEvent::ActivatedSession(sid.clone()));
+                cx.emit(WorkbenchEvent::ActivatedSession {
+                    session_id: sid.clone(),
+                    from_home_submit: false,
+                });
             }
             MessageListEvent::FocusComposer => {
                 self.session_composer.update(cx, |comp, cx| {
@@ -828,46 +841,61 @@ impl Render for WorkbenchView {
             let (title_op, title_dy) = self.title_reveal.sample(window, cx);
             let (hdr_op, hdr_dy, msg_op, msg_dy, cmp_op, cmp_dy, cmp_max_w) = match self.chat_enter
             {
-                Some(sample) => {
-                    let t = sample.composer_dock_progress.clamp(0.0, 1.0);
-                    let home_b = self.home_composer_bounds.get();
-                    let slot_b = self.session_composer_slot_bounds.get();
-                    let vp = window.viewport_size();
-                    let target_w = slot_b
-                        .map(|b| {
-                            (f32::from(b.size.width) - 2.0 * f32::from(space::GROUP))
-                                .min(f32::from(layout::CENTER_COLUMN_MAX_WIDTH))
-                        })
-                        .filter(|w| *w > 120.0)
-                        .unwrap_or_else(|| f32::from(layout::CENTER_COLUMN_MAX_WIDTH));
-                    let start_w = home_b
-                        .map(|b| f32::from(b.size.width))
-                        .filter(|w| *w > 120.0)
-                        .unwrap_or(600.0)
-                        .min(target_w);
-                    let est_slot_y = (f32::from(vp.height) - 104.0).max(120.0);
-                    let slot_y = slot_b
-                        .map(|b| f32::from(b.origin.y))
-                        .filter(|y| *y > 40.0)
-                        .unwrap_or(est_slot_y);
-                    let home_y = home_b
-                        .map(|b| f32::from(b.origin.y))
-                        .filter(|y| *y > 20.0)
-                        .unwrap_or_else(|| (f32::from(vp.height) * 0.5 + 12.0).min(slot_y - 48.0));
-                    let start_dy = (home_y - slot_y).min(-48.0);
-                    let cur_dy = motion::snap_device_px(start_dy * (1.0 - t), scale_factor);
-                    let cur_w =
-                        motion::snap_device_px(start_w + (target_w - start_w) * t, scale_factor);
-                    (
+                Some(sample) => match sample.composer {
+                    motion::ChatComposerEnter::FirstTurnFlip(progress) => {
+                        let t = progress.clamp(0.0, 1.0);
+                        let home_b = self.home_composer_bounds.get();
+                        let slot_b = self.session_composer_slot_bounds.get();
+                        let vp = window.viewport_size();
+                        let target_w = slot_b
+                            .map(|b| {
+                                (f32::from(b.size.width) - 2.0 * f32::from(space::GROUP))
+                                    .min(f32::from(layout::CENTER_COLUMN_MAX_WIDTH))
+                            })
+                            .filter(|w| *w > 120.0)
+                            .unwrap_or_else(|| f32::from(layout::CENTER_COLUMN_MAX_WIDTH));
+                        let start_w = home_b
+                            .map(|b| f32::from(b.size.width))
+                            .filter(|w| *w > 120.0)
+                            .unwrap_or(600.0)
+                            .min(target_w);
+                        let est_slot_y = (f32::from(vp.height) - 104.0).max(120.0);
+                        let slot_y = slot_b
+                            .map(|b| f32::from(b.origin.y))
+                            .filter(|y| *y > 40.0)
+                            .unwrap_or(est_slot_y);
+                        let home_y = home_b
+                            .map(|b| f32::from(b.origin.y))
+                            .filter(|y| *y > 20.0)
+                            .unwrap_or_else(|| {
+                                (f32::from(vp.height) * 0.5 + 12.0).min(slot_y - 48.0)
+                            });
+                        let start_dy = (home_y - slot_y).min(-48.0);
+                        let cur_dy = motion::snap_device_px(start_dy * (1.0 - t), scale_factor);
+                        let cur_w = motion::snap_device_px(
+                            start_w + (target_w - start_w) * t,
+                            scale_factor,
+                        );
+                        (
+                            sample.header_opacity,
+                            sample.header_dy,
+                            sample.messages_opacity,
+                            sample.messages_dy,
+                            1.0,
+                            px(cur_dy),
+                            px(cur_w),
+                        )
+                    }
+                    motion::ChatComposerEnter::SlideUp { opacity, dy } => (
                         sample.header_opacity,
                         sample.header_dy,
                         sample.messages_opacity,
                         sample.messages_dy,
-                        sample.composer_opacity,
-                        px(cur_dy),
-                        px(cur_w),
-                    )
-                }
+                        opacity,
+                        dy,
+                        layout::CENTER_COLUMN_MAX_WIDTH,
+                    ),
+                },
                 None => (
                     1.0,
                     px(0.0),
@@ -1452,8 +1480,17 @@ impl Render for WorkbenchView {
                                                                                     let sid = outcome.session_id;
                                                                                     let _ = weak.update_in(cx, |this, window, cx| {
                                                                                         if !this.submission_is_current(&sid) { return; }
+                                                                                        let from_home_submit = this.active_session_id.is_none();
+                                                                                        if from_home_submit {
+                                                                                            this.message_list.update(cx, |ml, _| {
+                                                                                                ml.mark_first_turn_session(sid.clone());
+                                                                                            });
+                                                                                        }
                                                                                         this.sync_route_and_sky(Some(sid.clone()), this.sky_time, window, cx);
-                                                                                        cx.emit(WorkbenchEvent::ActivatedSession(sid));
+                                                                                        cx.emit(WorkbenchEvent::ActivatedSession {
+                                                                                            session_id: sid,
+                                                                                            from_home_submit,
+                                                                                        });
                                                                                         cx.notify();
                                                                                     });
                                                                                 }
@@ -2356,4 +2393,70 @@ fn stale_submission_does_not_activate_or_retarget_another_draft(cx: &mut gpui::T
             .with_outbox(|ob| assert_eq!(ob.session_items("new").len(), 1));
     })
     .unwrap();
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn home_composer_submit_marks_first_turn_while_session_switch_does_not(
+    cx: &mut gpui::TestAppContext,
+) {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let client = ClientHandle::for_snapshot_test(rt.handle(), Default::default());
+    cx.update(gpui_kit::init);
+    let win = cx.open_window(gpui::size(px(900.0), px(720.0)), move |window, cx| {
+        WorkbenchView::new(client, window, cx)
+    });
+    let events: Rc<std::cell::RefCell<Vec<(String, bool)>>> = Rc::new(Default::default());
+    let events_sub = Rc::clone(&events);
+    let _sub = win
+        .update(cx, |_view, _window, cx| {
+            let entity = cx.entity();
+            cx.subscribe(&entity, move |_, _, ev: &WorkbenchEvent, _| {
+                if let WorkbenchEvent::ActivatedSession {
+                    session_id,
+                    from_home_submit,
+                } = ev
+                {
+                    events_sub
+                        .borrow_mut()
+                        .push((session_id.clone(), *from_home_submit));
+                }
+            })
+        })
+        .unwrap();
+
+    win.update(cx, |view, window, cx| {
+        let list = view.message_list.clone();
+        view.on_message_list_event(
+            &list,
+            &MessageListEvent::SwitchToSession("existing-1".into()),
+            window,
+            cx,
+        );
+        view.sync_route_and_sky(None, 0.0, window, cx);
+        view.client
+            .with_workspace_mut(|ws| ws.set_active_session(Some("fresh-home".into())));
+        let home_comp = view.home_composer.clone();
+        view.on_composer_event(
+            &home_comp,
+            &ComposerHostEvent::SubmittedToSession {
+                session_id: "fresh-home".into(),
+            },
+            window,
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(
+        *events.borrow(),
+        vec![
+            ("existing-1".to_owned(), false),
+            ("fresh-home".to_owned(), true),
+        ]
+    );
 }

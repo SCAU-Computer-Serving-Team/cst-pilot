@@ -474,10 +474,35 @@ impl AppShell {
     }
 
     pub(super) fn activate_session_by_id(&mut self, session_id: String, cx: &mut Context<Self>) {
+        self.activate_session_by_id_with_transition(session_id, None, cx);
+    }
+
+    pub(super) fn activate_first_turn_session_by_id(
+        &mut self,
+        session_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let forced =
+            (self.route == ShellRoute::Home).then_some(motion::RouteTransitionKind::HomeFirstTurn);
+        self.activate_session_by_id_with_transition(session_id, forced, cx);
+    }
+
+    fn activate_session_by_id_with_transition(
+        &mut self,
+        session_id: String,
+        forced_transition: Option<motion::RouteTransitionKind>,
+        cx: &mut Context<Self>,
+    ) {
         #[cfg(feature = "test-support")]
         crate::ux_probe::mark_input("session_switch");
         self.completed_unread.mark_read(&session_id);
-        self.set_route(ShellRoute::Session, cx);
+        self.set_workspace_route_inner(
+            ShellRoute::Session,
+            SessionSubView::Chat,
+            true,
+            forced_transition,
+            cx,
+        );
         self.recent_drawer_open = false;
         self.recent_drawer_prior_focus = None;
         self.sidebar_context_menu = None;

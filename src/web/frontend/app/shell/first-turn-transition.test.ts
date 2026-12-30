@@ -30,15 +30,15 @@ function installMockDom({ reduced = false, hidden = false, top = 320, width = 60
 test("first-turn handoff captures composer rect, notifies exit subscribers, and consumes once per session", () => {
 	const restore = installMockDom({ top: 312, width: 600, height: 92 });
 	try {
-		const seenHeights: number[] = [];
-		const unsub = subscribeFirstTurnExit((h) => seenHeights.push(h));
+		const seenEvents: Array<{ sessionId: string; composerHeight: number }> = [];
+		const unsub = subscribeFirstTurnExit((ev) => seenEvents.push(ev));
 		const captured = captureFirstTurnHandoff("sess-1");
 		unsub();
 
 		assert.ok(captured);
 		assert.equal(captured.composerTop, 312);
 		assert.equal(captured.composerWidth, 600);
-		assert.deepEqual(seenHeights, [92]);
+		assert.deepEqual(seenEvents, [{ sessionId: "sess-1", composerHeight: 92 }]);
 
 		assert.equal(consumeFirstTurnHandoff("sess-other"), null);
 		assert.equal(consumeFirstTurnHandoff("sess-1"), null);

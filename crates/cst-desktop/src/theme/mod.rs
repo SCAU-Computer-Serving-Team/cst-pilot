@@ -2268,8 +2268,13 @@ pub mod motion {
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum RouteTransitionKind {
-        /// Home -> Workspace (`Session` / `Settings` / `Account` / `AllSessions`):
-        /// Sky curtain slides UP (`0..240ms`), destination reveals smoothly underneath (`60..300ms`).
+        /// Home composer submit -> newly created Session (`storybook.html` `motion-first-turn`):
+        /// Welcome sky & title fade out behind the live chat while the composer FLIP-docks
+        /// from centered `600px` to bottom `816px` (`250ms ease-in-out`).
+        HomeFirstTurn,
+        /// Home -> Workspace (existing `Session` / `Settings` / `Account` / `AllSessions` / `Insights`):
+        /// Sky curtain fades out smoothly on top (`0..240ms`), destination reveals underneath
+        /// without FLIP-dropping the composer from the center of the screen.
         HomeToWorkspace,
         /// Workspace -> Home:
         /// Sky sweeps DOWN (`0..240ms`), BrandArcs/Greeting/Composer settle in (`50..300ms`).
@@ -2292,6 +2297,9 @@ pub mod motion {
         pub(crate) footer_opacity: f32,
         pub(crate) footer_dy: Pixels,
         pub(crate) frozen_sky_time: f32,
+        /// `true` for `HomeFirstTurn` (curtain behind live FLIP composer + rising bubble);
+        /// `false` for `HomeToWorkspace` (curtain dissolves cleanly over entering existing page).
+        pub(crate) behind_body: bool,
     }
 
     #[derive(Debug, Clone, Copy)]
@@ -2305,15 +2313,21 @@ pub mod motion {
         pub(crate) composer_dy: f32,
     }
 
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub(crate) enum ChatComposerEnter {
+        /// `0.0` at Home centered `600px` composer rect -> `1.0` at bottom `816px` Chat dock (`250ms ease-in-out`).
+        FirstTurnFlip(f32),
+        /// Standard Home -> existing Session composer entrance (`+12px -> 0` vertical settle at full chat width).
+        SlideUp { opacity: f32, dy: Pixels },
+    }
+
     #[derive(Debug, Clone, Copy)]
     pub(crate) struct ChatEnterSample {
         pub(crate) header_opacity: f32,
         pub(crate) header_dy: Pixels,
         pub(crate) messages_opacity: f32,
         pub(crate) messages_dy: Pixels,
-        pub(crate) composer_opacity: f32,
-        /// `0.0` at Home centered `600px` composer rect -> `1.0` at bottom `816px` Chat dock (`250ms ease-in-out`).
-        pub(crate) composer_dock_progress: f32,
+        pub(crate) composer: ChatComposerEnter,
     }
 
     #[derive(Debug, Clone, Copy)]
@@ -2389,9 +2403,9 @@ pub mod motion {
 
         fn duration_for(kind: RouteTransitionKind) -> Duration {
             match kind {
-                RouteTransitionKind::HomeToWorkspace | RouteTransitionKind::WorkspaceToHome => {
-                    Duration::from_millis(300)
-                }
+                RouteTransitionKind::HomeFirstTurn
+                | RouteTransitionKind::HomeToWorkspace
+                | RouteTransitionKind::WorkspaceToHome => Duration::from_millis(300),
                 RouteTransitionKind::SlideForward | RouteTransitionKind::SlideBackward => NORMAL,
                 RouteTransitionKind::CrossFade => POPOVER_OPEN,
             }
@@ -2420,10 +2434,17 @@ pub mod motion {
                 return RouteTransitionSample::default();
             }
             window.request_animation_frame();
-            let sf = window.scale_factor();
+            Self::sample_active(active, elapsed, dest_is_chat, window.scale_factor())
+        }
 
+        fn sample_active(
+            active: ActiveRouteTransition,
+            elapsed: Duration,
+            dest_is_chat: bool,
+            sf: f32,
+        ) -> RouteTransitionSample {
             match active.kind {
-                RouteTransitionKind::HomeToWorkspace => {
+                RouteTransitionKind::HomeFirstTurn => {
                     let sky_p = eased_window(elapsed, Duration::ZERO, NORMAL, ease_out());
                     let mark_p = eased_window(elapsed, Duration::ZERO, FAST, ease_out());
                     let foot_p = eased_window(elapsed, Duration::ZERO, FAST, ease_out());
@@ -2436,6 +2457,7 @@ pub mod motion {
                         footer_opacity: (1.0 - foot_p).clamp(0.0, 1.0),
                         footer_dy: px(snap_device_px(10.0 * foot_p, sf)),
                         frozen_sky_time: active.frozen_sky_time,
+                        behind_body: true,
                     });
 
                     if dest_is_chat {
@@ -2457,8 +2479,77 @@ pub mod motion {
                                 header_dy: px(snap_device_px(-8.0 * (1.0 - hdr_t), sf)),
                                 messages_opacity: 1.0,
                                 messages_dy: px(0.0),
-                                composer_opacity: 1.0,
-                                composer_dock_progress: cmp_t,
+                                composer: ChatComposerEnter::FirstTurnFlip(cmp_t),
+                            }),
+                        }
+                    } else {
+                        let body_t = eased_window(
+                            elapsed,
+                            Duration::from_millis(80),
+                            POPOVER_OPEN,
+                            ease_out(),
+                        );
+                        RouteTransitionSample {
+                            container_opacity: 0.01 + 0.99 * body_t,
+                            container_dx: px(0.0),
+                            container_dy: px(snap_device_px(8.0 * (1.0 - body_t), sf)),
+                            home_exit_curtain,
+                            home_enter: None,
+                            chat_enter: None,
+                        }
+                    }
+                }
+                RouteTransitionKind::HomeToWorkspace => {
+                    let sky_p = eased_window(elapsed, Duration::ZERO, NORMAL, ease_in_out());
+                    let mark_p = eased_window(
+                        elapsed,
+                        Duration::ZERO,
+                        Duration::from_millis(180),
+                        ease_in_out(),
+                    );
+                    let foot_p = eased_window(elapsed, Duration::ZERO, FAST, ease_in_out());
+                    let home_exit_curtain = (elapsed < NORMAL).then_some(HomeExitCurtainSample {
+                        sky_progress: sky_p,
+                        mark_opacity: (1.0 - mark_p).clamp(0.0, 1.0),
+                        mark_dy: px(snap_device_px(-24.0 * mark_p, sf)),
+                        greeting_opacity: (1.0 - mark_p).clamp(0.0, 1.0),
+                        greeting_dy: px(snap_device_px(-12.0 * mark_p, sf)),
+                        footer_opacity: (1.0 - foot_p).clamp(0.0, 1.0),
+                        footer_dy: px(snap_device_px(12.0 * foot_p, sf)),
+                        frozen_sky_time: active.frozen_sky_time,
+                        behind_body: false,
+                    });
+
+                    if dest_is_chat {
+                        let hdr_t = eased_window(
+                            elapsed,
+                            Duration::from_millis(60),
+                            POPOVER_OPEN,
+                            ease_out(),
+                        );
+                        let msg_t = eased_window(
+                            elapsed,
+                            Duration::from_millis(90),
+                            Duration::from_millis(190),
+                            ease_out(),
+                        );
+                        let cmp_t =
+                            eased_window(elapsed, Duration::from_millis(60), NORMAL, ease_out());
+                        RouteTransitionSample {
+                            container_opacity: 1.0,
+                            container_dx: px(0.0),
+                            container_dy: px(0.0),
+                            home_exit_curtain,
+                            home_enter: None,
+                            chat_enter: Some(ChatEnterSample {
+                                header_opacity: 0.01 + 0.99 * hdr_t,
+                                header_dy: px(snap_device_px(-8.0 * (1.0 - hdr_t), sf)),
+                                messages_opacity: 0.01 + 0.99 * msg_t,
+                                messages_dy: px(snap_device_px(6.0 * (1.0 - msg_t), sf)),
+                                composer: ChatComposerEnter::SlideUp {
+                                    opacity: 0.01 + 0.99 * cmp_t,
+                                    dy: px(snap_device_px(12.0 * (1.0 - cmp_t), sf)),
+                                },
                             }),
                         }
                     } else {
@@ -2535,6 +2626,21 @@ pub mod motion {
                     }
                 }
             }
+        }
+
+        #[cfg(test)]
+        pub(crate) fn sample_kind_at_for_test(
+            kind: RouteTransitionKind,
+            elapsed: Duration,
+            dest_is_chat: bool,
+        ) -> RouteTransitionSample {
+            let active = ActiveRouteTransition {
+                started: Instant::now(),
+                kind,
+                floor_opacity: 0.01,
+                frozen_sky_time: 1.0,
+            };
+            Self::sample_active(active, elapsed, dest_is_chat, 1.0)
         }
     }
 
@@ -3377,5 +3483,44 @@ mod tests {
             }
         }
         assert!((1..100).any(|i| super::motion::ease_spring()(i as f32 / 100.0) > 1.0));
+    }
+
+    #[test]
+    fn home_first_turn_flips_composer_behind_body_while_existing_session_uses_slide_up_curtain() {
+        use super::motion::{ChatComposerEnter, RouteTransition, RouteTransitionKind};
+        use std::time::Duration;
+
+        let first_turn = RouteTransition::sample_kind_at_for_test(
+            RouteTransitionKind::HomeFirstTurn,
+            Duration::from_millis(100),
+            true,
+        );
+        let ft_curtain = first_turn.home_exit_curtain.expect("first-turn curtain");
+        assert!(ft_curtain.behind_body);
+        let ft_chat = first_turn.chat_enter.expect("first-turn chat enter");
+        assert_eq!(ft_chat.messages_opacity, 1.0);
+        match ft_chat.composer {
+            ChatComposerEnter::FirstTurnFlip(p) => assert!(p > 0.0 && p < 1.0),
+            other => panic!("expected FirstTurnFlip for HomeFirstTurn, got {other:?}"),
+        }
+
+        let existing = RouteTransition::sample_kind_at_for_test(
+            RouteTransitionKind::HomeToWorkspace,
+            Duration::from_millis(100),
+            true,
+        );
+        let ex_curtain = existing
+            .home_exit_curtain
+            .expect("existing session curtain");
+        assert!(!ex_curtain.behind_body);
+        let ex_chat = existing.chat_enter.expect("existing session chat enter");
+        assert!(ex_chat.messages_opacity < 1.0);
+        match ex_chat.composer {
+            ChatComposerEnter::SlideUp { opacity, dy } => {
+                assert!(opacity > 0.0 && opacity < 1.0);
+                assert!(f32::from(dy) > 0.0);
+            }
+            other => panic!("expected SlideUp for HomeToWorkspace, got {other:?}"),
+        }
     }
 }
