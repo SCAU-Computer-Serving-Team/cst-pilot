@@ -923,34 +923,84 @@ fn redact_sensitive_kv_assignments(mut text: String) -> String {
     text
 }
 
-fn redact_bare_jwts(mut text: String) -> String {
+fn is_jwt_run_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
+}
+
+fn redact_bare_jwts(text: String) -> String {
+    if !text.contains("eyJ") {
+        return text;
+    }
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
     let mut cursor = 0usize;
-    while cursor < text.len() {
-        let Some(rel) = text[cursor..].find("eyJ") else {
-            break;
-        };
-        let idx = cursor + rel;
-        if idx > 0 {
-            let prev = text.as_bytes()[idx - 1];
-            if prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'-' {
-                cursor = idx + 3;
-                continue;
+    let mut changed = false;
+
+    while cursor < bytes.len() {
+        if !is_jwt_run_byte(bytes[cursor]) {
+            let start = cursor;
+            while cursor < bytes.len() && !is_jwt_run_byte(bytes[cursor]) {
+                cursor += 1;
+            }
+            out.push_str(&text[start..cursor]);
+            continue;
+        }
+
+        let run_start = cursor;
+        while cursor < bytes.len() && is_jwt_run_byte(bytes[cursor]) {
+            cursor += 1;
+        }
+        let run = &text[run_start..cursor];
+        if !run.contains("eyJ") {
+            out.push_str(run);
+            continue;
+        }
+
+        let trimmed = run.trim_end_matches('.');
+        let trailing_dots = &run[trimmed.len()..];
+        let mut segs: Vec<(usize, usize)> = Vec::new();
+        let mut seg_start = 0usize;
+        for (dot_idx, b) in trimmed.bytes().enumerate() {
+            if b == b'.' {
+                segs.push((seg_start, dot_idx));
+                seg_start = dot_idx + 1;
             }
         }
-        let rest = &text[idx..];
-        let token_len = rest
-            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
-            .unwrap_or(rest.len());
-        let token = rest[..token_len].trim_end_matches('.');
-        let parts: Vec<&str> = token.split('.').collect();
-        if parts.len() == 3 && parts.iter().all(|p| !p.is_empty()) {
-            text.replace_range(idx..idx + token.len(), REDACTED_PLACEHOLDER);
-            cursor = idx + REDACTED_PLACEHOLDER.len();
-        } else {
-            cursor = idx + token_len.max(3);
+        segs.push((seg_start, trimmed.len()));
+
+        let n = segs.len();
+        let mut emitted = 0usize;
+        let mut i = 0usize;
+        while i + 2 < n {
+            let (s0, e0) = segs[i];
+            let (s1, e1) = segs[i + 1];
+            let (s2, e2) = segs[i + 2];
+            let p0 = &trimmed[s0..e0];
+            let p1 = &trimmed[s1..e1];
+            let p2 = &trimmed[s2..e2];
+            let non_empty = !p0.is_empty() && !p1.is_empty() && !p2.is_empty();
+            let is_suffix_jwt = i + 3 == n && p0.starts_with("eyJ") && non_empty;
+            let is_embedded_jwt = i + 3 < n
+                && p0.starts_with("eyJ")
+                && p0.len() >= 8
+                && p1.starts_with("eyJ")
+                && p1.len() >= 8
+                && p2.len() >= 8;
+            if is_suffix_jwt || is_embedded_jwt {
+                out.push_str(&trimmed[emitted..s0]);
+                out.push_str(REDACTED_PLACEHOLDER);
+                emitted = e2;
+                changed = true;
+                i += 3;
+            } else {
+                i += 1;
+            }
         }
+        out.push_str(&trimmed[emitted..]);
+        out.push_str(trailing_dots);
     }
-    text
+
+    if changed { out } else { text }
 }
 
 fn redact_api_key_prefixes(mut text: String) -> String {
@@ -1538,5 +1588,40 @@ mod tests {
         assert!(redacted.contains("(https://[已隐藏]@example.org/test)"));
         assert!(redacted.contains("\"api_key\":\n    \"[已隐藏]\""));
         assert!(redacted.contains("\"token\"\n  :\n  \"[已隐藏]\""));
+    }
+
+    #[test]
+    fn redacts_dot_joined_embedded_jwt_and_scales_linearly_on_long_eyj_runs() {
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig_part_abc";
+        let dot_joined = format!("prefix eyJ.bad.{jwt} middle eyJ.bad.{jwt}.tail end {jwt}.");
+        let redacted = redact_error_detail(&dot_joined);
+        assert!(
+            !redacted.contains("eyJhbGciOiJIUzI1NiJ9") && !redacted.contains("sig_part_abc"),
+            "embedded JWT leaked in: {redacted}"
+        );
+        assert_eq!(
+            redacted,
+            "prefix eyJ.bad.[已隐藏] middle eyJ.bad.[已隐藏].tail end [已隐藏]."
+        );
+
+        let long_probe = format!("{} bad", "eyJ.".repeat(20_000));
+        let started = std::time::Instant::now();
+        let out = super::redact_bare_jwts(long_probe);
+        assert!(
+            started.elapsed().as_millis() < 500,
+            "expected linear bare-JWT scan, took {:?}",
+            started.elapsed()
+        );
+        assert!(out.ends_with("[已隐藏]. bad"));
+
+        let no_match_probe = format!("{}x.y", "eyJ.bad.".repeat(10_000));
+        let started_no_match = std::time::Instant::now();
+        let out_no_match = super::redact_bare_jwts(no_match_probe.clone());
+        assert!(
+            started_no_match.elapsed().as_millis() < 500,
+            "expected linear non-matching scan, took {:?}",
+            started_no_match.elapsed()
+        );
+        assert_eq!(out_no_match, no_match_probe);
     }
 }

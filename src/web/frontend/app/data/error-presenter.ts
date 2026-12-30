@@ -66,7 +66,7 @@ const SENSITIVE_CRED_RE = new RegExp(
 export function sanitizeErrorDetail(message: string): string {
 	return message
 		.replace(
-			/(\bAuthorization\s*:\s*(?:Digest|OAuth)\s+)(?!\[已隐藏\])(?:[A-Za-z0-9_.-]+\s*=\s*(?:"(?:\\.|[^"\r\n])*"|'(?:\\.|[^'\r\n])*'|[^\s,"';}\]]+)(?:\s*[,;]\s*)?)+/gi,
+			/(\bAuthorization\s*:\s*(?:Digest|OAuth)\s+)(?!\[已隐藏\])(?:[A-Za-z0-9_.-]+\s*=\s*(?:"(?:\\[^\r\n]|[^"\\\r\n])*\\?(?:"|(?=\r|\n|$))|'(?:\\[^\r\n]|[^'\\\r\n])*\\?(?:'|(?=\r|\n|$))|[^\s,"';}\]]+)(?:\s*[,;]\s*)?)+/gi,
 			"$1[已隐藏]",
 		)
 		.replace(/(\bAuthorization\s*:\s*(?:Bearer|Basic|Token|ApiKey)\s+)(?!\[已隐藏\])[^\s"',}&;)\]]+/gi, "$1[已隐藏]")

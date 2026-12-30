@@ -277,4 +277,17 @@ test("sanitizeErrorDetail 完整脱敏带引号分隔符凭据、Basic Auth、UR
 	const elapsed = performance.now() - t0;
 	assert.equal(redosProbe, 'password="[已隐藏]');
 	assert.ok(elapsed < 200, `expected linear redaction, took ${elapsed}ms`);
+
+	const digestEscaped = sanitizeErrorDetail(
+		'Authorization: Digest username="a\\"b", realm="r", response="digest-secret" ok',
+	);
+	assert.equal(digestEscaped, "Authorization: Digest [已隐藏] ok");
+	const oauthNormal = sanitizeErrorDetail('Authorization: OAuth oauth_token="tok-1", oauth_signature="sig-2"');
+	assert.equal(oauthNormal, "Authorization: OAuth [已隐藏]");
+
+	const t1 = performance.now();
+	const digestRedosProbe = sanitizeErrorDetail(`Authorization: Digest response="${"\\".repeat(2000)}tail-secret`);
+	const digestElapsed = performance.now() - t1;
+	assert.equal(digestRedosProbe, "Authorization: Digest [已隐藏]");
+	assert.ok(digestElapsed < 200, `expected linear Digest redaction, took ${digestElapsed}ms`);
 });
