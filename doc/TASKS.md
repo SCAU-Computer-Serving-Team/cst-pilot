@@ -19,7 +19,6 @@
 | `web` / `desktop` | 实现当前会话内逐条查找（`Ctrl+F`） |
 | `desktop` / `web` | 命令清单支持多选或一键顺序运行步骤 |
 | `tui` | 补齐 TUI 界面内 Runbook 单步执行交互（当前暂缓，优先使用桌面/Web 卡片或 `/shell` 内置终端） |
-| `web` | P2 视觉微调：对齐 `/login` 缩放标签与图标最小尺寸；对齐 [cst-pilot-web.pen](../design/cst-pilot-web.pen) 剩余交互页 |
 | `telemetry` / `release` | 生产服务部署：上线 OA 请求级扣点接口 `/api/agent/llm/billing`（见 [OPERATIONS.md](telemetry/OPERATIONS.md#发布与回退)） |
 
 ## 待决议题

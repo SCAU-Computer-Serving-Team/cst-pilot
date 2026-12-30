@@ -42,8 +42,8 @@
 - **原生桌面端**：采用浅色与 Eigengrau（`#16161D`）深色双主题及窄屏自适应。支持图片拖放粘贴和全局快捷键截图（`F1` 框选标注、`左 Ctrl + 右 Ctrl` 静默快截并采集前台窗口环境），同时提供逐词流式输出、气泡行内编辑与阻尼加速滚动。
 - **离线语音输入与 AI 整理**：按需下载签名离线语音包后即可本地实时流式语音转写，默认按右 `Alt` 开关录音。联网时自动调用已配置的轻量化快模型完成标点补全、去口语填充词与排障术语规范，断网或异常时静默保留本地原稿。
 - **三端随时切换**：顶栏可直接切换 GPUI 桌面端、Ratatui 同窗内置终端与本机网页端。三端共享全部会话记录与凭据，同时同步截图与模型配置，并实时更新上下文占用与进度。
-- **跨会话检索与快捷键**：支持按关键词或拼音跨会话搜索并直接定位到命中消息行。常用操作支持纯键盘完成（`Ctrl+O` 打开会话或产物、`Ctrl+P` 唤起命令面板、`Ctrl+J` 聚焦输入框、方向键导航）。
-- **会话导出与原位更新**：支持预览并导出高清长图 PNG 或可离线展开详情的 HTML 文件。支持软件内检查更新并在「设置 · 常规 · 软件更新」切换「正式版 / 测试版」通道，经双重 Ed25519 验签后原位替换程序区并保留个人数据，异常时自动回滚。
+- **跨会话检索、自动命名与快捷键**：首轮对话自动生成会话标题并支持单选或批量 `AI 重命名`，支持按关键词或拼音跨会话搜索并定位命中消息行。常用操作支持纯键盘完成（`Ctrl+O` 打开会话或产物、`Ctrl+P` 唤起命令面板、`Ctrl+J` 聚焦输入框、方向键导航）。
+- **上下文洞察、导出与原位更新**：三端支持 `/context` 查看上下文构成、Delta 增量演进、DNA 色带与本地耗时/费用统计。支持预览并导出高清长图 PNG 或可离线展开详情的 HTML 文件，支持软件内检查更新并在「设置 · 常规 · 软件更新」切换「正式版 / 测试版」通道，经双重 Ed25519 验签后原位替换程序区并保留个人数据，异常时自动回滚。
 
 ### 诊断工具与安全维护
 
@@ -53,9 +53,9 @@
 |---|---|---|
 | 高速磁盘与文件检索 | `disk`、`ls`、`fffind`、`ffgrep`、`read` | 基于 `$MFT` 单遍流式快照与 Win32 并行接口，现代常见 NTFS 系统下首次建立整卷索引平均约 `0.3～0.6` 秒，缓存命中后查询在 `0.04` 秒以内 |
 | 硬件传感与系统诊断 | `sys`、`startup`、`eventlog`、`driver` | 读取 CPU、内存、GPU 负载与温度传感器、活动网络端口、进程状态、开机自启项、Windows 事件日志及驱动状态 |
-| 只读 PowerShell 排障 | `pwsh` | 在降权 Medium 完整性级别、单进程作业对象与 `ConstrainedLanguage` 沙箱内运行只读 Windows PowerShell 5.1 查询，覆盖网络配置、DNS/连通性探针及系统内置模块诊断 |
+| 内置 PowerShell 7 排障 | `pwsh`、`/shell` | 随包内置裁剪版 PowerShell 7.6 LTS（独立 Ed25519 验签），在降权 Medium 完整性级别、单进程作业对象与 `ConstrainedLanguage` 沙箱内运行只读查询，并支持 `/shell` 打开内置交互终端 |
 | 只读脚本分析 | `codemode` | 在只读 QuickJS 沙箱内并发调用只读工具筛选并汇总数据，支持将异常摘要或图像带入对话 |
-| 交互式修复清单 | `runbook` | 按「安全」「低风险」「需确认」分档展示，支持在界面点击执行单条 PowerShell 5.1 命令、高风险行内二次确认及导出 `.txt` 供记事本打开 |
+| 交互式修复清单 | `runbook` | 按「安全」「低风险」「需确认」分档展示，支持在界面点击通过内置 PowerShell 7 执行单条命令、高风险行内二次确认及导出 `.txt` 供记事本打开 |
 | BitLocker 控制 | `bitlocker` | 支持只读查询加密状态；解锁或解密时经本地隐藏输入框读取恢复密钥并关闭输入法，密钥不进入模型上下文、日志或遥测 |
 | 联网检索 | `web_search`、`web_fetch`、`get_search_content` | 断网环境下本地工具正常运行；联网支持 Exa 与 DeepSeek 检索，可在「设置 → 工具配置」放行 TUN 代理网段并测试连通 |
 
@@ -108,7 +108,7 @@ pwsh -NoProfile -File scripts/dev/cargo-safe.ps1 test --workspace --locked
 ## 隐私与许可
 
 - **隐私与遥测**：默认启用匿名遥测，未登录时使用安装签名上传，不采集对话正文、凭据与机主文件名，可在 `data/config/telemetry.json` 中关闭。完整条款见 [隐私政策（Privacy Policy）](PRIVACY.md)，字段边界见 [信息收集契约](doc/contract.md)。
-- **构建与代码签名（Code signing policy）**：正式发行包通过本仓库无私钥工作流 [release-build.yml](.github/workflows/release-build.yml) 从公开源码构建并附带 `SHA256SUMS` 与构建证明。工作流支持接入开源 Windows 代码签名（SignPath.io / SignPath Foundation），维护者人工审批后方可执行签名，软件内原位更新另经内置 Ed25519 公钥双重验签。
+- **构建与校验**：正式发行包通过本仓库无私钥工作流 [release-build.yml](.github/workflows/release-build.yml) 从公开源码构建并附带 `SHA256SUMS` 与构建证明，软件内原位更新经内置 Ed25519 公钥双重验签。
 - **开源许可**：采用 [MIT 许可证](LICENSE)，第三方声明见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。项目名称中的 **pilot** 致敬所基于的开源项目 [pi](https://github.com/earendil-works/pi)。
 
 [更新记录](CHANGELOG.md) · [项目总览](doc/OVERVIEW.md) 
