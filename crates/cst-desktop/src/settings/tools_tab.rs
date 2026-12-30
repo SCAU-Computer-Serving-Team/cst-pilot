@@ -1432,7 +1432,7 @@ impl ToolsTabView {
             let row_border = if kbd_active {
                 palette.border_subtle
             } else {
-                motion::lerp_hsla(palette.border_subtle, palette.border_strong, hover_t)
+                motion::lerp_hsla(palette.border_subtle, palette.accent_solid, hover_t)
             };
             let is_row_selected = kbd_active
                 && matches!(

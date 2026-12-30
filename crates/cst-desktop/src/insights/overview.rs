@@ -19,8 +19,8 @@ use super::format::{
 };
 use super::widgets::{
     HoverKeyAction, SegStripPart, UiAction, accordion_rail_item, badge_pill, expand_all_btn,
-    fold_toggle_row, kpi_vdiv, linked_row_opacity, mini_ratio_bar, seg_opt_btn, segmented_strip,
-    stagger_band,
+    fold_toggle_row, handle_seg_legend_hover, kpi_vdiv, linked_row_opacity, mini_ratio_bar,
+    seg_hover_bridge, seg_opt_btn, segmented_strip, stagger_band,
 };
 use crate::accessibility::A11yElementExt as _;
 use crate::theme::motion::PointerFlag;
@@ -342,6 +342,7 @@ impl InsightsView {
                 });
             });
 
+            let oa_bridge = seg_hover_bridge("ov-oa", window, cx);
             let mut oa_rows = div().w_full().flex().flex_col();
             for (idx, m) in data.cstoa.models.iter().enumerate() {
                 let c = if idx == 0 {
@@ -356,8 +357,8 @@ impl InsightsView {
                     .as_deref()
                     .is_some_and(|hot| hot != m.model.as_str());
                 let row_op = linked_row_opacity(format!("oa-{}", m.model), dimmed, window, cx);
-                let mk_enter = m.model.clone();
-                let mk_leave = m.model.clone();
+                let mk_hover = m.model.clone();
+                let bridge = oa_bridge.clone();
                 let e_row = entity.clone();
                 oa_rows = oa_rows.child(
                     div()
@@ -369,20 +370,13 @@ impl InsightsView {
                         .font_features(tabular.clone())
                         .opacity(row_op)
                         .on_hover(move |active, _, cx| {
-                            e_row.update(cx, |this, cx| {
-                                let next = if *active {
-                                    Some(mk_enter.clone())
-                                } else if this.hovered_oa_model.as_deref()
-                                    == Some(mk_leave.as_str())
-                                {
-                                    None
-                                } else {
-                                    return;
-                                };
-                                if this.hovered_oa_model != next {
-                                    this.hovered_oa_model = next;
-                                    cx.notify();
-                                }
+                            handle_seg_legend_hover(&bridge, &mk_hover, *active, cx, |next, cx| {
+                                e_row.update(cx, |this, cx| {
+                                    if this.hovered_oa_model != next {
+                                        this.hovered_oa_model = next;
+                                        cx.notify();
+                                    }
+                                });
                             });
                         })
                         .child(
@@ -1142,6 +1136,7 @@ impl InsightsView {
             } else {
                 q_row.gap(px(28.0))
             };
+            let qual_bridge = seg_hover_bridge("ov-qual", window, cx);
             for (k, lbl, v, c) in q_items {
                 let dimmed = self.hovered_quality.as_deref().is_some_and(|hot| hot != k);
                 let is_hot = self.hovered_quality.as_deref() == Some(k);
@@ -1152,6 +1147,7 @@ impl InsightsView {
                     "0.0%".to_owned()
                 };
                 let e_item = entity.clone();
+                let bridge = qual_bridge.clone();
                 q_row = q_row.child(
                     div()
                         .id(SharedString::from(format!("ci-qual-{k}")))
@@ -1160,18 +1156,13 @@ impl InsightsView {
                         .gap(space::INLINE)
                         .opacity(op)
                         .on_hover(move |active, _, cx| {
-                            e_item.update(cx, |this, cx| {
-                                let next = if *active {
-                                    Some(k.to_owned())
-                                } else if this.hovered_quality.as_deref() == Some(k) {
-                                    None
-                                } else {
-                                    return;
-                                };
-                                if this.hovered_quality != next {
-                                    this.hovered_quality = next;
-                                    cx.notify();
-                                }
+                            handle_seg_legend_hover(&bridge, k, *active, cx, |next, cx| {
+                                e_item.update(cx, |this, cx| {
+                                    if this.hovered_quality != next {
+                                        this.hovered_quality = next;
+                                        cx.notify();
+                                    }
+                                });
                             });
                         })
                         .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(c))

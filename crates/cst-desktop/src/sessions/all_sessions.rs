@@ -123,6 +123,7 @@ struct ContextMenuTarget {
 #[derive(Debug, Clone)]
 pub enum AllSessionsEvent {
     NavigateBack,
+    NewSession,
     OpenSession(String),
     SessionDeleted(String),
     AiRenameSessions(Vec<String>),
@@ -1966,12 +1967,8 @@ impl Render for AllSessionsView {
                                 .justify_center()
                                 .gap(space::INLINE)
                                 .hover(|s| s.bg(palette.accent_hover))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.focus.dispatch_action(
-                                        &crate::shell::NewSession,
-                                        window,
-                                        cx,
-                                    );
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(AllSessionsEvent::NewSession);
                                 }))
                                 .child(
                                     Icon::new(IconName::Plus)

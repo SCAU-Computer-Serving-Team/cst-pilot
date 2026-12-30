@@ -189,14 +189,23 @@ impl AccountView {
             };
             let _ = weak.update(cx, |this, cx| {
                 this.quota_loading = false;
-                if !signed_in {
+                if let Err(err) = account {
+                    this.profile_error = Some(err.to_string().into());
+                    if !signed_in {
+                        this.quota_text = None;
+                        this.quota_error = None;
+                        cx.notify();
+                        return;
+                    }
+                } else {
                     this.profile_error = None;
+                }
+                if !signed_in {
                     this.quota_text = None;
                     this.quota_error = None;
                     cx.notify();
                     return;
                 }
-                this.profile_error = account.err().map(|err| err.to_string().into());
                 match res {
                     Some(Ok(val)) => {
                         this.quota_text = format_cstoa_credits(&val).map(SharedString::from);
@@ -256,7 +265,11 @@ impl Render for AccountView {
         let account = snap.account.as_ref();
         let signed_in = account.is_some_and(|a| a.signed_in);
         let name = if !signed_in {
-            "登录后查看"
+            if self.profile_error.is_some() && !self.quota_loading {
+                "查询失败"
+            } else {
+                "登录后查看"
+            }
         } else {
             account
                 .and_then(|a| a.profile.name.as_deref())
@@ -268,7 +281,11 @@ impl Render for AccountView {
                 })
         };
         let student_id = if !signed_in {
-            "登录后查看"
+            if self.profile_error.is_some() && !self.quota_loading {
+                "查询失败"
+            } else {
+                "登录后查看"
+            }
         } else {
             account
                 .and_then(|a| a.profile.student_id.as_deref())
@@ -279,22 +296,30 @@ impl Render for AccountView {
                     "未提供学号"
                 })
         };
-        let profile_error = (signed_in && !self.quota_loading)
+        let profile_error = (!self.quota_loading)
             .then(|| {
                 self.profile_error
                     .clone()
                     .or_else(|| {
-                        account
-                            .and_then(|a| a.profile.reason.as_deref())
-                            .filter(|reason| !reason.trim().is_empty())
-                            .map(SharedString::from)
+                        signed_in
+                            .then(|| {
+                                account
+                                    .and_then(|a| a.profile.reason.as_deref())
+                                    .filter(|reason| !reason.trim().is_empty())
+                                    .map(SharedString::from)
+                            })
+                            .flatten()
                     })
                     .filter(|reason| self.quota_error.as_ref() != Some(reason))
             })
             .flatten();
 
         let quota_display = if !signed_in {
-            SharedString::from("登录后查看")
+            if self.profile_error.is_some() && !self.quota_loading {
+                SharedString::from("查询失败")
+            } else {
+                SharedString::from("登录后查看")
+            }
         } else if self.quota_loading {
             SharedString::from("查询中…")
         } else if let Some(ref err) = self.quota_error {

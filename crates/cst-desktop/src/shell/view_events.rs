@@ -133,6 +133,9 @@ impl AppShell {
             AllSessionsEvent::NavigateBack => {
                 self.navigate_back(window, cx);
             }
+            AllSessionsEvent::NewSession => {
+                self.handle_new_session_shortcut(window, cx);
+            }
             AllSessionsEvent::OpenSession(sid) => {
                 self.activate_session_by_id(sid.clone(), cx);
                 self.focus_active_workspace(window, cx);

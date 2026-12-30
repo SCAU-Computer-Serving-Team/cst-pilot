@@ -18,8 +18,8 @@ use super::format::{
 };
 use super::widgets::{
     HoverKeyAction, SegStripPart, UiAction, accordion_rail_item, badge_pill, chapter_head,
-    fold_toggle_row, kpi_vdiv, linked_row_opacity, mini_ratio_bar, render_insights_skeleton,
-    seg_opt_btn, segmented_strip, stagger_band,
+    fold_toggle_row, handle_seg_legend_hover, kpi_vdiv, linked_row_opacity, mini_ratio_bar,
+    render_insights_skeleton, seg_hover_bridge, seg_opt_btn, segmented_strip, stagger_band,
 };
 use crate::accessibility::A11yElementExt as _;
 use crate::theme::motion::PointerFlag;
@@ -81,7 +81,7 @@ impl InsightsView {
             .as_ref()
             .filter(|d| self.selected_session_id.as_deref() == Some(d.session_id.as_str()));
 
-        // 1. DBTyn 顶部控制行（会话玻璃浮层下拉 + 右侧分支玻璃浮层下拉 + $accent-solid 实心主按钮「打开对话 ↗」）
+        // 1. DBTyn 顶部控制行（会话玻璃浮层下拉 + 右侧分支玻璃浮层下拉 + 32px 轮廓按钮「打开对话」）
         let sess_open = self.session_picker_open;
         let sess_p = motion::surface_presence(
             "ci-sess-pop-pres",
@@ -837,6 +837,7 @@ impl InsightsView {
                 ("occ", "已占用（未拆分）", occupied, colors.bar[2], false),
             );
         }
+        let cap_bridge = seg_hover_bridge("sess-cap", window, cx);
         let mut cap_legend = div().w_full().flex().flex_col().gap(space::INLINE);
         let multi_row_cap = visible_cap_items.len() > 4;
         for chunk in visible_cap_items.chunks(4) {
@@ -846,6 +847,7 @@ impl InsightsView {
                 let is_hot = self.hovered_cap_key.as_deref() == Some(k);
                 let op = linked_row_opacity(format!("cap-{k}"), dimmed, window, cx);
                 let e_item = entity.clone();
+                let bridge = cap_bridge.clone();
                 let sw = if is_res {
                     div().w(px(8.0)).h(px(6.0)).rounded(px(1.0)).bg(c)
                 } else {
@@ -862,18 +864,13 @@ impl InsightsView {
                         .font_features(tabular.clone())
                         .opacity(op)
                         .on_hover(move |active, _, cx| {
-                            e_item.update(cx, |this, cx| {
-                                let next = if *active {
-                                    Some(k.to_owned())
-                                } else if this.hovered_cap_key.as_deref() == Some(k) {
-                                    None
-                                } else {
-                                    return;
-                                };
-                                if this.hovered_cap_key != next {
-                                    this.hovered_cap_key = next;
-                                    cx.notify();
-                                }
+                            handle_seg_legend_hover(&bridge, k, *active, cx, |next, cx| {
+                                e_item.update(cx, |this, cx| {
+                                    if this.hovered_cap_key != next {
+                                        this.hovered_cap_key = next;
+                                        cx.notify();
+                                    }
+                                });
                             });
                         })
                         .child(sw)
@@ -1393,13 +1390,16 @@ impl InsightsView {
                         .opacity(op)
                         .on_hover(move |active, _, cx| {
                             e_row.update(cx, |this, cx| {
-                                let next = if *active {
-                                    Some(seg_idx)
-                                } else if this.hovered_dna_idx == Some(seg_idx) {
-                                    None
+                                if *active {
+                                    this.dna_strip
+                                        .update(cx, |strip, _| strip.clear_strip_leave_bridge());
+                                    this.dna_row_hover = Some(seg_idx);
+                                } else if this.dna_row_hover == Some(seg_idx) {
+                                    this.dna_row_hover = None;
                                 } else {
                                     return;
-                                };
+                                }
+                                let next = this.dna_row_hover.or(this.dna_strip_hover);
                                 if this.hovered_dna_idx != next {
                                     this.hovered_dna_idx = next;
                                     cx.notify();
@@ -1647,6 +1647,7 @@ impl InsightsView {
             });
         });
 
+        let stime_bridge = seg_hover_bridge("sess-time", window, cx);
         let build_time_col = |segs: &[cst_client::InsightsTimeSegmentDto],
                               window: &mut Window,
                               cx: &mut Context<Self>| {
@@ -1657,8 +1658,8 @@ impl InsightsView {
                     .as_deref()
                     .is_some_and(|hot| hot != s.key.as_str());
                 let op = linked_row_opacity(format!("stime-{}", s.key), dimmed, window, cx);
-                let k_enter = s.key.clone();
-                let k_leave = s.key.clone();
+                let k_hover = s.key.clone();
+                let bridge = stime_bridge.clone();
                 let e_row = entity.clone();
                 let cnt_txt = if s.count > 0 {
                     format!("{} 次", s.count)
@@ -1675,20 +1676,13 @@ impl InsightsView {
                         .font_features(tabular.clone())
                         .opacity(op)
                         .on_hover(move |active, _, cx| {
-                            e_row.update(cx, |this, cx| {
-                                let next = if *active {
-                                    Some(k_enter.clone())
-                                } else if this.hovered_session_time.as_deref()
-                                    == Some(k_leave.as_str())
-                                {
-                                    None
-                                } else {
-                                    return;
-                                };
-                                if this.hovered_session_time != next {
-                                    this.hovered_session_time = next;
-                                    cx.notify();
-                                }
+                            handle_seg_legend_hover(&bridge, &k_hover, *active, cx, |next, cx| {
+                                e_row.update(cx, |this, cx| {
+                                    if this.hovered_session_time != next {
+                                        this.hovered_session_time = next;
+                                        cx.notify();
+                                    }
+                                });
                             });
                         })
                         .child(

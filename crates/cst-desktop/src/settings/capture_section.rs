@@ -722,17 +722,15 @@ fn render_format_dropdown(
             "capture-format-trigger",
             format!("图片格式：{}", format_label(current)),
         )
-        .h(height::CONTROL)
+        .h(height::COMPACT)
         .min_w(px(84.0))
         .px(px(10.0))
         .rounded(radius::CONTROL)
-        .border_1()
-        .border_color(if is_open {
-            palette.border_focus
+        .bg(if is_open {
+            palette.bg_item_active
         } else {
-            palette.border_subtle
+            gpui::transparent_black()
         })
-        .bg(palette.bg_workspace)
         .text_color(palette.text_primary)
         .flex()
         .items_center()
@@ -853,7 +851,7 @@ fn render_format_dropdown(
         let pop_el =
             motion::apply_popover_motion(menu, pop_p, -6.0, window.scale_factor(), Vec::new());
         wrap = wrap.child(
-            gpui::deferred(div().absolute().top(px(36.0)).right_0().child(pop_el))
+            gpui::deferred(div().absolute().top(px(32.0)).right_0().child(pop_el))
                 .with_priority(20),
         );
     }

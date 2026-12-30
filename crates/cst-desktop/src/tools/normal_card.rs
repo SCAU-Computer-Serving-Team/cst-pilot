@@ -584,7 +584,9 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                                         palette,
                                     ));
                             }
-                            ToolBlock::Text { text, .. } => {
+                            ToolBlock::Text {
+                                text, monospace, ..
+                            } => {
                                 let txt_copy_id = SharedString::from(format!(
                                     "norm-text-copy-{call_id}-{blk_idx}"
                                 ));
@@ -594,6 +596,14 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                                 let mark_cb = on_mark_copied.clone();
 
                                 // `VwO1J`: `p: 12px, r: 4px, bg: $bg-surface` + right `28×28px` copy button
+                                let mut body_div = apply_scale(div(), scale::CAPTION)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .cursor_text()
+                                    .text_color(palette.text_secondary);
+                                if *monospace {
+                                    body_div = body_div.font_family(mono_family.clone());
+                                }
                                 right_col = right_col.child(
                                     div()
                                         .w_full()
@@ -604,18 +614,11 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                                         .items_start()
                                         .justify_between()
                                         .gap(space::COMPONENT)
-                                        .child(
-                                            apply_scale(div(), scale::CAPTION)
-                                                .flex_1()
-                                                .min_w_0()
-                                                .cursor_text()
-                                                .text_color(palette.text_secondary)
-                                                .child(super::selectable_tool_text(
-                                                    format!("norm-text-body-{call_id}-{blk_idx}"),
-                                                    text.clone(),
-                                                    palette,
-                                                )),
-                                        )
+                                        .child(body_div.child(super::selectable_tool_text(
+                                            format!("norm-text-body-{call_id}-{blk_idx}"),
+                                            text.clone(),
+                                            palette,
+                                        )))
                                         .child(
                                             div()
                                                 .id(txt_copy_id.clone())
@@ -878,10 +881,12 @@ fn append_normal_tool_card_inert_blocks(
                     palette,
                 ));
             }
-            ToolBlock::Text { text, .. } => {
+            ToolBlock::Text {
+                text, monospace, ..
+            } => {
                 right_col = right_col.child(render_copyable_text_block_inert(
                     text.clone(),
-                    false,
+                    *monospace,
                     mono_family.clone(),
                     palette,
                 ));
@@ -1141,7 +1146,7 @@ pub fn render_normal_tool_row_inert(
 
 fn is_monospace_path_value(value: &str) -> bool {
     let trimmed = value.trim();
-    if trimmed.is_empty() || !trimmed.is_ascii() {
+    if trimmed.is_empty() {
         return false;
     }
     let bytes = trimmed.as_bytes();
@@ -1437,5 +1442,18 @@ mod tests {
         // Unknown or degenerate dimensions fall back to a `120×120` square cap.
         assert_eq!(fit_tool_image_preview_size(None), (120.0, 120.0));
         assert_eq!(fit_tool_image_preview_size(Some((0, 100))), (120.0, 120.0));
+    }
+
+    #[test]
+    fn monospace_path_detection_allows_cjk_segments_after_ascii_prefix() {
+        use super::is_monospace_path_value;
+
+        assert!(is_monospace_path_value(r"C:\用户\report.txt"));
+        assert!(is_monospace_path_value(r"D:/项目/日志/output.log"));
+        assert!(is_monospace_path_value(r"\\server\共享\data.csv"));
+        assert!(is_monospace_path_value("/Users/张三/main.rs"));
+        assert!(!is_monospace_path_value(""));
+        assert!(!is_monospace_path_value("   "));
+        assert!(!is_monospace_path_value("普通中文状态描述"));
     }
 }

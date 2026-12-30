@@ -735,19 +735,19 @@ fn advance_working_wait_gate(
         Some(WorkingWaitGateState::Skipped) => WorkingWaitGateState::Skipped,
         Some(WorkingWaitGateState::Pending { started_ms: prev }) => {
             let origin = prev.min(started_ms);
-            if now_ms.saturating_sub(origin) >= WORKING_WAIT_GATE_MS {
-                WorkingWaitGateState::Shown
-            } else if has_arrived_content {
+            if has_arrived_content {
                 WorkingWaitGateState::Skipped
+            } else if now_ms.saturating_sub(origin) >= WORKING_WAIT_GATE_MS {
+                WorkingWaitGateState::Shown
             } else {
                 WorkingWaitGateState::Pending { started_ms: origin }
             }
         }
         None => {
-            if now_ms.saturating_sub(started_ms) >= WORKING_WAIT_GATE_MS {
-                WorkingWaitGateState::Shown
-            } else if has_arrived_content {
+            if has_arrived_content {
                 WorkingWaitGateState::Skipped
+            } else if now_ms.saturating_sub(started_ms) >= WORKING_WAIT_GATE_MS {
+                WorkingWaitGateState::Shown
             } else {
                 WorkingWaitGateState::Pending { started_ms }
             }
@@ -5416,7 +5416,9 @@ impl MessageListView {
                         {
                             let rem = WORKING_WAIT_GATE_MS
                                 .saturating_sub(now_ms.saturating_sub(*gate_start));
-                            delay = delay.min(rem.clamp(16, WORKING_WAIT_GATE_MS) + 8);
+                            if rem > 0 {
+                                delay = delay.min(rem.clamp(16, WORKING_WAIT_GATE_MS) + 8);
+                            }
                         }
                         Some(delay)
                     })
@@ -8362,6 +8364,15 @@ mod tests {
         assert_eq!(
             advance_working_wait_gate(Some(shown), 10_050, 10_500, true),
             WorkingWaitGateState::Shown
+        );
+        // 4. Content arriving before 300ms skips wait row even if next render is past 300ms.
+        assert_eq!(
+            advance_working_wait_gate(Some(pending), 10_050, 10_400, true),
+            WorkingWaitGateState::Skipped
+        );
+        assert_eq!(
+            advance_working_wait_gate(None, 10_050, 10_400, true),
+            WorkingWaitGateState::Skipped
         );
     }
 

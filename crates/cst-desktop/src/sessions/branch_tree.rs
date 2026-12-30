@@ -844,25 +844,72 @@ fn strip_markdown_inline(line: &str) -> String {
     let chars: Vec<char> = line.chars().collect();
     let len = chars.len();
     let mut i = 0;
+    let mut scan_rbracket = 0usize;
+    let mut scan_rparen = 0usize;
+    let mut no_single_tick = false;
     while i < len {
+        // Inline code backticks: preserve interior characters verbatim (e.g. `*.rs`).
+        if chars[i] == '`' {
+            let mut tick_count = 1;
+            while i + tick_count < len && chars[i + tick_count] == '`' {
+                tick_count += 1;
+            }
+            if tick_count == 1 && no_single_tick {
+                i += 1;
+                continue;
+            }
+            let code_start = i + tick_count;
+            let mut j = code_start;
+            let mut close_start = None;
+            while j < len {
+                if chars[j] == '`' {
+                    let mut run_len = 1;
+                    while j + run_len < len && chars[j + run_len] == '`' {
+                        run_len += 1;
+                    }
+                    if run_len == tick_count {
+                        close_start = Some(j);
+                        break;
+                    }
+                    j += run_len;
+                } else {
+                    j += 1;
+                }
+            }
+            if let Some(close) = close_start {
+                for &ch in &chars[code_start..close] {
+                    out.push(ch);
+                }
+                i = close + tick_count;
+                continue;
+            }
+            if tick_count == 1 {
+                no_single_tick = true;
+            }
+            i += tick_count;
+            continue;
+        }
         // Image `![alt](url)` or link `[label](url)`
         if chars[i] == '[' || (chars[i] == '!' && i + 1 < len && chars[i + 1] == '[') {
             let link_start = if chars[i] == '!' { i + 1 } else { i };
-            if let Some(close_bracket) = ((link_start + 1)..len).find(|&j| chars[j] == ']')
-                && close_bracket + 1 < len
-                && chars[close_bracket + 1] == '('
-                && let Some(close_paren) = ((close_bracket + 2)..len).find(|&j| chars[j] == ')')
-            {
-                let inner: String = chars[link_start + 1..close_bracket].iter().collect();
-                out.push_str(&strip_markdown_inline(&inner));
-                i = close_paren + 1;
-                continue;
+            let bracket_from = link_start + 1;
+            if scan_rbracket < bracket_from {
+                scan_rbracket = (bracket_from..len)
+                    .find(|&j| chars[j] == ']')
+                    .unwrap_or(len);
             }
-        }
-        // Inline code backticks
-        if chars[i] == '`' {
-            i += 1;
-            continue;
+            if scan_rbracket < len && scan_rbracket + 1 < len && chars[scan_rbracket + 1] == '(' {
+                let paren_from = scan_rbracket + 2;
+                if scan_rparen < paren_from {
+                    scan_rparen = (paren_from..len).find(|&j| chars[j] == ')').unwrap_or(len);
+                }
+                if scan_rparen < len {
+                    let inner: String = chars[link_start + 1..scan_rbracket].iter().collect();
+                    out.push_str(&strip_markdown_inline(&inner));
+                    i = scan_rparen + 1;
+                    continue;
+                }
+            }
         }
         // Double emphasis / strikethrough (`**`, `__`, `~~`)
         if i + 1 < len
@@ -978,6 +1025,12 @@ fn extract_entry_copy_text(node: &RawTreeNode, pres: &TreeRowPresentation) -> St
         && !sum.trim().is_empty()
     {
         return sum.to_owned();
+    }
+    if node.entry_type == "custom_message" {
+        let raw = extract_message_text(&node.entry);
+        if !raw.trim().is_empty() {
+            return raw;
+        }
     }
     pres.text.clone()
 }
@@ -1265,6 +1318,7 @@ struct TreeLayout {
     all_rows: Vec<LayoutTreeRow>,
     presentations: BTreeMap<String, TreeRowPresentation>,
     leaf_id: Option<String>,
+    real_leaf_id: Option<String>,
 }
 
 struct ComputedTreeView {
@@ -1344,9 +1398,11 @@ pub struct BranchTreeView {
     last_summary_custom_mode: bool,
     custom_prompt_input: Entity<TextareaState>,
     label_modal_target: Option<String>,
+    label_modal_gen: u64,
     label_input: Entity<InputState>,
     label_saving: bool,
     last_label_text: String,
+    row_action_focuses: BTreeMap<String, (FocusHandle, FocusHandle)>,
     enter_anim_start: Option<Instant>,
     focus_handle: FocusHandle,
     modal_trap_focus: FocusHandle,
@@ -1408,9 +1464,11 @@ impl BranchTreeView {
             last_summary_custom_mode: false,
             custom_prompt_input,
             label_modal_target: None,
+            label_modal_gen: 0,
             label_input,
             label_saving: false,
             last_label_text: String::new(),
+            row_action_focuses: BTreeMap::new(),
             enter_anim_start,
             focus_handle: cx.focus_handle(),
             modal_trap_focus: cx.focus_handle(),
@@ -1454,6 +1512,7 @@ impl BranchTreeView {
             self.load_error = None;
             self.layout = None;
             self.computed = None;
+            self.row_action_focuses.clear();
             self.last_observed_session_rev = 0;
             self.search_input
                 .update(cx, |input, cx| input.set_value("", window, cx));
@@ -1613,7 +1672,7 @@ impl BranchTreeView {
             }
             "enter" if !event.is_held => {
                 self.select_keyboard_row(rows, cur, window);
-                if Some(id.as_str()) == computed.layout.leaf_id.as_deref() {
+                if Some(id.as_str()) == computed.layout.real_leaf_id.as_deref() {
                     cx.emit(BranchTreeEvent::Notice("你已经在本消息处".into()));
                 } else {
                     self.open_summary(id.clone(), window, cx);
@@ -1681,6 +1740,7 @@ impl BranchTreeView {
         self.summary_selected_idx = 0;
         self.custom_prompt_mode = false;
         self.label_modal_target = None;
+        self.label_modal_gen = self.label_modal_gen.wrapping_add(1);
         self.label_saving = false;
         self.filter_dropdown_open = false;
         self.modal_prior_focus = None;
@@ -1726,6 +1786,7 @@ impl BranchTreeView {
             return true;
         }
         if self.label_modal_target.take().is_some() {
+            self.label_modal_gen = self.label_modal_gen.wrapping_add(1);
             self.label_saving = false;
             self.modal_prior_focus
                 .take()
@@ -1793,6 +1854,7 @@ impl BranchTreeView {
             input.focus(window, cx);
         });
         self.label_modal_target = Some(target);
+        self.label_modal_gen = self.label_modal_gen.wrapping_add(1);
         self.label_saving = false;
         cx.notify();
     }
@@ -1816,6 +1878,7 @@ impl BranchTreeView {
         let had_label = label_opt.is_some();
         let sid = self.session_id.clone();
         let visit = self.visit;
+        let modal_gen = self.label_modal_gen;
         let client = self.client.clone();
         self.label_saving = true;
         cx.notify();
@@ -1824,10 +1887,13 @@ impl BranchTreeView {
                 .set_session_tree_label(sid, target_id, label_opt)
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                this.label_saving = false;
-                if this.visit != visit {
+                if this.visit != visit || this.label_modal_gen != modal_gen {
+                    if this.visit == visit && res.is_ok() {
+                        this.trigger_tree_fetch(cx);
+                    }
                     return;
                 }
+                this.label_saving = false;
                 match res {
                     Ok(_) => {
                         this.label_modal_target = None;
@@ -1917,6 +1983,7 @@ impl BranchTreeView {
                     all_rows,
                     presentations,
                     leaf_id: effective_leaf_id,
+                    real_leaf_id: leaf_id,
                 });
                 self.layout = Some(Rc::clone(&layout));
                 layout
@@ -3070,10 +3137,11 @@ impl Render for BranchTreeView {
             .unwrap_or_else(|| "当前对话".to_owned());
 
         let computed = self.compute_rows(cx);
-        let rows = &computed.shown_rows;
-        let hidden_counts = &computed.hidden_counts;
-        let presentations = &computed.layout.presentations;
-        let leaf_id = &computed.layout.leaf_id;
+        let rows = computed.shown_rows.clone();
+        let hidden_counts = computed.hidden_counts.clone();
+        let presentations = computed.layout.presentations.clone();
+        let leaf_id = computed.layout.leaf_id.clone();
+        let real_leaf_id = computed.layout.real_leaf_id.clone();
         let leaf_idx = leaf_id
             .as_deref()
             .and_then(|lid| rows.iter().position(|r| r.node.id == lid));
@@ -3084,6 +3152,15 @@ impl Render for BranchTreeView {
             .then(|| self.cursor_index(&computed))
             .flatten();
         let next_row = keyboard_row.map(|idx| (rows[idx].node.id.clone(), idx));
+        let row_focuses: Vec<(FocusHandle, FocusHandle)> = rows
+            .iter()
+            .map(|r| {
+                self.row_action_focuses
+                    .entry(r.node.id.clone())
+                    .or_insert_with(|| (cx.focus_handle(), cx.focus_handle()))
+                    .clone()
+            })
+            .collect();
         if let Some(target_eid) = self.pending_focus_entry_id.clone()
             && let Some(idx) = rows.iter().position(|r| r.node.id == target_eid)
         {
@@ -3403,6 +3480,8 @@ impl Render for BranchTreeView {
             for (idx, row) in rows.iter().enumerate() {
                 let nid = row.node.id.clone();
                 let is_active_leaf = Some(nid.as_str()) == leaf_id.as_deref();
+                let is_real_leaf = Some(nid.as_str()) == real_leaf_id.as_deref();
+                let (label_btn_focus, copy_btn_focus) = row_focuses[idx].clone();
                 let pres = presentations
                     .get(&nid)
                     .cloned()
@@ -3521,10 +3600,16 @@ impl Render for BranchTreeView {
                 let nid_click = nid.clone();
                 let nid_fold = nid.clone();
                 let nid_label = nid.clone();
+                let nid_label_kbd = nid.clone();
                 let current_lbl = row.node.label.clone();
+                let current_lbl_kbd = current_lbl.clone();
                 let copy_text = extract_entry_copy_text(&row.node, &pres);
+                let copy_text_kbd = copy_text.clone();
                 let edit_label_btn_id = SharedString::from(format!("tree-edit-label-btn-{nid}"));
                 let copy_entry_btn_id = SharedString::from(format!("tree-copy-entry-btn-{nid}"));
+                let label_btn_focused = label_btn_focus.is_focused(window);
+                let copy_btn_focused = copy_btn_focus.is_focused(window);
+                let any_action_focused = label_btn_focused || copy_btn_focused;
 
                 let mut left_content = div()
                     .flex()
@@ -3595,13 +3680,13 @@ impl Render for BranchTreeView {
                     );
                 }
 
-                // Hover action group (`FtQHh` -> `vvBHO`: `28×28` Edit Label `PpsYJ` + Copy Entry `g2lSWr`)
+                // Hover & focus action group (`FtQHh` -> `vvBHO`: `28×28` Edit Label `PpsYJ` + Copy Entry `g2lSWr`)
                 right_meta = right_meta.child(
                     div()
                         .flex()
                         .items_center()
                         .gap(space::MICRO)
-                        .opacity(0.0)
+                        .opacity(if any_action_focused { 1.0 } else { 0.0 })
                         .group_hover(row_group.clone(), |s| s.opacity(1.0))
                         .hover(|s| s.opacity(1.0))
                         .child(
@@ -3609,6 +3694,8 @@ impl Render for BranchTreeView {
                                 .id(edit_label_btn_id.clone())
                                 .test_support()
                                 .a11y_button(edit_label_btn_id.clone(), "编辑节点标记")
+                                .track_focus(&label_btn_focus)
+                                .tab_index(0)
                                 .desktop_tooltip(
                                     SharedString::from(format!("tree-label-{nid}")),
                                     "编辑节点标记",
@@ -3619,7 +3706,32 @@ impl Render for BranchTreeView {
                                 .flex()
                                 .items_center()
                                 .justify_center()
+                                .when(label_btn_focused, |s| {
+                                    s.bg(palette.bg_surface)
+                                        .border_1()
+                                        .border_color(palette.border_focus)
+                                })
                                 .hover(|s| s.bg(palette.bg_surface))
+                                .on_key_down(cx.listener(
+                                    move |this, event: &KeyDownEvent, window, cx| {
+                                        if !event.is_held
+                                            && event.keystroke.modifiers
+                                                == gpui::Modifiers::default()
+                                            && matches!(
+                                                event.keystroke.key.as_str(),
+                                                "enter" | "space"
+                                            )
+                                        {
+                                            this.open_label_modal(
+                                                nid_label_kbd.clone(),
+                                                current_lbl_kbd.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                            cx.stop_propagation();
+                                        }
+                                    },
+                                ))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.open_label_modal(
                                         nid_label.clone(),
@@ -3640,6 +3752,8 @@ impl Render for BranchTreeView {
                                 .id(copy_entry_btn_id.clone())
                                 .test_support()
                                 .a11y_button(copy_entry_btn_id.clone(), "复制条目")
+                                .track_focus(&copy_btn_focus)
+                                .tab_index(0)
                                 .desktop_tooltip(
                                     SharedString::from(format!("tree-copy-{nid}")),
                                     "复制条目",
@@ -3650,7 +3764,24 @@ impl Render for BranchTreeView {
                                 .flex()
                                 .items_center()
                                 .justify_center()
+                                .when(copy_btn_focused, |s| {
+                                    s.bg(palette.bg_surface)
+                                        .border_1()
+                                        .border_color(palette.border_focus)
+                                })
                                 .hover(|s| s.bg(palette.bg_surface))
+                                .on_key_down(cx.listener(move |_, event: &KeyDownEvent, _, cx| {
+                                    if !event.is_held
+                                        && event.keystroke.modifiers == gpui::Modifiers::default()
+                                        && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                    {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            copy_text_kbd.clone(),
+                                        ));
+                                        cx.emit(BranchTreeEvent::Notice("已复制条目内容".into()));
+                                        cx.stop_propagation();
+                                    }
+                                }))
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         copy_text.clone(),
@@ -3762,7 +3893,7 @@ impl Render for BranchTreeView {
                             this.selected_id = Some(nid_click.clone());
                             this.keyboard_active = false;
                             this.filter_dropdown_open = false;
-                            if !is_active_leaf {
+                            if !is_real_leaf {
                                 this.open_summary(nid_click.clone(), window, cx);
                             } else {
                                 this.focus_handle.focus(window, cx);
@@ -4287,5 +4418,41 @@ mod tests {
         assert_eq!(u_pres.text, "标题 请检查 C 盘 NTFS 与 报告");
         let a_pres = present_tree_row(&rows[1].node, &tool_calls);
         assert_eq!(a_pres.text, "结论 已完成 校验（foo_bar） Get-Volume");
+    }
+
+    #[test]
+    fn strip_markdown_inline_preserves_code_stars_and_handles_unclosed_brackets_in_linear_time() {
+        assert_eq!(
+            strip_markdown_inline("匹配 `*.rs` 与 `*.*` 文件"),
+            "匹配 *.rs 与 *.* 文件"
+        );
+        assert_eq!(
+            strip_markdown_inline("**加粗** 和 `[not](link)`"),
+            "加粗 和 [not](link)"
+        );
+        let many_brackets = "[".repeat(40_000);
+        assert_eq!(strip_markdown_inline(&many_brackets).len(), 40_000);
+    }
+
+    #[test]
+    fn extract_entry_copy_text_returns_full_custom_message_body() {
+        let long_body = "环境快照正文 ".repeat(30);
+        let node = RawTreeNode {
+            id: "cm1".to_owned(),
+            entry_type: "custom_message".to_owned(),
+            timestamp: String::new(),
+            label: None,
+            label_timestamp: None,
+            entry: json!({
+                "id": "cm1",
+                "type": "custom_message",
+                "customType": "cst-env-snapshot",
+                "content": long_body
+            }),
+        };
+        let pres = present_tree_row(&node, &BTreeMap::new());
+        assert!(pres.text.starts_with("[环境信息] "));
+        assert!(pres.text.ends_with('…'));
+        assert_eq!(extract_entry_copy_text(&node, &pres), long_body);
     }
 }

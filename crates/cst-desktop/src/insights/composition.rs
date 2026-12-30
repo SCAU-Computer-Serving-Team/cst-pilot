@@ -15,8 +15,8 @@ use super::format::{
     fmt_time_segment_label, fmt_tokens,
 };
 use super::widgets::{
-    HoverKeyAction, SegStripPart, fold_toggle_row, kpi_vdiv, linked_row_opacity, mini_ratio_bar,
-    segmented_strip, stagger_band,
+    HoverKeyAction, SegStripPart, fold_toggle_row, handle_seg_legend_hover, kpi_vdiv,
+    linked_row_opacity, mini_ratio_bar, seg_hover_bridge, segmented_strip, stagger_band,
 };
 use crate::theme::{DesktopPalette, apply_scale, cjk_inline_label, icon, layout, scale, space};
 
@@ -61,6 +61,7 @@ impl InsightsView {
             });
         });
 
+        let tok_bridge = seg_hover_bridge("comp-tok", window, cx);
         let mut tok_rows = div().w_full().flex().flex_col();
         if visible_tok_rows.is_empty() {
             tok_rows = tok_rows.child(
@@ -77,8 +78,8 @@ impl InsightsView {
                     .is_some_and(|hot| hot != c.key.as_str());
                 let is_hot = self.hovered_tok_cat.as_deref() == Some(c.key.as_str());
                 let row_op = linked_row_opacity(format!("tok-{}", c.key), dimmed, window, cx);
-                let k_enter = c.key.clone();
-                let k_leave = c.key.clone();
+                let k_hover = c.key.clone();
+                let bridge = tok_bridge.clone();
                 let e_row = entity.clone();
                 tok_rows = tok_rows.child(
                     div()
@@ -90,19 +91,13 @@ impl InsightsView {
                         .font_features(tabular.clone())
                         .opacity(row_op)
                         .on_hover(move |active, _, cx| {
-                            e_row.update(cx, |this, cx| {
-                                let next = if *active {
-                                    Some(k_enter.clone())
-                                } else if this.hovered_tok_cat.as_deref() == Some(k_leave.as_str())
-                                {
-                                    None
-                                } else {
-                                    return;
-                                };
-                                if this.hovered_tok_cat != next {
-                                    this.hovered_tok_cat = next;
-                                    cx.notify();
-                                }
+                            handle_seg_legend_hover(&bridge, &k_hover, *active, cx, |next, cx| {
+                                e_row.update(cx, |this, cx| {
+                                    if this.hovered_tok_cat != next {
+                                        this.hovered_tok_cat = next;
+                                        cx.notify();
+                                    }
+                                });
                             });
                         })
                         .child(
@@ -242,6 +237,7 @@ impl InsightsView {
             });
         });
 
+        let time_bridge = seg_hover_bridge("comp-time", window, cx);
         let mut time_rows = div().w_full().flex().flex_col();
         if visible_time_rows.is_empty() {
             time_rows = time_rows.child(
@@ -258,8 +254,8 @@ impl InsightsView {
                     .is_some_and(|hot| hot != s.key.as_str());
                 let is_hot = self.hovered_time_seg.as_deref() == Some(s.key.as_str());
                 let row_op = linked_row_opacity(format!("ctime-{}", s.key), dimmed, window, cx);
-                let k_enter = s.key.clone();
-                let k_leave = s.key.clone();
+                let k_hover = s.key.clone();
+                let bridge = time_bridge.clone();
                 let e_row = entity.clone();
                 let cnt_str = if s.count > 0 {
                     format!("{} 次", s.count)
@@ -276,19 +272,13 @@ impl InsightsView {
                         .font_features(tabular.clone())
                         .opacity(row_op)
                         .on_hover(move |active, _, cx| {
-                            e_row.update(cx, |this, cx| {
-                                let next = if *active {
-                                    Some(k_enter.clone())
-                                } else if this.hovered_time_seg.as_deref() == Some(k_leave.as_str())
-                                {
-                                    None
-                                } else {
-                                    return;
-                                };
-                                if this.hovered_time_seg != next {
-                                    this.hovered_time_seg = next;
-                                    cx.notify();
-                                }
+                            handle_seg_legend_hover(&bridge, &k_hover, *active, cx, |next, cx| {
+                                e_row.update(cx, |this, cx| {
+                                    if this.hovered_time_seg != next {
+                                        this.hovered_time_seg = next;
+                                        cx.notify();
+                                    }
+                                });
                             });
                         })
                         .child(

@@ -401,7 +401,7 @@ pub fn render_topbar(
             )
             .child(
                 div()
-                    .mx(space::MICRO)
+                    .mx(space::DETAIL)
                     .w(px(1.0))
                     .h(px(14.0))
                     .bg(palette.border_strong),

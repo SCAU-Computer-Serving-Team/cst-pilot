@@ -962,7 +962,7 @@ impl ExportView {
                 };
                 turn_box = turn_box.child(render_export_summary_block(
                     IconName::CircleCheck,
-                    doc_palette.status_success,
+                    doc_palette.status_warning,
                     "上下文已压缩",
                     comp_entry.timestamp_ms,
                     &comp_text,

@@ -560,9 +560,24 @@ impl TuiView {
             return;
         }
 
-        let Some(tui_key) = map_gpui_key(key_str, ks.key_char.as_deref(), mods) else {
+        let Some(mut tui_key) = map_gpui_key(key_str, ks.key_char.as_deref(), mods) else {
             return;
         };
+
+        // Desktop BitLocker confirm modal renders Cancel on the left (index 1) and Confirm on the
+        // right (index 0), whereas `cst_tui::TuiEngine` binds Left=0 / Right=1.
+        if self
+            .cache
+            .borrow()
+            .engine
+            .is_bitlocker_confirm_modal_active()
+        {
+            tui_key = match tui_key {
+                TuiKey::Left => TuiKey::Right,
+                TuiKey::Right => TuiKey::Left,
+                other => other,
+            };
+        }
 
         if tui_key == TuiKey::Tab && !self.cache.borrow().engine.wants_tab() {
             return;
@@ -2464,6 +2479,9 @@ impl Render for TuiView {
         };
 
         let bitlocker_modal = self.cache.borrow().engine.active_bitlocker_modal();
+        if bitlocker_modal.is_some() {
+            self.cache.borrow_mut().engine.cancel_ime();
+        }
         let tree_modal = self.cache.borrow().engine.active_tree_modal_view();
 
         let bitlocker_open = bitlocker_modal.is_some();

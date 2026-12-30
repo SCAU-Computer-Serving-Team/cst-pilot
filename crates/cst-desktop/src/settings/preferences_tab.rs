@@ -2459,7 +2459,7 @@ impl Render for PreferencesTabView {
                                                 format!("pref-enabled-{full_id}"),
                                                 hovered,
                                                 palette.border_subtle,
-                                                palette.border_strong,
+                                                palette.accent_solid,
                                                 window,
                                                 cx,
                                             )
@@ -2702,7 +2702,7 @@ impl Render for PreferencesTabView {
                                                 format!("pref-unchecked-{full_id}"),
                                                 hovered,
                                                 palette.border_subtle,
-                                                palette.border_strong,
+                                                palette.accent_solid,
                                                 window,
                                                 cx,
                                             )

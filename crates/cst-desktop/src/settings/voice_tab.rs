@@ -2384,19 +2384,15 @@ impl VoiceTabView {
             .id("voice-mic-trigger")
             .test_support()
             .a11y_button("voice-mic-trigger", format!("麦克风：{label}"))
-            .h(height::CONTROL)
+            .h(height::COMPACT)
             .w(px(224.0))
-            .px(space::COMPONENT)
+            .px(px(10.0))
             .rounded(radius::CONTROL)
-            .border_1()
-            .border_color(if !enabled {
-                palette.border_subtle
-            } else if is_open {
-                palette.border_focus
+            .bg(if is_open {
+                palette.bg_item_active
             } else {
-                palette.border_strong
+                gpui::transparent_black()
             })
-            .bg(palette.bg_workspace)
             .text_color(if enabled {
                 palette.text_primary
             } else {
@@ -2406,6 +2402,13 @@ impl VoiceTabView {
             .items_center()
             .justify_between()
             .gap(space::INLINE)
+            .active(move |s| {
+                if enabled {
+                    s.bg(palette.bg_active_press)
+                } else {
+                    s
+                }
+            })
             .on_prepaint(move |bounds, _, _| tr.set("voice-mic-trigger", bounds))
             .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2544,7 +2547,7 @@ impl VoiceTabView {
                 Vec::new(),
             );
             dropdown_wrap = dropdown_wrap.child(
-                gpui::deferred(div().absolute().top(px(36.0)).right_0().child(pop_el))
+                gpui::deferred(div().absolute().top(px(32.0)).right_0().child(pop_el))
                     .with_priority(20),
             );
         }
@@ -2837,19 +2840,15 @@ impl VoiceTabView {
                 "voice-polish-model-trigger",
                 format!("整理模型：{trigger_aria}"),
             )
-            .h(height::CONTROL)
+            .h(height::COMPACT)
             .w(trigger_width)
-            .px(space::COMPONENT)
+            .px(px(10.0))
             .rounded(radius::CONTROL)
-            .border_1()
-            .border_color(if !enabled {
-                palette.border_subtle
-            } else if is_open {
-                palette.border_focus
+            .bg(if is_open {
+                palette.bg_item_active
             } else {
-                palette.border_strong
+                gpui::transparent_black()
             })
-            .bg(palette.bg_workspace)
             .text_color(if enabled {
                 palette.text_primary
             } else {
@@ -2859,6 +2858,13 @@ impl VoiceTabView {
             .items_center()
             .justify_between()
             .gap(space::INLINE)
+            .active(move |s| {
+                if enabled {
+                    s.bg(palette.bg_active_press)
+                } else {
+                    s
+                }
+            })
             .on_prepaint(move |bounds, _, _| tr.set("voice-polish-model-trigger", bounds))
             .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -3009,7 +3015,7 @@ impl VoiceTabView {
                 Vec::new(),
             );
             dropdown_wrap = dropdown_wrap.child(
-                gpui::deferred(div().absolute().top(px(36.0)).left_0().child(pop_el))
+                gpui::deferred(div().absolute().top(px(32.0)).left_0().child(pop_el))
                     .with_priority(20),
             );
         }

@@ -545,6 +545,26 @@ impl WorkspaceState {
         self.drafts.remove(key).unwrap_or_default()
     }
 
+    /// Clears only the draft message content (`text`, `tokens`, `images`, `cursor_char_offset`)
+    /// while preserving any home/session model and thinking-level selection.
+    pub fn clear_draft_content(&mut self, key: &DraftKey) {
+        self.bump_edit_rev(key);
+        let Some(draft) = self.drafts.get_mut(key) else {
+            return;
+        };
+        if draft.selected_provider.is_none()
+            && draft.selected_model_id.is_none()
+            && draft.selected_thinking_level.is_none()
+        {
+            self.drafts.remove(key);
+        } else {
+            draft.text.clear();
+            draft.tokens.clear();
+            draft.images.clear();
+            draft.cursor_char_offset = 0;
+        }
+    }
+
     pub fn restore_draft(&mut self, key: DraftKey, draft: ComposerDraft) {
         self.bump_edit_rev(&key);
         if draft.is_empty() {
@@ -650,5 +670,32 @@ mod tests {
         draft_handle.clear_env_context();
         assert!(!draft_handle.has_env_context());
         assert!(outbox_snapshot.has_env_context());
+    }
+
+    #[test]
+    fn clear_draft_content_preserves_home_model_and_thinking_selection() {
+        let mut ws = WorkspaceState::default();
+        let key = DraftKey::NewSession;
+        {
+            let draft = ws.draft_model_mut(key.clone());
+            draft.selected_provider = Some("openai".into());
+            draft.selected_model_id = Some("gpt-5".into());
+            draft.selected_thinking_level = Some("high".into());
+            draft.text = "/context".into();
+        }
+        ws.clear_draft_content(&key);
+        let preserved = ws
+            .draft(&key)
+            .expect("model selection should keep draft entry");
+        assert!(preserved.is_empty());
+        assert_eq!(preserved.selected_provider.as_deref(), Some("openai"));
+        assert_eq!(preserved.selected_model_id.as_deref(), Some("gpt-5"));
+        assert_eq!(preserved.selected_thinking_level.as_deref(), Some("high"));
+
+        // Draft without model selection is removed completely when cleared.
+        let s_key = DraftKey::Session("s1".into());
+        ws.draft_mut(s_key.clone()).text = "/shell".into();
+        ws.clear_draft_content(&s_key);
+        assert!(ws.draft(&s_key).is_none());
     }
 }

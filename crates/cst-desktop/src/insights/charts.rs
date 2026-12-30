@@ -1958,9 +1958,16 @@ impl DnaStripView {
         }
     }
 
-    fn cancel_leave_bridge(&mut self) {
+    pub(super) fn cancel_leave_bridge(&mut self) {
         self.leave_generation = self.leave_generation.wrapping_add(1);
         self.leave_task = None;
+    }
+
+    pub(super) fn clear_strip_leave_bridge(&mut self) {
+        self.cancel_leave_bridge();
+        self.hovered_idx = None;
+        self.tip_shown = false;
+        self.dwell_task = None;
     }
 
     fn schedule_clear_hover(&mut self, cx: &mut Context<Self>) {

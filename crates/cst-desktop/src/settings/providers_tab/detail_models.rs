@@ -68,7 +68,7 @@ impl ProvidersTabView {
                         format!("provider-model-{full_id}"),
                         is_configured && row_hovered,
                         palette.border_subtle,
-                        palette.border_strong,
+                        palette.accent_solid,
                         window,
                         cx,
                     )
@@ -403,6 +403,13 @@ impl ProvidersTabView {
                                                     this.detail_last_pointer =
                                                         Some(w.mouse_position());
                                                     this.detail_list_focus.focus(w, cx);
+                                                    scroll_dynamic_target_into_view(
+                                                        &this.body_scroll,
+                                                        &this.detail_tracker,
+                                                        "detail-row-0",
+                                                        16.0,
+                                                        w,
+                                                    );
                                                     cx.stop_propagation();
                                                     cx.notify();
                                                 }

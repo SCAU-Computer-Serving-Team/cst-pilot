@@ -799,12 +799,25 @@ impl ComposerView {
         changed
     }
 
+    fn is_narrow_recording(&self, window: &Window) -> bool {
+        if !self.is_voice_recording() {
+            return false;
+        }
+        let measured = self.composer_card_width.get();
+        let eff_composer_w = if measured > 0.0 {
+            measured
+        } else {
+            f32::from(window.viewport_size().width)
+        };
+        eff_composer_w < 520.0
+    }
+
     pub fn open_model_picker_shortcut(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.is_ime_composing(window, cx) {
+        if self.is_ime_composing(window, cx) || self.is_narrow_recording(window) {
             return false;
         }
         #[cfg(feature = "test-support")]
@@ -1575,12 +1588,7 @@ impl ComposerView {
                 if spec.command == "/context" {
                     // Clear `/context` trigger text and navigate directly to current session insights detail (`10 > V26ECG`)
                     self.textarea.update(cx, |st, cx| {
-                        let cur = st.value().to_string();
-                        let end = replace_range.end.min(cur.len());
-                        let start = replace_range.start.min(end);
-                        let mut next = cur;
-                        next.replace_range(start..end, "");
-                        st.set_value(next, window, cx);
+                        remove_range_preserving_tokens(st, replace_range, window, cx);
                     });
                     self.push_to_workspace(cx);
                     let sid = match &self.draft_key {
@@ -1594,12 +1602,7 @@ impl ComposerView {
                 if let Some(nav) = spec.nav_target {
                     // Clear the `/tree` / `/export` / `/fork` trigger text and emit navigation
                     self.textarea.update(cx, |st, cx| {
-                        let cur = st.value().to_string();
-                        let end = replace_range.end.min(cur.len());
-                        let start = replace_range.start.min(end);
-                        let mut next = cur;
-                        next.replace_range(start..end, "");
-                        st.set_value(next, window, cx);
+                        remove_range_preserving_tokens(st, replace_range, window, cx);
                     });
                     self.push_to_workspace(cx);
                     cx.emit(ComposerHostEvent::NavigateSlashRoute(nav));
@@ -1850,7 +1853,7 @@ impl ComposerView {
             let key = self.draft_key.clone();
             self.cancel_voice_all_inner(cx);
             self.client.with_workspace_mut(|ws| {
-                let _ = ws.take_draft(&key);
+                ws.clear_draft_content(&key);
             });
             self.pull_from_workspace(window, cx);
             cx.emit(ComposerHostEvent::NavigateSlashRoute(
@@ -1874,7 +1877,7 @@ impl ComposerView {
             let key = self.draft_key.clone();
             self.cancel_voice_all_inner(cx);
             self.client.with_workspace_mut(|ws| {
-                let _ = ws.take_draft(&key);
+                ws.clear_draft_content(&key);
             });
             self.pull_from_workspace(window, cx);
             let sid = match &key {
@@ -2165,6 +2168,9 @@ impl ComposerView {
     }
 
     fn toggle_model_picker(&mut self, from_kbd: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.picker_open && self.is_narrow_recording(window) {
+            return;
+        }
         #[cfg(feature = "test-support")]
         crate::ux_probe::mark_input("model_picker");
         self.clear_completion();
@@ -6511,6 +6517,40 @@ fn drain_pcm16_buffer(buf: &Arc<Mutex<Vec<u8>>>, min_bytes: usize) -> Vec<u8> {
         return Vec::new();
     }
     std::mem::take(&mut *guard)
+}
+
+fn remove_range_preserving_tokens(
+    st: &mut TextareaState,
+    range: Range<usize>,
+    window: &mut Window,
+    cx: &mut Context<TextareaState>,
+) {
+    let content = st.content();
+    let raw = content.text().to_string();
+    let end = range.end.min(raw.len());
+    let start = range.start.min(end);
+    if !raw.is_char_boundary(start) || !raw.is_char_boundary(end) {
+        return;
+    }
+    let mut next_str = String::with_capacity(raw.len());
+    next_str.push_str(&raw[..start]);
+    next_str.push_str(&raw[end..]);
+    let mut rebuilt = InputContent::new(next_str);
+    let removed_len = end - start;
+    for existing in content.tokens() {
+        let r = existing.range();
+        let next_r = if r.end <= start {
+            r
+        } else if r.start >= end {
+            (r.start - removed_len)..(r.end - removed_len)
+        } else {
+            continue;
+        };
+        if let Ok(updated) = rebuilt.clone().with_token(next_r, existing.token().clone()) {
+            rebuilt = updated;
+        }
+    }
+    st.set_value(rebuilt, window, cx);
 }
 
 #[cfg(test)]

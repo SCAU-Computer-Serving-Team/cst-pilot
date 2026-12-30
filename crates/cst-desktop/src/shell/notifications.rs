@@ -218,6 +218,26 @@ impl AppShell {
                 (is_err, is_warn, msg, 0, Some(act_labels))
             }
         };
+        if is_open {
+            if is_error {
+                let focused_now = self.error_banner_focus.contains_focused(window, cx);
+                if self.error_banner_timer.is_focused() != focused_now {
+                    self.set_banner_focused(true, generation, focused_now, cx);
+                }
+            } else {
+                let active_action_count = self
+                    .top_notice_actions
+                    .len()
+                    .min(self.notice_action_focuses.len());
+                let focused_now = self.notice_banner_focus.is_focused(window)
+                    || self.notice_action_focuses[..active_action_count]
+                        .iter()
+                        .any(|fh| fh.is_focused(window));
+                if self.notice_banner_timer.is_focused() != focused_now {
+                    self.set_banner_focused(false, generation, focused_now, cx);
+                }
+            }
+        }
         let has_subpage_header = !self.route.uses_sky_shader() && !self.shows_tui();
         let ent_hover = entity.clone();
         if is_error {

@@ -22,9 +22,53 @@ pub(super) type HoverKeyAction = Rc<dyn Fn(Option<String>, &mut App)>;
 
 const HOVER_BRIDGE_MS: u64 = 48;
 
-struct HoverBridgeState {
+pub(super) struct SegHoverBridge {
     generation: u64,
     leave_task: Option<Task<()>>,
+    strip_hot: Option<String>,
+    legend_hot: Option<String>,
+}
+
+pub(super) fn seg_hover_bridge(
+    strip_id: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::Entity<SegHoverBridge> {
+    window.use_keyed_state(
+        SharedString::from(format!("ci-seg-bridge-{strip_id}")),
+        cx,
+        |_, _| SegHoverBridge {
+            generation: 0,
+            leave_task: None,
+            strip_hot: None,
+            legend_hot: None,
+        },
+    )
+}
+
+pub(super) fn handle_seg_legend_hover(
+    bridge: &gpui::Entity<SegHoverBridge>,
+    key: &str,
+    active: bool,
+    cx: &mut App,
+    apply: impl FnOnce(Option<String>, &mut App),
+) {
+    let next = bridge.update(cx, |st, _| {
+        if active {
+            st.generation = st.generation.wrapping_add(1);
+            st.leave_task = None;
+            st.legend_hot = Some(key.to_owned());
+            Some(Some(key.to_owned()))
+        } else if st.legend_hot.as_deref() == Some(key) {
+            st.legend_hot = None;
+            Some(st.strip_hot.clone())
+        } else {
+            None
+        }
+    });
+    if let Some(next_key) = next {
+        apply(next_key, cx);
+    }
 }
 
 /// 轻块分段切换按钮（`FsRN4 / iElXu` · 无双层底槽，`150ms ease_out` 颜色插值 + `120ms` 按压反馈）。
@@ -193,16 +237,9 @@ pub(super) fn segmented_strip(
     if total <= 0.0 {
         return bar;
     }
-    let bridge_state = on_hover_key.is_some().then(|| {
-        window.use_keyed_state(
-            SharedString::from(format!("ci-seg-bridge-{strip_id}")),
-            cx,
-            |_, _| HoverBridgeState {
-                generation: 0,
-                leave_task: None,
-            },
-        )
-    });
+    let bridge_state = on_hover_key
+        .is_some()
+        .then(|| seg_hover_bridge(strip_id, window, cx));
     for (idx, part) in parts.iter().enumerate() {
         if part.weight <= 0.0 {
             continue;
@@ -229,11 +266,13 @@ pub(super) fn segmented_strip(
             match (part.key.clone(), on_hover_key.clone(), bridge_state.clone()) {
                 (Some(k), Some(cb), Some(bridge)) => Some(Box::new(move |active, _, cx| {
                     if active {
-                        bridge.update(cx, |st, _| {
+                        let eff = bridge.update(cx, |st, _| {
                             st.generation = st.generation.wrapping_add(1);
                             st.leave_task = None;
+                            st.strip_hot = Some(k.clone());
+                            st.legend_hot.clone().or_else(|| st.strip_hot.clone())
                         });
-                        cb(Some(k.clone()), cx);
+                        cb(eff, cx);
                     } else {
                         let expected_gen = bridge.update(cx, |st, _| {
                             st.generation = st.generation.wrapping_add(1);
@@ -247,16 +286,17 @@ pub(super) fn segmented_strip(
                                 .await;
                             cx.update(|cx| {
                                 if let Some(state) = weak_bridge.upgrade() {
-                                    let should_clear = state.update(cx, |st, _| {
+                                    let next_key = state.update(cx, |st, _| {
                                         if st.generation == expected_gen {
                                             st.leave_task = None;
-                                            true
+                                            st.strip_hot = None;
+                                            Some(st.legend_hot.clone())
                                         } else {
-                                            false
+                                            None
                                         }
                                     });
-                                    if should_clear {
-                                        cb_clear(None, cx);
+                                    if let Some(next_key) = next_key {
+                                        cb_clear(next_key, cx);
                                     }
                                 }
                             });

@@ -123,6 +123,8 @@ const KNOWN_AUTH_SCHEMES: &[&str] = &[
     "key",
 ];
 
+const PARAMETERIZED_AUTH_SCHEMES: &[&str] = &["oauth", "digest", "vapid", "mac"];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutoRetryState {
     pub attempt: u32,
@@ -452,6 +454,156 @@ fn value_after_key(text: &str, key_end: usize) -> Option<(usize, Option<char>)> 
     }
 }
 
+fn is_url_authority_stop(ch: char) -> bool {
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            '/' | '?'
+                | '#'
+                | '"'
+                | '\''
+                | '<'
+                | '>'
+                | '`'
+                | ')'
+                | ']'
+                | '}'
+                | '，'
+                | '。'
+                | '；'
+                | '、'
+                | '（'
+                | '）'
+                | '「'
+                | '」'
+                | '“'
+                | '”'
+                | '！'
+                | '？'
+        )
+}
+
+fn query_param_value_len(rest: &str) -> usize {
+    for (idx, ch) in rest.char_indices() {
+        if ch.is_whitespace()
+            || matches!(
+                ch,
+                '&' | '#'
+                    | '"'
+                    | '\''
+                    | '<'
+                    | '>'
+                    | '`'
+                    | ')'
+                    | ']'
+                    | '}'
+                    | '，'
+                    | '。'
+                    | '；'
+                    | '、'
+                    | '）'
+                    | '」'
+                    | '”'
+                    | '！'
+                    | '？'
+            )
+        {
+            return idx;
+        }
+        if matches!(ch, ',' | ';') {
+            let after = &rest[idx + ch.len_utf8()..];
+            if after.is_empty()
+                || after.starts_with(char::is_whitespace)
+                || after.starts_with(['"', '\'', ')', ']', '}', '>'])
+            {
+                return idx;
+            }
+        }
+    }
+    rest.len()
+}
+
+fn starts_with_auth_param_assignment(s: &str) -> bool {
+    let name_len = s
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        .count();
+    if name_len == 0 {
+        return false;
+    }
+    let after_name = skip_ows(s, name_len);
+    s.as_bytes().get(after_name) == Some(&b'=')
+}
+
+fn parameterized_auth_value_len(rest: &str) -> usize {
+    let mut in_quote: Option<char> = None;
+    let mut escaped = false;
+    let mut has_param_syntax = false;
+    let mut prev_non_ws = '\0';
+
+    for (idx, ch) in rest.char_indices() {
+        if let Some(q) = in_quote {
+            if matches!(ch, '\r' | '\n') {
+                return idx;
+            }
+            if !escaped && ch == q {
+                in_quote = None;
+                prev_non_ws = ch;
+            }
+            escaped = !escaped && ch == '\\';
+            continue;
+        }
+
+        if matches!(ch, '"' | '\'') {
+            in_quote = Some(ch);
+            escaped = false;
+            has_param_syntax = true;
+            prev_non_ws = ch;
+            continue;
+        }
+        if matches!(
+            ch,
+            '\r' | '\n' | '}' | ']' | '，' | '。' | '；' | '、' | '）' | '」' | '”' | '！' | '？'
+        ) {
+            return rest[..idx].trim_end().len();
+        }
+        if ch == '=' {
+            has_param_syntax = true;
+            prev_non_ws = ch;
+            continue;
+        }
+        if matches!(ch, ',' | ';') {
+            let after = &rest[idx + ch.len_utf8()..];
+            let next_start = skip_ows(after, 0);
+            if starts_with_auth_param_assignment(&after[next_start..]) {
+                has_param_syntax = true;
+                prev_non_ws = ch;
+                continue;
+            }
+            return rest[..idx].trim_end().len();
+        }
+        if matches!(ch, ' ' | '\t') {
+            if !has_param_syntax {
+                return idx;
+            }
+            let after = &rest[idx + 1..];
+            let next_start = skip_ows(after, 0);
+            let next = &after[next_start..];
+            if next.is_empty()
+                || next.starts_with(['\r', '\n', '}', ']'])
+                || !(matches!(prev_non_ws, ',' | ';' | '=')
+                    || starts_with_auth_param_assignment(next))
+            {
+                return idx;
+            }
+            continue;
+        }
+        prev_non_ws = ch;
+    }
+
+    rest.trim_end().len()
+}
+
 fn redact_url_userinfo(mut text: String) -> String {
     let mut cursor = 0usize;
     while let Some(rel) = text[cursor..].find("://") {
@@ -460,7 +612,7 @@ fn redact_url_userinfo(mut text: String) -> String {
         let auth_end_rel = rest
             .char_indices()
             .find_map(|(i, ch)| {
-                (matches!(ch, '/' | '?' | '#') || is_unquoted_value_stop(ch)).then_some(i)
+                (is_url_authority_stop(ch) || rest[i..].starts_with("://")).then_some(i)
             })
             .unwrap_or(rest.len());
         let authority = &rest[..auth_end_rel];
@@ -507,7 +659,7 @@ fn redact_query_and_fragment_params(mut text: String) -> String {
             cursor = val_start + REDACTED_PLACEHOLDER.len();
             continue;
         }
-        let val_len = unquoted_value_len(val_rest);
+        let val_len = query_param_value_len(val_rest);
         if val_len > 0 {
             text.replace_range(val_start..val_start + val_len, REDACTED_PLACEHOLDER);
             cursor = val_start + REDACTED_PLACEHOLDER.len();
@@ -544,7 +696,7 @@ fn redact_authorization_headers(mut text: String) -> String {
                     cursor = p + val_len;
                     continue;
                 }
-                if let Some((prefix_len, secret_start)) = split_known_auth_scheme(val) {
+                if let Some((prefix_len, secret_start, _)) = split_known_auth_scheme(val) {
                     let secret = &val[secret_start..];
                     if !secret.is_empty() && secret != REDACTED_PLACEHOLDER {
                         text.replace_range(p + secret_start..p + val_len, REDACTED_PLACEHOLDER);
@@ -561,14 +713,18 @@ fn redact_authorization_headers(mut text: String) -> String {
                     cursor = p + REDACTED_PLACEHOLDER.len();
                     continue;
                 }
-                if let Some((_, secret_rel)) = split_known_auth_scheme(rest) {
+                if let Some((_, secret_rel, is_parameterized)) = split_known_auth_scheme(rest) {
                     let secret_start = p + secret_rel;
                     let secret_rest = &text[secret_start..];
                     if secret_rest.starts_with(REDACTED_PLACEHOLDER) {
                         cursor = secret_start + REDACTED_PLACEHOLDER.len();
                         continue;
                     }
-                    let tok_len = unquoted_value_len(secret_rest);
+                    let tok_len = if is_parameterized {
+                        parameterized_auth_value_len(secret_rest)
+                    } else {
+                        unquoted_value_len(secret_rest)
+                    };
                     if tok_len > 0 {
                         text.replace_range(
                             secret_start..secret_start + tok_len,
@@ -621,7 +777,7 @@ fn is_header_boundary(text: &str, idx: usize) -> bool {
         )
 }
 
-fn split_known_auth_scheme(val: &str) -> Option<(usize, usize)> {
+fn split_known_auth_scheme(val: &str) -> Option<(usize, usize, bool)> {
     let word_len = val
         .bytes()
         .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-')
@@ -634,7 +790,8 @@ fn split_known_auth_scheme(val: &str) -> Option<(usize, usize)> {
         return None;
     }
     let after_ws = skip_ows(val, word_len);
-    (after_ws > word_len && after_ws < val.len()).then_some((word_len, after_ws))
+    let is_parameterized = PARAMETERIZED_AUTH_SCHEMES.contains(&scheme.as_str());
+    (after_ws > word_len && after_ws < val.len()).then_some((word_len, after_ws, is_parameterized))
 }
 
 fn redact_auth_schemes(mut text: String) -> String {
@@ -699,16 +856,8 @@ fn redact_cookie_headers(mut text: String) -> String {
             let val_len = if let Some(close_q) = quote {
                 quoted_value_end(rest, close_q)
             } else {
-                let mut after_sep = false;
                 rest.bytes()
-                    .take_while(|&b| match b {
-                        b'\r' | b'\n' | b'"' | b'\'' | b'}' => false,
-                        b' ' | b'\t' => after_sep,
-                        _ => {
-                            after_sep = matches!(b, b';' | b',');
-                            true
-                        }
-                    })
+                    .take_while(|&b| !matches!(b, b'\r' | b'\n' | b'}'))
                     .count()
             };
             let trimmed_len = rest[..val_len].trim_end().len();
@@ -1309,5 +1458,43 @@ mod tests {
             settled.headline,
             "Google Vertex AI 请求过于频繁，请稍后重试或切换其他模型。"
         );
+    }
+
+    #[test]
+    fn redacts_url_userinfo_with_commas_semicolon_query_and_parameterized_auth_and_quoted_cookies()
+    {
+        let raw = concat!(
+            "GET https://alice:pa,ss@example.test/api?ticket=abc;DEF123&ok=1 ",
+            "normal=https://plain.example.test/docs?page=2\n",
+            "Authorization: OAuth oauth_token=\"tok_secret_1\", oauth_signature=\"sig_secret_2\"\n",
+            "Authorization: Digest username=\"alice\", realm=\"r\", response=\"opaque_digest_3\"\n",
+            "Authorization: Bearer bearer_ctrl_4\n",
+            "Cookie: session=\"opaque cookie value\"; theme=dark; prefs=\"a b\"\n",
+        );
+        let redacted = redact_error_detail(raw);
+        for leaked in [
+            "alice",
+            "pa,ss",
+            "abc",
+            "DEF123",
+            "tok_secret_1",
+            "sig_secret_2",
+            "opaque_digest_3",
+            "bearer_ctrl_4",
+            "opaque cookie value",
+            "theme=dark",
+            "a b",
+        ] {
+            assert!(
+                !redacted.contains(leaked),
+                "leaked `{leaked}` in:\n{redacted}"
+            );
+        }
+        assert!(redacted.contains("https://[已隐藏]@example.test/api?ticket=[已隐藏]&ok=1"));
+        assert!(redacted.contains("https://plain.example.test/docs?page=2"));
+        assert!(redacted.contains("Authorization: OAuth [已隐藏]"));
+        assert!(redacted.contains("Authorization: Digest [已隐藏]"));
+        assert!(redacted.contains("Authorization: Bearer [已隐藏]"));
+        assert!(redacted.contains("Cookie: [已隐藏]"));
     }
 }

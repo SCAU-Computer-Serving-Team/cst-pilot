@@ -101,6 +101,8 @@ pub struct InsightsView {
     hovered_cap_key: Option<String>,
     hovered_session_time: Option<String>,
     hovered_dna_idx: Option<usize>,
+    dna_strip_hover: Option<usize>,
+    dna_row_hover: Option<usize>,
     expanded_models: BTreeSet<String>,
     expanded_groups: BTreeSet<String>,
     expanded_steps: BTreeSet<(String, Option<String>, String)>,
@@ -238,8 +240,10 @@ impl InsightsView {
         let dna_strip = cx.new(|_| {
             DnaStripView::new(move |idx, cx| {
                 let _ = weak_dna.update(cx, |this, cx| {
-                    if this.breakdown_view == BreakdownView::Dna && this.hovered_dna_idx != idx {
-                        this.hovered_dna_idx = idx;
+                    this.dna_strip_hover = idx;
+                    let next = this.dna_row_hover.or(this.dna_strip_hover);
+                    if this.breakdown_view == BreakdownView::Dna && this.hovered_dna_idx != next {
+                        this.hovered_dna_idx = next;
                         cx.notify();
                     }
                 });
@@ -308,6 +312,8 @@ impl InsightsView {
             hovered_cap_key: None,
             hovered_session_time: None,
             hovered_dna_idx: None,
+            dna_strip_hover: None,
+            dna_row_hover: None,
             expanded_models: BTreeSet::new(),
             expanded_groups,
             expanded_steps: BTreeSet::new(),
@@ -401,6 +407,8 @@ impl InsightsView {
         self.hovered_cap_key = None;
         self.hovered_session_time = None;
         self.hovered_dna_idx = None;
+        self.dna_strip_hover = None;
+        self.dna_row_hover = None;
         self.daily_trend_chart
             .update(cx, |chart, cx| chart.clear_hover(cx));
         self.activity_heatmap
@@ -865,9 +873,11 @@ impl InsightsView {
     }
 
     fn select_calendar_day(&mut self, ymd: String, window: &mut Window, cx: &mut Context<Self>) {
+        let was_until_now = self.draft_until_now;
         self.draft_until_now = false;
         self.date_input_error = None;
-        if self.draft_from.is_empty() || (!self.draft_from.is_empty() && !self.draft_to.is_empty())
+        if self.draft_from.is_empty()
+            || (!self.draft_from.is_empty() && (!self.draft_to.is_empty() || was_until_now))
         {
             self.draft_from = ymd;
             self.draft_to.clear();

@@ -33,6 +33,7 @@ pub fn effective_release_notes(update_state: Option<&UpdateStateDto>) -> &str {
 #[derive(Debug, Clone)]
 pub struct UpdateDialogInertSnapshot {
     pub handoff_locked: bool,
+    pub auto_launch_when_ready: bool,
     pub phase: UpdatePhaseDto,
     pub target_version: String,
     pub archive_bytes: Option<u64>,
@@ -69,6 +70,7 @@ impl UpdateDialogInertSnapshot {
                     phase,
                     UpdatePhaseDto::Launching | UpdatePhaseDto::ExitRequired
                 ),
+            auto_launch_when_ready: dialog.auto_launch_when_ready,
             phase,
             target_version,
             archive_bytes,
@@ -90,6 +92,14 @@ pub struct UpdateDialogState {
     pub launch_pending: bool,
     pub busy_error: Option<SharedString>,
     pub prior_focus: Option<FocusHandle>,
+}
+
+fn downloading_progress_label(auto_launch_when_ready: bool) -> &'static str {
+    if auto_launch_when_ready {
+        "正在下载更新包并校验签名，完成后将自动重启。"
+    } else {
+        "正在下载更新包并校验签名，完成后将提示重启。"
+    }
 }
 
 pub fn format_megabytes(bytes: u64) -> String {
@@ -328,7 +338,7 @@ pub fn render_update_dialog(
         let dl_label = if is_checking {
             "正在检查官方更新清单…"
         } else {
-            "正在下载更新包并校验签名，完成后将提示重启。"
+            downloading_progress_label(dialog.auto_launch_when_ready)
         };
 
         card = card.child(
@@ -792,7 +802,7 @@ pub fn render_update_dialog_inert(
         let dl_label = if is_checking {
             "正在检查官方更新清单…"
         } else {
-            "正在下载更新包并校验签名，完成后将提示重启。"
+            downloading_progress_label(snapshot.auto_launch_when_ready)
         };
         card = card.child(
             div()
