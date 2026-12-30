@@ -247,7 +247,7 @@ export function CompositionTab({ data, enterKey = "init" }: CompositionTabProps)
 				<div className="ci-table-scroll">
 					<div className="ci-tool-table-inner">
 						<div className="ci-th">
-							<span style={{ width: "272px", flexShrink: 0 }}>工具</span>
+							<span style={{ width: "224px", flexShrink: 0 }}>工具</span>
 							<span className="ci-num-r" style={{ width: "72px", flexShrink: 0 }}>
 								次数
 							</span>
@@ -287,7 +287,7 @@ export function CompositionTab({ data, enterKey = "init" }: CompositionTabProps)
 										>
 											<span
 												style={{
-													width: "272px",
+													width: "224px",
 													display: "flex",
 													flexDirection: "column",
 													gap: "3px",
@@ -346,7 +346,7 @@ export function CompositionTab({ data, enterKey = "init" }: CompositionTabProps)
 										fontVariantNumeric: "tabular-nums",
 									}}
 								>
-									<span className="ci-primary" style={{ width: "272px", fontWeight: 500, flexShrink: 0 }}>
+									<span className="ci-primary" style={{ width: "224px", fontWeight: 500, flexShrink: 0 }}>
 										共计 · {data.tools.length} 类工具
 									</span>
 									<span

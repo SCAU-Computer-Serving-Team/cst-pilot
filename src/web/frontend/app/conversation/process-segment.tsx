@@ -129,8 +129,8 @@ export function ProcessSegment({
 				return <Markdown key={item.key} text={item.text} />;
 			})}
 			{waiting && (
-				<span className="t-shimmer" data-text="......">
-					......
+				<span className="t-shimmer" data-text="…">
+					…
 				</span>
 			)}
 		</div>

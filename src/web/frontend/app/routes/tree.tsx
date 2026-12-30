@@ -861,7 +861,7 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 										}}
 									>
 										<ChevronRight
-											size={13}
+											size={14}
 											className="tree-fold-chevron"
 											data-expanded={!isFolded ? "true" : "false"}
 											aria-hidden="true"
@@ -946,11 +946,11 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 						className="summary-dialog tier-3-dialog"
 						role="dialog"
 						aria-modal="true"
-						aria-label="选择"
+						aria-label="切换分支节点"
 						onMouseDown={(event) => event.stopPropagation()}
 					>
 						<div className="summary-dialog-head">
-							<h2>选择</h2>
+							<h2>切换分支节点</h2>
 							<button
 								type="button"
 								className="btn-icon sm-28"
@@ -964,14 +964,14 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 						</div>
 						<div className="summary-dialog-options">
 							{[
-								{ mode: "none" as const, icon: CornerUpLeft, label: "不总结" },
-								{ mode: "summarize" as const, icon: Sparkles, label: "总结" },
-								{ mode: "custom" as const, icon: PencilLine, label: "用自定义提示词总结" },
+								{ mode: "none" as const, icon: CornerUpLeft, label: "直接回退" },
+								{ mode: "summarize" as const, icon: Sparkles, label: "总结后回退" },
+								{ mode: "custom" as const, icon: PencilLine, label: "自定义提示词总结" },
 							].map((option, index) => (
 								<button
 									type="button"
 									key={option.mode}
-									className={`menu-row summary-option ${index === choiceIndex ? "summary-option-active" : ""}`}
+									className={`menu-row summary-option cjk ${index === choiceIndex ? "summary-option-active" : ""}`}
 									onFocus={() => {
 										if (!choicePresence.exiting) setChoiceIndex(index);
 									}}
@@ -1056,13 +1056,13 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 							<div className="tree-label-actions">
 								<button
 									type="button"
-									className="tier-1-btn-outline"
+									className="tier-1-btn-outline cjk"
 									disabled={labelSaving}
 									onClick={closeLabelEditor}
 								>
 									取消
 								</button>
-								<button type="submit" className="tier-1-btn-primary" disabled={labelSaving}>
+								<button type="submit" className="tier-1-btn-primary cjk" disabled={labelSaving}>
 									{labelSaving ? "保存中…" : "保存"}
 								</button>
 							</div>

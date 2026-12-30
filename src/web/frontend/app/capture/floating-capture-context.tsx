@@ -921,7 +921,7 @@ export function FloatingCaptureProvider({
 									aria-label="预览暂存截图"
 									onClick={(event) => openDockLightbox(event.currentTarget)}
 								>
-									<Eye size={13} aria-hidden="true" />
+									<Eye size={14} aria-hidden="true" />
 								</button>
 							</ActionTooltip>
 							<ActionTooltip label={isComposerRoute(location.pathname) ? "添加到当前会话" : "添加到新会话"}>
@@ -934,7 +934,7 @@ export function FloatingCaptureProvider({
 										insertFloatingIntoSession();
 									}}
 								>
-									<Plus size={13} aria-hidden="true" />
+									<Plus size={14} aria-hidden="true" />
 								</button>
 							</ActionTooltip>
 							<ActionTooltip label="关闭并删除">
@@ -947,7 +947,7 @@ export function FloatingCaptureProvider({
 										clearFloatingQueue();
 									}}
 								>
-									<X size={13} aria-hidden="true" />
+									<X size={14} aria-hidden="true" />
 								</button>
 							</ActionTooltip>
 						</div>
@@ -968,7 +968,7 @@ export function FloatingCaptureProvider({
 							<img key={renderedDock.url} src={renderedDock.url} alt="暂存截图缩略图" draggable={false} />
 							{renderedDock.hasEnv && (
 								<span className="image-env-badge" aria-hidden="true">
-									<Layers size={10} strokeWidth={2.1} aria-hidden="true" />
+									<Layers size={12} strokeWidth={2.1} aria-hidden="true" />
 									<span>环境</span>
 								</span>
 							)}

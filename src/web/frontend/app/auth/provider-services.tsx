@@ -157,7 +157,7 @@ export function ProviderServices({
 							<div className="settings-row-copy">
 								<span className="settings-service-name">{provider.name}</span>
 								<span className="settings-description" data-warning={provider.requiresLogin || undefined}>
-									{provider.requiresLogin && <TriangleAlert size={13} aria-hidden="true" />}
+									{provider.requiresLogin && <TriangleAlert size={14} aria-hidden="true" />}
 									{provider.id === "cstoa" && identity && !provider.requiresLogin
 										? `${identity.identity} · ${status}`
 										: status}

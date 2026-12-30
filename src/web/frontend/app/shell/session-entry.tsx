@@ -181,7 +181,7 @@ export function SessionEntry({
 				<span className="sidebar-selection-text">{title}</span>
 				{showRenaming && (
 					<span className="sidebar-session-renaming-indicator">
-						<LoaderCircle size={13} className="icon-spin" />
+						<LoaderCircle size={14} className="icon-spin" />
 					</span>
 				)}
 				{captureDropActive && <span className="sidebar-capture-drop-hint">松开插入</span>}

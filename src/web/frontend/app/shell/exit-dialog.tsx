@@ -1,12 +1,12 @@
 import { TriangleAlert } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { apiJson } from "../data/api";
 import { useMessageOutbox } from "../data/use-message-outbox";
 import { useAnimatedDialogClose, useStandbyDialogClose } from "./app-dialogs";
 import { useDialogFocusTrap } from "./dialog-focus";
 import { ErrorNotice } from "./error-notice";
 import { type DialogActionItem, KbdFocusOverlay, useDialogActionNav } from "./kbd-focus";
+import { ModalShell } from "./modal-shell";
 
 const EXIT_DIALOG_ACTIONS: readonly DialogActionItem[] = [
 	{ id: "cancel", tone: "neutral" },
@@ -140,34 +140,26 @@ export function ExitDialog({ onClose }: { onClose: () => void }) {
 						? "有未发送的草稿，退出后将清空。"
 						: "退出后当前会话进度仍会保留。";
 
-	return createPortal(
-		<dialog
-			className="tier-3-dialog exit-dialog"
-			data-exited={exited || undefined}
-			ref={dialog}
-			tabIndex={-1}
-			aria-labelledby="exit-title"
+	return (
+		<ModalShell
+			dialogRef={dialog}
+			size="compact"
+			titleId="exit-title"
+			title={exited ? "CST Pilot 已退出" : "退出 CST Pilot？"}
+			titleIcon={<TriangleAlert size={16} aria-hidden="true" />}
+			titleTone="danger"
+			hasCancel={!exited}
+			onCloseButton={exited ? () => requestClose(onClose) : undefined}
+			closing={closing}
 			onKeyDown={actionNav.onDialogKeyDown}
-			onCancel={(event) => {
-				event.preventDefault();
+			onCancel={() => {
 				if (!busy && !closing) requestClose(onClose);
 			}}
-		>
-			<div className="dialog-title-row dialog-title-row--danger">
-				<TriangleAlert size={16} aria-hidden="true" />
-				<h2 id="exit-title">{exited ? "CST Pilot 已退出" : "退出 CST Pilot？"}</h2>
-			</div>
-			{exited ? (
-				<p className="exit-description">会话已保存。需要时可重新打开 CST Pilot。</p>
-			) : (
-				<>
-					<p className="exit-description">{summaryMessage}</p>
-					{error && <ErrorNotice message={error} />}
-					<div
-						ref={actionNav.containerRef}
-						className="exit-actions kbd-focus-scope kbd-dialog-actions"
-						data-kbd-active={actionNav.kbdActive ? "true" : "false"}
-					>
+			footerRef={exited ? undefined : actionNav.containerRef}
+			footerKbdActive={exited ? undefined : actionNav.kbdActive}
+			footer={
+				exited ? undefined : (
+					<>
 						<button
 							type="button"
 							ref={actionNav.registerButton("cancel", cancel)}
@@ -180,7 +172,7 @@ export function ExitDialog({ onClose }: { onClose: () => void }) {
 								requestClose(onClose);
 							}}
 						>
-							继续使用
+							<span className="cjk">继续使用</span>
 						</button>
 						<button
 							type="button"
@@ -191,7 +183,7 @@ export function ExitDialog({ onClose }: { onClose: () => void }) {
 							onFocus={() => actionNav.onButtonFocus("confirm")}
 							onClick={() => void confirm()}
 						>
-							{busy ? "正在退出…" : hasTasks ? "停止任务并退出" : "退出程序"}
+							<span className="cjk">{busy ? "正在退出…" : hasTasks ? "停止任务并退出" : "退出程序"}</span>
 						</button>
 						<KbdFocusOverlay
 							containerRef={actionNav.containerRef}
@@ -202,10 +194,18 @@ export function ExitDialog({ onClose }: { onClose: () => void }) {
 							railPlacement="bottom"
 							bracketOutset={3}
 						/>
-					</div>
+					</>
+				)
+			}
+		>
+			{exited ? (
+				<p className="exit-description">会话已保存。需要时可重新打开 CST Pilot。</p>
+			) : (
+				<>
+					<p className="exit-description">{summaryMessage}</p>
+					{error && <ErrorNotice message={error} />}
 				</>
 			)}
-		</dialog>,
-		document.body,
+		</ModalShell>
 	);
 }

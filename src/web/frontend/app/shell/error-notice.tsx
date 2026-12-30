@@ -66,7 +66,10 @@ export function ErrorNotice({
 	if (model) {
 		return (
 			<div className="assistant-error" data-kind={error.kind} role="alert">
-				<p className="assistant-error-message">{error.title}</p>
+				<div className="assistant-error-head">
+					<Icon size={16} className="assistant-error-icon" aria-hidden="true" />
+					<p className="assistant-error-message">{error.title}</p>
+				</div>
 				{error.detail && (
 					<details
 						className={format ? "assistant-error-details export-disclosure" : "assistant-error-details"}

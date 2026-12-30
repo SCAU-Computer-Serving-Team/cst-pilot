@@ -1,10 +1,10 @@
 import { TriangleAlert } from "lucide-react";
 import { type FormEvent, type RefObject, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { useDialogFocusTrap } from "./dialog-focus";
 import { ErrorNotice } from "./error-notice";
 import { handleTextFieldVerticalArrow } from "./input-shortcuts";
 import { type DialogActionItem, KbdFocusOverlay, useDialogActionNav } from "./kbd-focus";
+import { ModalShell } from "./modal-shell";
 import { readDurationMs, readEasing } from "./motion-tokens";
 import { formatTitleFailureDialogCopy, type TitleFailureModalState } from "./session-ai-rename";
 import { useWorkspaceShell } from "./workspace-shell-context";
@@ -218,64 +218,66 @@ export function ConfirmDialog({
 		cancel.current?.focus();
 		return () => restorePreviousFocus(element, previous);
 	}, []);
-	return createPortal(
-		<dialog
-			ref={dialog}
-			className="tier-3-dialog exit-dialog confirm-dialog"
-			aria-labelledby={titleId}
-			aria-describedby={descId}
+	return (
+		<ModalShell
+			dialogRef={dialog}
+			size="compact"
+			className="confirm-dialog"
+			titleId={titleId}
+			descriptionId={descId}
+			title={title}
+			titleIcon={danger ? <TriangleAlert size={16} aria-hidden="true" /> : undefined}
+			titleTone={danger ? "danger" : "info"}
+			hasCancel
+			closing={closing}
 			onKeyDown={actionNav.onDialogKeyDown}
-			onCancel={(event) => {
-				event.preventDefault();
+			onCancel={() => {
 				if (!busy && !closing) requestClose(onCancel);
 			}}
+			footerRef={actionNav.containerRef}
+			footerKbdActive={actionNav.kbdActive}
+			footer={
+				<>
+					<button
+						type="button"
+						ref={actionNav.registerButton("cancel", cancel)}
+						className="tier-1-btn-outline"
+						disabled={busy || closing}
+						onPointerDown={actionNav.onButtonPointerDown}
+						onFocus={() => actionNav.onButtonFocus("cancel")}
+						onClick={() => requestClose(onCancel)}
+					>
+						<span className="cjk">{cancelLabel}</span>
+					</button>
+					<button
+						type="button"
+						ref={actionNav.registerButton("confirm")}
+						className={
+							danger ? "tier-1-btn-danger solid-danger exit-confirm" : "tier-1-btn-primary dialog-primary"
+						}
+						disabled={busy || closing}
+						onPointerDown={actionNav.onButtonPointerDown}
+						onFocus={() => actionNav.onButtonFocus("confirm")}
+						onClick={() => requestClose(onConfirm)}
+					>
+						<span className="cjk">{confirmLabel}</span>
+					</button>
+					<KbdFocusOverlay
+						containerRef={actionNav.containerRef}
+						itemRefs={actionNav.itemRefs}
+						targetId={actionNav.targetId}
+						style={actionNav.kbdStyle}
+						tone={actionNav.activeTone}
+						railPlacement="bottom"
+						bracketOutset={3}
+					/>
+				</>
+			}
 		>
-			<div className={`dialog-title-row ${danger ? "dialog-title-row--danger" : "dialog-title-row--info"}`}>
-				{danger && <TriangleAlert size={16} aria-hidden="true" />}
-				<h2 id={titleId}>{title}</h2>
-			</div>
 			<p id={descId} className="exit-description">
 				{description}
 			</p>
-			<div
-				ref={actionNav.containerRef}
-				className="exit-actions kbd-focus-scope kbd-dialog-actions"
-				data-kbd-active={actionNav.kbdActive ? "true" : "false"}
-			>
-				<button
-					type="button"
-					ref={actionNav.registerButton("cancel", cancel)}
-					className="tier-1-btn-outline"
-					disabled={busy || closing}
-					onPointerDown={actionNav.onButtonPointerDown}
-					onFocus={() => actionNav.onButtonFocus("cancel")}
-					onClick={() => requestClose(onCancel)}
-				>
-					{cancelLabel}
-				</button>
-				<button
-					type="button"
-					ref={actionNav.registerButton("confirm")}
-					className={danger ? "tier-1-btn-danger solid-danger exit-confirm" : "tier-1-btn-primary dialog-primary"}
-					disabled={busy || closing}
-					onPointerDown={actionNav.onButtonPointerDown}
-					onFocus={() => actionNav.onButtonFocus("confirm")}
-					onClick={() => requestClose(onConfirm)}
-				>
-					{confirmLabel}
-				</button>
-				<KbdFocusOverlay
-					containerRef={actionNav.containerRef}
-					itemRefs={actionNav.itemRefs}
-					targetId={actionNav.targetId}
-					style={actionNav.kbdStyle}
-					tone={actionNav.activeTone}
-					railPlacement="bottom"
-					bracketOutset={3}
-				/>
-			</div>
-		</dialog>,
-		document.body,
+		</ModalShell>
 	);
 }
 
@@ -329,20 +331,20 @@ export function SessionRenameDialog({
 			requestAnimationFrame(() => input.current?.focus());
 		}
 	}
-	return createPortal(
-		<dialog
-			ref={dialog}
-			className="tier-3-dialog exit-dialog session-rename-dialog"
-			aria-labelledby={titleId}
+	return (
+		<ModalShell
+			dialogRef={dialog}
+			size="compact"
+			className="session-rename-dialog"
+			titleId={titleId}
+			title="重命名会话"
+			hasCancel
+			closing={closing}
 			onKeyDown={actionNav.onDialogKeyDown}
-			onCancel={(event) => {
-				event.preventDefault();
+			onCancel={() => {
 				if (!busy && !closing) requestClose(onCancel);
 			}}
 		>
-			<div className="dialog-title-row">
-				<h2 id={titleId}>重命名会话</h2>
-			</div>
 			<form className="dialog-form" onSubmit={(event) => void submit(event)}>
 				<input
 					ref={input}
@@ -375,7 +377,7 @@ export function SessionRenameDialog({
 						onFocus={() => actionNav.onButtonFocus("cancel")}
 						onClick={() => requestClose(onCancel)}
 					>
-						取消
+						<span className="cjk">取消</span>
 					</button>
 					<button
 						type="submit"
@@ -385,7 +387,7 @@ export function SessionRenameDialog({
 						onPointerDown={actionNav.onButtonPointerDown}
 						onFocus={() => actionNav.onButtonFocus("submit")}
 					>
-						{busy ? "正在保存…" : "保存"}
+						<span className="cjk">{busy ? "正在保存…" : "保存"}</span>
 					</button>
 					<KbdFocusOverlay
 						containerRef={actionNav.containerRef}
@@ -398,8 +400,7 @@ export function SessionRenameDialog({
 					/>
 				</div>
 			</form>
-		</dialog>,
-		document.body,
+		</ModalShell>
 	);
 }
 
@@ -429,22 +430,48 @@ export function TitleGenerationFailureDialog({
 	if (!state.items.length) return null;
 	const copy = formatTitleFailureDialogCopy(state);
 
-	return createPortal(
-		<dialog
-			ref={dialog}
-			className="tier-3-dialog exit-dialog title-failure-dialog"
-			aria-labelledby={titleId}
-			aria-describedby={descId}
+	return (
+		<ModalShell
+			dialogRef={dialog}
+			size={copy.rows.length > 0 ? "wide" : "compact"}
+			className="title-failure-dialog"
+			titleId={titleId}
+			descriptionId={descId}
+			title={copy.heading}
+			titleIcon={<TriangleAlert size={16} aria-hidden="true" />}
+			titleTone="warning"
+			closing={closing}
 			onKeyDown={actionNav.onDialogKeyDown}
-			onCancel={(event) => {
-				event.preventDefault();
+			onCancel={() => {
 				if (!closing) requestClose(onClose);
 			}}
+			footerRef={actionNav.containerRef}
+			footerKbdActive={actionNav.kbdActive}
+			footer={
+				<>
+					<button
+						type="button"
+						ref={actionNav.registerButton("ok", okRef)}
+						className="tier-1-btn-primary dialog-primary"
+						disabled={closing}
+						onPointerDown={actionNav.onButtonPointerDown}
+						onFocus={() => actionNav.onButtonFocus("ok")}
+						onClick={() => requestClose(onClose)}
+					>
+						<span className="cjk">知道了</span>
+					</button>
+					<KbdFocusOverlay
+						containerRef={actionNav.containerRef}
+						itemRefs={actionNav.itemRefs}
+						targetId={actionNav.targetId}
+						style={actionNav.kbdStyle}
+						tone={actionNav.activeTone}
+						railPlacement="bottom"
+						bracketOutset={3}
+					/>
+				</>
+			}
 		>
-			<div className="dialog-title-row dialog-title-row--warning">
-				<TriangleAlert size={16} aria-hidden="true" />
-				<h2 id={titleId}>{copy.heading}</h2>
-			</div>
 			<p id={descId} className="exit-description">
 				{copy.lead}
 			</p>
@@ -470,33 +497,6 @@ export function TitleGenerationFailureDialog({
 					</ul>
 				</section>
 			)}
-			<div
-				ref={actionNav.containerRef}
-				className="exit-actions kbd-focus-scope kbd-dialog-actions"
-				data-kbd-active={actionNav.kbdActive ? "true" : "false"}
-			>
-				<button
-					type="button"
-					ref={actionNav.registerButton("ok", okRef)}
-					className="tier-1-btn-primary dialog-primary"
-					disabled={closing}
-					onPointerDown={actionNav.onButtonPointerDown}
-					onFocus={() => actionNav.onButtonFocus("ok")}
-					onClick={() => requestClose(onClose)}
-				>
-					知道了
-				</button>
-				<KbdFocusOverlay
-					containerRef={actionNav.containerRef}
-					itemRefs={actionNav.itemRefs}
-					targetId={actionNav.targetId}
-					style={actionNav.kbdStyle}
-					tone={actionNav.activeTone}
-					railPlacement="bottom"
-					bracketOutset={3}
-				/>
-			</div>
-		</dialog>,
-		document.body,
+		</ModalShell>
 	);
 }

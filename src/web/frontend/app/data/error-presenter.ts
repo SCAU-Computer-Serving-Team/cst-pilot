@@ -362,7 +362,7 @@ export function presentError(
 			detail,
 		};
 	if (
-		/^`\/shell`\s*不接受参数|无法确认内置(?:Pwsh7| PowerShell) 终端是否已打开|内置(?:Pwsh7| PowerShell) 终端.*上限/.test(
+		/^`\/shell`\s*不接受参数|无法确认内置(?:\s*Pwsh\s*7|Pwsh7| PowerShell) 终端是否已打开|内置(?:\s*Pwsh\s*7|Pwsh7| PowerShell) 终端.*上限/.test(
 			message,
 		)
 	)

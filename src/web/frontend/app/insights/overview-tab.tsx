@@ -221,7 +221,7 @@ export function OverviewTab({
 					</div>
 					<span className="ci-kpi-val">
 						<span>{kpiCost.primary}</span>
-						{kpiCost.secondary && <span className="ci-kpi-usd">{kpiCost.secondary}</span>}
+						{kpiCost.secondary && <span className="ci-kpi-usd">+ {kpiCost.secondary}</span>}
 					</span>
 				</div>
 				<div className="ci-kpi-vdiv-54" />
@@ -402,7 +402,7 @@ export function OverviewTab({
 				<div className="ci-table-scroll">
 					<div className="ci-mod-table-inner">
 						<div className="ci-th">
-							<span style={{ width: "424px", paddingLeft: "20px", flexShrink: 0 }}>模型 / 提供商</span>
+							<span style={{ width: "376px", paddingLeft: "20px", flexShrink: 0 }}>模型 / 提供商</span>
 							<span className="ci-num-l" style={{ width: "128px", flexShrink: 0 }}>
 								轮次
 							</span>
@@ -476,7 +476,7 @@ export function OverviewTab({
 													>
 														<span
 															style={{
-																width: "412px",
+																width: "364px",
 																paddingLeft: "8px",
 																display: "inline-flex",
 																alignItems: "center",
@@ -532,12 +532,12 @@ export function OverviewTab({
 														<div className="ci-row-body-clip">
 															<div className="ci-mod-detail">
 																<div className="ci-mod-drow">
-																	<span className="ci-muted" style={{ width: "404px", flexShrink: 0 }}>
+																	<span className="ci-muted" style={{ width: "356px", flexShrink: 0 }}>
 																		基础
 																	</span>
 																</div>
 																<div className="ci-mod-drow-tok">
-																	<span className="ci-muted" style={{ width: "404px", flexShrink: 0 }}>
+																	<span className="ci-muted" style={{ width: "356px", flexShrink: 0 }}>
 																		Token
 																	</span>
 																	<div
@@ -591,7 +591,7 @@ export function OverviewTab({
 																	</div>
 																</div>
 																<div className="ci-mod-drow">
-																	<span className="ci-muted" style={{ width: "404px", flexShrink: 0 }}>
+																	<span className="ci-muted" style={{ width: "356px", flexShrink: 0 }}>
 																		性能
 																	</span>
 																	<span

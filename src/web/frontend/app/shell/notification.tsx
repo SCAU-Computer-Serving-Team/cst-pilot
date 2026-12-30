@@ -42,10 +42,12 @@ export function NotificationRegion({
 	children,
 	contentInset = 0,
 	inert = false,
+	hasHeader = false,
 }: {
 	children: ReactNode;
 	contentInset?: number;
 	inert?: boolean;
+	hasHeader?: boolean;
 }) {
 	const [notices, setNotices] = useState<Notice[]>([]);
 	const registry = useMemo<Registry>(
@@ -83,6 +85,7 @@ export function NotificationRegion({
 			{children}
 			<div
 				className="notification-region"
+				data-has-header={hasHeader ? "true" : undefined}
 				inert={inert || undefined}
 				aria-hidden={inert || undefined}
 				style={{ "--notification-inset": `${contentInset}px` } as CSSProperties}

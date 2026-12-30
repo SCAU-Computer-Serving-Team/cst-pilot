@@ -31,7 +31,7 @@
 }
 .image-env-badge > svg { color: var(--accent-ink); flex: none; }
 
-/* 灯箱全屏容器（Esc 或点击背景退出，无右上角关闭钮） */
+/* 灯箱全屏容器（Esc、点击背景或右上角 × 退出） */
 .image-preview {
 	position: fixed;
 	inset: 0;
@@ -53,6 +53,19 @@
 .image-preview[data-exiting="true"] { z-index: 60; pointer-events: none; }
 .image-preview::backdrop { background: transparent; }
 .image-preview-scrim { position: absolute; inset: 0; pointer-events: none; }
+.btn-icon.sm-28.image-preview-close {
+	position: fixed;
+	top: var(--space-section);
+	right: var(--space-section);
+	z-index: 3;
+	border: 1px solid var(--border-subtle);
+	background: var(--bg-modal);
+	box-shadow: var(--craft-lift);
+	color: var(--text-primary);
+	backdrop-filter: blur(12px);
+}
+.btn-icon.sm-28.image-preview-close:hover { background: var(--bg-elevated); }
+.btn-icon.sm-28.image-preview-close:active { transform: scale(var(--scale-press)); }
 
 /* 居中堆叠容器：紧贴卡片上方 10px 放置 i / N 计数胶囊（对齐 lSY1f / Cd59u） */
 .image-preview-stack {
@@ -70,14 +83,14 @@
 .image-preview-counter {
 	display: inline-flex;
 	align-items: center;
-	height: 28px;
+	height: var(--h-compact);
 	padding: 0 12px;
 	border-radius: var(--radius-full);
 	border: 1px solid var(--border-subtle);
 	background: var(--bg-modal);
 	box-shadow: var(--craft-lift);
 	color: var(--text-primary);
-	font-family: var(--font-mono);
+	font-family: var(--font-sans);
 	font-size: var(--font-caption);
 	font-weight: 500;
 	font-variant-numeric: tabular-nums;
@@ -180,8 +193,8 @@
 	z-index: 2;
 	display: grid;
 	place-items: center;
-	width: 34px;
-	height: 34px;
+	width: var(--h-control);
+	height: var(--h-control);
 	padding: 0;
 	border: 1px solid var(--border-subtle);
 	border-radius: var(--radius-full);
@@ -224,21 +237,17 @@
 	pointer-events: none;
 }
 
-/* 左侧图片底栏（对齐 zTG0b / LVBGX / gLTv9 / APLUA：四个按钮统一 bg-surface + 1px border-subtle + 28px） */
+/* 左侧图片底栏（文件大小改回纯次级文字，操作钮统一 28px） */
 .image-preview-size-badge {
 	display: inline-flex;
 	align-items: center;
-	height: 28px;
-	padding: 0 10px;
-	border: 1px solid var(--border-subtle);
-	border-radius: var(--radius-control);
-	background: var(--bg-surface);
-	color: var(--text-primary);
-	font-family: var(--font-mono);
+	padding: 0 4px 0 2px;
+	color: var(--text-secondary);
+	font-family: var(--font-sans);
 	font-size: var(--font-caption);
-	font-weight: 500;
+	font-weight: 400;
 	font-variant-numeric: tabular-nums;
-	line-height: 1;
+	line-height: var(--line-caption);
 	white-space: nowrap;
 }
 .image-preview-toolbar {
@@ -332,8 +341,8 @@
 .image-env-copy-btn {
 	display: grid;
 	place-items: center;
-	width: 26px;
-	height: 26px;
+	width: var(--h-compact);
+	height: var(--h-compact);
 	padding: 0;
 	border: 1px solid var(--border-subtle);
 	border-radius: var(--radius-control);
@@ -346,7 +355,7 @@
 .image-env-copy-btn:active { transform: scale(var(--scale-press)); }
 .image-env-copy-btn[data-copied="true"] { color: var(--status-success); border-color: var(--status-success); }
 .image-env-strip-btn {
-	height: 26px;
+	height: var(--h-compact);
 	padding: 0 8px;
 	border: 1px solid transparent;
 	border-radius: var(--radius-control);
@@ -388,6 +397,7 @@
 .image-env-kv dt { font-size: var(--font-caption); color: var(--text-secondary); }
 .image-env-kv dd { margin: 0; font-size: var(--font-caption); color: var(--text-primary); overflow-wrap: anywhere; line-height: 1.45; }
 .image-env-mono { font-family: var(--font-mono); font-size: var(--font-caption); font-variant-numeric: tabular-nums; }
+.image-env-num { font-family: var(--font-sans); font-size: var(--font-caption); font-variant-numeric: tabular-nums; }
 .image-env-summary-box {
 	padding: 10px 12px;
 	border-radius: var(--radius-row);

@@ -256,7 +256,7 @@ test("清单映射执行策略、本机校验与环境可用标记", () => {
 	assert.equal(canStartRunbookStep({ ...ready, execDisabled: true }, 0), false);
 	assert.equal(canStartRunbookStep(view, 0), false);
 	assert.equal(runbookShellLabel("powershell", true), "Windows PowerShell 5.1");
-	assert.equal(runbookShellLabel("pwsh"), "内置Pwsh7");
+	assert.equal(runbookShellLabel("pwsh"), "内置 Pwsh 7");
 	assert.equal(runbookShellLabel("cmd", true), "cmd");
 	assert.equal(view.machineMatched, false);
 	assert.equal(view.execAvailable, true);

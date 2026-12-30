@@ -1,5 +1,6 @@
 import { Calendar, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CustomCheckbox } from "../shell/custom-checkbox";
 import { parseSlashOrIsoDate } from "./evolution-helpers";
 import {
 	fmtDateSlash,
@@ -34,15 +35,15 @@ const PRESETS: readonly PresetDef[] = [
 	{ key: "today", label: "今天", resolve: (today) => ({ from: today, to: today }) },
 	{
 		key: "yesterday",
-		label: "1 天",
+		label: "昨天",
 		resolve: (today) => {
 			const y = shiftLocalYmd(today, -1);
 			return { from: y, to: y };
 		},
 	},
-	{ key: "7d", label: "7 天", resolve: (today) => ({ from: shiftLocalYmd(today, -6), to: today }) },
-	{ key: "14d", label: "14 天", resolve: (today) => ({ from: shiftLocalYmd(today, -13), to: today }) },
-	{ key: "30d", label: "30 天", resolve: (today) => ({ from: shiftLocalYmd(today, -29), to: today }) },
+	{ key: "7d", label: "近 7 天", resolve: (today) => ({ from: shiftLocalYmd(today, -6), to: today }) },
+	{ key: "14d", label: "近 14 天", resolve: (today) => ({ from: shiftLocalYmd(today, -13), to: today }) },
+	{ key: "30d", label: "近 30 天", resolve: (today) => ({ from: shiftLocalYmd(today, -29), to: today }) },
 	{ key: "all", label: "全部", resolve: () => ({ from: null, to: null }) },
 ];
 
@@ -348,7 +349,7 @@ export function DateRangePicker({ value, onChange, loading = false }: DateRangeP
 							</span>
 						))}
 						{cells.map((c) => {
-							const effectiveTo = untilNow ? today : draftTo || draftFrom;
+							const effectiveTo = draftFrom ? (untilNow ? today : draftTo || draftFrom) : draftTo;
 							const isEdge =
 								(draftFrom !== "" && c.ymd === draftFrom) || (effectiveTo !== "" && c.ymd === effectiveTo);
 							const inRange =
@@ -428,20 +429,23 @@ export function DateRangePicker({ value, onChange, loading = false }: DateRangeP
 						/>
 					</div>
 					<div className="ci-date-foot">
-						<label className="ci-check-label">
-							<input
-								type="checkbox"
+						<div className="ci-check-label">
+							<CustomCheckbox
+								id="ci-date-until-now"
 								checked={untilNow}
-								onChange={(ev) => {
-									setUntilNow(ev.target.checked);
-									if (ev.target.checked) {
+								label="截至当前"
+								onChange={(checked) => {
+									setUntilNow(checked);
+									if (checked) {
 										setDraftTo("");
 										setToText("");
 									}
 								}}
 							/>
-							<span>截至当前</span>
-						</label>
+							<label htmlFor="ci-date-until-now" className="cjk">
+								截至当前
+							</label>
+						</div>
 						<div className="ci-btn-row">
 							<button type="button" className="ci-btn-ghost" onClick={handleReset}>
 								重置

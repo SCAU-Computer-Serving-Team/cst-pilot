@@ -18,10 +18,12 @@ import { AssistantContent } from "./assistant-content";
 import {
 	activeShownTurnIndex,
 	activeTurnIndex,
+	assistantErrors,
 	formatDuration,
 	groupTurns,
 	isConversationMessage,
 	liveElapsedDurationMs,
+	splitTurn,
 	type Turn,
 	textOf,
 } from "./conversation-parts";
@@ -121,7 +123,15 @@ function AssistantTurnImpl({
 			: [];
 	const canRetry =
 		!actionsDisabled && !!userEntryId && !!onRetryTurn && (Boolean(userText.trim()) || userImages.length > 0);
-	const baseProcessLabel = !live && endedAt === undefined ? "已完成" : `${live ? "工作中" : "已工作"} ${elapsed}`;
+	const turnErrors = assistantErrors(turn, false);
+	const { finalText } = splitTurn(turn.assistants);
+	const isErrorTurn = !live && (last?.message.stopReason === "error" || (turnErrors.length > 0 && !finalText.trim()));
+	const baseProcessLabel =
+		!live && endedAt === undefined
+			? isErrorTurn
+				? "请求失败"
+				: "已完成"
+			: `${live ? "工作中" : "已工作"} ${elapsed}`;
 	const firstProcessLabel =
 		live && autoRetry ? `${baseProcessLabel} · ${formatAutoRetryBadge(autoRetry)}` : baseProcessLabel;
 	return (
@@ -159,20 +169,22 @@ function AssistantTurnImpl({
 							/>
 						</Button>
 					</ActionTooltip>
-					<ActionTooltip label="从此处分支新会话" isDisabled={tooltipsDisabled}>
-						<Button
-							variant="ghost"
-							isIconOnly
-							className="btn-icon xs-24"
-							isDisabled={actionsDisabled}
-							aria-label="从此处分支新会话"
-							onPress={() => {
-								if (last.id) onFork(last.id);
-							}}
-						>
-							<GitFork size={14} aria-hidden="true" />
-						</Button>
-					</ActionTooltip>
+					{!isErrorTurn && (
+						<ActionTooltip label="从此处分支新会话" isDisabled={tooltipsDisabled}>
+							<Button
+								variant="ghost"
+								isIconOnly
+								className="btn-icon xs-24"
+								isDisabled={actionsDisabled}
+								aria-label="从此处分支新会话"
+								onPress={() => {
+									if (last.id) onFork(last.id);
+								}}
+							>
+								<GitFork size={14} aria-hidden="true" />
+							</Button>
+						</ActionTooltip>
+					)}
 					<ActionTooltip label="重新生成" isDisabled={tooltipsDisabled}>
 						<Button
 							variant="ghost"

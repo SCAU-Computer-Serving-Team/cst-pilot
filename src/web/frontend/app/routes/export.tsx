@@ -293,7 +293,7 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 		<main className="export-workspace" ref={workspaceRef}>
 			<header className="export-toolbar">
 				<SidebarHeaderToggle />
-				<Link to={`/s/${sessionId}`} className="btn-ghost export-back" viewTransition>
+				<Link to={`/s/${sessionId}`} className="btn-ghost export-back cjk" viewTransition>
 					<ArrowLeft size={16} aria-hidden="true" />
 					返回对话
 				</Link>
@@ -425,7 +425,7 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 						<button
 							ref={setItemRef("save")}
 							type="button"
-							className="tier-1-btn-primary export-generate"
+							className="tier-1-btn-primary export-generate cjk"
 							disabled={!snapshot || previewPending}
 							aria-disabled={running || undefined}
 							onClick={() => {

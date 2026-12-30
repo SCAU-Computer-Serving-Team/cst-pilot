@@ -1,4 +1,4 @@
-import { ExternalLink, Eye, EyeOff } from "lucide-react";
+import { ExternalLink, Eye, EyeOff, LoaderCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ApiFailure, apiJson, sessionPath } from "../data/api";
 import { type BitLockerSnapshot, normalizeRecoveryPassword, type PendingBitLocker } from "../data/bitlocker-state";
@@ -203,16 +203,8 @@ export function BitLockerInput({ id, request, onDone }: { id: string; request: P
 			)}
 			<div className="special-tool-actions">
 				<button
-					type="submit"
-					className={request.kind === "decrypt" ? "tier-1-btn-danger solid-danger" : "tier-1-btn-primary"}
-					disabled={uncertain || !seconds}
-					aria-disabled={busy || undefined}
-				>
-					{request.kind === "decrypt" ? "确认关闭加密" : request.kind === "parameter" ? "确认解锁" : "解锁"}
-				</button>
-				<button
 					type="button"
-					className="tier-1-btn-outline"
+					className="tier-1-btn-outline cjk"
 					disabled={uncertain || !seconds}
 					aria-disabled={busy || undefined}
 					onClick={() => {
@@ -222,12 +214,29 @@ export function BitLockerInput({ id, request, onDone }: { id: string; request: P
 				>
 					取消
 				</button>
-				<small>
+				<button
+					type="submit"
+					className={request.kind === "decrypt" ? "tier-1-btn-danger solid-danger cjk" : "tier-1-btn-primary cjk"}
+					disabled={uncertain || !seconds}
+					aria-disabled={busy || undefined}
+				>
+					{busy && <LoaderCircle size={14} className="icon-spin" aria-hidden="true" />}
+					{busy
+						? request.kind === "decrypt"
+							? "解密中…"
+							: "解锁中…"
+						: request.kind === "decrypt"
+							? "确认关闭加密"
+							: request.kind === "parameter"
+								? "确认解锁"
+								: "解锁"}
+				</button>
+				<small className={!seconds ? "special-tool-expired-tag" : undefined}>
 					{seconds
 						? `剩余 ${Math.floor(seconds / 60)
 								.toString()
 								.padStart(2, "0")}:${(seconds % 60).toString().padStart(2, "0")}`
-						: "请求已过期"}
+						: "已过期"}
 				</small>
 			</div>
 			{request.kind === "password" && (

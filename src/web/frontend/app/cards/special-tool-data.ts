@@ -24,7 +24,7 @@ export function runbookExecutionMatchesCard(
 
 export function runbookShellLabel(shell: string, legacy?: boolean): string {
 	const lower = shell.trim().toLowerCase();
-	if (lower === "powershell" || lower === "pwsh") return legacy ? "Windows PowerShell 5.1" : "内置Pwsh7";
+	if (lower === "powershell" || lower === "pwsh") return legacy ? "Windows PowerShell 5.1" : "内置 Pwsh 7";
 	return lower === "cmd" ? "cmd" : "环境未知";
 }
 

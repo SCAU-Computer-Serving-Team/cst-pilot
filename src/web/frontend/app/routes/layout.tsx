@@ -538,11 +538,8 @@ function WorkspaceShell({
 				typeof payload.reason === "string" ? payload.reason : "",
 				"自动生成会话标题失败，请稍后重试。",
 			);
-			reportTitleGenerationFailures({
-				kind: "automatic",
-				succeededCount: 0,
-				items: [{ sessionId, title, reason }],
-			});
+			// Q6：后台自动命名失败降级为顶部通知，避免全屏遮罩弹窗打断输入。
+			showShellToast("warning", `会话「${title}」自动命名失败：${reason}`, 5000);
 		} catch {
 			/* 忽略与标题生成无关的事件负载。 */
 		}
@@ -925,6 +922,7 @@ function WorkspaceShell({
 				>
 					<NotificationRegion
 						contentInset={collapsed || overlayLayout ? 0 : 248}
+						hasHeader={!home}
 						inert={overlay || appActive || paletteMode !== null}
 					>
 						{shellToast && (
@@ -1015,7 +1013,7 @@ function WorkspaceShell({
 										aria-label="展开侧栏"
 										onClick={expandSidebar}
 									>
-										<PanelLeft size={18} aria-hidden="true" />
+										<PanelLeft size={16} aria-hidden="true" />
 									</button>
 								</ActionTooltip>
 							)}

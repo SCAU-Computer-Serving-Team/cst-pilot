@@ -64,7 +64,7 @@ export type ComposerConfig = {
 };
 const FALLBACK_COMMANDS = ["/shell", "/compact", "/fork"] as const;
 const commandLabels: Record<string, string> = {
-	"/shell": "打开内置Pwsh7 终端",
+	"/shell": "打开内置 Pwsh 7 终端",
 	"/compact": "压缩上下文",
 	"/fork": "派生当前会话",
 	"/tree": "打开分支树",
@@ -75,8 +75,8 @@ const commandLabels: Record<string, string> = {
 	"/skill:eventlog": "崩溃、蓝屏与服务历史",
 	"/skill:files": "查找文件和检索正文",
 	"/skill:ls": "目录索引与文件列表",
-	"/skill:pwsh": "只读内置Pwsh7 诊断与网络排障",
-	"/skill:runbook": "内置Pwsh7 修复命令清单",
+	"/skill:pwsh": "只读内置 Pwsh 7 诊断与网络排障",
+	"/skill:runbook": "内置 Pwsh 7 修复命令清单",
 	"/skill:startup": "开机启动项",
 	"/skill:sys": "系统概览",
 	"/skill:web-search": "联网检索错误码与技术资料",
@@ -533,7 +533,7 @@ export function Composer({
 		const input = shellSelected ? "/shell" : serialized;
 		const intent = shellIntent(input, images.length);
 		if (intent === "invalid") {
-			setError("`/shell` 不接受参数，请直接输入 `/shell` 打开内置Pwsh7 终端。");
+			setError("`/shell` 不接受参数，请直接输入 `/shell` 打开内置 Pwsh 7 终端。");
 			return;
 		}
 		const { command, body } = extractPayload(input, knownCommands);
@@ -1077,7 +1077,7 @@ export function Composer({
 										<img src={image.url} alt={`待发送图片 ${index + 1}`} />
 										{image.envContext && (
 											<span className="image-env-badge" aria-hidden="true">
-												<Layers size={10} strokeWidth={2.1} aria-hidden="true" />
+												<Layers size={12} strokeWidth={2.1} aria-hidden="true" />
 												<span>环境</span>
 											</span>
 										)}
@@ -1098,7 +1098,7 @@ export function Composer({
 				{summaryTag && (
 					<div className="composer-command composer-summary-tag">
 						<span className="composer-chip-icon" aria-hidden="true">
-							<PencilLine size={13} />
+							<PencilLine size={14} />
 						</span>
 						<span className="composer-chip-label">{summaryTag.label}</span>
 						<Button
@@ -1293,24 +1293,26 @@ export function Composer({
 						aria-hidden={filePresence.exiting || undefined}
 						aria-label="文件引用补全"
 					>
-						<div ref={fileBodyRef} className="command-group">
-							<span className="command-group-title">最近文件</span>
-							{renderedFileSuggestions.map((file, index) => (
-								<Button
-									key={file.path}
-									ref={(node) => {
-										if (node) fileItemRefs.current.set(file.path, node);
-										else fileItemRefs.current.delete(file.path);
-									}}
-									className={`command-option ${index === fileIndex ? "command-active" : ""}`}
-									variant="ghost"
-									onPress={() => selectFile(file.path)}
-								>
-									<FileText size={14} aria-hidden="true" />
-									<span>{file.path.split("/").pop()}</span>
-									<small>{file.dir}</small>
-								</Button>
-							))}
+						<div ref={fileBodyRef} className="command-suggestions-body">
+							<div className="command-group">
+								<span className="command-group-title">最近文件</span>
+								{renderedFileSuggestions.map((file, index) => (
+									<Button
+										key={file.path}
+										ref={(node) => {
+											if (node) fileItemRefs.current.set(file.path, node);
+											else fileItemRefs.current.delete(file.path);
+										}}
+										className={`command-option ${index === fileIndex ? "command-active" : ""}`}
+										variant="ghost"
+										onPress={() => selectFile(file.path)}
+									>
+										<FileText size={14} aria-hidden="true" />
+										<span>{file.path.split("/").pop()}</span>
+										<small>{file.dir}</small>
+									</Button>
+								))}
+							</div>
 						</div>
 						<KbdFocusOverlay
 							containerRef={fileListRef}

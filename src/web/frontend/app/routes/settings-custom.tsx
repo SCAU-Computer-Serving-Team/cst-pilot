@@ -485,9 +485,9 @@ function CustomServiceForm({ editing }: { editing: string | null }) {
 											>
 												<IconSwap
 													active={showKey}
-													size={15}
-													idle={<Eye size={15} aria-hidden="true" />}
-													swapped={<EyeOff size={15} aria-hidden="true" />}
+													size={16}
+													idle={<Eye size={16} aria-hidden="true" />}
+													swapped={<EyeOff size={16} aria-hidden="true" />}
 												/>
 											</button>
 										</span>
@@ -575,7 +575,7 @@ function CustomServiceForm({ editing }: { editing: string | null }) {
 										}))
 									}
 								>
-									<Plus size={15} aria-hidden="true" />
+									<Plus size={16} aria-hidden="true" />
 								</button>
 							</div>
 						}
@@ -717,12 +717,12 @@ function CustomServiceForm({ editing }: { editing: string | null }) {
 							取消
 						</button>
 						<button type="submit" className="tier-1-btn-primary" aria-disabled={working || undefined}>
-							{working ? "正在保存…" : editing ? "保存修改" : "添加提供商"}
+							{working ? "正在保存…" : editing ? "保存" : "添加提供商"}
 						</button>
 					</div>
 					{editing && (
 						<div className="settings-custom-remove">
-							<span>移除后将隐藏该服务下的关联模型</span>
+							<span>移除后将隐藏此提供商下的关联模型</span>
 							{confirming ? (
 								<div className="settings-custom-confirm">
 									<button

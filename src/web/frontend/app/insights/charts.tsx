@@ -686,7 +686,7 @@ export const EvolutionChart = memo(function EvolutionChart({ evolution, mode, dn
 								let barBg = "var(--insight-bar-2)";
 								let valTop = 0;
 								let valText = "";
-								let isDanger = false;
+								let isCompactTone = false;
 								let compactTagTop: number | null = null;
 
 								if (mode === "total") {
@@ -700,21 +700,21 @@ export const EvolutionChart = memo(function EvolutionChart({ evolution, mode, dn
 											? `inset(${topPx}px 0px 0px 0px round 2px 2px 0px 0px)`
 											: "inset(121px 0px 0px 0px)";
 									barBg = step.isCompaction
-										? "var(--status-danger)"
+										? "var(--insight-cat-summary)"
 										: isLast
 											? "var(--accent-solid)"
 											: "var(--insight-bar-2)";
 									valTop = topPx - 24;
 									valText = fmtTokens(step.tokensAfter);
-									isDanger = step.isCompaction;
+									isCompactTone = step.isCompaction;
 								} else if (isNeg) {
 									const denom = Math.max(1, evoMaxNegDelta);
 									const hPx = Math.max(4, Math.round((Math.abs(step.deltaTokens) / denom) * 42));
 									clipPath = `inset(60.5px 0px ${Math.max(0, 60.5 - hPx)}px 0px round 0px 0px 2px 2px)`;
-									barBg = "var(--status-danger)";
+									barBg = step.isCompaction ? "var(--insight-cat-summary)" : "var(--insight-reserve-compact)";
 									valTop = 36.5;
 									valText = fmtDeltaTokens(step.deltaTokens);
-									isDanger = true;
+									isCompactTone = true;
 									if (step.isCompaction) {
 										compactTagTop = 60.5 + hPx + 3;
 									}
@@ -753,7 +753,7 @@ export const EvolutionChart = memo(function EvolutionChart({ evolution, mode, dn
 									>
 										<span
 											className="ci-evo-val"
-											data-danger={isDanger ? "true" : "false"}
+											data-compact={isCompactTone ? "true" : "false"}
 											style={{ transform: `translate3d(-50%, ${valTop}px, 0)` }}
 										>
 											{valText}
@@ -788,7 +788,7 @@ export const EvolutionChart = memo(function EvolutionChart({ evolution, mode, dn
 								return (
 									<span
 										key={`${tk.idx}-${tk.label}`}
-										className={tk.compact ? "ci-danger" : undefined}
+										className={tk.compact ? "ci-warn" : undefined}
 										style={tk.compact ? { fontWeight: 500 } : undefined}
 										data-clear={colliding ? "true" : undefined}
 									>
@@ -801,7 +801,7 @@ export const EvolutionChart = memo(function EvolutionChart({ evolution, mode, dn
 							className="ci-x-hover"
 							data-show={hoverEvoIdx !== null ? "true" : undefined}
 							data-snap={hoverEvoSnap ? "true" : undefined}
-							data-danger={hoverEvoIdx !== null && evolution[hoverEvoIdx]?.isCompaction ? "true" : "false"}
+							data-compact={hoverEvoIdx !== null && evolution[hoverEvoIdx]?.isCompaction ? "true" : "false"}
 							style={{
 								transform: `translate3d(${Math.round(hoverEvoX)}px, 0, 0) translateX(-50%)`,
 							}}

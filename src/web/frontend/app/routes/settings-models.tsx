@@ -448,7 +448,7 @@ export default function ModelPreferences() {
 							>
 								<Select.Trigger ref={providerTriggerRef}>
 									<Select.Value>{provider === "all" ? "全部提供商" : provider}</Select.Value>{" "}
-									<ChevronDown size={13} aria-hidden="true" />
+									<ChevronDown size={14} aria-hidden="true" />
 								</Select.Trigger>
 								<Select.Popover
 									className="tier-2-glass tier-2-menu settings-provider-popover"
@@ -649,7 +649,7 @@ export default function ModelPreferences() {
 											</div>
 											{enabled && (
 												<div className="settings-model-reorder">
-													<ActionTooltip label="上移（Alt + ↑）">
+													<ActionTooltip label="上移（Alt+↑）">
 														<button
 															type="button"
 															className="settings-model-arrow"
@@ -664,7 +664,7 @@ export default function ModelPreferences() {
 															<ArrowUp size={14} aria-hidden="true" />
 														</button>
 													</ActionTooltip>
-													<ActionTooltip label="下移（Alt + ↓）">
+													<ActionTooltip label="下移（Alt+↓）">
 														<button
 															type="button"
 															className="settings-model-arrow"

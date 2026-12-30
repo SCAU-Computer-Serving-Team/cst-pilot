@@ -13,6 +13,7 @@ import { SettingsSegment } from "../settings/settings-segment";
 import { useSettingsResource } from "../settings/use-settings-resource";
 import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
 import { scrollRowIntoView } from "../shell/keyboard-navigation";
+import { ModelOptionSelect, type ModelSelectOption } from "../shell/model-option-select";
 import { useSmoothWheel } from "../shell/smooth-wheel";
 import { usePresenceExit } from "../shell/use-presence-exit";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
@@ -57,7 +58,6 @@ export default function VoiceSettings() {
 	const [recordingHotkey, setRecordingHotkey] = useState(false);
 	const [devices, setDevices] = useState<BrowserAudioInputDevice[]>([]);
 	const [micMenuOpen, setMicMenuOpen] = useState(false);
-	const [polishMenuOpen, setPolishMenuOpen] = useState(false);
 	const [polishTesting, setPolishTesting] = useState(false);
 	const [polishTestError, setPolishTestError] = useState("");
 	const polishTestRef = useRef<AbortController | null>(null);
@@ -72,7 +72,6 @@ export default function VoiceSettings() {
 		return () => document.removeEventListener("visibilitychange", onVisibility);
 	}, []);
 	const micMenuPresence = usePresenceExit(micMenuOpen ? true : null, 150);
-	const polishMenuPresence = usePresenceExit(polishMenuOpen ? true : null, 150);
 
 	const stackRef = useRef<HTMLDivElement>(null);
 	const controlRefs = useRef<Map<string, HTMLElement>>(new Map());
@@ -92,17 +91,6 @@ export default function VoiceSettings() {
 	const clearMicMenuKbd = useCallback(() => setMicMenuKbdActive(false), []);
 	usePointerMutex(micMenuKbdActive, clearMicMenuKbd);
 	useSmoothWheel(micListRef);
-
-	const polishMenuRef = useRef<HTMLDivElement>(null);
-	const polishListRef = useRef<HTMLDivElement | null>(null);
-	const polishOptionRefs = useRef<Map<string, HTMLElement>>(new Map());
-	const polishTriggerRef = useRef<HTMLButtonElement | null>(null);
-	const polishOpenedFromKbdRef = useRef(false);
-	const [polishMenuKbdActive, setPolishMenuKbdActive] = useState(false);
-	const [polishFocusedKey, setPolishFocusedKey] = useState<string | null>(null);
-	const clearPolishMenuKbd = useCallback(() => setPolishMenuKbdActive(false), []);
-	usePointerMutex(polishMenuKbdActive, clearPolishMenuKbd);
-	useSmoothWheel(polishListRef);
 
 	const monitorRef = useRef<BrowserVoiceCaptureHandle | null>(null);
 	const lastMeterPaintRef = useRef(0);
@@ -168,7 +156,6 @@ export default function VoiceSettings() {
 	useEffect(() => {
 		if (controlsDisabled) {
 			setMicMenuOpen(false);
-			setPolishMenuOpen(false);
 			setRecordingHotkey(false);
 		}
 	}, [controlsDisabled]);
@@ -183,7 +170,7 @@ export default function VoiceSettings() {
 			? JSON.stringify(voiceState.data?.settings.polishModel ?? "auto")
 			: null;
 	useLayoutEffect(() => {
-		if (!testScope) setPolishMenuOpen(false);
+		void testScope;
 		resetPolishTest();
 		return () => polishTestRef.current?.abort();
 	}, [testScope, resetPolishTest]);
@@ -406,84 +393,9 @@ export default function VoiceSettings() {
 		};
 	}, [micMenuOpen]);
 
-	useEffect(() => {
-		if (!polishMenuOpen) {
-			polishOpenedFromKbdRef.current = false;
-			setPolishMenuKbdActive(false);
-			setPolishFocusedKey(null);
-			return;
-		}
-		const openedFromKbd = polishOpenedFromKbdRef.current;
-		const focusSelectedOption = () => {
-			const menu = polishListRef.current;
-			if (!menu) return;
-			const selected =
-				menu.querySelector<HTMLButtonElement>('button[role="option"][aria-selected="true"]') ??
-				menu.querySelector<HTMLButtonElement>('button[role="option"]');
-			const key = selected?.dataset.optionKey ?? null;
-			setPolishFocusedKey(key);
-			if (openedFromKbd) {
-				setPolishMenuKbdActive(true);
-				if (selected) {
-					scrollRowIntoView(menu, selected);
-					selected.focus({ preventScroll: true });
-				}
-			}
-		};
-		const frame = window.requestAnimationFrame(focusSelectedOption);
-		const onPointerDown = (event: PointerEvent) => {
-			if (polishMenuRef.current && !polishMenuRef.current.contains(event.target as Node)) {
-				setPolishMenuOpen(false);
-			}
-		};
-		const onKeyDown = (event: KeyboardEvent) => {
-			if (event.isComposing || event.keyCode === 229) return;
-			const menu = polishListRef.current;
-			const options = menu ? [...menu.querySelectorAll<HTMLButtonElement>('button[role="option"]')] : [];
-			if (event.key === "Escape") {
-				event.preventDefault();
-				event.stopPropagation();
-				setPolishMenuOpen(false);
-				setKbdActive(true);
-				focusSettingsStop(polishTriggerRef.current);
-				return;
-			}
-			if (event.key === "Tab") {
-				setPolishMenuOpen(false);
-				return;
-			}
-			if (!options.length) return;
-			const curIdx = options.indexOf(document.activeElement as HTMLButtonElement);
-			if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Home" || event.key === "End") {
-				event.preventDefault();
-				event.stopPropagation();
-				let next = curIdx;
-				if (event.key === "Home") next = 0;
-				else if (event.key === "End") next = options.length - 1;
-				else if (event.key === "ArrowDown") next = curIdx < 0 ? 0 : (curIdx + 1) % options.length;
-				else if (event.key === "ArrowUp") next = curIdx <= 0 ? options.length - 1 : curIdx - 1;
-				const target = options[next];
-				if (target && menu) {
-					setPolishMenuKbdActive(true);
-					setPolishFocusedKey(target.dataset.optionKey ?? null);
-					scrollRowIntoView(menu, target);
-					target.focus({ preventScroll: true });
-				}
-			}
-		};
-		window.addEventListener("pointerdown", onPointerDown, true);
-		window.addEventListener("keydown", onKeyDown, true);
-		return () => {
-			window.cancelAnimationFrame(frame);
-			window.removeEventListener("pointerdown", onPointerDown, true);
-			window.removeEventListener("keydown", onKeyDown, true);
-		};
-	}, [polishMenuOpen]);
-
 	const runPolishTest = useCallback(
 		async (modelPref: VoicePolishModel) => {
 			if (polishTestRef.current || controlsDisabled || !aiPolishEnabled) return;
-			setPolishMenuOpen(false);
 			setMicMenuOpen(false);
 			setPolishTesting(true);
 			setPolishTestError("");
@@ -851,7 +763,6 @@ export default function VoiceSettings() {
 									onClick={(event) => {
 										syncClickPointerState(event.detail);
 										if (!installed) return;
-										setPolishMenuOpen(false);
 										const opening = !micMenuOpen;
 										if (opening) {
 											const fromKbd = event.detail === 0;
@@ -864,7 +775,7 @@ export default function VoiceSettings() {
 									}}
 								>
 									<span className="settings-voice-mic-label">{currentMicLabel}</span>
-									<ChevronDown size={12} aria-hidden="true" />
+									<ChevronDown size={14} aria-hidden="true" />
 								</button>
 								{micMenuPresence.mounted && (
 									<div
@@ -900,7 +811,7 @@ export default function VoiceSettings() {
 										>
 											<span>系统默认麦克风</span>
 											<span className="settings-voice-check-slot" aria-hidden="true">
-												{!currentMicId && <Check size={13} />}
+												{!currentMicId && <Check size={14} />}
 											</span>
 										</button>
 										{devices.map((dev) => {
@@ -929,7 +840,7 @@ export default function VoiceSettings() {
 												>
 													<span className="settings-voice-mic-label">{dev.name}</span>
 													<span className="settings-voice-check-slot" aria-hidden="true">
-														{selected && <Check size={13} />}
+														{selected && <Check size={14} />}
 													</span>
 												</button>
 											);
@@ -939,6 +850,9 @@ export default function VoiceSettings() {
 											itemRefs={micOptionRefs}
 											targetId={micMenuOpen && micMenuKbdActive ? micFocusedKey : null}
 											style={kbdStyle}
+											railPlacement="inside"
+											insetX={2}
+											bracketOutset={0}
 										/>
 									</div>
 								)}
@@ -1021,7 +935,6 @@ export default function VoiceSettings() {
 							onChange={(next, event) => {
 								syncClickPointerState(event.detail);
 								if (!next) {
-									setPolishMenuOpen(false);
 									resetPolishTest();
 								}
 								void patchVoice({ aiPolish: next }, "已自动保存");
@@ -1038,181 +951,53 @@ export default function VoiceSettings() {
 								<span>整理模型</span>
 							</div>
 							<div className="settings-voice-polish-control">
-								<div
-									className="settings-format-dropdown"
-									ref={polishMenuRef}
-									data-open={polishMenuOpen || polishMenuPresence.mounted ? "true" : undefined}
-								>
-									<button
-										ref={registerControl("voice-polish-model", (node) => {
-											polishTriggerRef.current = node;
-										})}
-										type="button"
-										className="settings-format-trigger settings-voice-polish-trigger"
-										aria-haspopup="listbox"
-										aria-expanded={polishMenuOpen}
-										aria-label={`整理模型：${currentPolishAria}`}
-										disabled={polishModelDisabled}
-										{...controlFocusProps("voice-polish-model")}
-										onKeyDown={(event) => {
-											if (
-												event.altKey &&
-												event.key === "ArrowDown" &&
-												!polishModelDisabled &&
-												!polishMenuOpen
-											) {
-												event.preventDefault();
-												setMicMenuOpen(false);
-												const selectedKey =
-													polishSetting === "auto"
-														? "auto"
-														: `${polishSetting.provider}/${polishSetting.modelId}`;
-												polishOpenedFromKbdRef.current = true;
-												setPolishMenuKbdActive(true);
-												setPolishFocusedKey(selectedKey);
-												setPolishMenuOpen(true);
-											}
-										}}
-										onClick={(event) => {
-											syncClickPointerState(event.detail);
-											if (polishModelDisabled) return;
-											setMicMenuOpen(false);
-											const opening = !polishMenuOpen;
-											if (opening) {
-												const fromKbd = event.detail === 0;
-												const selectedKey =
-													polishSetting === "auto"
-														? "auto"
-														: `${polishSetting.provider}/${polishSetting.modelId}`;
-												polishOpenedFromKbdRef.current = fromKbd;
-												setPolishMenuKbdActive(fromKbd);
-												setPolishFocusedKey(fromKbd ? selectedKey : null);
-											}
-											setPolishMenuOpen(opening);
-										}}
-									>
-										<span className="settings-voice-polish-name">{currentPolishParts.name}</span>
-										<span className="settings-voice-polish-meta">
-											{currentPolishParts.provider && (
-												<span className="settings-voice-polish-provider">
-													{currentPolishParts.provider}
-												</span>
-											)}
-											<span className="settings-voice-check-slot" aria-hidden="true">
-												<ChevronDown size={12} />
-											</span>
-										</span>
-									</button>
-									{polishMenuPresence.mounted && (
-										<div
-											className="tier-2-glass settings-format-menu settings-voice-polish-menu"
-											role="listbox"
-											aria-label="选择整理模型"
-											data-state={polishMenuPresence.state}
-											data-kbd-active={polishMenuKbdActive && polishFocusedKey !== null ? "true" : undefined}
-											ref={(node) => {
-												polishMenuPresence.surfaceRef(node);
-												polishListRef.current = node;
-											}}
-										>
-											<button
-												ref={(node) => {
-													if (node) polishOptionRefs.current.set("auto", node);
-													else polishOptionRefs.current.delete("auto");
-												}}
-												type="button"
-												role="option"
-												data-option-key="auto"
-												disabled={polishModelDisabled || !polishMenuOpen}
-												className="settings-format-option settings-voice-polish-option"
-												aria-selected={polishSetting === "auto"}
-												onFocus={() => setPolishFocusedKey("auto")}
-												onClick={() => {
-													setPolishMenuOpen(false);
-													focusSettingsStop(polishTriggerRef.current);
-													if (polishSetting !== "auto") {
-														resetPolishTest();
-														void patchVoice({ polishModel: "auto" }, "已自动保存");
-													}
-												}}
-											>
-												<span className="settings-voice-polish-name">{autoPolishName}</span>
-												<span className="settings-voice-polish-meta">
-													{autoPolishProvider && (
-														<span className="settings-voice-polish-provider">{autoPolishProvider}</span>
-													)}
-													<span className="settings-voice-check-slot" aria-hidden="true">
-														{polishSetting === "auto" && <Check size={13} />}
-													</span>
-												</span>
-											</button>
-											{polishModels.length === 0 ? (
-												<div className="settings-description" style={{ padding: "6px 7px" }}>
-													暂未配置可用模型提供商
-												</div>
-											) : (
-												<>
-													<div className="settings-voice-menu-divider" aria-hidden="true" />
-													{polishModels.map((opt) => {
-														const optKey = `${opt.provider}/${opt.modelId}`;
-														const selected =
-															polishSetting !== "auto" &&
-															polishSetting.provider === opt.provider &&
-															polishSetting.modelId === opt.modelId;
-														return (
-															<button
-																key={optKey}
-																ref={(node) => {
-																	if (node) polishOptionRefs.current.set(optKey, node);
-																	else polishOptionRefs.current.delete(optKey);
-																}}
-																type="button"
-																role="option"
-																data-option-key={optKey}
-																disabled={polishModelDisabled || !polishMenuOpen}
-																className="settings-format-option settings-voice-polish-option"
-																aria-selected={selected}
-																onFocus={() => setPolishFocusedKey(optKey)}
-																onClick={() => {
-																	setPolishMenuOpen(false);
-																	focusSettingsStop(polishTriggerRef.current);
-																	if (!selected) {
-																		resetPolishTest();
-																		void patchVoice(
-																			{
-																				polishModel: {
-																					provider: opt.provider,
-																					modelId: opt.modelId,
-																				},
-																			},
-																			"已自动保存",
-																		);
-																	}
-																}}
-															>
-																<span className="settings-voice-polish-name">{opt.name}</span>
-																<span className="settings-voice-polish-meta">
-																	<span className="settings-voice-polish-provider">
-																		{opt.providerName}
-																	</span>
-																	<span className="settings-voice-check-slot" aria-hidden="true">
-																		{selected && <Check size={13} />}
-																	</span>
-																</span>
-															</button>
-														);
-													})}
-												</>
-											)}
-											<KbdFocusOverlay
-												containerRef={polishListRef}
-												itemRefs={polishOptionRefs}
-												targetId={polishMenuOpen && polishMenuKbdActive ? polishFocusedKey : null}
-												style={kbdStyle}
-											/>
-										</div>
+								<ModelOptionSelect
+									selectedKey={
+										polishSetting === "auto" ? "auto" : `${polishSetting.provider}/${polishSetting.modelId}`
+									}
+									topOption={{
+										key: "auto",
+										name: autoPolishName,
+										meta: autoPolishProvider || undefined,
+									}}
+									options={polishModels.map(
+										(opt): ModelSelectOption => ({
+											key: `${opt.provider}/${opt.modelId}`,
+											name: opt.name,
+											meta: opt.providerName,
+										}),
 									)}
-								</div>
+									triggerPrimary={currentPolishParts.name}
+									triggerMeta={currentPolishParts.provider || undefined}
+									ariaLabel={`整理模型：${currentPolishAria}`}
+									menuAriaLabel="选择整理模型"
+									disabled={polishModelDisabled}
+									emptyLabel="暂未配置可用模型提供商"
+									menuWidth={320}
+									triggerClassName="settings-voice-polish-trigger"
+									triggerRef={registerControl("voice-polish-model")}
+									triggerProps={controlFocusProps("voice-polish-model")}
+									onMenuOpenChange={(opening) => {
+										if (opening) setMicMenuOpen(false);
+									}}
+									onSelect={(key) => {
+										if (key === "auto") {
+											if (polishSetting !== "auto") {
+												resetPolishTest();
+												void patchVoice({ polishModel: "auto" }, "已自动保存");
+											}
+											return;
+										}
+										const opt = polishModels.find((m) => `${m.provider}/${m.modelId}` === key);
+										if (opt) {
+											resetPolishTest();
+											void patchVoice(
+												{ polishModel: { provider: opt.provider, modelId: opt.modelId } },
+												"已自动保存",
+											);
+										}
+									}}
+								/>
 								<button
 									ref={registerControl("voice-polish-test")}
 									type="button"
@@ -1236,7 +1021,7 @@ export default function VoiceSettings() {
 			<KbdFocusOverlay
 				containerRef={stackRef}
 				itemRefs={controlRefs}
-				targetId={kbdActive && !micMenuOpen && !polishMenuOpen ? focusedControlId : null}
+				targetId={kbdActive && !micMenuOpen ? focusedControlId : null}
 				style={kbdStyle}
 				railPlacement="outside"
 			/>

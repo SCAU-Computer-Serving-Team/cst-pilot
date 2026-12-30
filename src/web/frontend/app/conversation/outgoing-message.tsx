@@ -1,5 +1,5 @@
 import { Button } from "@heroui/react";
-import { CircleAlert, Clock3, Pencil, RotateCcw, Trash2 } from "lucide-react";
+import { Check, CircleAlert, Clock3, Copy, Pencil, RotateCcw, Trash2 } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
@@ -15,7 +15,9 @@ import { isWaitingItemBlocked, type OutgoingMessage } from "../data/message-outb
 import { messageOutbox, useMessageOutbox } from "../data/use-message-outbox";
 import { PreviewableImage, type PreviewQueueItem } from "../images/image-preview";
 import { ConfirmDialog } from "../shell/app-dialogs";
+import { IconSwap } from "../shell/icon-swap";
 import { ActionTooltip } from "../shell/tooltip-group";
+import { useCopyFeedback } from "../shell/use-copy-feedback";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
 
 export const EDIT_OUTGOING_EVENT = "cst-edit-outgoing";
@@ -143,6 +145,7 @@ export function OutgoingStatus({ item, visible }: { item: OutgoingMessage; visib
 	const outbox = messageOutbox();
 	const shell = useWorkspaceShell();
 	const tooltipsDisabled = Boolean(shell?.appActive);
+	const { copied, copy } = useCopyFeedback();
 	const inferredVisible = useOutgoingStatusVisible(visible === undefined ? item : undefined);
 	const shouldShow = visible ?? inferredVisible;
 	async function act(action: () => Promise<void> | void) {
@@ -188,19 +191,21 @@ export function OutgoingStatus({ item, visible }: { item: OutgoingMessage; visib
 				)}
 				{useTier3bIcons ? (
 					<>
-						<ActionTooltip label="重试发送" isDisabled={tooltipsDisabled}>
+						<ActionTooltip label={copied ? "已复制" : "复制"} isDisabled={tooltipsDisabled}>
 							<Button
 								variant="ghost"
 								isIconOnly
 								className="btn-icon xs-24"
-								aria-label="重试发送"
-								aria-disabled={busy || undefined}
-								onPress={() => {
-									if (busy) return;
-									void act(() => outbox.retry(item.id));
-								}}
+								data-copied={copied || undefined}
+								aria-label={copied ? "已复制消息" : "复制消息"}
+								onPress={() => void copy(item.text)}
 							>
-								<RotateCcw size={14} aria-hidden="true" />
+								<IconSwap
+									active={copied}
+									size={14}
+									idle={<Copy size={14} aria-hidden="true" />}
+									swapped={<Check size={14} aria-hidden="true" />}
+								/>
 							</Button>
 						</ActionTooltip>
 						<ActionTooltip label="修改消息" isDisabled={tooltipsDisabled}>
@@ -216,6 +221,21 @@ export function OutgoingStatus({ item, visible }: { item: OutgoingMessage; visib
 								}}
 							>
 								<Pencil size={14} aria-hidden="true" />
+							</Button>
+						</ActionTooltip>
+						<ActionTooltip label="重试发送" isDisabled={tooltipsDisabled}>
+							<Button
+								variant="ghost"
+								isIconOnly
+								className="btn-icon xs-24"
+								aria-label="重试发送"
+								aria-disabled={busy || undefined}
+								onPress={() => {
+									if (busy) return;
+									void act(() => outbox.retry(item.id));
+								}}
+							>
+								<RotateCcw size={14} aria-hidden="true" />
 							</Button>
 						</ActionTooltip>
 						<ActionTooltip label="移除" isDisabled={tooltipsDisabled}>

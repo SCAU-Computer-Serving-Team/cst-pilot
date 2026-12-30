@@ -1,4 +1,4 @@
-import { ArrowUpRight, ChevronDown, ChevronRight, GitBranch, MessageSquare } from "lucide-react";
+import { ChevronDown, ChevronRight, GitBranch, MessageSquare } from "lucide-react";
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import type { ContextInsightsSessionDetail, InsightsSessionRow } from "../data/insights-api";
@@ -280,16 +280,11 @@ export function SessionTab({
 	}, [detail?.tools, expandAllSessionToolsList]);
 
 	const statusBadgeClass = (status: string): string => {
-		if (
-			status === "error" ||
-			status === "failed" ||
-			status === "compaction" ||
-			status === "blocked" ||
-			status === "worker_crash"
-		) {
+		if (status === "error" || status === "failed" || status === "blocked" || status === "worker_crash") {
 			return "ci-badge ci-badge-danger";
 		}
 		if (
+			status === "compaction" ||
 			status === "length" ||
 			status === "degraded" ||
 			status === "truncated" ||
@@ -415,7 +410,7 @@ export function SessionTab({
 												{s.title || "新对话"}
 											</span>
 											<span
-												className="ci-muted ci-mono"
+												className="ci-muted ci-num"
 												style={{ fontSize: "var(--font-ui)", flexShrink: 0 }}
 											>
 												{fmtTokens(s.totalTokens)}
@@ -486,11 +481,12 @@ export function SessionTab({
 							</div>
 						)}
 						{selectedSessionId && (
-							<Link to={`/s/${encodeURIComponent(selectedSessionId)}`} viewTransition className="ci-primary-btn">
-								<span>打开对话</span>
-								<span className="ci-ext-ico" aria-hidden="true">
-									<ArrowUpRight size={12} />
-								</span>
+							<Link
+								to={`/s/${encodeURIComponent(selectedSessionId)}`}
+								viewTransition
+								className="tier-1-btn-outline"
+							>
+								<span className="cjk">打开对话</span>
 							</Link>
 						)}
 					</div>
@@ -692,11 +688,6 @@ export function SessionTab({
 							<div className="ci-sec-head">
 								<div className="ci-dna-head-left">
 									<span className="ci-sec-sub">上下文构成明细</span>
-									{breakdownView === "dna" && (
-										<span className="ci-dna-status-badge ci-num">
-											DNA 平铺已启用 · 共 {detail.dna.length} 项
-										</span>
-									)}
 								</div>
 								<div className="ci-light-seg">
 									<button
@@ -927,11 +918,12 @@ export function SessionTab({
 													onPointerEnter={() => setHoveredDna(seg.index)}
 													onPointerLeave={() => setHoveredDna(null)}
 												>
-													<span className="ci-dna-seq-idx ci-mono">
+													<span className="ci-dna-seq-idx ci-num">
 														#{String(seg.index).padStart(2, "0")}
 													</span>
-													<span className="ci-dna-seq-cat" data-category={seg.category}>
-														{catLabel}
+													<span className="ci-dna-seq-cat">
+														<i className="ci-sq6" style={{ background: catColor }} aria-hidden="true" />
+														<span>{catLabel}</span>
 													</span>
 													<span className="ci-dna-seq-preview">{summary}</span>
 													<span className="ci-dna-seq-step ci-num">{sourceStep}</span>
@@ -1217,12 +1209,12 @@ export function SessionTab({
 															{st.statusDetail ? (
 																<span
 																	title={st.statusDetail}
-																	className={`ci-mono ci-step-detail ${
-																		st.status === "compaction" ||
-																		st.status === "blocked" ||
-																		st.status === "error"
+																	className={`ci-num ci-step-detail ${
+																		st.status === "blocked" || st.status === "error"
 																			? "ci-danger"
-																			: "ci-secondary"
+																			: st.status === "compaction"
+																				? "ci-warn"
+																				: "ci-secondary"
 																	}`}
 																>
 																	{st.statusDetail}
@@ -1607,7 +1599,7 @@ export function SessionTab({
 							<div className="ci-table-scroll">
 								<div className="ci-tool-table-inner">
 									<div className="ci-th">
-										<span style={{ width: "266px", flexShrink: 0 }}>工具</span>
+										<span style={{ width: "218px", flexShrink: 0 }}>工具</span>
 										<span className="ci-num-r" style={{ width: "72px", flexShrink: 0 }}>
 											次数
 										</span>
@@ -1644,7 +1636,7 @@ export function SessionTab({
 													>
 														<span
 															style={{
-																width: "266px",
+																width: "218px",
 																display: "flex",
 																flexDirection: "column",
 																gap: "3px",
@@ -1708,7 +1700,7 @@ export function SessionTab({
 											>
 												<span
 													className="ci-primary"
-													style={{ width: "266px", fontWeight: 500, flexShrink: 0 }}
+													style={{ width: "218px", fontWeight: 500, flexShrink: 0 }}
 												>
 													共计 · {detail.tools.length} 类工具
 												</span>

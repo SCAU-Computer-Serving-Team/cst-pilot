@@ -9,6 +9,9 @@
 .outgoing-actions > output { display: inline-flex; align-items: center; gap: var(--space-tight); }
 .outgoing-actions .button { height: var(--h-compact); min-height: var(--h-compact); padding-inline: var(--space-tight); font-size: var(--font-caption); color: var(--text-secondary); }
 .outgoing-actions .button.btn-icon { width: var(--h-compact); padding-inline: 0; }
+.outgoing-actions[data-compact-icons="true"] .button.btn-icon { width: var(--h-inline); height: var(--h-inline); min-height: var(--h-inline); }
+.outgoing-actions .btn-icon[data-copied],
+.outgoing-actions .btn-icon[data-copied]:is(:hover, [data-hovered="true"]) { color: var(--status-success); }
 .outgoing-actions .button.outgoing-remove-icon { color: var(--status-danger); }
 .outgoing-actions a { color: var(--accent-ink); text-decoration: underline; text-underline-offset: var(--space-micro); }
 .outgoing-actions .button:hover { color: var(--text-primary); }

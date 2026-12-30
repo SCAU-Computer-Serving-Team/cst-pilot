@@ -16,7 +16,6 @@ import {
 	ShieldAlert,
 	Square,
 	SquareTerminal,
-	X,
 } from "lucide-react";
 import { type ReactNode, type RefObject, useEffect, useRef } from "react";
 import { RunningCorner, RunningLight } from "../conversation/running-light";
@@ -65,32 +64,23 @@ function RunbookStepLeftAction({
 	command,
 	isPs,
 	index,
-	confirming,
-	onCancel,
 	buttonRef,
-	onArrowRight,
 }: {
 	command: string;
 	isPs: boolean;
 	index: number;
-	confirming: boolean;
-	onCancel: () => void;
 	buttonRef?: (el: HTMLButtonElement | null) => void;
-	onArrowRight?: () => void;
 }) {
 	const { status, copy } = useCopyFeedback();
-	const copied = !confirming && status === "copied";
-	const label = confirming
-		? "取消运行"
-		: copied
-			? "已复制"
-			: isPs
-				? `复制第 ${index + 1} 条命令（仅兼容内置Pwsh7）`
-				: `复制第 ${index + 1} 条命令`;
-	const iconMode = confirming ? "cancel" : copied ? "copied" : "copy";
+	const copied = status === "copied";
+	const label = copied
+		? "已复制"
+		: isPs
+			? `复制第 ${index + 1} 条命令（仅兼容内置 Pwsh 7）`
+			: `复制第 ${index + 1} 条命令`;
 	return (
 		<>
-			<ActionTooltip label={confirming ? "取消运行（Esc）" : label}>
+			<ActionTooltip label={label}>
 				<button
 					ref={buttonRef}
 					type="button"
@@ -99,23 +89,13 @@ function RunbookStepLeftAction({
 					data-rb-kbd-rail="bottom"
 					aria-label={label}
 					data-copied={copied || undefined}
-					onKeyDown={(event) => {
-						if (confirming && event.key === "ArrowRight" && !event.altKey && !event.ctrlKey && !event.metaKey) {
-							event.preventDefault();
-							onArrowRight?.();
-						}
-					}}
-					onClick={() => {
-						if (confirming) onCancel();
-						else void copy(command);
-					}}
+					onClick={() => void copy(command)}
 				>
 					<TriIconSwap
-						active={iconMode}
+						active={copied ? "copied" : "copy"}
 						items={[
 							{ key: "copy", icon: <Copy size={16} aria-hidden="true" /> },
 							{ key: "copied", icon: <Check size={16} aria-hidden="true" /> },
-							{ key: "cancel", icon: <X size={16} aria-hidden="true" /> },
 						]}
 					/>
 				</button>
@@ -295,6 +275,25 @@ function RunbookOrbitBorder({ boxRef }: { boxRef: RefObject<HTMLDivElement | nul
 	);
 }
 
+function RunbookCommandStateIcon({ stepState }: { stepState: RunbookVisualState }) {
+	if (stepState === "running") {
+		return <LoaderCircle size={14} className="rb-cmd-state-ico rb-exec-ico--running" aria-hidden="true" />;
+	}
+	if (stepState === "succeeded") {
+		return <CircleCheck size={14} className="rb-cmd-state-ico rb-exec-ico--succeeded" aria-hidden="true" />;
+	}
+	if (stepState === "failed") {
+		return <CircleX size={14} className="rb-cmd-state-ico rb-exec-ico--failed" aria-hidden="true" />;
+	}
+	if (stepState === "blocked") {
+		return <ShieldAlert size={14} className="rb-cmd-state-ico rb-exec-ico--blocked" aria-hidden="true" />;
+	}
+	if (stepState === "confirming") {
+		return <CircleHelp size={14} className="rb-cmd-state-ico rb-cmd-state-ico--confirming" aria-hidden="true" />;
+	}
+	return null;
+}
+
 function RunbookCommandLine({
 	command,
 	stepState,
@@ -310,6 +309,7 @@ function RunbookCommandLine({
 	return (
 		<div ref={boxRef} className="special-tool-command-line" data-step-state={stepState}>
 			{runningOrbit && <RunbookOrbitBorder boxRef={boxRef} />}
+			<RunbookCommandStateIcon stepState={stepState} />
 			<code>{command}</code>
 			{children}
 		</div>
@@ -445,14 +445,14 @@ export function RunbookCard({
 				: view.legacyEngine
 					? "历史 5.1 清单 · 请重新生成后运行"
 					: !view.execAvailable
-						? "内置Pwsh7 运行时不可用 · 仅支持复制"
+						? "内置 Pwsh 7 运行时不可用 · 仅支持复制"
 						: !view.machineMatched
 							? "历史设备清单 · 仅支持复制"
 							: resolvedElevated === true
-								? "点击右侧图标运行 · 内置Pwsh7 · 管理员"
+								? "点击右侧图标运行 · 内置 Pwsh 7 · 管理员"
 								: resolvedElevated === false
-									? "点击右侧图标运行 · 内置Pwsh7 · 普通权限"
-									: "点击右侧图标运行 · 内置Pwsh7";
+									? "点击右侧图标运行 · 内置 Pwsh 7 · 普通权限"
+									: "点击右侧图标运行 · 内置 Pwsh 7";
 
 	const footerFileLabel = delivery
 		? delivery.name?.trim() || delivery.file.split(/[/\\]/).pop() || "命令清单.txt"
@@ -602,10 +602,10 @@ export function RunbookCard({
 									: !view.machineMatched
 										? "历史设备清单，不支持在本机直接运行"
 										: !view.execAvailable
-											? "内置Pwsh7 运行时不可用"
+											? "内置 Pwsh 7 运行时不可用"
 											: requiresConfirm
 												? "点击确认后运行"
-												: "运行（内置Pwsh7）";
+												: "运行（内置 Pwsh 7）";
 
 					const timeDisplay = exec ? formatRunbookLocalTime(exec.finishedAt || exec.startedAt) : "—";
 					const reasonText = (exec ? exec.errorSummary : staticBlockedReason) ?? "";
@@ -628,8 +628,6 @@ export function RunbookCard({
 											command={command.command}
 											isPs={isPs && !view.legacyEngine}
 											index={index}
-											confirming={isConfirming}
-											onCancel={() => cancelConfirm(index, true)}
 											buttonRef={(el) => {
 												if (el) {
 													leftBtnRefs.current.set(index, el);
@@ -639,17 +637,11 @@ export function RunbookCard({
 													kbdItemRefs.current.delete(`left-${index}`);
 												}
 											}}
-											onArrowRight={() => {
-												focusKbdControl(
-													`right-${index}`,
-													playBtnRefs.current.get(index),
-													"accent",
-													"bottom",
-												);
-											}}
 										/>
 										{isPs && !isDeprecated && (
-											<ActionTooltip label={isConfirming ? "确认运行" : isRunning ? "中止运行" : playTitle}>
+											<ActionTooltip
+												label={isConfirming ? "待下方确认" : isRunning ? "中止运行" : playTitle}
+											>
 												<button
 													ref={(el) => {
 														if (el) {
@@ -665,49 +657,27 @@ export function RunbookCard({
 													data-rb-kbd-tone={isConfirming ? "accent" : "neutral"}
 													data-rb-kbd-rail="bottom"
 													className={`btn-icon rb-action-btn ${
-														isConfirming
-															? "rb-action-btn--confirm"
-															: isRunning
-																? "rb-action-btn--stop"
-																: "rb-action-btn--play"
+														isRunning ? "rb-action-btn--stop" : "rb-action-btn--play"
 													}`}
 													aria-label={
-														isConfirming ? "确认运行此命令" : isRunning ? "中止运行中的命令" : playTitle
+														isConfirming ? "等待下方确认运行" : isRunning ? "中止运行中的命令" : playTitle
 													}
 													disabled={
 														Boolean(pendingStep[index]) ||
-														(!isConfirming && !(isRunning && exec) && !canExecute)
+														isConfirming ||
+														(!(isRunning && exec) && !canExecute)
 													}
-													onKeyDown={(event) => {
-														if (
-															isConfirming &&
-															event.key === "ArrowLeft" &&
-															!event.altKey &&
-															!event.ctrlKey &&
-															!event.metaKey
-														) {
-															event.preventDefault();
-															focusKbdControl(
-																`left-${index}`,
-																leftBtnRefs.current.get(index),
-																"neutral",
-																"bottom",
-															);
-														}
-													}}
 													onClick={() => {
 														if (isRunning && exec) void cancelRun(exec.runId);
-														else if (isConfirming) void runStep(index, true);
 														else if (requiresConfirm) openConfirm(index);
 														else void runStep(index, false);
 													}}
 												>
 													<TriIconSwap
-														active={isRunning ? "stop" : isConfirming ? "confirm" : "play"}
+														active={isRunning ? "stop" : "play"}
 														items={[
 															{ key: "play", icon: <Play size={16} aria-hidden="true" /> },
-															{ key: "confirm", icon: <Check size={16} aria-hidden="true" /> },
-															{ key: "stop", icon: <Square size={15} aria-hidden="true" /> },
+															{ key: "stop", icon: <Square size={16} aria-hidden="true" /> },
 														]}
 													/>
 												</button>
@@ -726,6 +696,72 @@ export function RunbookCard({
 										>
 											<CircleHelp size={14} aria-hidden="true" />
 											<span>此命令有不可逆的影响，请确认是否选择运行</span>
+											{isConfirming && (
+												<div className="rb-confirm-actions">
+													<button
+														ref={(el) => {
+															if (el) {
+																leftBtnRefs.current.set(index, el);
+																kbdItemRefs.current.set(`confirm-cancel-${index}`, el);
+															} else {
+																leftBtnRefs.current.delete(index);
+																kbdItemRefs.current.delete(`confirm-cancel-${index}`);
+															}
+														}}
+														type="button"
+														className="tier-1-btn-outline rb-confirm-btn cjk"
+														data-rb-kbd-id={`confirm-cancel-${index}`}
+														data-rb-kbd-tone="neutral"
+														data-rb-kbd-rail="bottom"
+														onKeyDown={(event) => {
+															if (
+																event.key === "ArrowRight" &&
+																!event.altKey &&
+																!event.ctrlKey &&
+																!event.metaKey
+															) {
+																event.preventDefault();
+																const runEl = cardRef.current?.querySelector<HTMLElement>(
+																	`[data-rb-kbd-id="confirm-run-${index}"]`,
+																);
+																if (runEl) {
+																	focusKbdControl(`confirm-run-${index}`, runEl, "danger", "bottom");
+																}
+															}
+														}}
+														onClick={() => cancelConfirm(index, true)}
+													>
+														取消
+													</button>
+													<button
+														type="button"
+														className="tier-1-btn-danger solid-danger rb-confirm-btn cjk"
+														data-rb-kbd-id={`confirm-run-${index}`}
+														data-rb-kbd-tone="danger"
+														data-rb-kbd-rail="bottom"
+														disabled={Boolean(pendingStep[index])}
+														onKeyDown={(event) => {
+															if (
+																event.key === "ArrowLeft" &&
+																!event.altKey &&
+																!event.ctrlKey &&
+																!event.metaKey
+															) {
+																event.preventDefault();
+																focusKbdControl(
+																	`confirm-cancel-${index}`,
+																	leftBtnRefs.current.get(index),
+																	"neutral",
+																	"bottom",
+																);
+															}
+														}}
+														onClick={() => void runStep(index, true)}
+													>
+														确认运行
+													</button>
+												</div>
+											)}
 										</div>
 									</div>
 								</div>
@@ -930,7 +966,7 @@ export function RunbookCard({
 								onClick={() => void openShell()}
 							>
 								<SquareTerminal size={14} aria-hidden="true" />
-								<span>{shellBusy ? "启动中" : "打开内置Pwsh7 终端"}</span>
+								<span>{shellBusy ? "启动中" : "打开内置 Pwsh 7 终端"}</span>
 							</button>
 						</div>
 					)

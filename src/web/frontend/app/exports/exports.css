@@ -45,7 +45,7 @@
 .export-controls label.export-check { display: flex; align-items: center; gap: var(--space-inline); min-height: var(--h-inline); padding: 2px 6px 2px 10px; margin-left: -10px; border-radius: var(--radius-control); cursor: default; }
 .export-controls input[type="checkbox"] { appearance: none; flex: none; width: 16px; height: 16px; margin: 0; border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--bg-workspace); cursor: default; transition: background-color var(--check-box) var(--ease-out), border-color var(--check-box) var(--ease-out), box-shadow var(--fast) var(--ease-out), transform var(--duration-press) var(--ease-out); }
 .export-controls input[type="checkbox"]:hover:not(:disabled) { border-color: var(--border-focus); }
-.export-controls input[type="checkbox"]:active:not(:disabled) { transform: scale(0.92); }
+.export-controls input[type="checkbox"]:active:not(:disabled) { transform: scale(var(--scale-press)); }
 .export-controls input[type="checkbox"]:checked { border-color: var(--accent-solid); background: var(--accent-solid) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6.2 5 8.7 9.5 3.5'/%3E%3C/svg%3E") center/11px 11px no-repeat; }
 .export-controls input[type="checkbox"]:focus-visible { outline: none; border-color: var(--border-focus); box-shadow: var(--focus-shadow); }
 .export-controls input[type="checkbox"]:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -66,7 +66,8 @@
 .export-result { display: grid; gap: var(--space-component); padding-top: var(--space-section); border-top: 1px solid var(--border-subtle); }
 .export-result h2 { margin: 0; color: var(--text-primary); font-size: var(--font-body); font-weight: 500; line-height: var(--line-body); }
 .export-result-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-inline); }
-.export-open-directory, .export-download-link { justify-self: start; cursor: pointer; text-decoration: none; }
+.export-open-directory { justify-self: start; cursor: default; text-decoration: none; }
+.export-download-link { justify-self: start; cursor: pointer; text-decoration: none; }
 .export-download-list { display: grid; gap: var(--space-tight); margin: 0; padding: 0; list-style: none; }
 .export-download-item { display: inline-flex; align-items: center; gap: var(--space-inline); max-width: 100%; padding: var(--space-tight) var(--space-inline); border-radius: var(--radius-control); color: var(--text-primary); font-size: var(--font-ui); line-height: var(--line-ui); text-decoration: none; transition: background-color var(--fast) var(--ease-out); }
 .export-download-item:hover { background: var(--bg-hover); }

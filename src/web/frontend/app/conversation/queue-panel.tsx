@@ -541,7 +541,6 @@ export function QueuePanel({
 							<Pause size={14} className="queue-status-icon" aria-hidden="true" />
 							<span>排队已暂停 · 发送新消息后继续（{displayItems.length} 条待发）</span>
 						</span>
-						<span className="queue-status-tag">paused</span>
 					</output>
 				) : (
 					<div className="queue-status">

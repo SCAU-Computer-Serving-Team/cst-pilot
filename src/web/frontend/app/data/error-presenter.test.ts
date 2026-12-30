@@ -129,14 +129,14 @@ test("图片预算与导出尺寸超限映射为直白中文引导", () => {
 	assert.equal(large.title, "导出体积超出上限");
 	assert.match(large.description, /缩短当前分支/);
 
-	const shellArg = presentError("`/shell` 不接受参数，请直接输入 `/shell` 打开内置Pwsh7 终端。", {
+	const shellArg = presentError("`/shell` 不接受参数，请直接输入 `/shell` 打开内置 Pwsh 7 终端。", {
 		input: true,
 	});
-	assert.equal(shellArg.title, "`/shell` 不接受参数，请直接输入 `/shell` 打开内置Pwsh7 终端。");
+	assert.equal(shellArg.title, "`/shell` 不接受参数，请直接输入 `/shell` 打开内置 Pwsh 7 终端。");
 	assert.equal(shellArg.description, "已保留当前输入草稿。");
 
-	const shellReceipt = presentError("无法确认内置Pwsh7 终端是否已打开。", { input: true });
-	assert.equal(shellReceipt.title, "无法确认内置Pwsh7 终端是否已打开。");
+	const shellReceipt = presentError("无法确认内置 Pwsh 7 终端是否已打开。", { input: true });
+	assert.equal(shellReceipt.title, "无法确认内置 Pwsh 7 终端是否已打开。");
 });
 
 test("模型 3A 报错按提供商映射品牌名，并按具体故障类型输出标准中文句式", () => {

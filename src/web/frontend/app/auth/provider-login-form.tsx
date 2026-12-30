@@ -524,7 +524,7 @@ export function ProviderLoginForm({
 										type="button"
 										className="btn-icon xs-24 login-key-visibility"
 										onClick={() => setShowKey((visible) => !visible)}
-										aria-label={showKey ? "隐藏 APIKEY" : "显示 APIKEY"}
+										aria-label={showKey ? "隐藏 API Key" : "显示 API Key"}
 									>
 										<IconSwap
 											active={showKey}
@@ -574,7 +574,7 @@ export function ProviderLoginForm({
 						{!hasCstoaOAuth && hasCstoaApiKey ? (
 							<>
 								<KeyRound size={14} aria-hidden="true" />
-								使用 CSTOA APIKEY 登录
+								使用 CSTOA API Key 登录
 							</>
 						) : (
 							<>
@@ -590,7 +590,7 @@ export function ProviderLoginForm({
 						onClick={() => enterStep("api_key")}
 					>
 						<KeyRound size={14} aria-hidden="true" />
-						APIKEY 登录
+						API Key 登录
 					</button>
 					<button
 						type="button"
@@ -664,7 +664,7 @@ export function ProviderLoginForm({
 							onClick={() => enterStep("cstoa_key")}
 						>
 							<KeyRound size={14} aria-hidden="true" />
-							改用 CSTOA APIKEY
+							改用 CSTOA API Key
 						</button>
 					</div>
 				)}
@@ -672,7 +672,7 @@ export function ProviderLoginForm({
 		);
 	}
 
-	/* 视图 3：KpugI CSTOA 登录 · APIKEY（300px 密钥登录栈） */
+	/* 视图 3：KpugI CSTOA 登录 · API Key（300px 密钥登录栈） */
 	if (step === "cstoa_key") {
 		return (
 			<div
@@ -683,8 +683,8 @@ export function ProviderLoginForm({
 				data-step="cstoa_key"
 			>
 				<header className="login-stack-head">
-					<h1>使用 CSTOA APIKEY 登录</h1>
-					<p>填写在 CSTOA AI Console 创建的个人密钥，登录后自动同步团队模型与可用额度。</p>
+					<h1>使用 CSTOA API Key 登录</h1>
+					<p>填写在 CSTOA AI Console 创建的个人密钥，登录后自动同步团队模型与可用积分。</p>
 				</header>
 				{error ? (
 					<p className="login-message login-message--error login-message--inline" role="alert">
@@ -727,7 +727,7 @@ export function ProviderLoginForm({
 								<Input
 									className="login-input"
 									type={showKey ? "text" : "password"}
-									placeholder="输入 CSTOA APIKEY"
+									placeholder="输入 CSTOA API Key"
 									autoComplete="off"
 									spellCheck={false}
 									disabled={loading}
@@ -736,7 +736,7 @@ export function ProviderLoginForm({
 									type="button"
 									className="btn-icon xs-24 login-key-visibility"
 									onClick={() => setShowKey((visible) => !visible)}
-									aria-label={showKey ? "隐藏 APIKEY" : "显示 APIKEY"}
+									aria-label={showKey ? "隐藏 API Key" : "显示 API Key"}
 								>
 									{showKey ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
 								</button>
@@ -802,12 +802,12 @@ export function ProviderLoginForm({
 		);
 	}
 
-	/* 视图 5：通用 APIKEY 登录（300px 表单栈） */
+	/* 视图 5：通用 API Key 登录（300px 表单栈） */
 	return (
 		<div key="api_key" ref={stackRef} tabIndex={-1} className="login-stack login-step-enter" data-step="api_key">
 			<header className="login-stack-head">
-				<h1>APIKEY 登录</h1>
-				<p>选择提供商并填写 APIKEY</p>
+				<h1>API Key 登录</h1>
+				<p>选择提供商并填写 API Key</p>
 			</header>
 			{picker}
 			{error ? (
@@ -834,12 +834,12 @@ export function ProviderLoginForm({
 					<div className="login-form-fields">
 						{endpointFields}
 						<TextField className="login-field" value={apiKey} onChange={setApiKey}>
-							<Label>APIKEY</Label>
+							<Label>API Key</Label>
 							<div className="login-key-field">
 								<Input
 									className="login-input"
 									type={showKey ? "text" : "password"}
-									placeholder="输入 APIKEY"
+									placeholder="输入 API Key"
 									autoComplete="off"
 									spellCheck={false}
 									disabled={loading}
@@ -848,7 +848,7 @@ export function ProviderLoginForm({
 									type="button"
 									className="btn-icon xs-24 login-key-visibility"
 									onClick={() => setShowKey((visible) => !visible)}
-									aria-label={showKey ? "隐藏 APIKEY" : "显示 APIKEY"}
+									aria-label={showKey ? "隐藏 API Key" : "显示 API Key"}
 								>
 									{showKey ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
 								</button>

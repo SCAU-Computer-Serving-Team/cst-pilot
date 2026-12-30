@@ -151,7 +151,14 @@ export function AssistantContent({
 					);
 				}
 				if (index === 0 && hideWaitingRow) return null;
-				const label = index === 0 ? firstProcessLabel : processSegmentLabel(segment.parts, resultsByTurn, live);
+				if (index === 0 && !live && errors.length > 0 && !finalText.trim() && segment.parts.length === 0) {
+					return null;
+				}
+				const resolvedFirstLabel =
+					!live && errors.length > 0 && !finalText.trim() && firstProcessLabel === "已完成"
+						? "请求失败"
+						: firstProcessLabel;
+				const label = index === 0 ? resolvedFirstLabel : processSegmentLabel(segment.parts, resultsByTurn, live);
 				const segmentHasLocate = Boolean(
 					(locateToolCallId &&
 						segment.parts.some(

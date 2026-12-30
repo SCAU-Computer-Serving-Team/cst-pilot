@@ -120,7 +120,57 @@ export default function Sessions() {
 			<header className="chat-header settings-header">
 				<SidebarHeaderToggle />
 				<MessagesSquare size={16} aria-hidden="true" />
-				<h1>全部会话</h1>
+				<h1 className="cjk">全部会话</h1>
+				{sessions.length > 0 && (
+					<div className="session-list-header-actions" data-managing={management.managing || undefined}>
+						{management.managing ? (
+							<>
+								<span className="session-list-count" aria-live="polite">
+									已选择 {management.count} 个
+								</span>
+								<button
+									type="button"
+									className="btn-ghost session-list-toolbar-action"
+									disabled={management.busy}
+									onClick={management.toggleAll}
+								>
+									<span className="cjk">{management.allSelected ? "取消全选" : "全选"}</span>
+								</button>
+								<button
+									type="button"
+									className="btn-ghost session-list-delete"
+									disabled={!management.count || management.busy}
+									onClick={() => management.requestDelete()}
+								>
+									<Trash2 size={16} aria-hidden="true" />
+									<span className="cjk">删除</span>
+								</button>
+								<button
+									type="button"
+									className="btn-ghost session-list-toolbar-action"
+									disabled={management.busy}
+									onClick={() => {
+										setMenu(null);
+										management.finish();
+										focusSession();
+									}}
+								>
+									<span className="cjk">完成</span>
+								</button>
+							</>
+						) : (
+							<button
+								type="button"
+								className="btn-ghost session-list-manage"
+								disabled={management.busy || preview}
+								onClick={() => management.start()}
+							>
+								<ListChecks size={16} aria-hidden="true" />
+								<span className="cjk">管理</span>
+							</button>
+						)}
+					</div>
+				)}
 			</header>
 			<section
 				className="session-list-content kbd-focus-scope"
@@ -132,58 +182,6 @@ export default function Sessions() {
 					if (event.target === event.currentTarget && !overlayBlocked) clearKeyboard();
 				}}
 			>
-				{sessions.length > 0 && (
-					<div className="session-list-toolbar" data-managing={management.managing || undefined}>
-						{management.managing ? (
-							<>
-								<span className="session-list-count" aria-live="polite">
-									已选择 {management.count} 个
-								</span>
-								<div className="session-list-toolbar-actions">
-									<button
-										type="button"
-										className="btn-ghost session-list-toolbar-action"
-										disabled={management.busy}
-										onClick={management.toggleAll}
-									>
-										{management.allSelected ? "取消全选" : "全选"}
-									</button>
-									<button
-										type="button"
-										className="btn-ghost session-list-delete"
-										disabled={!management.count || management.busy}
-										onClick={() => management.requestDelete()}
-									>
-										<Trash2 size={16} aria-hidden="true" />
-										删除
-									</button>
-									<button
-										type="button"
-										className="btn-ghost session-list-toolbar-action"
-										disabled={management.busy}
-										onClick={() => {
-											setMenu(null);
-											management.finish();
-											focusSession();
-										}}
-									>
-										完成
-									</button>
-								</div>
-							</>
-						) : (
-							<button
-								type="button"
-								className="btn-ghost session-list-manage"
-								disabled={management.busy || preview}
-								onClick={() => management.start()}
-							>
-								<ListChecks size={16} aria-hidden="true" />
-								管理
-							</button>
-						)}
-					</div>
-				)}
 				{state.error && !preview && (
 					<div className="session-list-error" role="alert">
 						<p>{state.error}</p>

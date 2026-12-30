@@ -42,7 +42,7 @@ type CaptureSettingsPayload = {
 };
 
 const QUICK_SCOPE_ITEMS = [
-	{ id: "cursorMonitor", label: "指针所在屏" },
+	{ id: "cursorMonitor", label: "鼠标所在屏" },
 	{ id: "foregroundWindow", label: "当前窗口" },
 ] as const;
 
@@ -290,7 +290,7 @@ export default function CaptureSettings() {
 					<div className="settings-flat-row">
 						<div className="settings-row-copy">
 							<span>启用全局截图热键</span>
-							<span className="settings-description">在任意应用内一键框选或快截屏幕</span>
+							<span className="settings-description">在任意应用内一键框选或快速截图</span>
 						</div>
 						<SettingsSwitch
 							buttonRef={registerControl("enabled")}
@@ -362,7 +362,7 @@ export default function CaptureSettings() {
 					</div>
 					<div className="settings-flat-row">
 						<div className="settings-row-copy">
-							<span>快速截屏并采集环境</span>
+							<span>快速截图并采集环境</span>
 							{quickConflict ? (
 								<span className="settings-description settings-description--warn">
 									<TriangleAlert size={14} aria-hidden="true" />
@@ -636,7 +636,7 @@ export default function CaptureSettings() {
 														}}
 													>
 														<span>{FORMAT_LABELS[fmt]}</span>
-														{selected ? <Check size={13} aria-hidden="true" /> : null}
+														{selected ? <Check size={14} aria-hidden="true" /> : null}
 													</button>
 												);
 											})}

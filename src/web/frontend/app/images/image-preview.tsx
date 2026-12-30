@@ -1,4 +1,4 @@
-import { Check, ChevronLeft, ChevronRight, Copy, Layers, Trash2 } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Copy, Layers, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { CapturedEnvContext } from "../data/types";
@@ -193,7 +193,7 @@ export function PreviewableImage({
 				<img ref={image} src={src} alt={alt} className={className} />
 				{envContext && (
 					<span className="image-env-badge" aria-hidden="true">
-						<Layers size={10} strokeWidth={2.1} aria-hidden="true" />
+						<Layers size={12} strokeWidth={2.1} aria-hidden="true" />
 						<span>环境</span>
 					</span>
 				)}
@@ -919,6 +919,17 @@ function ImagePreview({
 			}}
 		>
 			<div ref={scrim} className="tier-3-scrim image-preview-scrim" aria-hidden="true" />
+			<button
+				type="button"
+				className="btn-icon sm-28 image-preview-close"
+				aria-label="关闭预览"
+				onClick={(event) => {
+					event.stopPropagation();
+					requestClose.current(false);
+				}}
+			>
+				<X size={16} aria-hidden="true" />
+			</button>
 			<div ref={stackRef} className="image-preview-stack">
 				{queue.length > 1 && (
 					<span className="image-preview-counter" aria-live="polite">
@@ -1055,28 +1066,28 @@ function ImagePreview({
 								<span className="image-preview-size-badge" title="图片大小">
 									{fileSizeLabel}
 								</span>
-								<button type="button" className="image-preview-tool-btn" onClick={resetView}>
+								<button type="button" className="image-preview-tool-btn cjk" onClick={resetView}>
 									适应窗口
 								</button>
 								<button
 									type="button"
-									className="image-preview-tool-btn"
+									className="image-preview-tool-btn cjk"
 									data-copied={copiedImage ? "true" : "false"}
 									aria-label="复制图片"
 									onClick={handleCopyImage}
 								>
 									<IconSwap
 										active={copiedImage}
-										idle={<Copy size={13} />}
-										swapped={<Check size={13} />}
-										size={13}
+										idle={<Copy size={14} />}
+										swapped={<Check size={14} />}
+										size={14}
 									/>
 									<span>{copiedImage ? "已复制" : "复制图片"}</span>
 								</button>
 								{onDeleteAt && (
 									<button
 										type="button"
-										className="image-preview-tool-btn image-preview-tool-btn--danger"
+										className="image-preview-tool-btn image-preview-tool-btn--danger cjk"
 										aria-label="删除当前图片"
 										onClick={() => {
 											const nextLen = queue.length - 1;
@@ -1091,7 +1102,7 @@ function ImagePreview({
 											}
 										}}
 									>
-										<Trash2 size={13} aria-hidden="true" />
+										<Trash2 size={14} aria-hidden="true" />
 										<span>删除</span>
 									</button>
 								)}
@@ -1100,12 +1111,12 @@ function ImagePreview({
 							{canHaveDrawer && (
 								<button
 									type="button"
-									className="image-preview-tool-btn image-preview-env-toggle"
+									className="image-preview-tool-btn image-preview-env-toggle cjk"
 									data-open={drawerOpen ? "true" : "false"}
 									aria-expanded={drawerOpen}
 									onClick={() => setDrawerOpen((v) => !v)}
 								>
-									<Layers size={13} aria-hidden="true" />
+									<Layers size={14} aria-hidden="true" />
 									<span>环境信息</span>
 								</button>
 							)}
@@ -1123,7 +1134,7 @@ function ImagePreview({
 							>
 								<header className="image-env-drawer-head">
 									<div className="image-env-drawer-title">
-										<Layers size={15} className="image-env-drawer-title-icon" aria-hidden="true" />
+										<Layers size={16} className="image-env-drawer-title-icon" aria-hidden="true" />
 										<strong>附带环境信息</strong>
 									</div>
 									<div className="image-env-drawer-head-actions">
@@ -1138,9 +1149,9 @@ function ImagePreview({
 												>
 													<IconSwap
 														active={copiedEnv}
-														idle={<Copy size={13} />}
-														swapped={<Check size={13} />}
-														size={13}
+														idle={<Copy size={14} />}
+														swapped={<Check size={14} />}
+														size={14}
 													/>
 												</button>
 											</ActionTooltip>
@@ -1149,10 +1160,10 @@ function ImagePreview({
 											onStripEnvAt ? (
 												<button
 													type="button"
-													className="image-env-strip-btn"
+													className="image-env-strip-btn cjk"
 													onClick={() => onStripEnvAt(clampedIndex)}
 												>
-													移出文本
+													移除文本
 												</button>
 											) : (
 												<span className="image-env-readonly-tag">只读</span>
@@ -1189,7 +1200,7 @@ function ImagePreview({
 													</div>
 													<div>
 														<dt>尺寸</dt>
-														<dd className="image-env-mono">
+														<dd className="image-env-num">
 															{(envContext.foregroundWindow?.width ?? 0) > 0
 																? `${envContext.foregroundWindow?.width} × ${envContext.foregroundWindow?.height} · DPI ${Math.round(((envContext.foregroundWindow?.dpi || 96) / 96) * 100)}%`
 																: "未知"}
@@ -1216,7 +1227,7 @@ function ImagePreview({
 												<dl className="image-env-kv">
 													<div>
 														<dt>负载</dt>
-														<dd className="image-env-mono">{loadSummary || "未采集"}</dd>
+														<dd className="image-env-num">{loadSummary || "未采集"}</dd>
 													</div>
 													<div>
 														<dt>网络</dt>

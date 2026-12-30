@@ -463,9 +463,9 @@ export default function ToolsSettings() {
 										>
 											<IconSwap
 												active={showKey}
-												size={15}
-												idle={<Eye size={15} aria-hidden="true" />}
-												swapped={<EyeOff size={15} aria-hidden="true" />}
+												size={16}
+												idle={<Eye size={16} aria-hidden="true" />}
+												swapped={<EyeOff size={16} aria-hidden="true" />}
 											/>
 										</button>
 									</div>
@@ -608,7 +608,7 @@ export default function ToolsSettings() {
 								void saveSubpage();
 							}}
 						>
-							{busy ? "保存中…" : "保存变更"}
+							{busy ? "保存中…" : "保存"}
 						</button>
 					</div>
 				</div>

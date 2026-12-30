@@ -1,4 +1,5 @@
 import { matchQuery } from "../shell/search-matcher.ts";
+import { WEB_SHORTCUT_KEYS } from "../shell/shortcut-registry.ts";
 
 export type PaletteSessionItem = {
 	id: string;
@@ -192,7 +193,7 @@ export function buildCommandEntries(hasActiveSession: boolean): PaletteEntry[] {
 		{
 			id: "nav-new",
 			title: "新建对话",
-			kbd: "Alt+N",
+			kbd: WEB_SHORTCUT_KEYS.new_session,
 			keywords: ["new", "新建", "对话", "主页", "home", "alt+n"],
 			icon: "square-pen",
 			target: { kind: "new_session" },
@@ -214,7 +215,7 @@ export function buildCommandEntries(hasActiveSession: boolean): PaletteEntry[] {
 		{
 			id: "nav-sidebar",
 			title: "切换侧边栏显示",
-			kbd: "Ctrl+B",
+			kbd: WEB_SHORTCUT_KEYS.toggle_sidebar,
 			keywords: ["sidebar", "侧边栏", "导航栏", "折叠", "展开", "ctrl+b"],
 			icon: "panel-left",
 			target: { kind: "toggle_sidebar" },
@@ -222,7 +223,7 @@ export function buildCommandEntries(hasActiveSession: boolean): PaletteEntry[] {
 		{
 			id: "nav-settings",
 			title: "打开设置",
-			kbd: "Ctrl+,",
+			kbd: WEB_SHORTCUT_KEYS.open_settings,
 			keywords: ["settings", "设置", "常规", "模型", "提供商", "密钥", "ctrl+,"],
 			icon: "settings",
 			target: { kind: "open_settings" },

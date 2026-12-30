@@ -594,9 +594,9 @@ export function ProviderConfigurationForm({
 									>
 										<IconSwap
 											active={showKey}
-											size={15}
-											idle={<Eye size={15} aria-hidden="true" />}
-											swapped={<EyeOff size={15} aria-hidden="true" />}
+											size={16}
+											idle={<Eye size={16} aria-hidden="true" />}
+											swapped={<EyeOff size={16} aria-hidden="true" />}
 										/>
 									</button>
 									{hasApiKey && (
@@ -810,7 +810,7 @@ export function ProviderConfigurationForm({
 			)}
 			{canRemove && (
 				<section className="settings-danger-zone">
-					<p>移除后将隐藏该服务下的关联模型</p>
+					<p>移除后将隐藏此提供商下的关联模型</p>
 					<button
 						type="button"
 						className="settings-inline-action settings-inline-action--danger"

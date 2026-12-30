@@ -137,7 +137,7 @@ export function Sidebar({
 	preview = false,
 	startup = false,
 	collapsed = false,
-	overlay = false,
+	overlay: _overlay = false,
 	sidebarRef,
 	collapseButtonRef,
 	onCollapse,
@@ -720,7 +720,7 @@ export function Sidebar({
 								aria-label="清空搜索"
 								onClick={() => clearSearch(true)}
 							>
-								<X size={13} aria-hidden="true" />
+								<X size={14} aria-hidden="true" />
 							</button>
 						)}
 					</div>
@@ -865,7 +865,7 @@ export function Sidebar({
 									onClick={onNavigate}
 								>
 									<LayoutDashboard size={18} aria-hidden="true" />
-									<span>上下文洞察</span>
+									<span className="cjk">上下文洞察</span>
 								</Link>
 								<Link
 									className={`sidebar-nav-item sidebar-all ${!management.managing && location.pathname === "/sessions" ? "selected" : ""}`}
@@ -875,7 +875,7 @@ export function Sidebar({
 									onClick={onNavigate}
 								>
 									<History size={18} aria-hidden="true" />
-									<span>全部会话</span>
+									<span className="cjk">全部会话</span>
 								</Link>
 							</nav>
 
@@ -945,7 +945,7 @@ export function Sidebar({
 			</div>
 			<SessionActionsOverlay actions={actions} />
 
-			{/* 3. 底部账号与设置菜单栏（对齐桌面端 fMdf9：左侧账号槽位 + 右侧独立 32×32 设置齿轮，右侧弹出账号菜单） */}
+			{/* 3. 底部账号与设置栏（对齐桌面端 fMdf9：左侧 12px 脊线账号菜单 + 右侧直达设置的 32×32 齿轮按钮） */}
 			<div className="sidebar-footer">
 				<div ref={footerRowRef} className="sidebar-footer-row">
 					<button
@@ -958,22 +958,24 @@ export function Sidebar({
 						onClick={(event) => toggleAccountMenu(event.currentTarget)}
 					>
 						<span className="sidebar-avatar" aria-hidden="true">
-							{accountInitial ? accountInitial : <User size={13} />}
+							{accountInitial ? accountInitial : <User size={12} />}
 						</span>
-						<span className="sidebar-account-label">{accountDisplayName}</span>
+						<span className="sidebar-account-label cjk">{accountDisplayName}</span>
 					</button>
-					<ActionTooltip label="账号与设置菜单" placement="top">
-						<button
-							type="button"
+					<ActionTooltip label="设置" placement="top">
+						<Link
+							to={preview ? "/settings?preview=1" : "/settings"}
+							viewTransition
 							className="btn-icon sidebar-settings-btn sidebar-account-trigger"
-							aria-label="账号与设置菜单"
-							aria-haspopup="menu"
-							aria-expanded={accountMenuOpen}
-							data-active={accountMenuOpen || location.pathname.startsWith("/settings") || undefined}
-							onClick={(event) => toggleAccountMenu(event.currentTarget)}
+							aria-label="打开设置"
+							data-active={location.pathname.startsWith("/settings") || undefined}
+							onClick={() => {
+								setAccountMenuOpen(false);
+								onNavigate?.();
+							}}
 						>
 							<Settings size={18} aria-hidden="true" />
-						</button>
+						</Link>
 					</ActionTooltip>
 				</div>
 				<Popover.Content
@@ -987,9 +989,9 @@ export function Sidebar({
 						void refreshCstoaAccount();
 					}}
 					triggerRef={footerRowRef}
-					placement={overlay ? "top end" : "right bottom"}
-					offset={overlay ? 8 : 24}
-					containerPadding={12}
+					placement="top start"
+					offset={8}
+					containerPadding={16}
 					className="tier-2-glass tier-2-menu sidebar-account-popover"
 				>
 					<Popover.Dialog aria-label="账号菜单" className="tier-2-menu-list sidebar-account-menu">
@@ -1023,7 +1025,7 @@ export function Sidebar({
 											onClick={closeAccountMenu}
 										>
 											<CircleUserRound size={16} aria-hidden="true" />
-											<span>账号信息</span>
+											<span className="cjk">账号信息</span>
 										</Link>
 									) : (
 										<Link
@@ -1034,20 +1036,9 @@ export function Sidebar({
 											onClick={closeAccountMenu}
 										>
 											<CircleUserRound size={16} aria-hidden="true" />
-											<span>{teamRequiresLogin ? "重新登录 CSTOA" : "登录 CSTOA"}</span>
+											<span className="cjk">{teamRequiresLogin ? "重新登录 CSTOA" : "登录 CSTOA"}</span>
 										</Link>
 									)}
-									<Link
-										className="menu-row"
-										to="/settings"
-										data-active={location.pathname.startsWith("/settings") || undefined}
-										aria-current={location.pathname.startsWith("/settings") ? "page" : undefined}
-										viewTransition
-										onClick={closeAccountMenu}
-									>
-										<Settings size={16} aria-hidden="true" />
-										<span>设置</span>
-									</Link>
 									<button
 										type="button"
 										className="menu-row"
@@ -1059,7 +1050,7 @@ export function Sidebar({
 										}}
 									>
 										<ThemeIcon size={16} aria-hidden="true" />
-										<span>主题</span>
+										<span className="cjk">主题</span>
 										<small className="menu-row-suffix">{themeLabels[theme]}</small>
 									</button>
 									<a
@@ -1070,7 +1061,7 @@ export function Sidebar({
 										rel="noopener noreferrer"
 									>
 										<MessageSquareWarning size={16} aria-hidden="true" />
-										<span>反馈问题</span>
+										<span className="cjk">反馈问题</span>
 									</a>
 									<hr className="menu-sep" />
 									{state.desktopAttached ? (
@@ -1084,7 +1075,7 @@ export function Sidebar({
 											}}
 										>
 											<Monitor size={16} aria-hidden="true" />
-											<span>返回桌面端</span>
+											<span className="cjk">返回桌面端</span>
 										</button>
 									) : (
 										<button
@@ -1096,7 +1087,7 @@ export function Sidebar({
 											}}
 										>
 											<Power size={16} aria-hidden="true" />
-											<span>退出 CST Pilot</span>
+											<span className="cjk">退出 CST Pilot</span>
 										</button>
 									)}
 									{accountError && (

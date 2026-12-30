@@ -1,6 +1,6 @@
 /* ============================================================================
    CST Pilot Web 设计令牌与表面材质底座
-   - A 段：51 项静态基础令牌，严格逐项对齐 design/cst-pilot-web.pen 变量表
+   - A 段：58 项静态基础令牌，严格逐项对齐 design/cst-pilot-web.pen 变量表
    - B 段：交互侧瞬态色、材质参数与动效曲线，严格对齐 design/storybook.html
    - C 段：过渡期语义映射，阶段 2–5 逐模块清理后移除
    ============================================================================ */
@@ -28,11 +28,11 @@
 @property --check-uncheck { syntax: "<time>"; inherits: true; initial-value: 150ms; }
 
 /* ============================================================================
-   主题无关令牌（A 段 21 项静态几何/字号 + B 段字体栈/动效 + C 段非色值过渡映射）
+   主题无关令牌（A 段 28 项静态几何/字号 + B 段字体栈/动效 + C 段非色值过渡映射）
    单独留在 :root（特异性 0,1,0），确保媒体查询可无冲突覆盖 --motion-scale
    ============================================================================ */
 :root {
-  /* --- A. 静态圆角、间距、固定盒高与字号（21 项 · 1:1 对应 cst-pilot-web.pen） --- */
+  /* --- A. 静态圆角、间距、固定盒高、图标与字号（28 项 · 1:1 对应 design/tokens.json） --- */
   --radius-control: 4px;
   --radius-row: 8px;
   --radius-special: 12px;
@@ -52,10 +52,18 @@
   --h-field: 40px;
   --h-header: 44px;
 
+  --icon-xs: 12px;
+  --icon-sm: 14px;
+  --icon-md: 16px;
+  --icon-lg: 18px;
+
   --font-caption: 12px;
   --font-ui: 14px;
   --font-body: 16px;
+  --font-heading: 18px;
   --font-title: 20px;
+  --font-display: 24px;
+  --font-kpi: 28px;
   --font-hero: 40px;
 
   /* --- B. 字体栈与动效时长/曲线/微缩放（严格对齐 design/storybook.html） --- */
@@ -130,7 +138,7 @@
 :root[data-theme="light"] {
   color-scheme: light;
 
-  /* --- A. 静态颜色令牌（30 项 · 1:1 对应 cst-pilot-web.pen） --- */
+  /* --- A. 静态颜色令牌（30 项 · 1:1 对应 design/tokens.json） --- */
   --bg-shell: #F4F4F4;
   --bg-workspace: #FFFFFF;
   --bg-surface: #F4F4F5;
@@ -224,7 +232,6 @@
    ============================================================================ */
 :root[data-theme="dark"] {
   color-scheme: dark;
-
   --bg-shell: #101016;
   --bg-workspace: #16161D;
   --bg-surface: #21212C;
@@ -309,7 +316,6 @@
 @media (prefers-color-scheme: dark) {
   :root[data-theme="system"] {
     color-scheme: dark;
-
     --bg-shell: #101016;
     --bg-workspace: #16161D;
     --bg-surface: #21212C;
