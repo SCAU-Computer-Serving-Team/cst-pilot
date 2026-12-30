@@ -14216,15 +14216,6 @@
                           "variant": {
                             "size": "384"
                           }
-                        },
-                        {
-                          "id": "phpbE",
-                          "type": "ref",
-                          "ref": "L7iP7w",
-                          "name": "ModalShell · 440px · 深色",
-                          "variant": {
-                            "size": "440"
-                          }
                         }
                       ]
                     }
@@ -14833,7 +14824,7 @@
                           "id": "VJJXr",
                           "name": "压缩时间",
                           "fill": "$text-muted",
-                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                          "fontFamily": "Source Han Sans CN",
                           "fontSize": "$font-caption",
                           "fontWeight": "normal",
                           "lineHeight": 1.3333,
@@ -14928,7 +14919,7 @@
                               "id": "TJYEy",
                               "name": "压缩时间",
                               "fill": "$text-muted",
-                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                              "fontFamily": "Source Han Sans CN",
                               "fontSize": "$font-caption",
                               "fontWeight": "normal",
                               "lineHeight": 1.3333,
@@ -18484,51 +18475,6 @@
                                       "fill": "$accent-ink"
                                     }
                                   ]
-                                },
-                                {
-                                  "type": "frame",
-                                  "id": "dTermBtn01",
-                                  "name": "打开内置终端按钮",
-                                  "height": 24,
-                                  "gap": "$space-tight",
-                                  "alignItems": "center",
-                                  "children": [
-                                    {
-                                      "type": "icon",
-                                      "id": "dTermIco01",
-                                      "name": "终端图标",
-                                      "width": 14,
-                                      "height": 14,
-                                      "library": "lucide",
-                                      "icon": "square-terminal",
-                                      "fill": "$text-secondary"
-                                    },
-                                    {
-                                      "type": "frame",
-                                      "id": "dTermTxtSlot01",
-                                      "name": "终端文字槽",
-                                      "padding": [
-                                        0,
-                                        0,
-                                        "$space-micro",
-                                        0
-                                      ],
-                                      "alignItems": "center",
-                                      "children": [
-                                        {
-                                          "type": "text",
-                                          "id": "dTermTxt01",
-                                          "name": "终端文字",
-                                          "fill": "$text-secondary",
-                                          "fontFamily": "Source Han Sans CN",
-                                          "fontSize": "$font-caption",
-                                          "fontWeight": "normal",
-                                          "lineHeight": 1.3333,
-                                          "content": "打开内置 Pwsh 7 终端"
-                                        }
-                                      ]
-                                    }
-                                  ]
                                 }
                               ]
                             },
@@ -19142,10 +19088,7 @@
                           "cornerRadius": "$radius-control",
                           "layout": "vertical",
                           "gap": 2,
-                          "padding": [
-                            8,
-                            14
-                          ],
+                          "padding": 12,
                           "clip": true,
                           "children": [
                             {
@@ -19161,9 +19104,9 @@
                                   "name": "词元 1-1",
                                   "fill": "$text-muted",
                                   "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 14,
+                                  "fontSize": "$font-caption",
                                   "fontWeight": "normal",
-                                  "lineHeight": 1.615,
+                                  "lineHeight": 1.5,
                                   "content": "// 读取蓝屏截图并汇总近 7 天异常事件"
                                 }
                               ]
@@ -19181,9 +19124,9 @@
                                   "name": "词元 2-1",
                                   "fill": "$accent-ink",
                                   "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 14,
+                                  "fontSize": "$font-caption",
                                   "fontWeight": "normal",
-                                  "lineHeight": 1.615,
+                                  "lineHeight": 1.5,
                                   "content": "const"
                                 },
                                 {
@@ -19192,9 +19135,9 @@
                                   "name": "词元 2-2",
                                   "fill": "$text-primary",
                                   "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 14,
+                                  "fontSize": "$font-caption",
                                   "fontWeight": "normal",
-                                  "lineHeight": 1.615,
+                                  "lineHeight": 1.5,
                                   "content": " [shot, ev] "
                                 },
                                 {
@@ -19203,9 +19146,9 @@
                                   "name": "词元 2-3",
                                   "fill": "$text-secondary",
                                   "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 14,
+                                  "fontSize": "$font-caption",
                                   "fontWeight": "normal",
-                                  "lineHeight": 1.615,
+                                  "lineHeight": 1.5,
                                   "content": "= "
                                 },
                                 {
@@ -19214,9 +19157,9 @@
                                   "name": "词元 2-4",
                                   "fill": "$accent-ink",
                                   "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 14,
+                                  "fontSize": "$font-caption",
                                   "fontWeight": "normal",
-                                  "lineHeight": 1.615,
+                                  "lineHeight": 1.5,
                                   "content": "await"
                                 },
                                 {
@@ -19225,9 +19168,9 @@
                                   "name": "词元 2-5",
                                   "fill": "$text-primary",
                                   "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 14,
+                                  "fontSize": "$font-caption",
                                   "fontWeight": "normal",
-                                  "lineHeight": 1.615,
+                                  "lineHeight": 1.5,
                                   "content": " Promise.all(["
                                 }
                               ]
@@ -19245,9 +19188,9 @@
                                   "name": "词元 3-1",
                                   "fill": "$text-primary",
                                   "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 14,
+                                  "fontSize": "$font-caption",
                                   "fontWeight": "normal",
-                                  "lineHeight": 1.615,
+                                  "lineHeight": 1.5,
                                   "content": "  tools.read({ path: "
                                 },
                                 {
@@ -19256,9 +19199,9 @@
                                   "name": "词元 3-2",
                                   "fill": "$status-success",
                                   "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 14,
+                                  "fontSize": "$font-caption",
                                   "fontWeight": "normal",
-                                  "lineHeight": 1.615,
+                                  "lineHeight": 1.5,
                                   "content": "\"C:\\\\Users\\\\Owner\\\\Pictures\\\\BSOD_20261116.png\""
                                 },
                                 {
@@ -19267,9 +19210,9 @@
                                   "name": "词元 3-3",
                                   "fill": "$text-primary",
                                   "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 14,
+                                  "fontSize": "$font-caption",
                                   "fontWeight": "normal",
-                                  "lineHeight": 1.615,
+                                  "lineHeight": 1.5,
                                   "content": " }),"
                                 }
                               ]
@@ -19287,9 +19230,9 @@
                                   "name": "词元 4-1",
                                   "fill": "$text-primary",
                                   "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 14,
+                                  "fontSize": "$font-caption",
                                   "fontWeight": "normal",
-                                  "lineHeight": 1.615,
+                                  "lineHeight": 1.5,
                                   "content": "  tools.eventlog({ scope: "
                                 },
                                 {
@@ -19298,9 +19241,9 @@
                                   "name": "词元 4-2",
                                   "fill": "$status-success",
                                   "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 14,
+                                  "fontSize": "$font-caption",
                                   "fontWeight": "normal",
-                                  "lineHeight": 1.615,
+                                  "lineHeight": 1.5,
                                   "content": "\"summary\""
                                 },
                                 {
@@ -19309,9 +19252,9 @@
                                   "name": "词元 4-3",
                                   "fill": "$text-primary",
                                   "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 14,
+                                  "fontSize": "$font-caption",
                                   "fontWeight": "normal",
-                                  "lineHeight": 1.615,
+                                  "lineHeight": 1.5,
                                   "content": ", days: "
                                 },
                                 {
@@ -19320,9 +19263,9 @@
                                   "name": "词元 4-4",
                                   "fill": "$status-success",
                                   "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 14,
+                                  "fontSize": "$font-caption",
                                   "fontWeight": "normal",
-                                  "lineHeight": 1.615,
+                                  "lineHeight": 1.5,
                                   "content": "7"
                                 },
                                 {
@@ -19331,9 +19274,9 @@
                                   "name": "词元 4-5",
                                   "fill": "$text-primary",
                                   "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 14,
+                                  "fontSize": "$font-caption",
                                   "fontWeight": "normal",
-                                  "lineHeight": 1.615,
+                                  "lineHeight": 1.5,
                                   "content": " }),"
                                 }
                               ]
@@ -19351,9 +19294,9 @@
                                   "name": "词元 5-1",
                                   "fill": "$text-primary",
                                   "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 14,
+                                  "fontSize": "$font-caption",
                                   "fontWeight": "normal",
-                                  "lineHeight": 1.615,
+                                  "lineHeight": 1.5,
                                   "content": "]); "
                                 },
                                 {
@@ -19362,9 +19305,9 @@
                                   "name": "词元 5-2",
                                   "fill": "$accent-ink",
                                   "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 14,
+                                  "fontSize": "$font-caption",
                                   "fontWeight": "normal",
-                                  "lineHeight": 1.615,
+                                  "lineHeight": 1.5,
                                   "content": "image"
                                 },
                                 {
@@ -19373,9 +19316,9 @@
                                   "name": "词元 5-3",
                                   "fill": "$text-primary",
                                   "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 14,
+                                  "fontSize": "$font-caption",
                                   "fontWeight": "normal",
-                                  "lineHeight": 1.615,
+                                  "lineHeight": 1.5,
                                   "content": "(shot); "
                                 },
                                 {
@@ -19384,9 +19327,9 @@
                                   "name": "词元 5-4",
                                   "fill": "$accent-ink",
                                   "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 14,
+                                  "fontSize": "$font-caption",
                                   "fontWeight": "normal",
-                                  "lineHeight": 1.615,
+                                  "lineHeight": 1.5,
                                   "content": "return"
                                 },
                                 {
@@ -19395,9 +19338,9 @@
                                   "name": "词元 5-5",
                                   "fill": "$text-primary",
                                   "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                  "fontSize": 14,
+                                  "fontSize": "$font-caption",
                                   "fontWeight": "normal",
-                                  "lineHeight": 1.615,
+                                  "lineHeight": 1.5,
                                   "content": " ev.criticalSummary;"
                                 }
                               ]
@@ -89904,7 +89847,7 @@
                                     {
                                       "type": "frame",
                                       "id": "vp136",
-                                      "name": "APIKEY 登录按钮",
+                                      "name": "API Key 登录按钮",
                                       "width": "fill_container",
                                       "height": 36,
                                       "effect": {
@@ -89932,7 +89875,7 @@
                                         {
                                           "type": "icon",
                                           "id": "z7KEL",
-                                          "name": "APIKEY 登录按钮图标",
+                                          "name": "API Key 登录按钮图标",
                                           "width": 14,
                                           "height": 14,
                                           "library": "lucide",
@@ -89942,7 +89885,7 @@
                                         {
                                           "type": "frame",
                                           "id": "qJ3VL",
-                                          "name": "APIKEY 登录按钮文案对齐槽",
+                                          "name": "API Key 登录按钮文案对齐槽",
                                           "padding": [
                                             0,
                                             0,
@@ -89954,13 +89897,13 @@
                                             {
                                               "type": "text",
                                               "id": "ktOB2",
-                                              "name": "APIKEY 登录按钮文案",
+                                              "name": "API Key 登录按钮文案",
                                               "fill": "$text-primary",
                                               "fontFamily": "Source Han Sans CN",
                                               "fontSize": "$font-ui",
                                               "fontWeight": "500",
                                               "lineHeight": 1.4286,
-                                              "content": "APIKEY 登录"
+                                              "content": "API Key 登录"
                                             }
                                           ]
                                         }
@@ -90256,7 +90199,7 @@
                   "id": "Zv9yf",
                   "x": 1360,
                   "y": 64,
-                  "name": "登录 · APIKEY 登录",
+                  "name": "登录 · API Key 登录",
                   "theme": {
                     "mode": "light"
                   },
@@ -91769,7 +91712,7 @@
                                     {
                                       "type": "frame",
                                       "id": "uVCh3",
-                                      "name": "改用CSTOA_APIKEY按钮",
+                                      "name": "改用CSTOA_API Key按钮",
                                       "width": "fill_container",
                                       "height": 36,
                                       "effect": {
@@ -91797,7 +91740,7 @@
                                         {
                                           "type": "icon",
                                           "id": "giYgH",
-                                          "name": "改用CSTOA_APIKEY按钮图标",
+                                          "name": "改用CSTOA_API Key按钮图标",
                                           "width": 14,
                                           "height": 14,
                                           "library": "lucide",
@@ -91807,7 +91750,7 @@
                                         {
                                           "type": "frame",
                                           "id": "Rllm4",
-                                          "name": "改用CSTOA_APIKEY按钮文案对齐槽",
+                                          "name": "改用CSTOA_API Key按钮文案对齐槽",
                                           "padding": [
                                             0,
                                             0,
@@ -91819,13 +91762,13 @@
                                             {
                                               "type": "text",
                                               "id": "XQrvQ",
-                                              "name": "改用CSTOA_APIKEY按钮文案",
+                                              "name": "改用CSTOA_API Key按钮文案",
                                               "fill": "$text-primary",
                                               "fontFamily": "Source Han Sans CN",
                                               "fontSize": "$font-ui",
                                               "fontWeight": "500",
                                               "lineHeight": 1.4286,
-                                              "content": "改用 CSTOA APIKEY"
+                                              "content": "改用 CSTOA API Key"
                                             }
                                           ]
                                         }
@@ -91877,7 +91820,7 @@
                   "id": "KpugI",
                   "x": 1360,
                   "y": 64,
-                  "name": "CSTOA 登录 · APIKEY",
+                  "name": "CSTOA 登录 · API Key",
                   "theme": {
                     "mode": "light"
                   },
@@ -91978,7 +91921,7 @@
                                       "fontSize": "$font-title",
                                       "fontWeight": "600",
                                       "lineHeight": 1.4,
-                                      "content": "使用 CSTOA APIKEY 登录",
+                                      "content": "使用 CSTOA API Key 登录",
                                       "textGrowth": "fixed-width"
                                     },
                                     {
@@ -92473,13 +92416,13 @@
                                                   "id": "vUyNO",
                                                   "type": "ref",
                                                   "ref": "s2CZVU",
-                                                  "name": "按钮 · APIKEY 登录",
+                                                  "name": "按钮 · API Key 登录",
                                                   "descendants": {
                                                     "g94CyR": {
                                                       "icon": "key-round"
                                                     },
                                                     "xEZi3": {
-                                                      "content": "APIKEY 登录"
+                                                      "content": "API Key 登录"
                                                     }
                                                   }
                                                 },
@@ -92768,13 +92711,13 @@
                                                   "id": "eWeof",
                                                   "type": "ref",
                                                   "ref": "s2CZVU",
-                                                  "name": "按钮 · APIKEY 登录",
+                                                  "name": "按钮 · API Key 登录",
                                                   "descendants": {
                                                     "g94CyR": {
                                                       "icon": "key-round"
                                                     },
                                                     "xEZi3": {
-                                                      "content": "APIKEY 登录"
+                                                      "content": "API Key 登录"
                                                     }
                                                   }
                                                 },
@@ -92868,8 +92811,8 @@
                                           "descendants": {
                                             "c4kHX": {
                                               "icon": "circle-user-round",
-                                              "width": 15,
-                                              "height": 15
+                                              "width": 16,
+                                              "height": 16
                                             },
                                             "cru2C": {
                                               "content": "账号信息"
@@ -92888,8 +92831,8 @@
                                           "descendants": {
                                             "c4kHX": {
                                               "icon": "settings",
-                                              "width": 15,
-                                              "height": 15
+                                              "width": 16,
+                                              "height": 16
                                             },
                                             "cru2C": {
                                               "content": "设置"
@@ -92908,8 +92851,8 @@
                                           "descendants": {
                                             "c4kHX": {
                                               "icon": "sun",
-                                              "width": 15,
-                                              "height": 15
+                                              "width": 16,
+                                              "height": 16
                                             },
                                             "cru2C": {
                                               "content": "主题"
@@ -92931,8 +92874,8 @@
                                           "descendants": {
                                             "c4kHX": {
                                               "icon": "message-square-warning",
-                                              "width": 15,
-                                              "height": 15
+                                              "width": 16,
+                                              "height": 16
                                             },
                                             "cru2C": {
                                               "content": "反馈问题"
@@ -92973,8 +92916,8 @@
                                             "c4kHX": {
                                               "icon": "power",
                                               "fill": "$status-danger",
-                                              "width": 15,
-                                              "height": 15
+                                              "width": 16,
+                                              "height": 16
                                             },
                                             "cru2C": {
                                               "content": "退出 CST Pilot",
@@ -93243,13 +93186,13 @@
                                                   "id": "W685I3",
                                                   "type": "ref",
                                                   "ref": "s2CZVU",
-                                                  "name": "按钮 · APIKEY 登录",
+                                                  "name": "按钮 · API Key 登录",
                                                   "descendants": {
                                                     "g94CyR": {
                                                       "icon": "key-round"
                                                     },
                                                     "xEZi3": {
-                                                      "content": "APIKEY 登录"
+                                                      "content": "API Key 登录"
                                                     }
                                                   }
                                                 }
@@ -95998,7 +95941,7 @@
                                     {
                                       "type": "frame",
                                       "id": "L7KQf0",
-                                      "name": "APIKEY 登录按钮",
+                                      "name": "API Key 登录按钮",
                                       "width": "fill_container",
                                       "height": 36,
                                       "effect": {
@@ -96026,7 +95969,7 @@
                                         {
                                           "type": "icon",
                                           "id": "f74AjN",
-                                          "name": "APIKEY 登录按钮图标",
+                                          "name": "API Key 登录按钮图标",
                                           "width": 14,
                                           "height": 14,
                                           "library": "lucide",
@@ -96036,7 +95979,7 @@
                                         {
                                           "type": "frame",
                                           "id": "vVjbQ",
-                                          "name": "APIKEY 登录按钮文案对齐槽",
+                                          "name": "API Key 登录按钮文案对齐槽",
                                           "padding": [
                                             0,
                                             0,
@@ -96048,13 +95991,13 @@
                                             {
                                               "type": "text",
                                               "id": "EvuEn",
-                                              "name": "APIKEY 登录按钮文案",
+                                              "name": "API Key 登录按钮文案",
                                               "fill": "$text-primary",
                                               "fontFamily": "Source Han Sans CN",
                                               "fontSize": "$font-ui",
                                               "fontWeight": "500",
                                               "lineHeight": 1.4286,
-                                              "content": "APIKEY 登录"
+                                              "content": "API Key 登录"
                                             }
                                           ]
                                         }
@@ -114335,10 +114278,7 @@
                               "cornerRadius": "$radius-row",
                               "layout": "vertical",
                               "gap": 2,
-                              "padding": [
-                                8,
-                                14
-                              ],
+                              "padding": 12,
                               "clip": true,
                               "children": [
                                 {
@@ -114354,9 +114294,9 @@
                                       "name": "词元 1-1",
                                       "fill": "$text-muted",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "// 统计 C 盘可安全清理项与释放后可用率"
                                     }
                                   ]
@@ -114374,9 +114314,9 @@
                                       "name": "词元 2-1",
                                       "fill": "$accent-ink",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "const"
                                     },
                                     {
@@ -114385,9 +114325,9 @@
                                       "name": "词元 2-2",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": " totalGB "
                                     },
                                     {
@@ -114396,9 +114336,9 @@
                                       "name": "词元 2-3",
                                       "fill": "$text-secondary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "= "
                                     },
                                     {
@@ -114407,9 +114347,9 @@
                                       "name": "词元 2-4",
                                       "fill": "$status-success",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "953.9"
                                     },
                                     {
@@ -114418,9 +114358,9 @@
                                       "name": "词元 2-5",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": ", freeGB "
                                     },
                                     {
@@ -114429,9 +114369,9 @@
                                       "name": "词元 2-6",
                                       "fill": "$text-secondary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "= "
                                     },
                                     {
@@ -114440,9 +114380,9 @@
                                       "name": "词元 2-7",
                                       "fill": "$status-success",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "74.2"
                                     },
                                     {
@@ -114451,9 +114391,9 @@
                                       "name": "词元 2-8",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": ";"
                                     }
                                   ]
@@ -114471,9 +114411,9 @@
                                       "name": "词元 3-1",
                                       "fill": "$accent-ink",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "const"
                                     },
                                     {
@@ -114482,9 +114422,9 @@
                                       "name": "词元 3-2",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": " items "
                                     },
                                     {
@@ -114493,9 +114433,9 @@
                                       "name": "词元 3-3",
                                       "fill": "$text-secondary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "= ["
                                     },
                                     {
@@ -114504,9 +114444,9 @@
                                       "name": "词元 3-4",
                                       "fill": "$status-success",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "25.4"
                                     },
                                     {
@@ -114515,9 +114455,9 @@
                                       "name": "词元 3-5",
                                       "fill": "$text-secondary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": ", "
                                     },
                                     {
@@ -114526,9 +114466,9 @@
                                       "name": "词元 3-6",
                                       "fill": "$status-success",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "18.2"
                                     },
                                     {
@@ -114537,9 +114477,9 @@
                                       "name": "词元 3-7",
                                       "fill": "$text-secondary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "];"
                                     }
                                   ]
@@ -114557,9 +114497,9 @@
                                       "name": "词元 4-1",
                                       "fill": "$accent-ink",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "const"
                                     },
                                     {
@@ -114568,9 +114508,9 @@
                                       "name": "词元 4-2",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": " sum "
                                     },
                                     {
@@ -114579,9 +114519,9 @@
                                       "name": "词元 4-3",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "= items.reduce((a, b) => a + b, "
                                     },
                                     {
@@ -114590,9 +114530,9 @@
                                       "name": "词元 4-4",
                                       "fill": "$status-success",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "0"
                                     },
                                     {
@@ -114601,9 +114541,9 @@
                                       "name": "词元 4-5",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": ");"
                                     }
                                   ]
@@ -114621,9 +114561,9 @@
                                       "name": "词元 5-1",
                                       "fill": "$accent-ink",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "const"
                                     },
                                     {
@@ -114632,9 +114572,9 @@
                                       "name": "词元 5-2",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": " pct "
                                     },
                                     {
@@ -114643,9 +114583,9 @@
                                       "name": "词元 5-3",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "= ((freeGB + sum) / totalGB "
                                     },
                                     {
@@ -114654,9 +114594,9 @@
                                       "name": "词元 5-4",
                                       "fill": "$status-success",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "* 100"
                                     },
                                     {
@@ -114665,9 +114605,9 @@
                                       "name": "词元 5-5",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": ").toFixed("
                                     },
                                     {
@@ -114676,9 +114616,9 @@
                                       "name": "词元 5-6",
                                       "fill": "$status-success",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "1"
                                     },
                                     {
@@ -114687,9 +114627,9 @@
                                       "name": "词元 5-7",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": ");"
                                     }
                                   ]
@@ -114707,9 +114647,9 @@
                                       "name": "词元 6-1",
                                       "fill": "$accent-ink",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "return"
                                     },
                                     {
@@ -114718,9 +114658,9 @@
                                       "name": "词元 6-2",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": " "
                                     },
                                     {
@@ -114729,9 +114669,9 @@
                                       "name": "词元 6-3",
                                       "fill": "$status-success",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "`可释放 ${sum.toFixed(1)} GB · 释放后可用率 ${pct}%`"
                                     },
                                     {
@@ -114740,9 +114680,9 @@
                                       "name": "词元 6-4",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": ";"
                                     }
                                   ]
@@ -115052,10 +114992,7 @@
                               "cornerRadius": "$radius-row",
                               "layout": "vertical",
                               "gap": 2,
-                              "padding": [
-                                8,
-                                14
-                              ],
+                              "padding": 12,
                               "clip": true,
                               "children": [
                                 {
@@ -115071,9 +115008,9 @@
                                       "name": "词元 1-1",
                                       "fill": "$text-muted",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "// 第 2 次脚本：继续读取蓝屏截图并复核安全日志"
                                     }
                                   ]
@@ -115091,9 +115028,9 @@
                                       "name": "词元 2-1",
                                       "fill": "$accent-ink",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "const"
                                     },
                                     {
@@ -115102,9 +115039,9 @@
                                       "name": "词元 2-2",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": " shot "
                                     },
                                     {
@@ -115113,9 +115050,9 @@
                                       "name": "词元 2-3",
                                       "fill": "$text-secondary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "= "
                                     },
                                     {
@@ -115124,9 +115061,9 @@
                                       "name": "词元 2-4",
                                       "fill": "$accent-ink",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "await"
                                     },
                                     {
@@ -115135,9 +115072,9 @@
                                       "name": "词元 2-5",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": " tools.read({ path: "
                                     },
                                     {
@@ -115146,9 +115083,9 @@
                                       "name": "词元 2-6",
                                       "fill": "$status-success",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "\"C:\\\\Users\\\\Owner\\\\Pictures\\\\BSOD_20261116.png\""
                                     },
                                     {
@@ -115157,9 +115094,9 @@
                                       "name": "词元 2-7",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": " });"
                                     }
                                   ]
@@ -115177,9 +115114,9 @@
                                       "name": "词元 3-1",
                                       "fill": "$accent-ink",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "const"
                                     },
                                     {
@@ -115188,9 +115125,9 @@
                                       "name": "词元 3-2",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": " sec "
                                     },
                                     {
@@ -115199,9 +115136,9 @@
                                       "name": "词元 3-3",
                                       "fill": "$text-secondary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "= "
                                     },
                                     {
@@ -115210,9 +115147,9 @@
                                       "name": "词元 3-4",
                                       "fill": "$accent-ink",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "await"
                                     },
                                     {
@@ -115221,9 +115158,9 @@
                                       "name": "词元 3-5",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": " tools.read({ path: "
                                     },
                                     {
@@ -115232,9 +115169,9 @@
                                       "name": "词元 3-6",
                                       "fill": "$status-success",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "\"C:\\\\Windows\\\\System32\\\\winevt\\\\Logs\\\\Security.evtx\""
                                     },
                                     {
@@ -115243,9 +115180,9 @@
                                       "name": "词元 3-7",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": " });"
                                     }
                                   ]
@@ -115263,9 +115200,9 @@
                                       "name": "词元 4-1",
                                       "fill": "$accent-ink",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "const"
                                     },
                                     {
@@ -115274,9 +115211,9 @@
                                       "name": "词元 4-2",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": " dk "
                                     },
                                     {
@@ -115285,9 +115222,9 @@
                                       "name": "词元 4-3",
                                       "fill": "$text-secondary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "= "
                                     },
                                     {
@@ -115296,9 +115233,9 @@
                                       "name": "词元 4-4",
                                       "fill": "$accent-ink",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "await"
                                     },
                                     {
@@ -115307,9 +115244,9 @@
                                       "name": "词元 4-5",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": " tools.disk({ scope: "
                                     },
                                     {
@@ -115318,9 +115255,9 @@
                                       "name": "词元 4-6",
                                       "fill": "$status-success",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "\"usage\""
                                     },
                                     {
@@ -115329,9 +115266,9 @@
                                       "name": "词元 4-7",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": ", drive: "
                                     },
                                     {
@@ -115340,9 +115277,9 @@
                                       "name": "词元 4-8",
                                       "fill": "$status-success",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "\"C:\""
                                     },
                                     {
@@ -115351,9 +115288,9 @@
                                       "name": "词元 4-9",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": " });"
                                     }
                                   ]
@@ -116282,10 +116219,7 @@
                               "cornerRadius": "$radius-row",
                               "layout": "vertical",
                               "gap": 2,
-                              "padding": [
-                                8,
-                                14
-                              ],
+                              "padding": 12,
                               "clip": true,
                               "children": [
                                 {
@@ -116301,9 +116235,9 @@
                                       "name": "词元 1-1",
                                       "fill": "$text-muted",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "// 统计 C 盘可安全清理项与释放后可用率"
                                     }
                                   ]
@@ -116321,9 +116255,9 @@
                                       "name": "词元 2-1",
                                       "fill": "$accent-ink",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "const"
                                     },
                                     {
@@ -116332,9 +116266,9 @@
                                       "name": "词元 2-2",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": " totalGB "
                                     },
                                     {
@@ -116343,9 +116277,9 @@
                                       "name": "词元 2-3",
                                       "fill": "$text-secondary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "= "
                                     },
                                     {
@@ -116354,9 +116288,9 @@
                                       "name": "词元 2-4",
                                       "fill": "$status-success",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "953.9"
                                     },
                                     {
@@ -116365,9 +116299,9 @@
                                       "name": "词元 2-5",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": ", freeGB "
                                     },
                                     {
@@ -116376,9 +116310,9 @@
                                       "name": "词元 2-6",
                                       "fill": "$text-secondary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "= "
                                     },
                                     {
@@ -116387,9 +116321,9 @@
                                       "name": "词元 2-7",
                                       "fill": "$status-success",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "74.2"
                                     },
                                     {
@@ -116398,9 +116332,9 @@
                                       "name": "词元 2-8",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": ";"
                                     }
                                   ]
@@ -116418,9 +116352,9 @@
                                       "name": "词元 3-1",
                                       "fill": "$accent-ink",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "const"
                                     },
                                     {
@@ -116429,9 +116363,9 @@
                                       "name": "词元 3-2",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": " items "
                                     },
                                     {
@@ -116440,9 +116374,9 @@
                                       "name": "词元 3-3",
                                       "fill": "$text-secondary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "= ["
                                     },
                                     {
@@ -116451,9 +116385,9 @@
                                       "name": "词元 3-4",
                                       "fill": "$status-success",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "25.4"
                                     },
                                     {
@@ -116462,9 +116396,9 @@
                                       "name": "词元 3-5",
                                       "fill": "$text-secondary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": ", "
                                     },
                                     {
@@ -116473,9 +116407,9 @@
                                       "name": "词元 3-6",
                                       "fill": "$status-success",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "18.2"
                                     },
                                     {
@@ -116484,9 +116418,9 @@
                                       "name": "词元 3-7",
                                       "fill": "$text-secondary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "];"
                                     }
                                   ]
@@ -116504,9 +116438,9 @@
                                       "name": "词元 4-1",
                                       "fill": "$accent-ink",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "const"
                                     },
                                     {
@@ -116515,9 +116449,9 @@
                                       "name": "词元 4-2",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": " sum "
                                     },
                                     {
@@ -116526,9 +116460,9 @@
                                       "name": "词元 4-3",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "= items.reduce((a, b) => a + b, "
                                     },
                                     {
@@ -116537,9 +116471,9 @@
                                       "name": "词元 4-4",
                                       "fill": "$status-success",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "0"
                                     },
                                     {
@@ -116548,9 +116482,9 @@
                                       "name": "词元 4-5",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": ");"
                                     }
                                   ]
@@ -116568,9 +116502,9 @@
                                       "name": "词元 5-1",
                                       "fill": "$accent-ink",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "const"
                                     },
                                     {
@@ -116579,9 +116513,9 @@
                                       "name": "词元 5-2",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": " pct "
                                     },
                                     {
@@ -116590,9 +116524,9 @@
                                       "name": "词元 5-3",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "= ((freeGB + sum) / totalGB "
                                     },
                                     {
@@ -116601,9 +116535,9 @@
                                       "name": "词元 5-4",
                                       "fill": "$status-success",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "* 100"
                                     },
                                     {
@@ -116612,9 +116546,9 @@
                                       "name": "词元 5-5",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": ").toFixed("
                                     },
                                     {
@@ -116623,9 +116557,9 @@
                                       "name": "词元 5-6",
                                       "fill": "$status-success",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "1"
                                     },
                                     {
@@ -116634,9 +116568,9 @@
                                       "name": "词元 5-7",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": ");"
                                     }
                                   ]
@@ -116654,9 +116588,9 @@
                                       "name": "词元 6-1",
                                       "fill": "$accent-ink",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "return"
                                     },
                                     {
@@ -116665,9 +116599,9 @@
                                       "name": "词元 6-2",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": " "
                                     },
                                     {
@@ -116676,9 +116610,9 @@
                                       "name": "词元 6-3",
                                       "fill": "$status-success",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "`可释放 ${sum.toFixed(1)} GB · 释放后可用率 ${pct}%`"
                                     },
                                     {
@@ -116687,9 +116621,9 @@
                                       "name": "词元 6-4",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": ";"
                                     }
                                   ]
@@ -116999,10 +116933,7 @@
                               "cornerRadius": "$radius-row",
                               "layout": "vertical",
                               "gap": 2,
-                              "padding": [
-                                8,
-                                14
-                              ],
+                              "padding": 12,
                               "clip": true,
                               "children": [
                                 {
@@ -117018,9 +116949,9 @@
                                       "name": "词元 1-1",
                                       "fill": "$text-muted",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "// 第 2 次脚本：继续读取蓝屏截图并复核安全日志"
                                     }
                                   ]
@@ -117038,9 +116969,9 @@
                                       "name": "词元 2-1",
                                       "fill": "$accent-ink",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "const"
                                     },
                                     {
@@ -117049,9 +116980,9 @@
                                       "name": "词元 2-2",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": " shot "
                                     },
                                     {
@@ -117060,9 +116991,9 @@
                                       "name": "词元 2-3",
                                       "fill": "$text-secondary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "= "
                                     },
                                     {
@@ -117071,9 +117002,9 @@
                                       "name": "词元 2-4",
                                       "fill": "$accent-ink",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "await"
                                     },
                                     {
@@ -117082,9 +117013,9 @@
                                       "name": "词元 2-5",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": " tools.read({ path: "
                                     },
                                     {
@@ -117093,9 +117024,9 @@
                                       "name": "词元 2-6",
                                       "fill": "$status-success",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "\"C:\\\\Users\\\\Owner\\\\Pictures\\\\BSOD_20261116.png\""
                                     },
                                     {
@@ -117104,9 +117035,9 @@
                                       "name": "词元 2-7",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": " });"
                                     }
                                   ]
@@ -117124,9 +117055,9 @@
                                       "name": "词元 3-1",
                                       "fill": "$accent-ink",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "const"
                                     },
                                     {
@@ -117135,9 +117066,9 @@
                                       "name": "词元 3-2",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": " sec "
                                     },
                                     {
@@ -117146,9 +117077,9 @@
                                       "name": "词元 3-3",
                                       "fill": "$text-secondary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "= "
                                     },
                                     {
@@ -117157,9 +117088,9 @@
                                       "name": "词元 3-4",
                                       "fill": "$accent-ink",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "await"
                                     },
                                     {
@@ -117168,9 +117099,9 @@
                                       "name": "词元 3-5",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": " tools.read({ path: "
                                     },
                                     {
@@ -117179,9 +117110,9 @@
                                       "name": "词元 3-6",
                                       "fill": "$status-success",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "\"C:\\\\Windows\\\\System32\\\\winevt\\\\Logs\\\\Security.evtx\""
                                     },
                                     {
@@ -117190,9 +117121,9 @@
                                       "name": "词元 3-7",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": " });"
                                     }
                                   ]
@@ -117210,9 +117141,9 @@
                                       "name": "词元 4-1",
                                       "fill": "$accent-ink",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "const"
                                     },
                                     {
@@ -117221,9 +117152,9 @@
                                       "name": "词元 4-2",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": " dk "
                                     },
                                     {
@@ -117232,9 +117163,9 @@
                                       "name": "词元 4-3",
                                       "fill": "$text-secondary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "= "
                                     },
                                     {
@@ -117243,9 +117174,9 @@
                                       "name": "词元 4-4",
                                       "fill": "$accent-ink",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "await"
                                     },
                                     {
@@ -117254,9 +117185,9 @@
                                       "name": "词元 4-5",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": " tools.disk({ scope: "
                                     },
                                     {
@@ -117265,9 +117196,9 @@
                                       "name": "词元 4-6",
                                       "fill": "$status-success",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "\"usage\""
                                     },
                                     {
@@ -117276,9 +117207,9 @@
                                       "name": "词元 4-7",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": ", drive: "
                                     },
                                     {
@@ -117287,9 +117218,9 @@
                                       "name": "词元 4-8",
                                       "fill": "$status-success",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": "\"C:\""
                                     },
                                     {
@@ -117298,9 +117229,9 @@
                                       "name": "词元 4-9",
                                       "fill": "$text-primary",
                                       "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
-                                      "fontSize": 14,
+                                      "fontSize": "$font-caption",
                                       "fontWeight": "normal",
-                                      "lineHeight": 1.615,
+                                      "lineHeight": 1.5,
                                       "content": " });"
                                     }
                                   ]
