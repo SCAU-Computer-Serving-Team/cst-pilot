@@ -280,13 +280,13 @@ async fn web_auto_naming_and_manage_mode_alignment() {
             .eval_json("document.querySelector('.session-list-content [data-session-id]').getBoundingClientRect().top")
             .await
             .unwrap();
-        click_text(&page, ".session-list-toolbar button", "管理").await;
+        click_text(&page, ".session-list-header-actions button", "管理").await;
         page.wait_for_text("已选择 0 个").await.unwrap();
         let layout_check: serde_json::Value = page
             .eval_json(
                 r#"(() => {
                     const rowTop = document.querySelector('.session-list-content [data-session-id]').getBoundingClientRect().top;
-                    const btns = [...document.querySelectorAll('.session-list-toolbar button')];
+                    const btns = [...document.querySelectorAll('.session-list-header-actions button')];
                     const delBtn = btns.find(b => b.textContent?.trim() === '删除');
                     const doneBtn = btns.find(b => b.textContent?.trim() === '完成');
                     return {
@@ -308,8 +308,8 @@ async fn web_auto_naming_and_manage_mode_alignment() {
             "完成 button must be right of 删除 button: {layout_check}"
         );
 
-        // Select all (2 sessions) and trigger batch right-click AI 重命名 -> 1 succeeds, 1 fails -> summary modal
-        click_text(&page, ".session-list-toolbar button", "全选").await;
+        // Select all (2 sessions) and trigger batch right-click AI 重命名 -> 1 succeeds, 1 fails -> non-blocking X2gAh toast
+        click_text(&page, ".session-list-header-actions button", "全选").await;
         page.wait_for_text("已选择 2 个").await.unwrap();
         page.eval_json::<serde_json::Value>(
             "document.querySelector('.session-list-content [data-session-id]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 300, clientY: 220 }))",
@@ -319,8 +319,15 @@ async fn web_auto_naming_and_manage_mode_alignment() {
         page.wait_for_text("AI 重命名").await.unwrap();
         click_text(&page, "[role='menu'] button", "AI 重命名").await;
         page.wait_for_text("批量新标题一").await.unwrap();
-        page.wait_for_text("知道了").await.unwrap();
-        click_text(&page, "dialog[open] button", "知道了").await;
+        page.wait_for_selector(".notification[data-kind='danger']")
+            .await
+            .unwrap();
+        page.wait_for_text("已完成 1 个会话，1 个失败").await.unwrap();
+        let modal_count: u64 = page
+            .eval_json("document.querySelectorAll('dialog[open], .tier-3-dialog').length")
+            .await
+            .unwrap();
+        assert_eq!(modal_count, 0, "AI 重命名失败应使用顶部气泡，不得弹出阻断模态框");
 
         browser.step("Settings -> 常规 persists distinct 自动命名模型 override across reload");
         navigate(&page, server, "/settings/general").await;
