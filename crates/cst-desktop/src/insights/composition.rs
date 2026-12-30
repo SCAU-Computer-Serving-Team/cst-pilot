@@ -18,7 +18,7 @@ use super::widgets::{
     HoverKeyAction, SegStripPart, fold_toggle_row, kpi_vdiv, linked_row_opacity, mini_ratio_bar,
     segmented_strip, stagger_band,
 };
-use crate::theme::{DesktopPalette, apply_scale, cjk_inline_label, scale, space};
+use crate::theme::{DesktopPalette, apply_scale, cjk_inline_label, icon, layout, scale, space};
 
 impl InsightsView {
     #[allow(clippy::too_many_arguments)]
@@ -196,7 +196,7 @@ impl InsightsView {
             .gap(space::COMPONENT)
             .child(
                 div().h(px(28.0)).flex().items_center().child(
-                    apply_scale(div(), scale::TITLE)
+                    apply_scale(div(), scale::BODY_SEMIBOLD)
                         .text_color(palette.text_primary)
                         .child("Token 构成"),
                 ),
@@ -407,7 +407,7 @@ impl InsightsView {
                     .items_end()
                     .justify_between()
                     .child(
-                        apply_scale(div(), scale::TITLE)
+                        apply_scale(div(), scale::BODY_SEMIBOLD)
                             .text_color(palette.text_primary)
                             .child("耗时分布"),
                     )
@@ -444,16 +444,16 @@ impl InsightsView {
             cx,
         ));
 
-        // 2. yYTf7 工具调用与耗时（精准 864px 8 列无框平铺表：不拆分 scope、无行下划线，仅保留表头细线）
+        // 2. yYTf7 工具调用与耗时（816px 8 列无框平铺表：不拆分 scope、无行下划线，仅保留表头细线）
         let tool_head = div().flex().items_center().justify_between().child(
-            apply_scale(div(), scale::TITLE)
+            apply_scale(div(), scale::BODY_SEMIBOLD)
                 .text_color(palette.text_primary)
                 .child("工具调用与耗时"),
         );
 
         let mut tool_table = div()
             .w_full()
-            .min_w(px(864.0))
+            .min_w(layout::CENTER_COLUMN_MAX_WIDTH)
             .flex()
             .flex_col()
             .child(
@@ -466,7 +466,7 @@ impl InsightsView {
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(272.0))
+                            .min_w(px(224.0))
                             .pr(space::INLINE)
                             .child("工具"),
                     )
@@ -589,7 +589,7 @@ impl InsightsView {
                         .child(
                             div()
                                 .flex_1()
-                                .min_w(px(272.0))
+                                .min_w(px(224.0))
                                 .pr(space::INLINE)
                                 .flex()
                                 .flex_col()
@@ -603,7 +603,7 @@ impl InsightsView {
                                 )
                                 .child(mini_ratio_bar(
                                     format!("ci-tbar-{}", t.name),
-                                    px(196.0),
+                                    px(168.0),
                                     ratio,
                                     palette.accent_solid,
                                     palette,
@@ -722,7 +722,7 @@ impl InsightsView {
                     .child(
                         apply_scale(div(), scale::UI_MEDIUM)
                             .flex_1()
-                            .min_w(px(272.0))
+                            .min_w(px(224.0))
                             .pr(space::INLINE)
                             .text_color(palette.text_primary)
                             .child(SharedString::from(format!(
@@ -850,7 +850,7 @@ impl InsightsView {
             .flex_col()
             .gap(space::COMPONENT)
             .child(
-                apply_scale(div(), scale::TITLE)
+                apply_scale(div(), scale::BODY_SEMIBOLD)
                     .text_color(palette.text_primary)
                     .child("codemode 嵌套子调用"),
             );
@@ -930,7 +930,7 @@ impl InsightsView {
             .justify_between()
             .gap(space::INLINE)
             .child(
-                apply_scale(div(), scale::TITLE)
+                apply_scale(div(), scale::BODY_SEMIBOLD)
                     .text_color(palette.text_primary)
                     .child("Runbook 执行"),
             )
@@ -955,7 +955,7 @@ impl InsightsView {
                         .child(cjk_inline_label(more_label))
                         .child(
                             Icon::new(IconName::ArrowRight)
-                                .size(px(12.0))
+                                .size(icon::XS)
                                 .text_color(palette.accent_ink),
                         ),
                 )
@@ -1059,7 +1059,7 @@ impl InsightsView {
             .flex_col()
             .gap(px(10.0))
             .child(
-                apply_scale(div(), scale::TITLE)
+                apply_scale(div(), scale::BODY_SEMIBOLD)
                     .text_color(palette.text_primary)
                     .child("技能加载"),
             )
@@ -1219,10 +1219,7 @@ impl InsightsView {
                         .child(label),
                 )
                 .child(
-                    div()
-                        .text_size(px(20.0))
-                        .line_height(px(24.0))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                    apply_scale(div(), scale::TITLE)
                         .text_color(if accent && count > 0 {
                             palette.accent_ink
                         } else {
@@ -1246,7 +1243,7 @@ impl InsightsView {
             .flex_col()
             .gap(px(14.0))
             .child(
-                apply_scale(div(), scale::TITLE)
+                apply_scale(div(), scale::BODY_SEMIBOLD)
                     .text_color(palette.text_primary)
                     .child("上下文压缩与分支"),
             )

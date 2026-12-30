@@ -1925,11 +1925,9 @@ impl Render for ExportView {
                             ),
                         )
                         .child(
-                            div()
+                            apply_scale(div(), scale::CAPTION)
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(scale::CAPTION.font_size)
-                                .line_height(px(17.0))
                                 .text_color(palette.status_danger)
                                 .child(SharedString::from(formatted)),
                         )

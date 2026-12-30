@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::accessibility::A11yElementExt as _;
 use crate::theme::{
-    DesktopPalette, apply_scale, cjk_inline_label, height, motion, radius, scale, space,
+    DesktopPalette, apply_scale, cjk_inline_label, height, icon, motion, radius, scale, space,
 };
 use crate::tools::{
     render_selectable_tool_notice_line, render_special_details_section, selectable_tool_text,
@@ -205,7 +205,14 @@ pub fn render_bitlocker_card<V: 'static>(
             || (props.status == SpecialStatus::Success && props.volumes.is_empty()));
 
     let (status_label, status_color, status_text_color, status_icon) = if has_pending_ui {
-        if props
+        if pending_expired {
+            (
+                "已过期",
+                palette.status_warning,
+                palette.status_warning,
+                IconName::Clock3,
+            )
+        } else if props
             .pending
             .as_ref()
             .is_some_and(|p| p.kind == BitLockerRequestKind::Password)
@@ -243,16 +250,16 @@ pub fn render_bitlocker_card<V: 'static>(
                 if props.volumes.iter().any(|v| v.conversion_code == Some(3)) {
                     (
                         "解密中",
-                        palette.status_success,
+                        palette.accent_ink,
                         palette.text_secondary,
-                        IconName::CircleCheck,
+                        IconName::LoaderCircle,
                     )
                 } else if props.volumes.iter().any(|v| v.conversion_code == Some(2)) {
                     (
                         "加密中",
-                        palette.status_success,
+                        palette.accent_ink,
                         palette.text_secondary,
-                        IconName::CircleCheck,
+                        IconName::LoaderCircle,
                     )
                 } else {
                     (
@@ -387,7 +394,7 @@ pub fn render_bitlocker_card<V: 'static>(
                         .min_w_0()
                         .child(
                             Icon::new(header_icon)
-                                .size(px(18.0))
+                                .size(icon::LG)
                                 .text_color(palette.text_primary),
                         )
                         .child(
@@ -504,7 +511,7 @@ pub fn render_bitlocker_card<V: 'static>(
 
             card = card
                 .child(secret_entity)
-                // `32px` Action bar (`h1sNW`): left `[主按钮 (px: 16px, accent_solid, "解锁")] + [次按钮 (px: 12px, border_strong, "取消")]` | right `剩余 MM:SS`
+                // `32px` Action bar (`h1sNW`): left `[次按钮 (px: 12px, border_strong, "取消")] + [主按钮 (px: 16px, accent_solid, "解锁")]` | right `剩余 MM:SS`
                 .child(
                     div()
                         .w_full()
@@ -519,44 +526,6 @@ pub fn render_bitlocker_card<V: 'static>(
                                 .items_center()
                                 .gap(space::INLINE)
                                 .opacity(if pending_expired { 0.45 } else { 1.0 })
-                                .child(
-                                    apply_scale(div(), scale::UI_MEDIUM)
-                                        .id(SharedString::from(format!(
-                                            "bitlocker-unlock-submit-btn-{}",
-                                            props.call_id
-                                        )))
-                                        .test_support()
-                                        .a11y_button(
-                                            SharedString::from(format!(
-                                                "bitlocker-submit-btn-{}",
-                                                props.call_id
-                                            )),
-                                            "解锁",
-                                        )
-                                        .h(height::CONTROL)
-                                        .px(space::SECTION)
-                                        .rounded(radius::CONTROL)
-                                        .bg(palette.accent_solid)
-                                        .text_color(palette.text_on_accent)
-                                        .flex()
-                                        .items_center()
-                                        .hover(move |s| {
-                                            if pending_expired {
-                                                s
-                                            } else {
-                                                s.bg(palette.accent_hover)
-                                            }
-                                        })
-                                        .on_click(cx.listener(move |_, _, _, cx| {
-                                            if pending_expired {
-                                                return;
-                                            }
-                                            si_submit.update(cx, |_, cx| {
-                                                cx.emit(SecretInputEvent::SubmitRequested);
-                                            });
-                                        }))
-                                        .child(cjk_inline_label("解锁")),
-                                )
                                 .child(
                                     apply_scale(div(), scale::UI)
                                         .id(SharedString::from(format!(
@@ -596,6 +565,44 @@ pub fn render_bitlocker_card<V: 'static>(
                                             });
                                         }))
                                         .child(cjk_inline_label("取消")),
+                                )
+                                .child(
+                                    apply_scale(div(), scale::UI_MEDIUM)
+                                        .id(SharedString::from(format!(
+                                            "bitlocker-unlock-submit-btn-{}",
+                                            props.call_id
+                                        )))
+                                        .test_support()
+                                        .a11y_button(
+                                            SharedString::from(format!(
+                                                "bitlocker-submit-btn-{}",
+                                                props.call_id
+                                            )),
+                                            "解锁",
+                                        )
+                                        .h(height::CONTROL)
+                                        .px(space::SECTION)
+                                        .rounded(radius::CONTROL)
+                                        .bg(palette.accent_solid)
+                                        .text_color(palette.text_on_accent)
+                                        .flex()
+                                        .items_center()
+                                        .hover(move |s| {
+                                            if pending_expired {
+                                                s
+                                            } else {
+                                                s.bg(palette.accent_hover)
+                                            }
+                                        })
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            if pending_expired {
+                                                return;
+                                            }
+                                            si_submit.update(cx, |_, cx| {
+                                                cx.emit(SecretInputEvent::SubmitRequested);
+                                            });
+                                        }))
+                                        .child(cjk_inline_label("解锁")),
                                 ),
                         )
                         .children(countdown_el),
@@ -726,92 +733,6 @@ pub fn render_bitlocker_card<V: 'static>(
                             .items_center()
                             .gap(space::INLINE)
                             .child(
-                                apply_scale(div(), scale::UI_MEDIUM)
-                                    .id(SharedString::from(format!(
-                                        "bitlocker-confirm-btn-{}",
-                                        props.call_id
-                                    )))
-                                    .test_support()
-                                    .a11y_button(
-                                        SharedString::from(format!(
-                                            "bitlocker-confirm-btn-{}",
-                                            props.call_id
-                                        )),
-                                        if is_decrypt {
-                                            "确认关闭加密"
-                                        } else {
-                                            "确认解锁"
-                                        },
-                                    )
-                                    .h(height::CONTROL)
-                                    .px(space::SECTION)
-                                    .rounded(radius::CONTROL)
-                                    .bg(if is_decrypt {
-                                        palette.status_danger_solid
-                                    } else {
-                                        palette.accent_solid
-                                    })
-                                    .text_color(palette.text_on_accent)
-                                    .opacity(if action_disabled { 0.45 } else { 1.0 })
-                                    .flex()
-                                    .items_center()
-                                    .hover(move |s| {
-                                        s.bg(if is_decrypt {
-                                            palette.status_danger_hover
-                                        } else {
-                                            palette.accent_hover
-                                        })
-                                    })
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        if pending_expired {
-                                            return;
-                                        }
-                                        let already_busy = guard_confirm.update(cx, |g, _| {
-                                            if g.in_flight_request.as_deref()
-                                                == Some(rid_confirm.as_str())
-                                            {
-                                                true
-                                            } else {
-                                                g.in_flight_request = Some(rid_confirm.clone());
-                                                false
-                                            }
-                                        });
-                                        if already_busy {
-                                            return;
-                                        }
-                                        cx.notify();
-                                        let c = client_confirm.clone();
-                                        let s_id = sid_confirm.clone();
-                                        let r_id = rid_confirm.clone();
-                                        let e_cb = err_confirm_cb.clone();
-                                        let guard = guard_confirm.clone();
-                                        cx.spawn(async move |weak, cx| {
-                                            if let Err(err) = c
-                                                .respond_bitlocker_confirm(s_id, r_id.clone(), true)
-                                                .await
-                                            {
-                                                let _ = weak.update(cx, |_, cx| {
-                                                    guard.update(cx, |g, _| {
-                                                        if g.in_flight_request.as_deref()
-                                                            == Some(r_id.as_str())
-                                                        {
-                                                            g.in_flight_request = None;
-                                                        }
-                                                    });
-                                                    e_cb(err.to_string(), cx);
-                                                    cx.notify();
-                                                });
-                                            }
-                                        })
-                                        .detach();
-                                    }))
-                                    .child(cjk_inline_label(if is_decrypt {
-                                        "确认关闭加密"
-                                    } else {
-                                        "确认解锁"
-                                    })),
-                            )
-                            .child(
                                 apply_scale(div(), scale::UI)
                                     .id(SharedString::from(format!(
                                         "bitlocker-cancel-btn-{}",
@@ -885,6 +806,94 @@ pub fn render_bitlocker_card<V: 'static>(
                                         .detach();
                                     }))
                                     .child(cjk_inline_label("取消")),
+                            )
+                            .child(
+                                apply_scale(div(), scale::UI_MEDIUM)
+                                    .id(SharedString::from(format!(
+                                        "bitlocker-confirm-btn-{}",
+                                        props.call_id
+                                    )))
+                                    .test_support()
+                                    .a11y_button(
+                                        SharedString::from(format!(
+                                            "bitlocker-confirm-btn-{}",
+                                            props.call_id
+                                        )),
+                                        if is_decrypt {
+                                            "确认关闭加密"
+                                        } else {
+                                            "确认解锁"
+                                        },
+                                    )
+                                    .h(height::CONTROL)
+                                    .px(space::SECTION)
+                                    .rounded(radius::CONTROL)
+                                    .bg(if is_decrypt {
+                                        palette.status_danger_solid
+                                    } else {
+                                        palette.accent_solid
+                                    })
+                                    .text_color(palette.text_on_accent)
+                                    .opacity(if action_disabled { 0.45 } else { 1.0 })
+                                    .flex()
+                                    .items_center()
+                                    .hover(move |s| {
+                                        if action_disabled {
+                                            s
+                                        } else if is_decrypt {
+                                            s.bg(palette.status_danger_hover)
+                                        } else {
+                                            s.bg(palette.accent_hover)
+                                        }
+                                    })
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        if pending_expired {
+                                            return;
+                                        }
+                                        let already_busy = guard_confirm.update(cx, |g, _| {
+                                            if g.in_flight_request.as_deref()
+                                                == Some(rid_confirm.as_str())
+                                            {
+                                                true
+                                            } else {
+                                                g.in_flight_request = Some(rid_confirm.clone());
+                                                false
+                                            }
+                                        });
+                                        if already_busy {
+                                            return;
+                                        }
+                                        cx.notify();
+                                        let c = client_confirm.clone();
+                                        let s_id = sid_confirm.clone();
+                                        let r_id = rid_confirm.clone();
+                                        let e_cb = err_confirm_cb.clone();
+                                        let guard = guard_confirm.clone();
+                                        cx.spawn(async move |weak, cx| {
+                                            if let Err(err) = c
+                                                .respond_bitlocker_confirm(s_id, r_id.clone(), true)
+                                                .await
+                                            {
+                                                let _ = weak.update(cx, |_, cx| {
+                                                    guard.update(cx, |g, _| {
+                                                        if g.in_flight_request.as_deref()
+                                                            == Some(r_id.as_str())
+                                                        {
+                                                            g.in_flight_request = None;
+                                                        }
+                                                    });
+                                                    e_cb(err.to_string(), cx);
+                                                    cx.notify();
+                                                });
+                                            }
+                                        })
+                                        .detach();
+                                    }))
+                                    .child(cjk_inline_label(if is_decrypt {
+                                        "确认关闭加密"
+                                    } else {
+                                        "确认解锁"
+                                    })),
                             ),
                     )
                     .children(countdown_el),

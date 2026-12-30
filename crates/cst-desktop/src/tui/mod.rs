@@ -1930,7 +1930,7 @@ impl TuiView {
                             };
                             let _ = weak.update(cx, |_, cx| {
                                 cx.emit(TuiViewEvent::TopNotice(format!(
-                                    "已打开内置Pwsh7 终端（{priv_label}）。"
+                                    "已打开内置 Pwsh 7 终端（{priv_label}）。"
                                 )));
                             });
                         }

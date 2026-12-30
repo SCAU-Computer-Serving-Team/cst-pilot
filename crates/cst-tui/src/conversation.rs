@@ -1416,7 +1416,7 @@ fn render_active_compacting_fold(
         inset,
         palette,
         &[(
-            "Running · 正在将较早对话整理为摘要…".to_owned(),
+            "运行中 · 正在将较早对话整理为摘要…".to_owned(),
             Style::default().fg(palette.text_secondary.to_ratatui()),
         )],
         lines,
@@ -1536,7 +1536,7 @@ fn render_compaction_summary_fold(
         inset,
         palette,
         &[(
-            "Done · 较早对话已整理为摘要".to_owned(),
+            "已完成 · 较早对话已整理为摘要".to_owned(),
             Style::default().fg(palette.text_secondary.to_ratatui()),
         )],
         lines,
@@ -1657,17 +1657,17 @@ fn render_flat_tool_entry(
     });
     let (status_glyph, status_color, status_label) =
         if pending_bitlocker.is_some() && result.is_none() {
-            ("●", palette.accent_ink, "Pending")
+            ("●", palette.accent_ink, "待确认")
         } else {
             match (&card, result) {
                 (Some(c), _) => match c.status {
-                    CardStatus::Success => (icons::COD_CHECK, palette.status_success, "Done"),
-                    CardStatus::Degraded => (icons::COD_WARN, palette.status_warning, "Degraded"),
-                    CardStatus::Error => (icons::COD_CLOSE, palette.status_danger, "Error"),
+                    CardStatus::Success => (icons::COD_CHECK, palette.status_success, "已完成"),
+                    CardStatus::Degraded => (icons::COD_WARN, palette.status_warning, "已降级"),
+                    CardStatus::Error => (icons::COD_CLOSE, palette.status_danger, "失败"),
                 },
-                (None, Some(r)) if r.is_error => (icons::COD_CLOSE, palette.status_danger, "Error"),
-                (None, Some(_)) => (icons::COD_CHECK, palette.status_success, "Done"),
-                (None, None) => ("", palette.accent_ink, "Running"),
+                (None, Some(r)) if r.is_error => (icons::COD_CLOSE, palette.status_danger, "失败"),
+                (None, Some(_)) => (icons::COD_CHECK, palette.status_success, "已完成"),
+                (None, None) => ("", palette.accent_ink, "运行中"),
             }
         };
     let icon_owned = if status_glyph.is_empty() {
@@ -1771,12 +1771,12 @@ fn render_flat_tool_entry(
     };
 
     let sub_text = if pending_bitlocker.is_some() && result.is_none() {
-        format!("Pending · {summary_snippet}")
+        format!("{status_label} · {summary_snippet}")
     } else if live && result.is_none() {
         if summary_snippet.is_empty() {
-            "Running…".to_owned()
+            "运行中…".to_owned()
         } else {
-            format!("Running · {summary_snippet}")
+            format!("运行中 · {summary_snippet}")
         }
     } else if summary_snippet.is_empty() {
         format!("{status_label}{elapsed}")
@@ -2193,7 +2193,19 @@ fn render_user_message(
         let used: usize = wl.spans.iter().map(|s| s.content.width()).sum();
         let mut spans = Vec::new();
         if inset > 0 {
-            spans.push(Span::styled(" ".repeat(inset), Style::default().bg(bg)));
+            if !palette.mode.is_dark() {
+                spans.push(Span::styled(
+                    "▌",
+                    Style::default()
+                        .fg(palette.accent_solid.to_ratatui())
+                        .bg(bg),
+                ));
+                if inset > 1 {
+                    spans.push(Span::styled(" ".repeat(inset - 1), Style::default().bg(bg)));
+                }
+            } else {
+                spans.push(Span::styled(" ".repeat(inset), Style::default().bg(bg)));
+            }
         }
         spans.extend(wl.spans);
         let mut cl = ConvLine::plain(block_id.to_owned(), li, Line::default());
@@ -2357,7 +2369,7 @@ fn render_codemode_flat_tool_entry(
         SpecialStatus::Pending | SpecialStatus::Running => {
             ("", palette.accent_ink, summary.as_str())
         }
-        SpecialStatus::Success => (icons::COD_CHECK, palette.status_success, "Done"),
+        SpecialStatus::Success => (icons::COD_CHECK, palette.status_success, "已完成"),
         SpecialStatus::Degraded => (icons::COD_WARN, palette.status_warning, summary.as_str()),
         SpecialStatus::Error => (icons::COD_CLOSE, palette.status_danger, summary.as_str()),
         SpecialStatus::Interrupted | SpecialStatus::Cancelled => {
@@ -2890,7 +2902,19 @@ fn render_optimistic_user_body(
         let used: usize = wl.spans.iter().map(|s| s.content.width()).sum();
         let mut spans = Vec::new();
         if inset > 0 {
-            spans.push(Span::styled(" ".repeat(inset), Style::default().bg(bg)));
+            if !palette.mode.is_dark() {
+                spans.push(Span::styled(
+                    "▌",
+                    Style::default()
+                        .fg(palette.accent_solid.to_ratatui())
+                        .bg(bg),
+                ));
+                if inset > 1 {
+                    spans.push(Span::styled(" ".repeat(inset - 1), Style::default().bg(bg)));
+                }
+            } else {
+                spans.push(Span::styled(" ".repeat(inset), Style::default().bg(bg)));
+            }
         }
         spans.extend(wl.spans);
         let mut cl = ConvLine::plain(block_id.to_owned(), li, Line::default());
@@ -3171,8 +3195,8 @@ fn build_real_turn_summary(
 
     if aborted {
         let ab = match elapsed {
-            Some(el) => format!("{} aborted {el}", icons::COD_CLOSE),
-            None => format!("{} aborted", icons::COD_CLOSE),
+            Some(el) => format!("{} 已中止 {el}", icons::COD_CLOSE),
+            None => format!("{} 已中止", icons::COD_CLOSE),
         };
         let ab_cut = truncate_to_width_ellipsis(&ab, budget);
         used_w += ab_cut.width();
@@ -3283,13 +3307,13 @@ impl RunbookSafetyTier {
 fn runbook_legacy_identity_does_not_recommend_the_bundled_engine() {
     assert!(format_runbook_shell_name("powershell", true).contains("重新生成"));
     assert_eq!(format_runbook_shell_name("cmd", true), "cmd");
-    assert_eq!(format_runbook_shell_name("pwsh", false), "内置Pwsh7");
+    assert_eq!(format_runbook_shell_name("pwsh", false), "内置 Pwsh 7");
 }
 
 fn format_runbook_shell_name(shell: &str, legacy: bool) -> String {
     match shell.trim().to_ascii_lowercase().as_str() {
         "" | "powershell" | "pwsh" if legacy => "历史 5.1 清单 · 请重新生成后运行".to_owned(),
-        "" | "powershell" | "pwsh" => "内置Pwsh7".to_owned(),
+        "" | "powershell" | "pwsh" => "内置 Pwsh 7".to_owned(),
         "cmd" => "cmd".to_owned(),
         _ => shell.trim().to_owned(),
     }

@@ -108,7 +108,7 @@ impl ProvidersTabView {
         let custom_border = if kbd_active {
             palette.border_subtle
         } else {
-            motion::lerp_hsla(palette.border_subtle, palette.accent_solid, custom_t)
+            motion::lerp_hsla(palette.border_subtle, palette.border_strong, custom_t)
         };
         let custom_action_fg = if custom_kbd_selected {
             palette.text_primary
@@ -209,7 +209,7 @@ impl ProvidersTabView {
                 let row_border = if kbd_active {
                     palette.border_subtle
                 } else {
-                    motion::lerp_hsla(palette.border_subtle, palette.accent_solid, row_t)
+                    motion::lerp_hsla(palette.border_subtle, palette.border_strong, row_t)
                 };
                 let row_action_fg = if row_kbd_selected {
                     palette.text_primary
@@ -535,7 +535,7 @@ impl ProvidersTabView {
             .child(div().mt(space::COMPONENT).w_full().child(custom_row))
             .child(
                 div()
-                    .mt(px(32.0))
+                    .mt(layout::SETTINGS_GROUP_GAP)
                     .w_full()
                     .flex()
                     .flex_col()
@@ -553,7 +553,7 @@ impl ProvidersTabView {
                             .h(px(40.0))
                             .border_b_1()
                             .border_color(if search_focused {
-                                palette.accent_solid
+                                palette.border_focus
                             } else {
                                 palette.border_subtle
                             })

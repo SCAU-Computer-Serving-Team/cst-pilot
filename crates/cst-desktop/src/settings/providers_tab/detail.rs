@@ -498,7 +498,7 @@ impl ProvidersTabView {
                 cx,
             ))
             .children(can_remove.then(|| {
-                div().mt(px(40.0)).w_full().child(
+                div().mt(layout::SETTINGS_GROUP_GAP).w_full().child(
                     self.render_detail_remove_bar(detail_kbd, &palette, kbd_style, window, cx),
                 )
             }))
@@ -682,7 +682,7 @@ impl ProvidersTabView {
                 .on_prepaint(move |bounds, _, _| tr.set("rm-trigger", bounds))
                 .child(
                     Icon::new(IconName::Trash)
-                        .size(px(14.0))
+                        .size(icon::SM)
                         .text_color(palette.status_danger),
                 )
                 .child(cjk_inline_label("移除"))
@@ -703,7 +703,7 @@ impl ProvidersTabView {
                     .min_w_0()
                     .truncate()
                     .text_color(palette.text_secondary)
-                    .child(cjk_inline_label("移除后将隐藏该服务下的关联模型")),
+                    .child(cjk_inline_label("移除后将隐藏该提供商下的关联模型")),
             )
             .child(right_el)
     }

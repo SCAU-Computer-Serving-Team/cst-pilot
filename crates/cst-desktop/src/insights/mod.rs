@@ -38,7 +38,8 @@ use crate::accessibility::A11yElementExt as _;
 use crate::theme::motion::PointerFlag;
 use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
 use crate::theme::{
-    DesktopThemeGlobal, apply_scale, cjk_inline_label, height, motion, radius, scale, space,
+    DesktopThemeGlobal, apply_scale, cjk_inline_label, height, icon, layout, motion, radius, scale,
+    space,
 };
 
 pub struct InsightsView {
@@ -1159,6 +1160,7 @@ impl Render for InsightsView {
         };
         let e_toggle_date = entity.clone();
 
+        let date_trigger_focused = self.date_trigger_focus.is_focused(window);
         let mut date_btn = apply_scale(div(), scale::UI)
             .id("insights-date-trigger")
             .track_focus(&self.date_trigger_focus)
@@ -1168,8 +1170,8 @@ impl Render for InsightsView {
             .px(px(10.0))
             .rounded(radius::CONTROL)
             .border_1()
-            .border_color(if date_menu_open {
-                palette.accent_solid
+            .border_color(if date_menu_open || date_trigger_focused {
+                palette.border_focus
             } else {
                 palette.border_subtle
             })
@@ -1204,9 +1206,9 @@ impl Render for InsightsView {
             .child(if self.overview_loading {
                 motion::animated_accent_ring_spinner(
                     "ci-date-spin",
-                    px(12.0),
+                    icon::XS,
                     palette.border_strong,
-                    palette.accent_ink,
+                    palette.text_secondary,
                     1.0,
                     0.0,
                     1.0,
@@ -1216,15 +1218,18 @@ impl Render for InsightsView {
                 )
             } else {
                 Icon::new(IconName::Calendar)
-                    .size(px(12.0))
+                    .size(icon::XS)
                     .text_color(if date_menu_open {
-                        palette.accent_ink
+                        palette.text_primary
                     } else {
                         palette.text_secondary
                     })
                     .into_any_element()
             })
             .child(apply_scale(div(), scale::UI_MEDIUM).child(cjk_inline_label(date_pre)));
+        if date_trigger_focused {
+            date_btn = date_btn.shadow(palette.inline_edit_shadows(1.0));
+        }
         if let Some(rng) = date_rng {
             date_btn = date_btn
                 .child(
@@ -1242,9 +1247,9 @@ impl Render for InsightsView {
             "ci-date-chev",
             date_menu_open,
             true,
-            px(12.0),
+            icon::XS,
             if date_menu_open {
-                palette.accent_ink
+                palette.text_primary
             } else {
                 palette.text_muted
             },
@@ -1358,7 +1363,7 @@ impl Render for InsightsView {
                         })
                         .child(
                             Icon::new(IconName::ChevronLeft)
-                                .size(px(14.0))
+                                .size(icon::SM)
                                 .text_color(palette.text_secondary),
                         ),
                 )
@@ -1396,13 +1401,15 @@ impl Render for InsightsView {
                         })
                         .child(
                             Icon::new(IconName::ChevronRight)
-                                .size(px(14.0))
+                                .size(icon::SM)
                                 .text_color(palette.text_secondary),
                         ),
                 );
 
             let today_ymd = Local::now().date_naive().format("%Y-%m-%d").to_string();
-            let eff_to = if self.draft_until_now {
+            let eff_to = if self.draft_from.is_empty() {
+                ""
+            } else if self.draft_until_now {
                 today_ymd.as_str()
             } else if !self.draft_to.is_empty() {
                 self.draft_to.as_str()
@@ -1543,7 +1550,7 @@ impl Render for InsightsView {
                     .items_center()
                     .child(
                         apply_scale(div(), scale::UI)
-                            .font_family(mono_family.clone())
+                            .font_features(tabular.clone())
                             .w_full()
                             .child(
                                 Input::new(&self.date_to_input)
@@ -1573,7 +1580,7 @@ impl Render for InsightsView {
                         .items_center()
                         .child(
                             apply_scale(div(), scale::UI)
-                                .font_family(mono_family.clone())
+                                .font_features(tabular.clone())
                                 .w_full()
                                 .child(
                                     Input::new(&self.date_from_input)
@@ -1656,7 +1663,7 @@ impl Render for InsightsView {
                     div()
                         .w(px(16.0))
                         .h(px(16.0))
-                        .rounded(px(3.0))
+                        .rounded(radius::CONTROL)
                         .border_1()
                         .border_color(until_chk_border)
                         .bg(until_chk_bg)
@@ -1787,32 +1794,26 @@ impl Render for InsightsView {
             .with_priority(20)
         });
 
-        // 标题行（上下文洞察 + 绿点会话数 + 日期浮层触发器）
-        let show_head_stat = self.topic != InsightsTopic::Composition;
+        // 统一 44px 顶栏标题行（「上下文洞察」+ 全程常驻中性「· N 个会话」）
         let head_left = div()
             .flex()
             .items_center()
-            .gap(px(10.0))
+            .gap(space::INLINE)
             .child(
-                div()
-                    .text_size(px(24.0))
-                    .line_height(px(36.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                apply_scale(div(), scale::BODY_SEMIBOLD)
                     .text_color(palette.text_primary)
                     .child("上下文洞察"),
             )
-            .children(show_head_stat.then_some(session_count).flatten().map(|n| {
+            .children(session_count.map(|n| {
                 div()
                     .flex()
                     .items_center()
-                    .gap(space::DETAIL)
+                    .gap(space::INLINE)
                     .font_features(tabular.clone())
                     .child(
-                        div()
-                            .w(px(6.0))
-                            .h(px(6.0))
-                            .rounded_full()
-                            .bg(palette.status_success),
+                        apply_scale(div(), scale::UI)
+                            .text_color(palette.text_muted)
+                            .child("·"),
                     )
                     .child(
                         apply_scale(div(), scale::UI)
@@ -1941,51 +1942,51 @@ impl Render for InsightsView {
             );
         }
 
-        // 全宽顶栏带 + 通长底线（UHFkp）
+        // 全站统一 44px 顶栏（816px 主脊线居中）
         let topbar_band = div()
             .w_full()
-            .pt(px(18.0))
+            .h(height::HEADER)
+            .flex_shrink_0()
+            .px(layout::SUBPAGE_HORIZONTAL_INSET)
+            .border_b_1()
+            .border_color(palette.border_subtle)
             .flex()
-            .flex_col()
             .items_center()
+            .justify_center()
             .child(
                 div()
                     .w_full()
-                    .max_w(px(912.0))
-                    .px(space::GROUP)
+                    .max_w(layout::CENTER_COLUMN_MAX_WIDTH)
                     .flex()
-                    .flex_col()
-                    .gap(space::COMPONENT)
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(space::SECTION)
-                            .child(head_left)
-                            .child(div().relative().child(date_btn).children(date_pop_opt)),
-                    )
-                    .child(tabs),
-            )
-            .child(div().w_full().h(px(1.0)).bg(palette.border_subtle));
+                    .items_center()
+                    .child(head_left),
+            );
 
-        let body_pt = match self.topic {
-            InsightsTopic::Overview => px(28.0),
-            InsightsTopic::Composition => px(24.0),
-            InsightsTopic::Session => px(18.0),
-        };
+        // 正文首行：40px 蓝色下划线页签（左）+ 日期选择触发器（右），收口至 816px 主脊线
+        let controls_row = div()
+            .w_full()
+            .border_b_1()
+            .border_color(palette.border_subtle)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(space::SECTION)
+            .child(div().flex_1().min_w_0().child(tabs))
+            .child(
+                div()
+                    .relative()
+                    .flex_shrink_0()
+                    .child(date_btn)
+                    .children(date_pop_opt),
+            );
+
         let (slide_op, slide_dx) = self.tab_slide.sample(window, cx);
-        let mut page_body = div()
+        let mut tab_content = div()
             .relative()
             .left(slide_dx)
             .opacity(slide_op)
             .w_full()
-            .max_w(px(912.0))
-            .mx_auto()
-            .px(space::GROUP)
-            .pt(body_pt)
-            .pb(px(32.0))
+            .pt(space::GROUP)
             .flex()
             .flex_col();
 
@@ -1993,7 +1994,7 @@ impl Render for InsightsView {
             if !self.direct_session_pin
                 && let Some(err) = &self.overview_error
             {
-                page_body = page_body.child(
+                tab_content = tab_content.child(
                     apply_scale(div(), scale::UI)
                         .text_color(palette.status_danger)
                         .child(err.clone()),
@@ -2001,7 +2002,7 @@ impl Render for InsightsView {
             } else if !self.direct_session_pin
                 && (self.overview_loading || matched_overview.is_none())
             {
-                page_body = page_body.child(render_insights_skeleton(
+                tab_content = tab_content.child(render_insights_skeleton(
                     InsightsTopic::Session,
                     self.overview_load_started_at,
                     &palette,
@@ -2012,7 +2013,7 @@ impl Render for InsightsView {
                 let sessions_slice = matched_overview
                     .as_deref()
                     .map_or(&[][..], |ov| ov.sessions.as_slice());
-                page_body = page_body.child(self.render_session_tab(
+                tab_content = tab_content.child(self.render_session_tab(
                     sessions_slice,
                     &palette,
                     &colors,
@@ -2024,13 +2025,13 @@ impl Render for InsightsView {
                 ));
             }
         } else if let Some(err) = &self.overview_error {
-            page_body = page_body.child(
+            tab_content = tab_content.child(
                 apply_scale(div(), scale::UI)
                     .text_color(palette.status_danger)
                     .child(err.clone()),
             );
         } else if self.overview_loading || matched_overview.is_none() {
-            page_body = page_body.child(render_insights_skeleton(
+            tab_content = tab_content.child(render_insights_skeleton(
                 self.topic,
                 self.overview_load_started_at,
                 &palette,
@@ -2040,7 +2041,7 @@ impl Render for InsightsView {
         } else if let Some(overview) = matched_overview {
             match self.topic {
                 InsightsTopic::Overview => {
-                    page_body = page_body.child(self.render_overview_tab(
+                    tab_content = tab_content.child(self.render_overview_tab(
                         &overview,
                         &palette,
                         &colors,
@@ -2052,7 +2053,7 @@ impl Render for InsightsView {
                     ));
                 }
                 InsightsTopic::Composition => {
-                    page_body = page_body.child(self.render_composition_tab(
+                    tab_content = tab_content.child(self.render_composition_tab(
                         overview.as_ref(),
                         &palette,
                         &colors,
@@ -2066,6 +2067,17 @@ impl Render for InsightsView {
                 InsightsTopic::Session => {}
             }
         }
+
+        let page_body = div()
+            .w_full()
+            .max_w(layout::CENTER_COLUMN_MAX_WIDTH)
+            .mx_auto()
+            .pt(space::GROUP)
+            .pb(px(32.0))
+            .flex()
+            .flex_col()
+            .child(controls_row)
+            .child(tab_content);
 
         let e_bg_dismiss = entity.clone();
         div()
@@ -2100,6 +2112,7 @@ impl Render for InsightsView {
                         .flex_1()
                         .min_h_0()
                         .w_full()
+                        .px(layout::SUBPAGE_HORIZONTAL_INSET)
                         .overflow_y_scroll()
                         .restrict_scroll_to_axis()
                         .track_scroll(&self.scroll_handle)
@@ -2134,7 +2147,7 @@ mod scroll_tests {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let mut page_body = div()
                 .w_full()
-                .max_w(px(912.0))
+                .max_w(crate::theme::layout::CENTER_COLUMN_MAX_WIDTH)
                 .flex()
                 .flex_col()
                 .flex_shrink_0()

@@ -20,7 +20,8 @@ use crate::shell::search_state::SidebarSearchState;
 use crate::theme::motion::{DesktopTooltipExt as _, IconPressExt as _};
 use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
 use crate::theme::{
-    DesktopPalette, apply_scale, cjk_inline_label, height, layout, motion, radius, scale, space,
+    DesktopPalette, apply_scale, cjk_inline_label, height, icon, layout, motion, radius, scale,
+    space,
 };
 
 #[doc(hidden)]
@@ -467,19 +468,16 @@ pub fn render_sidebar(
                         .child(cjk_inline_label(title_text)),
                 )
                 .children(is_drop_target.then(|| {
-                    div()
+                    apply_scale(div(), scale::CAPTION_MEDIUM)
                         .flex_shrink_0()
                         .ml(space::DETAIL)
-                        .h(px(22.0))
+                        .h(height::INLINE)
                         .px(space::DETAIL)
                         .rounded(radius::CONTROL)
                         .bg(palette.accent_subtle)
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(11.0))
-                        .line_height(px(14.0))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(palette.accent_ink)
                         .child("松开插入")
                 }))
@@ -491,8 +489,8 @@ pub fn render_sidebar(
                         .track_focus(focus.read(cx))
                         .relative()
                         .ml(space::INLINE)
-                        .w(px(20.0))
-                        .h(px(20.0))
+                        .w(height::INLINE)
+                        .h(height::INLINE)
                         .rounded(radius::CONTROL)
                         .flex()
                         .items_center()
@@ -527,7 +525,7 @@ pub fn render_sidebar(
                                 .opacity(trailing_reveal_t)
                                 .child(
                                     Icon::new(IconName::Ellipsis)
-                                        .size(px(14.0))
+                                        .size(icon::SM)
                                         .text_color(palette.text_muted),
                                 ),
                         )
@@ -552,8 +550,8 @@ pub fn render_sidebar(
             .id("sidebar-search-clear-btn")
             .test_support()
             .a11y_button("sidebar-search-clear-btn", "清空搜索")
-            .w(px(20.0))
-            .h(px(20.0))
+            .w(height::INLINE)
+            .h(height::INLINE)
             .rounded(radius::CONTROL)
             .flex()
             .items_center()
@@ -566,7 +564,7 @@ pub fn render_sidebar(
             })
             .child(
                 Icon::new(IconName::X)
-                    .size(px(14.0))
+                    .size(icon::SM)
                     .text_color(palette.text_muted),
             )
     });
@@ -1195,7 +1193,7 @@ pub fn render_sidebar_exiting(
                         .flex_shrink_0()
                         .children(is_checked.then(|| {
                             Icon::new(IconName::Check)
-                                .size(px(11.0))
+                                .size(icon::XS)
                                 .text_color(palette.text_on_accent)
                         })),
                 );
@@ -1211,8 +1209,8 @@ pub fn render_sidebar_exiting(
                 )
                 .children(is_unread.then(|| {
                     div()
-                        .w(px(20.0))
-                        .h(px(20.0))
+                        .w(height::INLINE)
+                        .h(height::INLINE)
                         .flex()
                         .items_center()
                         .justify_center()
@@ -1877,6 +1875,7 @@ fn render_title_search_row(
     .when_some(date_label, |el, label| {
         el.child(
             apply_scale(div(), scale::CAPTION)
+                .font_features(motion::tabular_nums_features())
                 .flex_shrink_0()
                 .text_color(palette.text_muted)
                 .child(label),
@@ -1939,6 +1938,7 @@ fn render_content_search_row(
                 )
                 .child(
                     apply_scale(div(), scale::CAPTION)
+                        .font_features(motion::tabular_nums_features())
                         .flex_shrink_0()
                         .text_color(palette.text_muted)
                         .child(count_label),

@@ -3889,7 +3889,8 @@ impl TuiEngine {
                 vec![
                     TuiAction::DraftMutated,
                     TuiAction::ShowError(
-                        "`/shell` 不接受参数，请直接输入 `/shell` 打开内置Pwsh7 终端。".to_owned(),
+                        "`/shell` 不接受参数，请直接输入 `/shell` 打开内置 Pwsh 7 终端。"
+                            .to_owned(),
                     ),
                 ]
             }
@@ -4713,7 +4714,7 @@ impl TuiEngine {
                             } else {
                                 palette.text_muted
                             };
-                            let tag = "[queue]";
+                            let tag = "[排队中]";
                             let tag_fg = if is_sel {
                                 palette.user_msg_fg
                             } else {

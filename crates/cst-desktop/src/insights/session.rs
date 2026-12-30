@@ -13,7 +13,7 @@ use gpui_kit::{
 use super::InsightsView;
 use super::format::{
     BreakdownView, DEFAULT_LIST_FOLD_LIMIT, EvoMode, InsightColors, InsightsTopic,
-    InsightsViewEvent, StepFilter, fmt_bytes, fmt_cost_inline, fmt_delta_tokens, fmt_duration_ms,
+    InsightsViewEvent, StepFilter, fmt_bytes, fmt_cost_parts, fmt_delta_tokens, fmt_duration_ms,
     fmt_percent, fmt_thousands, fmt_time_segment_label, fmt_tokens,
 };
 use super::widgets::{
@@ -24,7 +24,10 @@ use super::widgets::{
 use crate::accessibility::A11yElementExt as _;
 use crate::theme::motion::PointerFlag;
 use crate::theme::smooth_scroll::smooth_wheel_scroll;
-use crate::theme::{DesktopPalette, apply_scale, cjk_inline_label, motion, radius, scale, space};
+use crate::theme::{
+    DesktopPalette, apply_scale, cjk_inline_label, height, icon, layout, motion, radius, scale,
+    space,
+};
 
 impl InsightsView {
     #[allow(clippy::too_many_arguments)]
@@ -105,7 +108,7 @@ impl InsightsView {
             .track_focus(&self.session_picker_focus)
             .test_support()
             .a11y_button("ci-session-picker-trigger", "选择会话")
-            .h(px(36.0))
+            .h(height::CONTROL)
             .max_w(px(440.0))
             .px(space::COMPONENT)
             .rounded(radius::CONTROL)
@@ -142,7 +145,7 @@ impl InsightsView {
             })
             .child(
                 Icon::new(IconName::MessageSquare)
-                    .size(px(12.0))
+                    .size(icon::XS)
                     .text_color(palette.text_secondary),
             )
             .child(
@@ -327,7 +330,6 @@ impl InsightsView {
                             )
                             .child(
                                 apply_scale(div(), scale::CAPTION)
-                                    .font_family(mono_family.clone())
                                     .font_features(tabular.clone())
                                     .text_color(palette.text_muted)
                                     .flex_shrink_0()
@@ -387,7 +389,7 @@ impl InsightsView {
                 .track_focus(&self.branch_picker_focus)
                 .test_support()
                 .a11y_button("ci-branch-picker-trigger", "切换分支")
-                .h(px(36.0))
+                .h(height::CONTROL)
                 .px(px(10.0))
                 .rounded(radius::CONTROL)
                 .border_1()
@@ -422,7 +424,7 @@ impl InsightsView {
                 })
                 .child(
                     Icon::new(IconName::GitBranch)
-                        .size(px(12.0))
+                        .size(icon::XS)
                         .text_color(palette.text_secondary),
                 )
                 .child(SharedString::from(br_label))
@@ -430,7 +432,7 @@ impl InsightsView {
                     "ci-branch-pick",
                     br_open,
                     true,
-                    px(12.0),
+                    icon::XS,
                     palette.text_muted,
                     window,
                     cx,
@@ -611,22 +613,22 @@ impl InsightsView {
             let e_open = entity.clone();
             let (open_hov, open_hs) = PointerFlag::keyed("ci-open-chat-hov", window, cx);
             let open_t = motion::animated_state_progress("ci-open-chat-bg", open_hov, window, cx);
-            let open_bg = motion::lerp_hsla(palette.accent_solid, palette.accent_hover, open_t);
-            let ico_shift = motion::snap_device_px(2.0 * open_t, scale_factor);
+            let open_bg = motion::lerp_hsla(palette.bg_surface, palette.bg_item_hover, open_t);
             right_actions = right_actions.child(
-                apply_scale(div(), scale::UI_MEDIUM)
+                apply_scale(div(), scale::UI)
                     .id("ci-open-chat-btn")
                     .track_focus(&self.open_chat_focus)
                     .test_support()
                     .a11y_button("ci-open-chat-btn", "打开对话")
-                    .h(px(36.0))
+                    .h(height::CONTROL)
                     .px(space::COMPONENT)
                     .rounded(radius::CONTROL)
+                    .border_1()
+                    .border_color(palette.border_strong)
                     .bg(open_bg)
-                    .text_color(palette.text_on_accent)
+                    .text_color(palette.text_primary)
                     .flex()
                     .items_center()
-                    .gap(px(5.0))
                     .on_hover(move |h, w, cx| {
                         if *h {
                             PointerFlag::enter(&open_hs, w, cx);
@@ -639,18 +641,7 @@ impl InsightsView {
                             cx.emit(InsightsViewEvent::OpenSessionChat(sid.clone()));
                         });
                     })
-                    .child(cjk_inline_label("打开对话"))
-                    .child(
-                        div()
-                            .relative()
-                            .left(px(ico_shift))
-                            .top(px(-ico_shift))
-                            .child(
-                                Icon::new(IconName::ArrowUpRight)
-                                    .size(px(13.0))
-                                    .text_color(palette.text_on_accent),
-                            ),
-                    ),
+                    .child(cjk_inline_label("打开对话")),
             );
         }
 
@@ -908,41 +899,55 @@ impl InsightsView {
             cap_legend = cap_legend.child(row);
         }
 
-        let kpi5_cell =
-            |lbl: &'static str, val: String, ok_color: bool, first: bool, last: bool| {
-                let mut el = div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .font_features(tabular.clone())
-                    .child(
-                        apply_scale(div(), scale::UI)
-                            .text_color(palette.text_muted)
-                            .child(lbl),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(20.0))
-                            .line_height(px(24.0))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(if ok_color {
-                                palette.status_success
-                            } else {
-                                palette.text_primary
-                            })
-                            .child(SharedString::from(val)),
-                    );
-                if first {
-                    el = el.pr(px(14.0));
-                } else if last {
-                    el = el.pl(px(18.0));
-                } else {
-                    el = el.pl(px(18.0)).pr(px(14.0));
-                }
-                el
-            };
+        let kpi5_cell = |lbl: &'static str,
+                         val: String,
+                         sub: Option<String>,
+                         ok_color: bool,
+                         first: bool,
+                         last: bool| {
+            let mut el = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .font_features(tabular.clone())
+                .child(
+                    apply_scale(div(), scale::UI)
+                        .text_color(palette.text_muted)
+                        .child(lbl),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_end()
+                        .gap(space::INLINE)
+                        .child(
+                            apply_scale(div(), scale::TITLE)
+                                .text_color(if ok_color {
+                                    palette.status_success
+                                } else {
+                                    palette.text_primary
+                                })
+                                .child(SharedString::from(val)),
+                        )
+                        .children(sub.map(|s| {
+                            apply_scale(div(), scale::CAPTION)
+                                .pb(px(2.0))
+                                .text_color(palette.text_secondary)
+                                .child(SharedString::from(s))
+                        })),
+                );
+            if first {
+                el = el.pr(px(14.0));
+            } else if last {
+                el = el.pl(px(18.0));
+            } else {
+                el = el.pl(px(18.0)).pr(px(14.0));
+            }
+            el
+        };
+        let (sess_cost_primary, sess_cost_secondary) = fmt_cost_parts(&detail.kpi.api_cost);
 
         let mut summary_band = div()
             .id("ci-session-detail-loaded")
@@ -963,10 +968,7 @@ impl InsightsView {
                             .items_end()
                             .gap(px(10.0))
                             .child(
-                                div()
-                                    .text_size(px(28.0))
-                                    .line_height(px(32.0))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                apply_scale(div(), scale::KPI)
                                     .text_color(palette.text_primary)
                                     .child(SharedString::from(fmt_tokens(
                                         detail.capacity.current_tokens,
@@ -1013,6 +1015,7 @@ impl InsightsView {
                     .child(kpi5_cell(
                         "累计 Token",
                         fmt_tokens(detail.kpi.total_tokens),
+                        None,
                         false,
                         true,
                         false,
@@ -1021,6 +1024,7 @@ impl InsightsView {
                     .child(kpi5_cell(
                         "缓存命中",
                         fmt_percent(detail.kpi.cache_hit_rate),
+                        None,
                         detail.kpi.cache_hit_rate.is_some_and(|r| r >= 0.5),
                         false,
                         false,
@@ -1029,6 +1033,7 @@ impl InsightsView {
                     .child(kpi5_cell(
                         "活跃耗时",
                         fmt_duration_ms(detail.kpi.active_duration_ms),
+                        None,
                         false,
                         false,
                         false,
@@ -1037,6 +1042,7 @@ impl InsightsView {
                     .child(kpi5_cell(
                         "工具调用",
                         detail.kpi.tool_calls.to_string(),
+                        None,
                         false,
                         false,
                         false,
@@ -1044,7 +1050,8 @@ impl InsightsView {
                     .child(kpi_vdiv(px(44.0), palette))
                     .child(kpi5_cell(
                         "API计费",
-                        fmt_cost_inline(&detail.kpi.api_cost),
+                        sess_cost_primary,
+                        sess_cost_secondary,
                         false,
                         false,
                         true,
@@ -1257,6 +1264,7 @@ impl InsightsView {
                     .then(|| {
                         let items = g.items.as_slice();
                         let pal = *palette;
+                        let cols = *colors;
                         motion::animated_collapse_with_exit(
                             format!("ci-grp-body-{}", g.key),
                             is_open,
@@ -1304,7 +1312,7 @@ impl InsightsView {
                                                         apply_scale(div(), scale::UI)
                                                             .font_family(mono_family.clone())
                                                             .text_color(if is_skill {
-                                                                pal.status_success
+                                                                cols.cat_skill
                                                             } else {
                                                                 pal.text_primary
                                                             })
@@ -1328,7 +1336,7 @@ impl InsightsView {
                                                 apply_scale(div(), scale::UI)
                                                     .flex_shrink_0()
                                                     .text_color(if is_skill {
-                                                        pal.status_success
+                                                        cols.cat_skill
                                                     } else {
                                                         pal.text_secondary
                                                     })
@@ -1406,18 +1414,11 @@ impl InsightsView {
                                 .items_center()
                                 .gap(space::INLINE)
                                 .child(
-                                    apply_scale(div(), scale::UI)
-                                        .w(px(30.0))
-                                        .flex_shrink_0()
-                                        .font_family(mono_family.clone())
-                                        .text_color(palette.text_muted)
-                                        .child(SharedString::from(format!("#{:02}", seg.index))),
-                                )
-                                .child(
                                     div()
-                                        .w(px(8.0))
-                                        .h(px(8.0))
+                                        .w(px(6.0))
+                                        .h(px(6.0))
                                         .rounded(px(2.0))
+                                        .flex_shrink_0()
                                         .bg(colors.token_cat(&seg.category)),
                                 )
                                 .child(
@@ -1929,9 +1930,10 @@ impl InsightsView {
             });
 
             let (badge_bg, badge_fg) = match st.status.as_str() {
-                "error" | "failed" | "compaction" | "blocked" | "worker_crash" => {
+                "error" | "failed" | "blocked" | "worker_crash" => {
                     (colors.tint_danger, colors.tint_danger_text)
                 }
+                "compaction" => (colors.tint_warning, colors.cat_summary),
                 "length" | "degraded" | "truncated" | "timeout" | "timed_out" => {
                     (colors.tint_warning, palette.status_warning)
                 }
@@ -1939,8 +1941,9 @@ impl InsightsView {
             };
             let detail_is_danger = matches!(
                 st.status.as_str(),
-                "error" | "failed" | "compaction" | "blocked" | "worker_crash"
+                "error" | "failed" | "blocked" | "worker_crash"
             );
+            let detail_is_compaction = st.status == "compaction";
 
             // 头部总时长与展开分项统一：模型请求时长 + 子工具执行总时长（不重复扣减工具耗时）
             let exec_ms: u64 = st.sub_calls.iter().filter_map(|c| c.duration_ms).sum();
@@ -2008,6 +2011,8 @@ impl InsightsView {
                                 .font_family(mono_family.clone())
                                 .text_color(if detail_is_danger {
                                     palette.status_danger
+                                } else if detail_is_compaction {
+                                    colors.cat_summary
                                 } else {
                                     palette.text_secondary
                                 })
@@ -2503,10 +2508,10 @@ impl InsightsView {
             )
             .child(step_rows);
 
-        // 4c. wHm3h 本会话工具调用（精准 864px 7 列无框平铺表：无行下划线，仅保留表头细线）
+        // 4c. wHm3h 本会话工具调用（816px 7 列无框平铺表：无行下划线，仅保留表头细线）
         let mut st_tools_table = div()
             .w_full()
-            .min_w(px(864.0))
+            .min_w(layout::CENTER_COLUMN_MAX_WIDTH)
             .flex()
             .flex_col()
             .child(
@@ -2519,7 +2524,7 @@ impl InsightsView {
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(266.0))
+                            .min_w(px(218.0))
                             .pr(space::INLINE)
                             .child("工具"),
                     )
@@ -2622,7 +2627,7 @@ impl InsightsView {
                         .child(
                             div()
                                 .flex_1()
-                                .min_w(px(266.0))
+                                .min_w(px(218.0))
                                 .pr(space::INLINE)
                                 .flex()
                                 .flex_col()
@@ -2636,7 +2641,7 @@ impl InsightsView {
                                 )
                                 .child(mini_ratio_bar(
                                     format!("ci-stbar-{}", t.name),
-                                    px(204.0),
+                                    px(168.0),
                                     ratio,
                                     palette.accent_solid,
                                     palette,
@@ -2756,7 +2761,7 @@ impl InsightsView {
                     .child(
                         apply_scale(div(), scale::UI_MEDIUM)
                             .flex_1()
-                            .min_w(px(266.0))
+                            .min_w(px(218.0))
                             .pr(space::INLINE)
                             .text_color(palette.text_primary)
                             .child(SharedString::from(format!(

@@ -21,7 +21,7 @@ use super::format::{
 };
 use super::widgets::linked_row_opacity;
 use crate::accessibility::A11yElementExt as _;
-use crate::theme::{DesktopThemeGlobal, apply_scale, motion, radius, scale, space};
+use crate::theme::{DesktopThemeGlobal, apply_scale, layout, motion, radius, scale, space};
 
 const VIRTUALIZE_THRESHOLD: usize = 96;
 const VIRTUAL_SLOT_PX: f32 = 10.0;
@@ -919,7 +919,7 @@ impl Render for ActivityHeatmapView {
             .a11y_region("ci-heat-grid", "近半年活跃度热力图，方向键移动并按回车选日")
             .relative()
             .w_full()
-            .min_w(px(864.0))
+            .min_w(layout::CENTER_COLUMN_MAX_WIDTH)
             .flex()
             .flex_col()
             .gap(px(6.0))
@@ -1086,7 +1086,7 @@ impl Render for ActivityHeatmapView {
         if let Some(tip_idx) = active_tip_idx
             && let Some(cell) = self.cells.get(tip_idx)
         {
-            let grid_w = (38.0 + self.week_cols as f32 * 32.0).max(864.0);
+            let grid_w = (38.0 + self.week_cols as f32 * 32.0).max(816.0);
             let target_x = (38.0 + cell.col as f32 * 32.0 - 52.0).clamp(0.0, grid_w - 170.0);
             let target_y = if cell.row == 0 {
                 32.0
@@ -1498,14 +1498,14 @@ impl Render for EvolutionChartView {
                 .clamp(DIMMED_BAR_OPACITY, 1.0)
             };
 
-            let (target_top, target_h, bar_col, val_lbl, is_danger) = if !is_delta {
+            let (target_top, target_h, bar_col, val_lbl, is_compaction_tone) = if !is_delta {
                 let h = if step.tokens_after > 0 {
                     ((step.tokens_after as f64 / self.max_tot) * 116.0).max(4.0) as f32
                 } else {
                     0.0
                 };
                 let col = if step.is_compaction {
-                    palette.status_danger
+                    colors.cat_summary
                 } else if is_last || is_hov {
                     palette.accent_solid
                 } else {
@@ -1524,7 +1524,7 @@ impl Render for EvolutionChartView {
                 (
                     delta_zero_y + 1.0,
                     h,
-                    palette.status_danger,
+                    colors.cat_summary,
                     fmt_delta_tokens(Some(step.delta_tokens)),
                     true,
                 )
@@ -1643,7 +1643,7 @@ impl Render for EvolutionChartView {
                         .items_center()
                         .whitespace_nowrap()
                         .font_features(tabular.clone())
-                        .text_color(palette.status_danger)
+                        .text_color(colors.cat_summary)
                         .child(SharedString::from(lbl));
                     if is_last_bar && !is_first_bar {
                         base.right_0().justify_end()
@@ -1673,8 +1673,8 @@ impl Render for EvolutionChartView {
                         .top(px(motion::snap_device_px(val_top, scale_factor)))
                         .whitespace_nowrap()
                         .font_features(tabular.clone())
-                        .text_color(if is_danger {
-                            palette.status_danger
+                        .text_color(if is_compaction_tone {
+                            colors.cat_summary
                         } else {
                             palette.accent_ink
                         })
@@ -1793,7 +1793,7 @@ impl Render for EvolutionChartView {
                         },
                     )
                     .text_color(if st.is_compaction {
-                        palette.status_danger
+                        colors.cat_summary
                     } else {
                         palette.text_muted
                     })
@@ -1835,7 +1835,7 @@ impl Render for EvolutionChartView {
                 let box_w = 88.0_f32;
                 let left_px = motion::snap_device_px(anim_cx - box_w * 0.5, scale_factor);
                 let fg = if st.is_compaction {
-                    palette.status_danger
+                    colors.cat_summary
                 } else {
                     palette.text_primary
                 };
@@ -1952,7 +1952,7 @@ impl DnaStripView {
             leave_task: None,
             seg_x_centers: Rc::new(RefCell::new(HashMap::new())),
             bar_origin_x: Rc::new(RefCell::new(0.0)),
-            bar_width: Rc::new(RefCell::new(864.0)),
+            bar_width: Rc::new(RefCell::new(816.0)),
             scroll_handle: ScrollHandle::new(),
             on_hover_idx: Rc::new(on_hover_idx),
         }
@@ -2152,8 +2152,7 @@ impl Render for DnaStripView {
                     )
                 };
                 let tip_txt = format!(
-                    "#{} {} · {}{}",
-                    seg.index,
+                    "{} · {}{}",
                     seg.label,
                     if seg.estimated { "≈" } else { "" },
                     fmt_tokens(seg.tokens)

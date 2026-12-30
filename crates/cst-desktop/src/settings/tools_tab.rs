@@ -22,8 +22,8 @@ use crate::theme::kbd_focus::{
     scroll_dynamic_target_into_view,
 };
 use crate::theme::{
-    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, motion, radius,
-    scale, space,
+    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, icon, layout,
+    motion, radius, scale, space,
 };
 
 const DEEP_TIMEOUT_OPTIONS: [(u64, &str); 4] = [
@@ -1432,7 +1432,7 @@ impl ToolsTabView {
             let row_border = if kbd_active {
                 palette.border_subtle
             } else {
-                motion::lerp_hsla(palette.border_subtle, palette.accent_solid, hover_t)
+                motion::lerp_hsla(palette.border_subtle, palette.border_strong, hover_t)
             };
             let is_row_selected = kbd_active
                 && matches!(
@@ -1797,7 +1797,7 @@ impl ToolsTabView {
             .child(
                 div()
                     .w_full()
-                    .pt(px(32.0))
+                    .pt(layout::SETTINGS_GROUP_GAP)
                     .flex()
                     .flex_col()
                     .gap(space::INLINE)
@@ -1940,10 +1940,10 @@ impl ToolsTabView {
             .child(
                 div()
                     .w_full()
-                    .h(px(52.0))
+                    .h(layout::SETTINGS_ROW_SINGLE)
                     .border_b_1()
                     .border_color(if url_focused {
-                        palette.accent_solid
+                        palette.border_focus
                     } else {
                         palette.border_subtle
                     })
@@ -1956,7 +1956,7 @@ impl ToolsTabView {
                             .w(px(184.0))
                             .flex_shrink_0()
                             .text_color(if url_focused {
-                                palette.accent_ink
+                                palette.text_primary
                             } else {
                                 palette.text_secondary
                             })
@@ -2064,12 +2064,12 @@ impl ToolsTabView {
         cred_rows = cred_rows.child(
             div()
                 .w_full()
-                .h(px(52.0))
+                .h(layout::SETTINGS_ROW_SINGLE)
                 .border_b_1()
                 .border_color(if self.form_error.is_some() {
                     palette.status_danger
                 } else if key_focused {
-                    palette.accent_solid
+                    palette.border_focus
                 } else {
                     palette.border_subtle
                 })
@@ -2082,7 +2082,7 @@ impl ToolsTabView {
                         .w(px(184.0))
                         .flex_shrink_0()
                         .text_color(if key_focused {
-                            palette.accent_ink
+                            palette.text_primary
                         } else {
                             palette.text_secondary
                         })
@@ -2249,10 +2249,9 @@ impl ToolsTabView {
                 div()
                     .id("tools-exa-deep-toggle-row")
                     .w_full()
-                    .h(px(52.0))
+                    .h(layout::SETTINGS_ROW_SINGLE)
                     .border_b_1()
                     .border_color(palette.border_subtle)
-                    .opacity(if exa_has_key { 1.0 } else { 0.45 })
                     .flex()
                     .items_center()
                     .justify_between()
@@ -2262,6 +2261,7 @@ impl ToolsTabView {
                         div()
                             .flex_1()
                             .min_w_0()
+                            .opacity(if exa_has_key { 1.0 } else { 0.45 })
                             .flex()
                             .flex_col()
                             .gap(space::TIGHT)
@@ -2397,7 +2397,7 @@ impl ToolsTabView {
 
             div()
                 .w_full()
-                .pt(px(40.0))
+                .pt(layout::SETTINGS_GROUP_GAP)
                 .flex()
                 .flex_col()
                 .gap(space::INLINE)
@@ -2468,13 +2468,13 @@ impl ToolsTabView {
                                 .id("tools-subpage-back-btn")
                                 .test_support()
                                 .a11y_button("tools-subpage-back-btn", "返回工具配置")
-                                .h(px(24.0))
+                                .h(height::INLINE)
                                 .px(space::TIGHT)
                                 .ml(px(-4.0))
                                 .rounded(radius::CONTROL)
                                 .flex()
                                 .items_center()
-                                .gap(px(6.0))
+                                .gap(space::DETAIL)
                                 .text_color(palette.text_secondary)
                                 .hover(move |s| {
                                     if sub_kbd {
@@ -2491,7 +2491,7 @@ impl ToolsTabView {
                                 })
                                 .child(
                                     Icon::new(IconName::ArrowLeft)
-                                        .size(px(14.0))
+                                        .size(icon::SM)
                                         .text_color(palette.text_muted),
                                 )
                                 .child(

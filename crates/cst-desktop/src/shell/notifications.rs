@@ -218,11 +218,13 @@ impl AppShell {
                 (is_err, is_warn, msg, 0, Some(act_labels))
             }
         };
+        let has_subpage_header = !self.route.uses_sky_shader() && !self.shows_tui();
         let ent_hover = entity.clone();
         if is_error {
             Some(
                 render_workspace_error_bar(
                     is_open,
+                    has_subpage_header,
                     progress,
                     msg,
                     palette,
@@ -354,6 +356,7 @@ impl AppShell {
             Some(
                 render_top_notice_banner(
                     is_open,
+                    has_subpage_header,
                     is_warning,
                     progress,
                     msg,

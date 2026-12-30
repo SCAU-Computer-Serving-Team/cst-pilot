@@ -89,21 +89,21 @@ pub fn render_status_bar_with_meta(
 
     // Row 1: cod-folder cwd + run status (left) | ring + 8-cell rail + integer % (right)
     let status_text = if data.compacting {
-        format!("{spin_ch} compacting")
+        format!("{spin_ch} 压缩中")
     } else if data.running {
         match &data.status_elapsed_label {
-            Some(el) => format!("{spin_ch} running {el}"),
-            None => format!("{spin_ch} running"),
+            Some(el) => format!("{spin_ch} 运行中 {el}"),
+            None => format!("{spin_ch} 运行中"),
         }
     } else if data.aborted {
         match &data.status_elapsed_label {
-            Some(el) => format!("{ICON_CLOSE} aborted {el}"),
-            None => format!("{ICON_CLOSE} aborted"),
+            Some(el) => format!("{ICON_CLOSE} 已中止 {el}"),
+            None => format!("{ICON_CLOSE} 已中止"),
         }
     } else {
         match &data.status_elapsed_label {
-            Some(el) => format!("{ICON_CHECK} done {el}"),
-            None => format!("{ICON_CHECK} ready"),
+            Some(el) => format!("{ICON_CHECK} 已完成 {el}"),
+            None => format!("{ICON_CHECK} 就绪"),
         }
     };
     let status_color = if data.compacting {

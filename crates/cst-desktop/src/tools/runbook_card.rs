@@ -27,14 +27,11 @@ use crate::theme::kbd_focus::{
     scroll_dynamic_target_into_view,
 };
 use crate::theme::{
-    DesktopPalette, apply_scale, cjk_inline_label, height, motion, radius, scale, space,
+    DesktopPalette, apply_scale, cjk_inline_label, height, icon, motion, radius, scale, space,
 };
 use crate::tools::{
     DetailsToggleKbd, render_selectable_tool_notice_line, render_special_details_section_with_kbd,
     selectable_tool_text,
-};
-use crate::workbench::markdown_view::{
-    render_copyable_text_block, render_copyable_text_block_inert,
 };
 
 pub type OpenRunbookFn = Rc<dyn Fn(String, String, &mut Window, &mut App)>;
@@ -125,7 +122,7 @@ fn risk_tier_plain_label(level: &str) -> &'static str {
 fn format_shell_plain(shell: &str, legacy: bool) -> &'static str {
     match shell.trim().to_ascii_lowercase().as_str() {
         "powershell" | "pwsh" if legacy => "Windows PowerShell 5.1",
-        "powershell" | "pwsh" => "内置Pwsh7",
+        "powershell" | "pwsh" => "内置 Pwsh 7",
         "cmd" => "cmd",
         _ => "环境未知",
     }
@@ -149,7 +146,7 @@ fn runbook_state_preserves_cancellation_and_legacy_shell_identity() {
         format_shell_plain("powershell", true),
         "Windows PowerShell 5.1"
     );
-    assert_eq!(format_shell_plain("powershell", false), "内置Pwsh7");
+    assert_eq!(format_shell_plain("powershell", false), "内置 Pwsh 7");
     assert_eq!(format_shell_plain("cmd", true), "cmd");
     assert!(matches!(
         step_visual_state(Some("running"), true, true),
@@ -206,12 +203,6 @@ fn format_local_time(iso: &str) -> String {
                 .to_string()
         })
         .unwrap_or_else(|| iso.to_owned())
-}
-
-fn danger_border_color(palette: &DesktopPalette) -> Hsla {
-    palette
-        .status_danger
-        .opacity(if palette.mode.is_dark() { 0.60 } else { 0.55 })
 }
 
 /// Emits exact corner-aware points along a rounded rectangle's centerline perimeter for `s in [s0, s1]`
@@ -832,14 +823,14 @@ pub fn render_runbook_card<V: 'static>(
     } else if props.legacy_engine {
         Some("历史 5.1 清单 · 请重新生成后运行")
     } else if !props.exec_available {
-        Some("内置Pwsh7 运行时不可用 · 仅支持复制")
+        Some("内置 Pwsh 7 运行时不可用 · 仅支持复制")
     } else if !props.machine_matched {
         Some("历史设备清单 · 仅支持复制")
     } else {
         match props.elevated {
-            Some(true) => Some("点击右侧图标运行 · 内置Pwsh7 · 管理员"),
-            Some(false) => Some("点击右侧图标运行 · 内置Pwsh7 · 普通权限"),
-            None => Some("点击右侧图标运行 · 内置Pwsh7"),
+            Some(true) => Some("点击右侧图标运行 · 内置 Pwsh 7 · 管理员"),
+            Some(false) => Some("点击右侧图标运行 · 内置 Pwsh 7 · 普通权限"),
+            None => Some("点击右侧图标运行 · 内置 Pwsh 7"),
         }
     };
 
@@ -874,17 +865,8 @@ pub fn render_runbook_card<V: 'static>(
     };
     let mut active_kbd_spec: Option<KbdDynamicSpec> = None;
 
-    let card_bg = if deprecated {
-        palette.bg_track_recess
-    } else {
-        palette.bg_special
-    };
-    let card_border = if !deprecated && (props.status == SpecialStatus::Error || blocked_count > 0)
-    {
-        palette.status_danger.opacity(0.45)
-    } else {
-        palette.border_subtle
-    };
+    let card_bg = palette.bg_special;
+    let card_border = palette.border_subtle;
     let mut card = div()
         .id(SharedString::from(format!(
             "special-runbook-card-{}",
@@ -962,9 +944,9 @@ pub fn render_runbook_card<V: 'static>(
                         .items_center()
                         .gap(space::INLINE)
                         .min_w_0()
-                        .child(Icon::new(IconName::FileTerminal).size(px(18.0)).text_color(
+                        .child(Icon::new(IconName::FileTerminal).size(icon::LG).text_color(
                             if deprecated {
-                                palette.text_muted
+                                palette.text_secondary
                             } else {
                                 palette.text_primary
                             },
@@ -975,11 +957,7 @@ pub fn render_runbook_card<V: 'static>(
                                 .overflow_x_hidden()
                                 .whitespace_nowrap()
                                 .cursor_text()
-                                .text_color(if deprecated {
-                                    palette.text_secondary
-                                } else {
-                                    palette.text_primary
-                                })
+                                .text_color(palette.text_primary)
                                 .child(selectable_tool_text(
                                     format!("runbook-title-{}", props.call_id),
                                     card_title.replace(['\r', '\n'], " "),
@@ -996,7 +974,7 @@ pub fn render_runbook_card<V: 'static>(
                         .child(if status_icon == IconName::LoaderCircle {
                             motion::animated_spinner(
                                 format!("runbook-spin-{}", props.call_id),
-                                px(12.0),
+                                icon::XS,
                                 status_color,
                                 props.running_light_allowed,
                                 window,
@@ -1004,17 +982,13 @@ pub fn render_runbook_card<V: 'static>(
                             )
                         } else {
                             Icon::new(status_icon)
-                                .size(px(12.0))
+                                .size(icon::XS)
                                 .text_color(status_color)
                                 .into_any_element()
                         })
                         .child(
                             apply_scale(div(), scale::CAPTION)
-                                .text_color(if deprecated {
-                                    palette.text_muted
-                                } else {
-                                    palette.text_secondary
-                                })
+                                .text_color(palette.text_secondary)
                                 .child(cjk_inline_label(status_text.clone())),
                         ),
                 ),
@@ -1028,11 +1002,7 @@ pub fn render_runbook_card<V: 'static>(
             .items_center()
             .flex_wrap()
             .gap(space::COMPONENT)
-            .text_color(if deprecated {
-                palette.text_muted
-            } else {
-                palette.text_secondary
-            })
+            .text_color(palette.text_secondary)
             .child(SharedString::from(tier_label))
             .child(SharedString::from(format!(
                 "{} 条命令",
@@ -1094,7 +1064,7 @@ pub fn render_runbook_card<V: 'static>(
                 palette.border_subtle
             } else {
                 match visual_state {
-                    StepVisualState::Confirming => palette.status_warning,
+                    StepVisualState::Confirming => palette.border_strong,
                     StepVisualState::Running => {
                         if props.running_light_allowed && !cx.reduce_motion() {
                             palette.border_subtle
@@ -1102,11 +1072,10 @@ pub fn render_runbook_card<V: 'static>(
                             palette.text_primary
                         }
                     }
-                    StepVisualState::Succeeded => palette.status_success,
-                    StepVisualState::Failed | StepVisualState::Blocked => {
-                        danger_border_color(palette)
-                    }
-                    StepVisualState::Idle => palette.border_subtle,
+                    StepVisualState::Succeeded
+                    | StepVisualState::Failed
+                    | StepVisualState::Blocked
+                    | StepVisualState::Idle => palette.border_subtle,
                 }
             };
             let current_border = if props.export_mode {
@@ -1163,16 +1132,12 @@ pub fn render_runbook_card<V: 'static>(
                 let left_a11y = if is_confirming {
                     SharedString::from("取消确认")
                 } else if is_ps && !props.legacy_engine {
-                    SharedString::from(format!("复制命令（仅兼容内置Pwsh7）：{desc_str}"))
+                    SharedString::from(format!("复制命令（仅兼容内置 Pwsh 7）：{desc_str}"))
                 } else {
                     SharedString::from(format!("复制命令：{desc_str}"))
                 };
-                let (left_ico_name, left_ico_color) = if is_confirming {
-                    (IconName::X, palette.text_secondary)
-                } else if copied {
+                let (left_ico_name, left_ico_color) = if copied {
                     (IconName::Check, palette.status_success)
-                } else if deprecated {
-                    (IconName::Copy, palette.text_muted)
                 } else {
                     (IconName::Copy, palette.text_secondary)
                 };
@@ -1180,35 +1145,66 @@ pub fn render_runbook_card<V: 'static>(
                     format!("rb-left-ico-{}-{idx}", props.call_id),
                     left_ico_name,
                     left_ico_color,
-                    px(16.0),
+                    icon::MD,
                     window,
                     cx,
                 );
-                let mut left_btn = div()
-                    .id(left_btn_id.clone())
-                    .test_support()
-                    .a11y_button(left_btn_id, left_a11y)
-                    .w(height::CONTROL)
-                    .h(height::CONTROL)
-                    .flex_shrink_0()
-                    .rounded(radius::CONTROL)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .hover(move |s| {
-                        if kbd_active {
-                            s
-                        } else {
-                            s.bg(palette.bg_item_hover)
-                        }
-                    });
+                let mut left_btn = if is_confirming {
+                    apply_scale(div(), scale::CAPTION)
+                        .id(left_btn_id.clone())
+                        .test_support()
+                        .a11y_button(left_btn_id, left_a11y)
+                        .h(height::COMPACT)
+                        .px(space::DETAIL)
+                        .flex_shrink_0()
+                        .rounded(radius::CONTROL)
+                        .border_1()
+                        .border_color(palette.border_strong)
+                        .bg(palette.bg_workspace)
+                        .text_color(palette.text_primary)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .hover(move |s| {
+                            if kbd_active {
+                                s
+                            } else {
+                                s.bg(palette.bg_surface)
+                            }
+                        })
+                        .child(cjk_inline_label("取消"))
+                } else {
+                    div()
+                        .id(left_btn_id.clone())
+                        .test_support()
+                        .a11y_button(left_btn_id, left_a11y)
+                        .w(height::CONTROL)
+                        .h(height::CONTROL)
+                        .flex_shrink_0()
+                        .rounded(radius::CONTROL)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .hover(move |s| {
+                            if kbd_active {
+                                s
+                            } else {
+                                s.bg(palette.bg_item_hover)
+                            }
+                        })
+                        .child(left_icon)
+                };
                 if let Some(ref fh) = left_fh {
                     left_btn = left_btn.track_focus(fh).tab_index(0);
                     if kbd_active && fh.is_focused(window) {
-                        active_kbd_spec = Some(KbdDynamicSpec::control(
-                            left_bounds_key.clone(),
-                            KbdRailPlacement::BottomCenter,
-                        ));
+                        active_kbd_spec = Some(if is_confirming {
+                            KbdDynamicSpec::row(left_bounds_key.clone()).with_radius(4.0)
+                        } else {
+                            KbdDynamicSpec::control(
+                                left_bounds_key.clone(),
+                                KbdRailPlacement::BottomCenter,
+                            )
+                        });
                     }
                 }
                 if let Some(ref tr) = kbd_tracker {
@@ -1286,10 +1282,10 @@ pub fn render_runbook_card<V: 'static>(
                             }
                         }));
                 }
-                action_row = action_row.child(left_btn.child(left_icon));
+                action_row = action_row.child(left_btn);
 
                 // Right action button (PowerShell only under Option A; omitted on deprecated cards):
-                // `[play]` -> `[check]` (Confirming) -> `[square]` (Running) / disabled `[play]` (Blocked / cross-machine)
+                // `[play]` -> `"确认运行"` (Confirming) -> `[square]` (Running) / disabled `[play]` (Blocked / cross-machine)
                 if is_ps && !deprecated {
                     let run_btn_id = if is_confirming {
                         SharedString::from(format!("runbook-cmd-confirm-{}-{idx}", props.call_id))
@@ -1314,51 +1310,70 @@ pub fn render_runbook_card<V: 'static>(
                         "运行"
                     };
 
-                    let (right_ico_name, right_ico_color, right_ico_size) = if is_confirming {
-                        (IconName::Check, palette.status_warning, px(16.0))
-                    } else if is_running {
-                        (IconName::Square, palette.text_primary, px(15.0))
-                    } else {
-                        (
-                            IconName::Play,
-                            if can_execute {
-                                palette.text_primary
-                            } else {
-                                palette.text_muted
-                            },
-                            px(16.0),
-                        )
-                    };
-                    let right_icon = animated_step_icon(
-                        format!("rb-right-ico-{}-{idx}", props.call_id),
-                        right_ico_name,
-                        right_ico_color,
-                        right_ico_size,
-                        window,
-                        cx,
-                    );
-
                     let enabled = !step_ui.pending && (is_running || (can_execute && !is_blocked));
-                    let mut right_btn = div()
-                        .id(run_btn_id.clone())
-                        .test_support()
-                        .a11y_button(run_btn_id, run_a11y)
-                        .w(height::CONTROL)
-                        .h(height::CONTROL)
-                        .flex_shrink_0()
-                        .rounded(radius::CONTROL)
-                        .flex()
-                        .items_center()
-                        .justify_center();
+                    let mut right_btn = if is_confirming {
+                        apply_scale(div(), scale::CAPTION_MEDIUM)
+                            .id(run_btn_id.clone())
+                            .test_support()
+                            .a11y_button(run_btn_id, run_a11y)
+                            .h(height::COMPACT)
+                            .px(space::DETAIL)
+                            .flex_shrink_0()
+                            .rounded(radius::CONTROL)
+                            .bg(palette.status_danger_solid)
+                            .text_color(palette.text_on_accent)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(cjk_inline_label("确认运行"))
+                    } else {
+                        let (right_ico_name, right_ico_color, right_ico_size) = if is_running {
+                            (IconName::Square, palette.text_primary, icon::SM)
+                        } else {
+                            (
+                                IconName::Play,
+                                if can_execute {
+                                    palette.text_primary
+                                } else {
+                                    palette.text_muted
+                                },
+                                icon::MD,
+                            )
+                        };
+                        let right_icon = animated_step_icon(
+                            format!("rb-right-ico-{}-{idx}", props.call_id),
+                            right_ico_name,
+                            right_ico_color,
+                            right_ico_size,
+                            window,
+                            cx,
+                        );
+                        div()
+                            .id(run_btn_id.clone())
+                            .test_support()
+                            .a11y_button(run_btn_id, run_a11y)
+                            .w(height::CONTROL)
+                            .h(height::CONTROL)
+                            .flex_shrink_0()
+                            .rounded(radius::CONTROL)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(right_icon)
+                    };
 
                     if let Some(ref fh) = right_fh {
                         let focus = fh.clone().tab_stop(enabled);
                         right_btn = right_btn.track_focus(&focus);
                         if enabled && kbd_active && fh.is_focused(window) {
-                            let spec = KbdDynamicSpec::control(
-                                right_bounds_key.clone(),
-                                KbdRailPlacement::BottomCenter,
-                            );
+                            let spec = if is_confirming {
+                                KbdDynamicSpec::row(right_bounds_key.clone()).with_radius(4.0)
+                            } else {
+                                KbdDynamicSpec::control(
+                                    right_bounds_key.clone(),
+                                    KbdRailPlacement::BottomCenter,
+                                )
+                            };
                             active_kbd_spec = Some(if is_confirming {
                                 spec.with_tone(KbdTone::Accent)
                             } else {
@@ -1402,6 +1417,8 @@ pub fn render_runbook_card<V: 'static>(
                             .hover(move |s| {
                                 if kbd_active {
                                     s
+                                } else if is_confirming {
+                                    s.bg(palette.status_danger_hover)
                                 } else {
                                     s.bg(palette.bg_item_hover)
                                 }
@@ -1442,7 +1459,7 @@ pub fn render_runbook_card<V: 'static>(
                         right_btn = right_btn.opacity(0.4);
                     }
 
-                    action_row = action_row.child(right_btn.child(right_icon));
+                    action_row = action_row.child(right_btn);
                 }
             }
 
@@ -1475,11 +1492,7 @@ pub fn render_runbook_card<V: 'static>(
                         .min_w_0()
                         .cursor_text()
                         .font_family(mono_family.clone())
-                        .text_color(if deprecated {
-                            palette.text_secondary
-                        } else {
-                            palette.text_primary
-                        })
+                        .text_color(palette.text_primary)
                         .child(selectable_tool_text(
                             format!("runbook-cmd-text-{}-{idx}", props.call_id),
                             item.command.clone(),
@@ -1517,11 +1530,7 @@ pub fn render_runbook_card<V: 'static>(
                                 .flex_1()
                                 .min_w_0()
                                 .cursor_text()
-                                .text_color(if deprecated {
-                                    palette.text_muted
-                                } else {
-                                    palette.text_primary
-                                })
+                                .text_color(palette.text_primary)
                                 .child(selectable_tool_text(
                                     format!("runbook-desc-{}-{idx}", props.call_id),
                                     desc_str,
@@ -1532,11 +1541,7 @@ pub fn render_runbook_card<V: 'static>(
                             apply_scale(div(), scale::CAPTION)
                                 .flex_shrink_0()
                                 .pt(px(2.0))
-                                .text_color(if deprecated {
-                                    palette.text_muted
-                                } else {
-                                    palette.text_secondary
-                                })
+                                .text_color(palette.text_secondary)
                                 .child(cjk_inline_label(env_label)),
                         ),
                 )
@@ -1697,11 +1702,11 @@ pub fn render_runbook_card<V: 'static>(
                 .flex()
                 .items_center()
                 .gap(space::TIGHT)
-                .text_color(palette.text_muted)
+                .text_color(palette.text_secondary)
                 .child(
                     Icon::new(IconName::Archive)
-                        .size(px(14.0))
-                        .text_color(palette.text_muted),
+                        .size(icon::SM)
+                        .text_color(palette.text_secondary),
                 )
                 .child(
                     apply_scale(div(), scale::CAPTION)
@@ -2061,20 +2066,12 @@ fn render_step_execution_block<V: 'static>(
     };
 
     let icon_color = if deprecated {
-        palette.text_muted
+        palette.text_secondary
     } else {
         icon_color
     };
-    let step_title_color = if deprecated {
-        palette.text_muted
-    } else {
-        palette.text_secondary
-    };
-    let step_chev_color = if deprecated {
-        palette.text_muted
-    } else {
-        palette.text_secondary
-    };
+    let step_title_color = palette.text_secondary;
+    let step_chev_color = palette.text_secondary;
 
     let toggle_id =
         SharedString::from(format!("runbook-step-output-toggle-{call_id}-{step_index}"));
@@ -2188,40 +2185,99 @@ fn render_step_execution_block<V: 'static>(
             ));
         }
 
-        // Raw output block (never rendered for blocked steps since command was not spawned)
+        // Raw output block (never rendered for blocked steps since command was not spawned).
+        // Frameless inside the 2px left guide rail to avoid 3rd-layer rounded box nesting.
         if !is_blocked
             && let Some(output) = exec.map(|e| e.output.as_str()).filter(|s| !s.is_empty())
         {
             if export_mode || !interactive {
-                body_col = body_col.child(render_copyable_text_block_inert(
-                    output.to_owned(),
-                    true,
-                    mono_family.clone(),
-                    palette,
-                ));
+                body_col = body_col.child(
+                    apply_scale(div(), scale::CAPTION)
+                        .w_full()
+                        .min_w_0()
+                        .py(space::MICRO)
+                        .font_family(mono_family.clone())
+                        .text_color(palette.text_secondary)
+                        .child(SharedString::from(output.to_owned())),
+                );
             } else {
                 let out_copy_id =
                     SharedString::from(format!("runbook-step-out-copy-{call_id}-{step_index}"));
                 let out_copied = is_copied_fn(out_copy_id.as_ref());
-                body_col = body_col.child(render_copyable_text_block(
-                    out_copy_id,
-                    output.to_owned(),
-                    true,
-                    mono_family.clone(),
-                    out_copied,
-                    palette,
-                    on_mark_copied.clone(),
-                    window,
-                    cx,
-                ));
+                let out_copy_btn_id = SharedString::from(format!("{out_copy_id}-copy-btn"));
+                let out_text_sel_id = SharedString::from(format!("{out_copy_id}-selectable-text"));
+                let out_for_copy = output.to_owned();
+                let cid_for_cb = out_copy_id.clone();
+                let mark_cb = on_mark_copied.clone();
+                body_col = body_col.child(
+                    div()
+                        .id(out_copy_id)
+                        .relative()
+                        .w_full()
+                        .min_w_0()
+                        .min_h(height::COMPACT)
+                        .pr(px(36.0))
+                        .py(space::MICRO)
+                        .child(
+                            apply_scale(div(), scale::CAPTION)
+                                .w_full()
+                                .min_w_0()
+                                .cursor_text()
+                                .font_family(mono_family.clone())
+                                .text_color(palette.text_secondary)
+                                .child(selectable_tool_text(
+                                    out_text_sel_id,
+                                    output.to_owned(),
+                                    palette,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .id(out_copy_btn_id.clone())
+                                .test_support()
+                                .a11y_button(out_copy_btn_id.clone(), "复制命令输出")
+                                .absolute()
+                                .top_0()
+                                .right_0()
+                                .w(height::COMPACT)
+                                .h(height::COMPACT)
+                                .rounded(radius::CONTROL)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .hover(|s| s.bg(palette.bg_item_hover))
+                                .on_click(cx.listener(move |view, _, w, cx| {
+                                    cx.stop_propagation();
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        out_for_copy.clone(),
+                                    ));
+                                    mark_cb(view, cid_for_cb.clone(), w, cx);
+                                }))
+                                .child(motion::animated_copy_icon(
+                                    out_copy_btn_id,
+                                    out_copied,
+                                    icon::SM,
+                                    if out_copied {
+                                        palette.status_success
+                                    } else {
+                                        palette.text_secondary
+                                    },
+                                    window,
+                                    cx,
+                                )),
+                        ),
+                );
             }
         } else if !is_blocked && is_running {
-            body_col = body_col.child(render_copyable_text_block_inert(
-                "等待终端输出…",
-                true,
-                mono_family.clone(),
-                palette,
-            ));
+            body_col = body_col.child(
+                apply_scale(div(), scale::CAPTION)
+                    .w_full()
+                    .min_w_0()
+                    .py(space::MICRO)
+                    .font_family(mono_family.clone())
+                    .text_color(palette.text_secondary)
+                    .child("等待终端输出…"),
+            );
         }
 
         // Context sync hint line: ONLY when an actual execution/attempt record was written (`exec.is_some()`).

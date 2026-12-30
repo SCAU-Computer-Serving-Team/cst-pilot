@@ -12,10 +12,12 @@ use gpui_kit::{
 };
 
 use crate::accessibility::A11yElementExt as _;
-use crate::background::{FrostedGlassSpec, render_frosted_scrim, render_frosted_surface};
+use crate::background::{FrostedGlassSpec, render_frosted_surface};
+use crate::shell::modal_view::{ModalShell, ModalWidth};
 use crate::theme::kbd_focus::{DialogActionNav, KbdTone};
 use crate::theme::{
-    DesktopPalette, apply_scale, cjk_inline_label, height, layout, motion, radius, scale, space,
+    DesktopPalette, apply_scale, cjk_inline_label, height, icon, layout, motion, radius, scale,
+    space,
 };
 
 /// Hover- and focus-pausable countdown state for transient top banners (`toast` `2600ms` + `pauseOnHover` / `pauseOnFocus`).
@@ -196,42 +198,27 @@ pub fn render_web_active_lock_overlay(
         cx,
     );
 
-    let scrim = render_frosted_scrim(
+    let scrim = ModalShell::scrim(
         "web-active-scrim",
-        FrostedGlassSpec::scrim(palette).with_opacity(scrim_progress),
-        palette.bg_scrim,
+        scrim_progress,
+        palette,
         transparency_enabled,
         scale_factor,
     )
     .test_support()
-    .absolute()
-    .top_0()
-    .left_0()
-    .right_0()
-    .bottom_0()
-    .flex()
-    .items_center()
-    .justify_center()
     .occlude()
     .on_mouse_move(move |ev, window, cx| nav_move.handle_mouse_move(ev, window, cx));
 
-    let card = render_frosted_surface(
+    let card = ModalShell::surface(
         "web-active-card-wo6nq",
-        FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
-        palette.bg_modal,
+        ModalWidth::Standard,
+        scrim_progress,
+        palette,
         transparency_enabled,
         scale_factor,
     )
     .test_support()
     .a11y_dialog("web-active-lock-overlay", "网页端使用中")
-    .w(layout::MODAL_STANDARD_WIDTH)
-    .rounded(radius::ROW)
-    .border_1()
-    .border_color(palette.border_subtle)
-    .p(px(20.0))
-    .flex()
-    .flex_col()
-    .gap(space::COMPONENT)
     .child(
         div()
             .relative()
@@ -240,7 +227,7 @@ pub fn render_web_active_lock_overlay(
             .gap(space::INLINE)
             .child(
                 Icon::new(IconName::Globe)
-                    .size(px(16.0))
+                    .size(icon::MD)
                     .text_color(palette.accent_ink),
             )
             .child(
@@ -348,21 +335,14 @@ pub fn render_web_active_lock_overlay_inert(
     transparency_enabled: bool,
     scale_factor: f32,
 ) -> impl IntoElement {
-    let card = render_frosted_surface(
+    let card = ModalShell::surface(
         "web-active-card-wo6nq-exit",
-        FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
-        palette.bg_modal,
+        ModalWidth::Standard,
+        scrim_progress,
+        palette,
         transparency_enabled,
         scale_factor,
     )
-    .w(layout::MODAL_STANDARD_WIDTH)
-    .rounded(radius::ROW)
-    .border_1()
-    .border_color(palette.border_subtle)
-    .p(px(20.0))
-    .flex()
-    .flex_col()
-    .gap(space::COMPONENT)
     .child(
         div()
             .relative()
@@ -371,7 +351,7 @@ pub fn render_web_active_lock_overlay_inert(
             .gap(space::INLINE)
             .child(
                 Icon::new(IconName::Globe)
-                    .size(px(16.0))
+                    .size(icon::MD)
                     .text_color(palette.accent_ink),
             )
             .child(
@@ -421,21 +401,13 @@ pub fn render_web_active_lock_overlay_inert(
             ),
     );
 
-    render_frosted_scrim(
+    ModalShell::scrim(
         "web-active-scrim-exit",
-        FrostedGlassSpec::scrim(palette).with_opacity(scrim_progress),
-        palette.bg_scrim,
+        scrim_progress,
+        palette,
         transparency_enabled,
         scale_factor,
     )
-    .absolute()
-    .top_0()
-    .left_0()
-    .right_0()
-    .bottom_0()
-    .flex()
-    .items_center()
-    .justify_center()
     .child(motion::apply_modal_motion(
         card,
         scrim_progress,
@@ -444,11 +416,20 @@ pub fn render_web_active_lock_overlay_inert(
     ))
 }
 
+pub fn toast_top_offset(has_subpage_header: bool) -> gpui::Pixels {
+    if has_subpage_header {
+        layout::TOAST_TOP_WITH_HEADER
+    } else {
+        layout::TOAST_TOP_FRAMELESS
+    }
+}
+
 /// Workspace top-center `40px` rectangular error bar (`X2gAh`:
-/// `top(20px)`, `h(40px)`, `px(16px)`, `rounded(8px)`, `CircleAlert` `16px` `$status-danger` + single-line reason, `H2p2z` frosted glass).
+/// `top(20px | 56px)`, `h(40px)`, `px(16px)`, `rounded(8px)`, `CircleAlert` `16px` `$status-danger` + single-line reason).
 #[allow(clippy::too_many_arguments)]
 pub fn render_workspace_error_bar(
     interactive: bool,
+    has_subpage_header: bool,
     progress: f32,
     message: SharedString,
     palette: &DesktopPalette,
@@ -480,7 +461,7 @@ pub fn render_workspace_error_bar(
     .px(space::SECTION)
     .rounded(radius::ROW)
     .border_1()
-    .border_color(palette.border_subtle)
+    .border_color(palette.border_hairline)
     .flex()
     .items_center()
     .child(
@@ -488,11 +469,11 @@ pub fn render_workspace_error_bar(
             .relative()
             .flex()
             .items_center()
-            .gap(space::INLINE)
+            .gap(space::COMPONENT)
             .min_w_0()
             .child(
                 Icon::new(IconName::CircleAlert)
-                    .size(px(16.0))
+                    .size(icon::MD)
                     .text_color(palette.status_danger),
             )
             .child(
@@ -516,7 +497,7 @@ pub fn render_workspace_error_bar(
     });
     div()
         .absolute()
-        .top(px(20.0))
+        .top(toast_top_offset(has_subpage_header))
         .left_0()
         .right_0()
         .flex()
@@ -529,14 +510,11 @@ pub type NoticeActionFn = Rc<dyn Fn(&mut Window, &mut App)>;
 /// Top completion toast copy for quick screenshot with environment context (`08 > TwR0k`).
 pub const QUICK_CAPTURE_ENV_NOTICE: &str = "已快速截图并附带环境信息，粘贴至当前对话";
 
-fn is_quick_capture_notice(message: &str) -> bool {
-    message.starts_with("已快速截图")
-}
-
-/// Non-blocking top notice banner (`h1BufF` / quick-capture variant `TwR0k`).
+/// Unified non-blocking top notice banner (`h1BufF`).
 #[allow(clippy::too_many_arguments)]
 pub fn render_top_notice_banner(
     interactive: bool,
+    has_subpage_header: bool,
     is_warning: bool,
     progress: f32,
     message: SharedString,
@@ -616,13 +594,10 @@ pub fn render_top_notice_banner(
             }
         })
         .collect();
-    let is_quick_capture = !is_warning && action_count == 0 && is_quick_capture_notice(&message);
-    let (icon_name, icon_size, icon_color) = if is_warning {
-        (IconName::CircleAlert, px(16.0), palette.status_warning)
-    } else if is_quick_capture {
-        (IconName::Layers, px(15.0), palette.accent_ink)
+    let (icon_name, icon_color) = if is_warning {
+        (IconName::CircleAlert, palette.status_warning)
     } else {
-        (IconName::CircleCheck, px(16.0), palette.status_success)
+        (IconName::CircleCheck, palette.status_success)
     };
     let card = render_frosted_surface(
         if interactive {
@@ -631,11 +606,7 @@ pub fn render_top_notice_banner(
             "top-notice-banner-exit"
         },
         FrostedGlassSpec::popover(palette).with_opacity(progress),
-        if is_quick_capture {
-            palette.bg_modal
-        } else {
-            palette.bg_elevated
-        },
+        palette.bg_elevated,
         transparency_enabled,
         scale_factor,
     )
@@ -650,11 +621,7 @@ pub fn render_top_notice_banner(
     .px(space::SECTION)
     .rounded(radius::ROW)
     .border_1()
-    .border_color(if is_quick_capture {
-        palette.border_subtle
-    } else {
-        palette.border_hairline
-    })
+    .border_color(palette.border_hairline)
     .flex()
     .items_center()
     .child(
@@ -662,26 +629,15 @@ pub fn render_top_notice_banner(
             .relative()
             .flex()
             .items_center()
-            .gap(if is_quick_capture {
-                space::INLINE
-            } else {
-                space::COMPONENT
-            })
+            .gap(space::COMPONENT)
             .min_w_0()
-            .child(Icon::new(icon_name).size(icon_size).text_color(icon_color))
+            .child(Icon::new(icon_name).size(icon::MD).text_color(icon_color))
             .child(
-                apply_scale(
-                    div(),
-                    if is_quick_capture {
-                        scale::CAPTION_MEDIUM
-                    } else {
-                        scale::UI
-                    },
-                )
-                .text_color(palette.text_primary)
-                .min_w_0()
-                .truncate()
-                .child(cjk_inline_label(label)),
+                apply_scale(div(), scale::UI)
+                    .text_color(palette.text_primary)
+                    .min_w_0()
+                    .truncate()
+                    .child(cjk_inline_label(label)),
             )
             .children(action_els),
     )
@@ -698,7 +654,7 @@ pub fn render_top_notice_banner(
     });
     div()
         .absolute()
-        .top(px(20.0))
+        .top(toast_top_offset(has_subpage_header))
         .left_0()
         .right_0()
         .flex()
@@ -770,9 +726,8 @@ mod tests {
     }
 
     #[test]
-    fn quick_capture_notice_detection_matches_only_quick_capture_toasts() {
-        assert!(is_quick_capture_notice(QUICK_CAPTURE_ENV_NOTICE));
-        assert!(!is_quick_capture_notice("已添加截图至输入框"));
-        assert!(!is_quick_capture_notice("配置已保存"));
+    fn toast_top_offset_clears_44px_subpage_header() {
+        assert_eq!(toast_top_offset(true), layout::TOAST_TOP_WITH_HEADER);
+        assert_eq!(toast_top_offset(false), layout::TOAST_TOP_FRAMELESS);
     }
 }

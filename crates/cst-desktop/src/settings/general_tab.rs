@@ -26,8 +26,8 @@ use crate::theme::kbd_focus::{
 };
 use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
 use crate::theme::{
-    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, motion, radius,
-    scale, space,
+    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, icon, layout,
+    motion, radius, scale, space,
 };
 
 pub type SelectThemeFn = Rc<dyn Fn(ThemeModeDto, &mut Window, &mut App)>;
@@ -748,14 +748,13 @@ pub fn render_general_tab(
         .on_key_down(move |ev, w, cx| (on_key)(ev, w, cx))
         .on_mouse_move(move |ev, w, cx| (on_move)(ev, w, cx))
         .w_full()
-        .pt(px(20.0))
         .flex()
         .flex_col()
         // Frameless 52px hairline rows (no redundant H1 or `外观` subheading)
         .child(
             div()
                 .w_full()
-                .h(px(52.0))
+                .h(layout::SETTINGS_ROW_SINGLE)
                 .border_b_1()
                 .border_color(palette.border_subtle)
                 .flex()
@@ -831,7 +830,7 @@ pub fn render_general_tab(
         .child(
             div()
                 .w_full()
-                .h(px(52.0))
+                .h(layout::SETTINGS_ROW_SINGLE)
                 .border_b_1()
                 .border_color(palette.border_subtle)
                 .flex()
@@ -914,7 +913,7 @@ pub fn render_general_tab(
         .child(
             div()
                 .w_full()
-                .h(px(52.0))
+                .h(layout::SETTINGS_ROW_SINGLE)
                 .border_b_1()
                 .border_color(palette.border_subtle)
                 .flex()
@@ -971,10 +970,9 @@ pub fn render_general_tab(
         .child(auto_naming_row)
         .child(logs_row)
         .children(fallback_path_row)
-        // 40px gap -> 软件更新 当前 vX.Y.Z
         .child(
             div()
-                .mt(px(40.0))
+                .mt(layout::SETTINGS_GROUP_GAP)
                 .flex()
                 .flex_col()
                 .gap(space::INLINE)
@@ -1482,7 +1480,7 @@ fn render_auto_naming_row(
                         )
                         .children(follow_selected.then(|| {
                             Icon::new(IconName::Check)
-                                .size(px(13.0))
+                                .size(icon::SM)
                                 .text_color(palette.accent_ink)
                         })),
                 );
@@ -1599,7 +1597,7 @@ fn render_auto_naming_row(
                             )
                             .children(is_selected.then(|| {
                                 Icon::new(IconName::Check)
-                                    .size(px(13.0))
+                                    .size(icon::SM)
                                     .text_color(palette.accent_ink)
                             })),
                     );

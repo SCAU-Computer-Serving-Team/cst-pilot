@@ -56,9 +56,14 @@ fn branding_header_adapts_across_three_width_tiers_and_both_themes() {
             .map(|l| l.to_string())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(wide_text.contains("Welcome"));
-        assert!(wide_text.contains("Commands"));
-        assert!(wide_text.contains("用心服务，真诚为您"));
+        assert!(wide_text.contains("快捷引导"));
+        assert!(wide_text.contains("常用引导"));
+        assert!(wide_text.contains("本地系统诊断与排障终端"));
+        assert!(wide_text.contains("/help"));
+        assert!(wide_text.contains("Ctrl+P"));
+        assert!(wide_text.contains("/tree"));
+        assert!(wide_text.contains("/context"));
+        assert!(!wide_text.contains("用心服务"));
         for l in &wide {
             assert!(
                 l.to_string().width() <= 120,
@@ -1210,7 +1215,7 @@ fn compaction_running_and_summary_render_as_tool_fold_with_braille_spinner() {
         "active compacting renders live tool fold:\n{screen}"
     );
     assert!(
-        !screen.contains('\u{EA77}') && screen.contains("compacting"),
+        !screen.contains('\u{EA77}') && screen.contains("压缩中"),
         "status bar compacting must use Braille loading dots instead of static cod-sync:\n{screen}"
     );
 
@@ -1719,7 +1724,7 @@ fn branding_sweep_matches_original_header_timing_and_thinking_colors() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        !early_text.contains("用心服务，真诚为您"),
+        !early_text.contains("本地系统诊断与排障终端"),
         "at 1.5s sweep should still be in progress, tagline must not fade in prematurely"
     );
 
@@ -3714,14 +3719,14 @@ fn t21_t22_runbook_pwsh_env_label_and_inset_alignment() {
     engine.resize_and_render(92, 34, &ctx);
     let screen = buffer_to_text(&engine);
 
-    // T-21: Pwsh env line shows concise `内置Pwsh7` / `内置Pwsh7 · 管理员` without redundant suffix.
+    // T-21: Pwsh env line shows concise `内置 Pwsh 7` / `内置 Pwsh 7 · 管理员` without redundant suffix.
     assert!(
-        screen.contains("内置Pwsh7"),
-        "Pwsh step must display 内置Pwsh7:\n{screen}"
+        screen.contains("内置 Pwsh 7"),
+        "Pwsh step must display 内置 Pwsh 7:\n{screen}"
     );
     assert!(
-        screen.contains("内置Pwsh7 · 管理员"),
-        "Admin Pwsh step must display 内置Pwsh7 · 管理员:\n{screen}"
+        screen.contains("内置 Pwsh 7 · 管理员"),
+        "Admin Pwsh step must display 内置 Pwsh 7 · 管理员:\n{screen}"
     );
     assert!(
         !screen.contains("复制后 /shell 运行"),
@@ -4200,8 +4205,8 @@ fn t32_compaction_summary_expanded_emits_detail_gap_with_guide_rail() {
     let done_idx = conv
         .lines
         .iter()
-        .position(|l| l.line.to_string().contains("Done · 较早对话已整理为摘要"))
-        .expect("compaction Done row");
+        .position(|l| l.line.to_string().contains("已完成 · 较早对话已整理为摘要"))
+        .expect("compaction 已完成 row");
     let gap_idx = conv
         .lines
         .iter()
@@ -4295,4 +4300,121 @@ fn t33_tree_panel_active_renders_footer_top_subtle_divider_and_clears_on_close()
         );
         assert_eq!(closed_meta.bottom_rule_inset_px, 0);
     }
+}
+
+#[test]
+fn q12_tui_readability_order_and_insights_palette_contract() {
+    let light = TuiPalette::light();
+    let dark = TuiPalette::dark();
+
+    // 1. Light user message band uses readable tint (#EEF2FF) + dark ink (#111111) + left accent bar.
+    assert_eq!(light.user_msg_bg, Rgb::from_hex(0xEEF2FF));
+    assert_eq!(light.user_msg_fg, Rgb::from_hex(0x111111));
+
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    let session = SessionViewSnapshot::from_http_payload(
+        json!({
+            "id": "s-q12",
+            "entries": [
+                {
+                    "id": "u-1",
+                    "type": "message",
+                    "message": { "role": "user", "content": [{ "type": "text", "text": "浅色可读性检查" }] }
+                },
+                {
+                    "id": "a-1",
+                    "type": "message",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{ "type": "text", "text": "| 项 | 值 |\n|---|---|\n| 盘 | C: |" }]
+                    }
+                }
+            ]
+        }),
+        1,
+    )
+    .expect("session");
+    let ctx = make_render_ctx(
+        &snap,
+        Some(&session),
+        Some("s-q12"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Light,
+    );
+    let mut engine = TuiEngine::new(96, 36);
+    engine.resize_and_render(96, 36, &ctx);
+    let buf = engine.buffer();
+    let user_y = (0..36)
+        .find(|&y| buf[(2, y)].symbol() == "浅")
+        .expect("light user message text starts at col 2");
+    assert_eq!(buf[(0, user_y)].symbol(), "▌");
+    assert_eq!(buf[(0, user_y)].fg, light.accent_solid.to_ratatui());
+    assert_eq!(buf[(0, user_y)].bg, light.user_msg_bg.to_ratatui());
+
+    // 2. Markdown table rules use neutral border_strong instead of primary ink.
+    let md_lines = render_markdown_lines("| A | B |\n|---|---|\n| 1 | 2 |", 40, light);
+    let top_rule = md_lines
+        .iter()
+        .find(|l| l.line.to_string().starts_with('┌'))
+        .expect("table top rule");
+    assert!(
+        top_rule
+            .line
+            .spans
+            .iter()
+            .any(|s| s.style.fg == Some(light.border_strong.to_ratatui())),
+        "table rule must use border_strong"
+    );
+
+    // 3. `/tree` removes left blue rail on selected row while keeping `›` + Chinese action labels.
+    engine.editor.insert_str("/tree");
+    engine.handle_key(
+        TuiKey::Enter,
+        &snap,
+        Some(&session),
+        Some("s-q12"),
+        false,
+        16,
+    );
+    engine.apply_session_tree(
+        "s-q12",
+        &json!({
+            "leafId": "a-1",
+            "entries": [
+                { "entry": { "id": "u-1", "parentId": null, "type": "message", "message": { "role": "user", "content": "问题" } } },
+                { "entry": { "id": "a-1", "parentId": "u-1", "type": "message", "message": { "role": "assistant", "content": "答复" } } }
+            ]
+        }),
+    );
+    engine.resize_and_render(96, 36, &ctx);
+    assert!(
+        engine.left_rails().is_empty(),
+        "/tree must not emit left blue rail on selected row: {:?}",
+        engine.left_rails()
+    );
+    let tree_screen = buffer_to_text(&engine);
+    assert!(tree_screen.contains("Enter 切换分支"));
+
+    // 4. Status bar uses localized Chinese state words.
+    let status = render_status_bar(
+        96,
+        &StatusBarData {
+            cwd: r"E:\cst-pilot".into(),
+            status_elapsed_label: Some("1.2s".into()),
+            ..Default::default()
+        },
+        light,
+    );
+    let status_row0: String = status[0].spans.iter().map(|s| s.content.as_ref()).collect();
+    assert!(status_row0.contains("已完成 1.2s"), "got {status_row0}");
+
+    // 5. `/context` palette matches insightsPalette (cyan-teal skill + amber summary).
+    let light_ctx = light.context_segment_colors();
+    let dark_ctx = dark.context_segment_colors();
+    assert_eq!(light_ctx[3], Rgb::from_hex(0x0F766E));
+    assert_eq!(dark_ctx[3], Rgb::from_hex(0x2DD4BF));
+    assert_eq!(light_ctx[4], Rgb::from_hex(0xB45309));
+    assert_eq!(dark_ctx[4], Rgb::from_hex(0xE4A247));
 }

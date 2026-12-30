@@ -20,8 +20,8 @@ use crate::theme::kbd_focus::{
     KbdDynamicSpec, KbdTone, pointer_moved_past_threshold, render_gliding_dynamic_indicator,
 };
 use crate::theme::{
-    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, layout, motion,
-    radius, scale, space,
+    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, icon, layout,
+    motion, radius, scale, space,
 };
 
 use super::sidebar::{MAX_RECENT_SIDEBAR_SESSIONS, ShellRoute, filter_recent_sidebar_sessions};
@@ -460,7 +460,7 @@ impl AppShell {
                         if interactive {
                             el.test_support()
                                 .a11y_menuitem("sidebar-ctx-rename", "重命名")
-                                .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
+                                .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_hover)))
                                 .on_prepaint(move |bounds, _, _| tr_rename.set("ctx-0", bounds))
                                 .on_click(move |_, window, cx| {
                                     ent_rename.update(cx, |this, cx| {
@@ -500,7 +500,7 @@ impl AppShell {
                     if interactive {
                         el.test_support()
                             .a11y_menuitem("sidebar-ctx-ai-rename", "AI 重命名")
-                            .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
+                            .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_hover)))
                             .on_prepaint(move |bounds, _, _| {
                                 tr_ai_rename.set(format!("ctx-{ai_rename_slot}"), bounds);
                             })
@@ -542,7 +542,7 @@ impl AppShell {
                         if interactive {
                             el.test_support()
                                 .a11y_menuitem("sidebar-ctx-manage", "管理")
-                                .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
+                                .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_hover)))
                                 .on_prepaint(move |bounds, _, _| tr_manage.set("ctx-2", bounds))
                                 .on_click(move |_, window, cx| {
                                     ent_manage.update(cx, |this, cx| {
@@ -586,7 +586,7 @@ impl AppShell {
                     .gap(space::INLINE)
                     .child(
                         Icon::new(IconName::Trash)
-                            .size(px(16.0))
+                            .size(icon::MD)
                             .text_color(palette.status_danger),
                     )
                     .child(cjk_inline_label("删除"))
@@ -884,7 +884,7 @@ impl AppShell {
                                 if interactive {
                                     el.test_support()
                                         .a11y_button("drawer-open-all-sessions-btn", "查看全部会话")
-                                        .hover(|s| s.bg(palette.bg_item_active))
+                                        .hover(|s| s.bg(palette.bg_item_hover))
                                         .on_click(move |_, window, cx| {
                                             ent_all.update(cx, |this, cx| {
                                                 this.close_recent_drawer(window, cx);
@@ -1075,7 +1075,7 @@ impl AppShell {
                             .gap(space::INLINE)
                             .child(
                                 Icon::new(IconName::User)
-                                    .size(px(15.0))
+                                    .size(icon::MD)
                                     .text_color(palette.text_secondary),
                             )
                             .child(cjk_inline_label("账号信息"))
@@ -1083,7 +1083,7 @@ impl AppShell {
                                 if interactive {
                                     el.test_support()
                                         .a11y_menuitem("account-menu-profile-btn", "账号信息")
-                                        .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
+                                        .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_hover)))
                                         .on_prepaint(move |bounds, _, _| tr_auth.set("acc-0", bounds))
                                         .on_click(move |_, _, cx| {
                                             ent_auth.update(cx, |this, cx| {
@@ -1119,7 +1119,7 @@ impl AppShell {
                             .gap(space::INLINE)
                             .child(
                                 Icon::new(IconName::Settings)
-                                    .size(px(15.0))
+                                    .size(icon::MD)
                                     .text_color(palette.text_secondary),
                             )
                             .child(cjk_inline_label("设置"))
@@ -1127,7 +1127,7 @@ impl AppShell {
                                 if interactive {
                                     el.test_support()
                                         .a11y_menuitem("account-menu-settings-btn", "设置")
-                                        .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
+                                        .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_hover)))
                                         .on_prepaint(move |bounds, _, _| tr_set.set("acc-1", bounds))
                                         .on_click(move |_, window, cx| {
                                             ent_set.update(cx, |this, cx| {
@@ -1165,7 +1165,7 @@ impl AppShell {
                                     .gap(space::INLINE)
                                     .child(
                                         Icon::new(theme_icon)
-                                            .size(px(15.0))
+                                            .size(icon::MD)
                                             .text_color(palette.text_secondary),
                                     )
                                     .child(cjk_inline_label("主题")),
@@ -1182,7 +1182,7 @@ impl AppShell {
                                             "account-menu-theme-btn",
                                             format!("主题：{theme_label}"),
                                         )
-                                        .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
+                                        .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_hover)))
                                         .on_prepaint(move |bounds, _, _| tr_theme.set("acc-2", bounds))
                                         .on_click(move |_, window, cx| {
                                             ent_theme.update(cx, |this, cx| {
@@ -1213,7 +1213,7 @@ impl AppShell {
                             .gap(space::INLINE)
                             .child(
                                 Icon::new(IconName::MessageSquare)
-                                    .size(px(15.0))
+                                    .size(icon::MD)
                                     .text_color(palette.text_secondary),
                             )
                             .child(cjk_inline_label("反馈问题"))
@@ -1221,7 +1221,7 @@ impl AppShell {
                                 if interactive {
                                     el.test_support()
                                         .a11y_menuitem("account-menu-feedback-btn", "反馈问题")
-                                        .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
+                                        .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_hover)))
                                         .on_prepaint(move |bounds, _, _| tr_feedback.set("acc-3", bounds))
                                         .on_click(move |_, window, cx| {
                                             ent_feedback.update(cx, |this, cx| {
@@ -1261,7 +1261,7 @@ impl AppShell {
                             .gap(space::INLINE)
                             .child(
                                 Icon::new(IconName::LogOut)
-                                    .size(px(15.0))
+                                    .size(icon::MD)
                                     .text_color(palette.status_danger),
                             )
                             .child(cjk_inline_label("退出 CST Pilot"))

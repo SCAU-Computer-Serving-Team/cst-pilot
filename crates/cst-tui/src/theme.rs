@@ -232,7 +232,7 @@ impl TuiPalette {
             text_on_accent: Rgb::from_hex(0xFFFFFF),
             accent_solid: Rgb::from_hex(0x1A4BE0),
             accent_ink: Rgb::from_hex(0x1A4BE0),
-            user_msg_bg: Rgb::from_hex(0xF4F4F5),
+            user_msg_bg: Rgb::from_hex(0xEEF2FF),
             user_msg_fg: Rgb::from_hex(0x111111),
             steering_tag_fg: Rgb::from_hex(0x8C5A00),
             status_success: Rgb::from_hex(0x15803D),
@@ -291,7 +291,7 @@ impl TuiPalette {
         BrandingBannerPalette::for_mode(self.mode)
     }
 
-    /// 8-segment `/context` bar palette aligned with `cst-pilot-desktop.pen` (`Uu7Wp > FJvL8 > nKRmy`):
+    /// 8-segment `/context` bar palette aligned with `design/tokens.json` (`insightsPalette`):
     /// `[tools, dialog, system+defs, skills+inject, summary+other, free, reserve_compact, reserve_output]`.
     pub const fn context_segment_colors(self) -> [Rgb; 8] {
         if matches!(self.mode, ResolvedTuiTheme::Dark) {
@@ -299,19 +299,19 @@ impl TuiPalette {
                 self.accent_solid,       // #3B6BF5 tools (toolResults + toolCalls)
                 Rgb::from_hex(0x77B4FF), // #77B4FF dialog (messages + thinking)
                 Rgb::from_hex(0x7F888C), // #7F888C system + toolDefinitions
-                Rgb::from_hex(0x9776E5), // #9776E5 skills + hooks
-                self.text_muted,         // #727280 compaction/branch summary + streaming
+                Rgb::from_hex(0x2DD4BF), // #2DD4BF skills + hooks (cyan-teal)
+                Rgb::from_hex(0xE4A247), // #E4A247 compaction/branch summary + streaming (amber)
                 Rgb::from_hex(0x21212C), // #21212C free remaining space
-                Rgb::from_hex(0x422F16), // #422F16 compaction reserve
-                Rgb::from_hex(0x292936), // #292936 output reserve
+                Rgb::from_hex(0x6F4E1F), // #6F4E1F compaction reserve
+                Rgb::from_hex(0x393948), // #393948 output reserve
             ]
         } else {
             [
-                self.accent_solid,       // #1A4BE0 tools
-                Rgb::from_hex(0x688FF8), // #688FF8 dialog
-                Rgb::from_hex(0x7F888C), // #7F888C system + toolDefinitions
-                Rgb::from_hex(0x9776E5), // #9776E5 skills + hooks
-                self.text_muted,         // #8A8A8E summary + other
+                self.accent_solid,       // #1A4BE0 tools (toolResults + toolCalls)
+                Rgb::from_hex(0x4F46E5), // #4F46E5 dialog (messages + thinking)
+                Rgb::from_hex(0x6E6E73), // #6E6E73 system + toolDefinitions
+                Rgb::from_hex(0x0F766E), // #0F766E skills + hooks (cyan-teal)
+                Rgb::from_hex(0xB45309), // #B45309 compaction/branch summary + streaming (amber)
                 Rgb::from_hex(0xE4E4E7), // #E4E4E7 free remaining space (contrast on #F4F4F4)
                 Rgb::from_hex(0xF1D8BB), // #F1D8BB compaction reserve
                 Rgb::from_hex(0xD4D4D8), // #D4D4D8 output reserve

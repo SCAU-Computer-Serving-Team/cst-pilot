@@ -13,12 +13,12 @@ use gpui_kit::{
 
 use crate::accessibility::A11yElementExt as _;
 use crate::auth::login_view::LoginMethodTab;
-use crate::background::{FrostedGlassSpec, render_frosted_scrim, render_frosted_surface};
+use crate::shell::modal_view::{ModalShell, ModalWidth};
 use crate::theme::kbd_focus::{KbdTone, use_dialog_action_nav};
 use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
 use crate::theme::{
     DesktopThemeGlobal, apply_scale, cjk_inline_label, height, layout, motion, radius,
-    render_subpage_header_xwjof_optional_icon, scale, space,
+    render_subpage_header_xwjof, scale, space,
 };
 
 fn format_thousands_u64(n: u64) -> String {
@@ -313,18 +313,15 @@ impl Render for AccountView {
 
         let info_card = div()
             .w_full()
-            .rounded(radius::ROW)
-            .border_1()
-            .border_color(palette.border_subtle)
-            .bg(palette.bg_workspace)
             .flex()
             .flex_col()
-            // Row 1: 学号 (`56px` `c4PWw`)
+            // Row 1: 学号 (`52px` 无框底细线流)
             .child(
                 div()
                     .w_full()
-                    .h(px(56.0))
-                    .px(space::SECTION)
+                    .h(layout::SETTINGS_ROW_SINGLE)
+                    .border_b_1()
+                    .border_color(palette.border_subtle)
                     .flex()
                     .items_center()
                     .justify_between()
@@ -341,13 +338,12 @@ impl Render for AccountView {
                             .child(SharedString::from(student_id.to_owned())),
                     ),
             )
-            // Row 2: 姓名 (`56px` `c4PWw`)
+            // Row 2: 姓名 (`52px` 无框底细线流)
             .child(
                 div()
                     .w_full()
-                    .h(px(56.0))
-                    .px(space::SECTION)
-                    .border_t_1()
+                    .h(layout::SETTINGS_ROW_SINGLE)
+                    .border_b_1()
                     .border_color(palette.border_subtle)
                     .flex()
                     .items_center()
@@ -364,13 +360,12 @@ impl Render for AccountView {
                             .child(SharedString::from(name.to_owned())),
                     ),
             )
-            // Row 3: 剩余积分 (`56px` `c4PWw`)
+            // Row 3: 剩余积分 (`52px` 无框底细线流)
             .child(
                 div()
                     .w_full()
-                    .h(px(56.0))
-                    .px(space::SECTION)
-                    .border_t_1()
+                    .h(layout::SETTINGS_ROW_SINGLE)
+                    .border_b_1()
                     .border_color(palette.border_subtle)
                     .flex()
                     .items_center()
@@ -395,9 +390,9 @@ impl Render for AccountView {
 
         let info_card = info_card.children(profile_error.map(|err| {
             apply_scale(div(), scale::UI)
-                .border_t_1()
+                .border_b_1()
                 .border_color(palette.border_subtle)
-                .p(space::SECTION)
+                .py(space::COMPONENT)
                 .text_color(palette.text_secondary)
                 .child(err)
         }));
@@ -460,24 +455,16 @@ impl Render for AccountView {
                 let click_cancel = Rc::clone(&on_cancel);
                 let click_confirm = Rc::clone(&on_confirm);
 
-                let card = render_frosted_surface(
+                let card = ModalShell::surface(
                     "account-logout-confirm-dialog",
-                    FrostedGlassSpec::modal(&palette, f32::from(radius::ROW))
-                        .with_opacity(logout_scrim_p),
-                    palette.bg_elevated,
+                    ModalWidth::Standard,
+                    logout_scrim_p,
+                    &palette,
                     transparency_enabled,
                     scale_factor,
                 )
                 .test_support()
                 .a11y_dialog("account-logout-confirm-dialog", "退出 CSTOA 登录")
-                .w(layout::MODAL_STANDARD_WIDTH)
-                .p(px(20.0))
-                .rounded(radius::ROW)
-                .border_1()
-                .border_color(palette.border_subtle)
-                .flex()
-                .flex_col()
-                .gap(space::COMPONENT)
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
@@ -560,23 +547,14 @@ impl Render for AccountView {
                         .child(kbd_overlay),
                 );
 
-                render_frosted_scrim(
+                ModalShell::workspace_scrim(
                     "account-logout-confirm-scrim",
-                    FrostedGlassSpec::workspace_scrim(&palette).with_opacity(logout_scrim_p),
-                    palette.bg_scrim,
+                    logout_scrim_p,
+                    &palette,
                     transparency_enabled,
                     scale_factor,
                 )
-                .rounded(radius::ROW)
                 .occlude()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .flex()
-                .items_center()
-                .justify_center()
                 .on_mouse_move(move |ev: &MouseMoveEvent, w, cx| {
                     nav_move.handle_mouse_move(ev, w, cx);
                 })
@@ -614,22 +592,14 @@ impl Render for AccountView {
             .or_else(|| {
                 (logout_scrim_p > 0.001).then(|| {
                     let scale_factor = window.scale_factor();
-                    let card = render_frosted_surface(
+                    let card = ModalShell::surface(
                         "account-logout-confirm-dialog-exit",
-                        FrostedGlassSpec::modal(&palette, f32::from(radius::ROW))
-                            .with_opacity(logout_scrim_p),
-                        palette.bg_elevated,
+                        ModalWidth::Standard,
+                        logout_scrim_p,
+                        &palette,
                         transparency_enabled,
                         scale_factor,
                     )
-                    .w(layout::MODAL_STANDARD_WIDTH)
-                    .p(px(20.0))
-                    .rounded(radius::ROW)
-                    .border_1()
-                    .border_color(palette.border_hairline)
-                    .flex()
-                    .flex_col()
-                    .gap(space::COMPONENT)
                     .child(
                         div()
                             .flex()
@@ -687,22 +657,13 @@ impl Render for AccountView {
                                     .child(cjk_inline_label("退出 CSTOA")),
                             ),
                     );
-                    render_frosted_scrim(
+                    ModalShell::workspace_scrim(
                         "account-logout-confirm-scrim-exit",
-                        FrostedGlassSpec::workspace_scrim(&palette).with_opacity(logout_scrim_p),
-                        palette.bg_scrim,
+                        logout_scrim_p,
+                        &palette,
                         transparency_enabled,
                         scale_factor,
                     )
-                    .rounded(radius::ROW)
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
                     .child(motion::apply_modal_motion(
                         card,
                         logout_scrim_p,
@@ -726,9 +687,9 @@ impl Render for AccountView {
             .size_full()
             .flex()
             .flex_col()
-            .child(render_subpage_header_xwjof_optional_icon(
+            .child(render_subpage_header_xwjof(
                 "account-subpage-header",
-                None,
+                IconName::User,
                 "账号信息",
                 None,
                 Some(std::rc::Rc::new({
@@ -816,7 +777,7 @@ impl Render for AccountView {
                                             .test_support()
                                             .a11y_button(
                                                 "account-relogin-apikey-btn",
-                                                "APIKEY 登录",
+                                                "API Key 登录",
                                             )
                                             .h(height::CONTROL)
                                             .px(space::COMPONENT)
@@ -841,7 +802,7 @@ impl Render for AccountView {
                                                     .size(px(16.0))
                                                     .text_color(palette.text_secondary),
                                             )
-                                            .child(cjk_inline_label("APIKEY 登录")),
+                                            .child(cjk_inline_label("API Key 登录")),
                                     )
                                     .children(signed_in.then(|| {
                                         apply_scale(div(), scale::UI)

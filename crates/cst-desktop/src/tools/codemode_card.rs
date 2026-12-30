@@ -20,7 +20,7 @@ use gpui_kit::{
 use crate::accessibility::A11yElementExt as _;
 use crate::theme::motion::{DesktopTooltipExt as _, IconPressExt as _};
 use crate::theme::{
-    DesktopPalette, apply_scale, cjk_inline_label, height, motion, radius, scale, space,
+    DesktopPalette, apply_scale, cjk_inline_label, height, icon, motion, radius, scale, space,
 };
 use crate::tools::{render_selectable_tool_notice_line, selectable_tool_text};
 use crate::workbench::markdown_view::highlight_code_block;
@@ -421,7 +421,7 @@ pub fn render_codemode_card<V: 'static>(
                         .min_w_0()
                         .child(
                             Icon::new(IconName::CodeXml)
-                                .size(px(18.0))
+                                .size(icon::LG)
                                 .text_color(palette.text_primary),
                         )
                         .child(
@@ -480,7 +480,7 @@ pub fn render_codemode_card<V: 'static>(
         ""
     };
     if !display_code.is_empty() {
-        let collapsed_h = ((props.line_count.max(1) as f32) * 21.0 + 16.0).clamp(48.0, 168.0);
+        let collapsed_h = ((props.line_count.max(1) as f32) * 18.0 + 24.0).clamp(48.0, 168.0);
         let highlights = highlight_code_block(display_code, Some("javascript"), palette);
 
         let code_element = if props.streaming_code && !reduce_motion {
@@ -533,11 +533,11 @@ pub fn render_codemode_card<V: 'static>(
                 .flex()
                 .flex_col()
                 .font_family(mono_family.clone())
-                .text_size(px(13.0))
-                .line_height(px(21.0))
+                .text_size(scale::CAPTION.font_size)
+                .line_height(px(18.0))
                 .text_color(palette.text_primary);
             for ((line_str, line_hls), alpha) in line_items.into_iter().zip(line_alphas) {
-                let mut line_div = div().w_full().min_h(px(21.0));
+                let mut line_div = div().w_full().min_h(px(18.0));
                 if alpha < 0.999 {
                     line_div = line_div.opacity(alpha);
                 }
@@ -557,16 +557,16 @@ pub fn render_codemode_card<V: 'static>(
         } else if highlights.is_empty() {
             div()
                 .font_family(mono_family.clone())
-                .text_size(px(13.0))
-                .line_height(px(21.0))
+                .text_size(scale::CAPTION.font_size)
+                .line_height(px(18.0))
                 .text_color(palette.text_primary)
                 .child(SharedString::from(display_code.to_owned()))
                 .into_any_element()
         } else {
             div()
                 .font_family(mono_family.clone())
-                .text_size(px(13.0))
-                .line_height(px(21.0))
+                .text_size(scale::CAPTION.font_size)
+                .line_height(px(18.0))
                 .text_color(palette.text_primary)
                 .child(
                     StyledText::new(SharedString::from(display_code.to_owned()))
@@ -581,7 +581,7 @@ pub fn render_codemode_card<V: 'static>(
             |_, _| CodeViewportMeasure::default(),
         );
         let measured_h = vp_measure.read(cx).natural_height;
-        let est_full_h = (props.line_count.max(1) as f32) * 21.0 + 16.0;
+        let est_full_h = (props.line_count.max(1) as f32) * 18.0 + 24.0;
         let natural_h = if measured_h > 1.0 {
             measured_h
         } else {
@@ -633,8 +633,7 @@ pub fn render_codemode_card<V: 'static>(
         let measured_inner = div()
             .w_full()
             .flex_shrink_0()
-            .px(px(14.0))
-            .py(space::INLINE)
+            .p(space::COMPONENT)
             .on_prepaint(move |bounds, window, cx| {
                 let h = f32::from(bounds.size.height);
                 if (measure_handle.read(cx).natural_height - h).abs() > 0.5 {
@@ -651,9 +650,7 @@ pub fn render_codemode_card<V: 'static>(
             )))
             .relative()
             .w_full()
-            .rounded(radius::ROW)
-            .border_1()
-            .border_color(palette.border_subtle)
+            .rounded(radius::CONTROL)
             .bg(palette.bg_surface)
             .flex()
             .flex_col();
@@ -905,7 +902,7 @@ pub fn render_codemode_card<V: 'static>(
                                 .flex_shrink_0()
                                 .truncate()
                                 .font_family(mono_family.clone())
-                                .text_size(px(12.0))
+                                .text_size(scale::CAPTION.font_size)
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(palette.text_primary)
                                 .child(SharedString::from(item.name.clone())),
@@ -916,7 +913,7 @@ pub fn render_codemode_card<V: 'static>(
                                 .min_w_0()
                                 .truncate()
                                 .font_family(mono_family.clone())
-                                .text_size(px(12.0))
+                                .text_size(scale::CAPTION.font_size)
                                 .text_color(args_fg)
                                 .child(SharedString::from(item.args_preview.clone())),
                         ),
@@ -1030,18 +1027,12 @@ pub fn render_codemode_card<V: 'static>(
                                 .flex_1()
                                 .min_w_0()
                                 .font_family(mono_for_detail.clone())
-                                .text_size(px(12.0))
+                                .text_size(scale::CAPTION.font_size)
                                 .line_height(px(18.0))
                                 .text_color(palette_copy.text_secondary);
                             let mut detail_box = div()
                                 .w_full()
-                                .pl(space::COMPONENT)
-                                .pr(space::INLINE)
-                                .py(space::INLINE)
-                                .rounded(radius::CONTROL)
-                                .border_1()
-                                .border_color(palette_copy.border_subtle)
-                                .bg(palette_copy.bg_surface)
+                                .py(space::MICRO)
                                 .flex()
                                 .items_start()
                                 .justify_between()
@@ -1195,7 +1186,7 @@ pub fn render_codemode_card<V: 'static>(
                     .flex_1()
                     .min_w_0()
                     .font_family(mono_for_out.clone())
-                    .text_size(px(12.0))
+                    .text_size(scale::CAPTION.font_size)
                     .line_height(px(18.0))
                     .text_color(palette_copy.text_secondary);
                 let (out_scroll, out_smooth) =
@@ -1210,11 +1201,8 @@ pub fn render_codemode_card<V: 'static>(
                     .max_h(px(280.0))
                     .overflow_y_scroll()
                     .track_scroll(&out_scroll)
-                    .px(space::COMPONENT)
-                    .py(px(10.0))
+                    .p(space::COMPONENT)
                     .rounded(radius::CONTROL)
-                    .border_1()
-                    .border_color(palette_copy.border_subtle)
                     .bg(palette_copy.bg_surface)
                     .flex()
                     .items_start()

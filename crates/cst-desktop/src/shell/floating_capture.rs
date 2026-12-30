@@ -21,17 +21,44 @@ use gpui_kit::{
 use super::{AppShell, SessionSubView, ShellChrome, ShellRoute};
 use crate::accessibility::A11yElementExt as _;
 use crate::theme::motion::DesktopTooltipExt as _;
-use crate::theme::{DesktopPalette, motion, radius};
+use crate::theme::{
+    DesktopPalette, apply_scale, cjk_inline_label, height, icon, motion, radius, scale, space,
+};
 use crate::workbench::image_viewer::{
     LightboxActionCb, LightboxImageTarget, LightboxPlaceholderTarget, LightboxQueueNav,
     LightboxStagePlaceholder, build_bounded_dock_thumbnail_bytes, evict_gpui_image_cache_handle,
-    gpui_image_from_bytes, gpui_image_from_handle, render_env_corner_badge_scaled,
-    render_image_lightbox_modal_inert, render_image_lightbox_modal_with_nav,
-    render_image_lightbox_placeholder_modal_with_nav,
+    gpui_image_from_bytes, gpui_image_from_handle, render_image_lightbox_modal_inert,
+    render_image_lightbox_modal_with_nav, render_image_lightbox_placeholder_modal_with_nav,
 };
 
 /// 软上限：超出 12 张时优先把最旧的内存句柄降级为磁盘暂存引用，不静默丢弃已领取截图（B07）。
 const SOFT_FLOATING_MEMORY_CAP: usize = 12;
+
+fn render_dock_env_corner_badge(palette: &DesktopPalette, badge_scale: f32) -> impl IntoElement {
+    let s = badge_scale.clamp(0.75, 1.45);
+    let offset = (4.0 * s).round();
+    apply_scale(div(), scale::CAPTION_MEDIUM)
+        .absolute()
+        .left(px(offset))
+        .bottom(px(offset))
+        .px(space::DETAIL)
+        .py(px(2.0))
+        .rounded(radius::CONTROL)
+        .bg(palette.bg_glass)
+        .flex()
+        .items_center()
+        .gap(space::MICRO)
+        .child(
+            Icon::new(IconName::Layers)
+                .size(icon::XS)
+                .text_color(palette.accent_ink),
+        )
+        .child(
+            div()
+                .text_color(palette.accent_ink)
+                .child(cjk_inline_label("环境")),
+        )
+}
 
 pub(super) struct DesktopStagingFile(PathBuf);
 
@@ -1374,12 +1401,19 @@ impl AppShell {
         let thumb_w = (112.0 * dock_scale).round();
         let thumb_h = (70.0 * dock_scale).round();
         let more_w = (36.0 * dock_scale).round();
-        let more_font = (13.0 * dock_scale).clamp(11.0, 17.0).round();
-        let header_h = (22.0 * dock_scale).round();
-        let btn_sz = (22.0 * dock_scale).round();
-        let icon_sz = (13.0 * dock_scale).clamp(11.0, 18.0).round();
-        let grip_sz = (12.0 * dock_scale).clamp(10.0, 17.0).round();
-        let placeholder_sz = (18.0 * dock_scale).round();
+        let header_h = (f32::from(height::INLINE) * dock_scale)
+            .max(f32::from(height::INLINE))
+            .round();
+        let btn_sz = (f32::from(height::INLINE) * dock_scale)
+            .max(f32::from(height::INLINE))
+            .round();
+        let icon_sz = (f32::from(icon::SM) * dock_scale)
+            .clamp(f32::from(icon::XS), f32::from(icon::LG))
+            .round();
+        let grip_sz = (f32::from(icon::XS) * dock_scale)
+            .clamp(f32::from(icon::XS), f32::from(icon::MD))
+            .round();
+        let placeholder_sz = (f32::from(icon::LG) * dock_scale).round();
         let pad = (8.0 * dock_scale).round();
         let gap = (6.0 * dock_scale).round();
         let header_gap = (8.0 * dock_scale).round();
@@ -1399,12 +1433,6 @@ impl AppShell {
                 .w(px(thumb_w))
                 .h(px(thumb_h))
                 .rounded(radius::CONTROL)
-                .border_1()
-                .border_color(if snap.has_env {
-                    palette.accent_ink
-                } else {
-                    palette.border_subtle
-                })
                 .bg(palette.bg_surface)
                 .overflow_hidden()
                 .flex()
@@ -1419,7 +1447,7 @@ impl AppShell {
                     )
                     .children(
                         snap.has_env
-                            .then(|| render_env_corner_badge_scaled(palette, dock_scale)),
+                            .then(|| render_dock_env_corner_badge(palette, dock_scale)),
                     )
             } else {
                 thumb_box
@@ -1430,25 +1458,21 @@ impl AppShell {
                     )
                     .children(
                         snap.has_env
-                            .then(|| render_env_corner_badge_scaled(palette, dock_scale)),
+                            .then(|| render_dock_env_corner_badge(palette, dock_scale)),
                     )
             };
             let mut body = div().flex().items_center().gap(px(gap)).child(thumb_box);
             if extra > 0 {
                 body = body.child(
-                    div()
+                    apply_scale(div(), scale::CAPTION_MEDIUM)
+                        .font_features(motion::tabular_nums_features())
                         .w(px(more_w))
                         .h(px(thumb_h))
                         .rounded(radius::CONTROL)
-                        .border_1()
-                        .border_color(palette.border_subtle)
                         .bg(palette.bg_surface)
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(more_font))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .font_family(crate::theme::typography::MONO_FONT_FAMILY)
                         .text_color(palette.text_secondary)
                         .child(SharedString::from(format!("+{extra}"))),
                 );
@@ -1501,6 +1525,7 @@ impl AppShell {
                                         .text_color(palette.accent_ink),
                                 ),
                         )
+                        .child(div().w(px(1.0)).h(px(12.0)).bg(palette.border_subtle))
                         .child(
                             div()
                                 .w(px(btn_sz))
@@ -1730,6 +1755,7 @@ impl AppShell {
                                     .text_color(palette.accent_ink),
                             ),
                     )
+                    .child(div().w(px(1.0)).h(px(12.0)).bg(palette.border_subtle))
                     .child(
                         div()
                             .id("floating-capture-close-btn")
@@ -1774,12 +1800,6 @@ impl AppShell {
             .w(px(thumb_w))
             .h(px(thumb_h))
             .rounded(radius::CONTROL)
-            .border_1()
-            .border_color(if has_env {
-                palette.accent_ink
-            } else {
-                palette.border_subtle
-            })
             .bg(palette.bg_surface)
             .overflow_hidden()
             .flex()
@@ -1813,7 +1833,7 @@ impl AppShell {
                         .size_full()
                         .object_fit(ObjectFit::Cover),
                 )
-                .children(has_env.then(|| render_env_corner_badge_scaled(palette, dock_scale)))
+                .children(has_env.then(|| render_dock_env_corner_badge(palette, dock_scale)))
         } else {
             thumb_container
                 .child(
@@ -1821,7 +1841,7 @@ impl AppShell {
                         .size(px(placeholder_sz))
                         .text_color(palette.text_muted),
                 )
-                .children(has_env.then(|| render_env_corner_badge_scaled(palette, dock_scale)))
+                .children(has_env.then(|| render_dock_env_corner_badge(palette, dock_scale)))
         };
 
         let mut body = div()
@@ -1833,7 +1853,8 @@ impl AppShell {
         // Multi-capture equal-height counter slot matching `czSHY` / `onnDf` (`36×68` scaled)
         if extra > 0 {
             body = body.child(
-                div()
+                apply_scale(div(), scale::CAPTION_MEDIUM)
+                    .font_features(motion::tabular_nums_features())
                     .id("floating-capture-more-btn")
                     .cursor(if is_dragging {
                         CursorStyle::ClosedHand
@@ -1843,20 +1864,12 @@ impl AppShell {
                     .w(px(more_w))
                     .h(px(thumb_h))
                     .rounded(radius::CONTROL)
-                    .border_1()
-                    .border_color(palette.border_subtle)
                     .bg(palette.bg_surface)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(more_font))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .font_family(crate::theme::typography::MONO_FONT_FAMILY)
                     .text_color(palette.text_secondary)
-                    .hover(|s| {
-                        s.bg(palette.bg_item_hover)
-                            .border_color(palette.border_strong)
-                    })
+                    .hover(|s| s.bg(palette.bg_item_hover))
                     .on_click(move |_, w, cx| {
                         let prior = w.focused(cx);
                         let handled = ent_more.update(cx, |this, cx| {
@@ -2004,7 +2017,7 @@ impl AppShell {
                         if let Some(item) = this.floating_captures.get_mut(clamped) {
                             item.clear_env_context();
                         }
-                        this.show_top_notice("已移出附带环境文本，降级为普通图片", cx);
+                        this.show_top_notice("已移除附带环境文本，降级为普通图片", cx);
                         cx.notify();
                     });
                 }) as LightboxActionCb
@@ -2150,7 +2163,7 @@ impl AppShell {
                         item_id: SharedString::from(entry.dock_cache_key()),
                         env_context: entry.env_context(),
                         stage: LightboxStagePlaceholder::Failed {
-                            message: SharedString::from("暂存截图读取失败，文件不可读或已移出。"),
+                            message: SharedString::from("暂存截图读取失败，文件不可读或已移除。"),
                             on_retry: Some(on_retry),
                         },
                     };

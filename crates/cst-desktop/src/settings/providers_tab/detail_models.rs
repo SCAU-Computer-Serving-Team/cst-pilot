@@ -68,7 +68,7 @@ impl ProvidersTabView {
                         format!("provider-model-{full_id}"),
                         is_configured && row_hovered,
                         palette.border_subtle,
-                        palette.accent_solid,
+                        palette.border_strong,
                         window,
                         cx,
                     )
@@ -232,7 +232,7 @@ impl ProvidersTabView {
         let tr_hdr_refresh = self.detail_tracker.clone();
         let tr_hdr_add = self.detail_tracker.clone();
         div()
-            .mt(px(40.0))
+            .mt(layout::SETTINGS_GROUP_GAP)
             .w_full()
             .flex()
             .flex_col()
@@ -439,7 +439,7 @@ impl ProvidersTabView {
                     .h(px(40.0))
                     .border_b_1()
                     .border_color(if search_focused {
-                        palette.accent_solid
+                        palette.border_focus
                     } else {
                         palette.border_subtle
                     })
@@ -504,8 +504,8 @@ impl ProvidersTabView {
                     .child(
                         div()
                             .id("providers-builtin-search-close")
-                            .w(px(20.0))
-                            .h(px(20.0))
+                            .w(height::INLINE)
+                            .h(height::INLINE)
                             .rounded(radius::CONTROL)
                             .flex()
                             .items_center()
@@ -519,7 +519,7 @@ impl ProvidersTabView {
                             }))
                             .child(
                                 Icon::new(IconName::X)
-                                    .size(px(13.0))
+                                    .size(icon::SM)
                                     .text_color(palette.text_muted),
                             ),
                     )

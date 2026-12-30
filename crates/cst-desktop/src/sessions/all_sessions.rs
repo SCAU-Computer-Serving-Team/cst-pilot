@@ -19,16 +19,17 @@ use gpui_kit::{
 };
 
 use crate::accessibility::A11yElementExt as _;
-use crate::background::{FrostedGlassSpec, render_frosted_scrim, render_frosted_surface};
+use crate::background::{FrostedGlassSpec, render_frosted_surface};
 use crate::sessions::resolve_batch_context_targets;
+use crate::shell::modal_view::{ModalShell, ModalWidth};
 use crate::theme::kbd_focus::{
     DialogActionNav, KbdRowTarget, KbdTone, pointer_moved_past_threshold,
     render_gliding_row_indicator, use_dialog_action_nav,
 };
 use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
 use crate::theme::{
-    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, layout, motion,
-    radius, scale, space,
+    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, icon, layout,
+    motion, radius, scale, space,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -741,8 +742,7 @@ impl AllSessionsView {
         let row_top = self.cached_sizes[..idx]
             .iter()
             .fold(scroll.offset().y, |top, size| top + size.height);
-        menu_top_in_viewport(row_top, scroll.bounds().size.height, batch)
-            .map(|y| space::GROUP + height::CONTROL + space::GROUP + y)
+        menu_top_in_viewport(row_top, scroll.bounds().size.height, batch).map(|y| space::GROUP + y)
     }
 
     fn resolved_menu_anchor_x(&self, pointer_x: Pixels, batch: bool) -> Option<f32> {
@@ -1081,7 +1081,7 @@ impl AllSessionsView {
                 row.id("all-sessions-ctx-ai-rename")
                     .test_support()
                     .a11y_menuitem("all-sessions-ctx-ai-rename", "AI 重命名")
-                    .hover(|s| s.bg(palette.bg_item_active))
+                    .hover(|s| s.bg(palette.bg_item_hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.activate_context_menu_item(ai_slot, window, cx);
                     }))
@@ -1106,7 +1106,7 @@ impl AllSessionsView {
                 .gap(space::INLINE)
                 .child(
                     Icon::new(IconName::Trash)
-                        .size(px(16.0))
+                        .size(icon::MD)
                         .text_color(palette.status_danger),
                 )
                 .child(cjk_inline_label("删除"));
@@ -1174,7 +1174,7 @@ impl AllSessionsView {
                     row.id("all-sessions-ctx-rename")
                         .test_support()
                         .a11y_menuitem("all-sessions-ctx-rename", "重命名")
-                        .hover(|s| s.bg(palette.bg_item_active))
+                        .hover(|s| s.bg(palette.bg_item_hover))
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.activate_context_menu_item(0, w, cx);
                         }))
@@ -1204,7 +1204,7 @@ impl AllSessionsView {
                     .gap(space::INLINE)
                     .child(
                         Icon::new(IconName::ListChecks)
-                            .size(px(16.0))
+                            .size(icon::MD)
                             .text_color(palette.text_secondary),
                     )
                     .child(cjk_inline_label("管理"));
@@ -1212,7 +1212,7 @@ impl AllSessionsView {
                     row.id("all-sessions-ctx-manage")
                         .test_support()
                         .a11y_menuitem("all-sessions-ctx-manage", "管理")
-                        .hover(|s| s.bg(palette.bg_item_active))
+                        .hover(|s| s.bg(palette.bg_item_hover))
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.activate_context_menu_item(2, w, cx);
                         }))
@@ -1402,20 +1402,16 @@ impl AllSessionsView {
         let click_cancel = Rc::clone(&on_cancel);
         let click_save = Rc::clone(&on_save);
 
-        let modal_card = render_frosted_surface(
+        let modal_card = ModalShell::surface(
             "all-sessions-rename-modal",
-            FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
-            palette.bg_modal,
+            ModalWidth::Standard,
+            scrim_progress,
+            palette,
             transparency_enabled,
             scale_factor,
         )
         .test_support()
         .a11y_dialog("all-sessions-rename-modal", "重命名会话")
-        .w(px(400.0))
-        .p(px(20.0))
-        .rounded(radius::ROW)
-        .border_1()
-        .border_color(palette.border_subtle)
         .capture_action(cx.listener(|this, _: &Escape, window, cx| {
             if let Some(input) = &this.rename_input {
                 super::consume_composing_escape(input, window, cx);
@@ -1467,9 +1463,6 @@ impl AllSessionsView {
                 cx.stop_propagation();
             }
         }))
-        .flex()
-        .flex_col()
-        .gap(space::SECTION)
         .child(
             apply_scale(div(), scale::BODY_SEMIBOLD)
                 .relative()
@@ -1489,13 +1482,14 @@ impl AllSessionsView {
                 .h(height::FIELD)
                 .px(space::SECTION)
                 .rounded(radius::CONTROL)
-                .border(if rename_focused { px(1.5) } else { px(1.0) })
+                .border_1()
                 .border_color(if rename_focused {
-                    palette.accent_solid
+                    palette.border_focus
                 } else {
                     palette.border_strong
                 })
                 .bg(palette.bg_workspace)
+                .shadow(palette.inline_edit_shadows(if rename_focused { 1.0 } else { 0.0 }))
                 .flex()
                 .items_center()
                 .on_click(move |_, w, cx| {
@@ -1578,23 +1572,14 @@ impl AllSessionsView {
                 Vec::new(),
             ));
 
-        render_frosted_scrim(
+        ModalShell::workspace_scrim(
             "all-sessions-rename-scrim",
-            FrostedGlassSpec::workspace_scrim(palette).with_opacity(scrim_progress),
-            palette.bg_scrim,
+            scrim_progress,
+            palette,
             transparency_enabled,
             scale_factor,
         )
-        .rounded(radius::ROW)
         .test_support()
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .bottom_0()
-        .flex()
-        .items_center()
-        .justify_center()
         .occlude()
         .on_mouse_move(move |ev: &MouseMoveEvent, w, cx| {
             nav_move.handle_mouse_move(ev, w, cx);
@@ -1610,21 +1595,14 @@ impl AllSessionsView {
         transparency_enabled: bool,
         scale_factor: f32,
     ) -> gpui_kit::AnyElement {
-        let modal_card = render_frosted_surface(
+        let modal_card = ModalShell::surface(
             "all-sessions-rename-modal-exit",
-            FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
-            palette.bg_modal,
+            ModalWidth::Standard,
+            scrim_progress,
+            palette,
             transparency_enabled,
             scale_factor,
         )
-        .w(px(400.0))
-        .p(px(20.0))
-        .rounded(radius::ROW)
-        .border_1()
-        .border_color(palette.border_subtle)
-        .flex()
-        .flex_col()
-        .gap(space::SECTION)
         .child(
             apply_scale(div(), scale::BODY_SEMIBOLD)
                 .relative()
@@ -1683,22 +1661,13 @@ impl AllSessionsView {
                 ),
         );
 
-        render_frosted_scrim(
+        ModalShell::workspace_scrim(
             "all-sessions-rename-scrim-exit",
-            FrostedGlassSpec::workspace_scrim(palette).with_opacity(scrim_progress),
-            palette.bg_scrim,
+            scrim_progress,
+            palette,
             transparency_enabled,
             scale_factor,
         )
-        .rounded(radius::ROW)
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .bottom_0()
-        .flex()
-        .items_center()
-        .justify_center()
         .child(motion::apply_modal_motion(
             modal_card,
             scrim_progress,
@@ -1779,22 +1748,20 @@ impl Render for AllSessionsView {
             !visible.is_empty() && visible.iter().all(|s| self.selected_ids.contains(&s.id));
         let selected_count = self.selected_ids.len();
 
-        // Permanent 32px action bar at the top of the 816px column (`T8gyY` / `Of74P`)
-        // so entering/exiting batch mode causes 0px vertical displacement of the list.
+        // 44px header trailing action slot so entering/exiting batch mode keeps 0px vertical displacement.
         let action_bar_opt = (!visible.is_empty()).then(|| {
             if self.batch_mode {
                 div()
                     .id("all-sessions-batch-bar")
                     .test_support()
-                    .w_full()
                     .h(height::CONTROL)
                     .flex_shrink_0()
-                    .px(space::COMPONENT)
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .gap(space::COMPONENT)
                     .child(
                         apply_scale(div(), scale::UI)
+                            .font_features(motion::tabular_nums_features())
                             .text_color(palette.text_secondary)
                             .child(cjk_inline_label(format!("已选择 {selected_count} 个"))),
                     )
@@ -1856,7 +1823,7 @@ impl Render for AllSessionsView {
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.request_batch_delete_confirm(window, cx)
                                     }))
-                                    .child(Icon::new(IconName::Trash).size(px(16.0)).text_color(
+                                    .child(Icon::new(IconName::Trash).size(icon::MD).text_color(
                                         if selected_count == 0 {
                                             palette.text_muted
                                         } else {
@@ -1890,13 +1857,10 @@ impl Render for AllSessionsView {
                 div()
                     .id("all-sessions-action-bar")
                     .test_support()
-                    .w_full()
                     .h(height::CONTROL)
                     .flex_shrink_0()
-                    .px(space::COMPONENT)
                     .flex()
                     .items_center()
-                    .justify_end()
                     .child(
                         apply_scale(div(), scale::UI)
                             .id("all-sessions-manage-btn")
@@ -1918,7 +1882,7 @@ impl Render for AllSessionsView {
                             }))
                             .child(
                                 Icon::new(IconName::ListChecks)
-                                    .size(px(16.0))
+                                    .size(icon::MD)
                                     .text_color(palette.text_secondary),
                             )
                             .child(cjk_inline_label("管理")),
@@ -2140,10 +2104,11 @@ impl Render for AllSessionsView {
             self.pending_confirm_delete_targets
         {
             let count = frozen_targets.len().max(1);
-            let card = render_frosted_surface(
+            let card = ModalShell::surface(
                 "all-sessions-batch-delete-modal",
-                FrostedGlassSpec::modal(&palette, 8.0).with_opacity(delete_scrim_p),
-                palette.bg_modal,
+                ModalWidth::Standard,
+                delete_scrim_p,
+                &palette,
                 transparency_enabled,
                 scale_factor,
             )
@@ -2152,14 +2117,6 @@ impl Render for AllSessionsView {
                 "all-sessions-batch-delete-modal",
                 format!("确认删除 {count} 个会话"),
             )
-            .w(layout::MODAL_STANDARD_WIDTH)
-            .rounded(radius::ROW)
-            .border_1()
-            .border_color(palette.border_subtle)
-            .p(px(20.0))
-            .flex()
-            .flex_col()
-            .gap(space::COMPONENT)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key.as_str() == "escape" {
                     cx.stop_propagation();
@@ -2177,7 +2134,7 @@ impl Render for AllSessionsView {
                     .gap(space::INLINE)
                     .child(
                         Icon::new(IconName::Trash)
-                            .size(px(16.0))
+                            .size(icon::MD)
                             .text_color(palette.status_danger),
                     )
                     .child(
@@ -2244,23 +2201,14 @@ impl Render for AllSessionsView {
                     ),
             );
             Some(
-                render_frosted_scrim(
+                ModalShell::workspace_scrim(
                     "all-sessions-batch-delete-scrim",
-                    FrostedGlassSpec::workspace_scrim(&palette).with_opacity(delete_scrim_p),
-                    palette.bg_scrim,
+                    delete_scrim_p,
+                    &palette,
                     transparency_enabled,
                     scale_factor,
                 )
-                .rounded(radius::ROW)
                 .test_support()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .flex()
-                .items_center()
-                .justify_center()
                 .occlude()
                 .on_mouse_down(
                     gpui::MouseButton::Left,
@@ -2288,21 +2236,14 @@ impl Render for AllSessionsView {
             )
         } else if delete_scrim_p > 0.001 {
             let count = self.last_confirm_delete_count.unwrap_or(1);
-            let inert_card = render_frosted_surface(
+            let inert_card = ModalShell::surface(
                 "all-sessions-batch-delete-modal-exit",
-                FrostedGlassSpec::modal(&palette, 8.0).with_opacity(delete_scrim_p),
-                palette.bg_modal,
+                ModalWidth::Standard,
+                delete_scrim_p,
+                &palette,
                 transparency_enabled,
                 scale_factor,
             )
-            .w(layout::MODAL_STANDARD_WIDTH)
-            .rounded(radius::ROW)
-            .border_1()
-            .border_color(palette.border_subtle)
-            .p(px(20.0))
-            .flex()
-            .flex_col()
-            .gap(space::COMPONENT)
             .child(
                 div()
                     .relative()
@@ -2311,7 +2252,7 @@ impl Render for AllSessionsView {
                     .gap(space::INLINE)
                     .child(
                         Icon::new(IconName::Trash)
-                            .size(px(16.0))
+                            .size(icon::MD)
                             .text_color(palette.status_danger),
                     )
                     .child(
@@ -2361,22 +2302,13 @@ impl Render for AllSessionsView {
                     ),
             );
             Some(
-                render_frosted_scrim(
+                ModalShell::workspace_scrim(
                     "all-sessions-batch-delete-scrim-exit",
-                    FrostedGlassSpec::workspace_scrim(&palette).with_opacity(delete_scrim_p),
-                    palette.bg_scrim,
+                    delete_scrim_p,
+                    &palette,
                     transparency_enabled,
                     scale_factor,
                 )
-                .rounded(radius::ROW)
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .flex()
-                .items_center()
-                .justify_center()
                 .child(motion::apply_modal_motion(
                     inert_card,
                     delete_scrim_p,
@@ -2407,30 +2339,40 @@ impl Render for AllSessionsView {
                     .test_support()
                     .w_full()
                     .h(height::HEADER)
-                    .pl(space::GROUP)
-                    .pr(space::SECTION)
+                    .px(layout::SUBPAGE_HORIZONTAL_INSET)
                     .bg(palette.bg_workspace)
                     .border_b_1()
                     .border_color(palette.border_subtle)
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .justify_center()
                     .child(
                         div()
+                            .w_full()
+                            .max_w(layout::CENTER_COLUMN_MAX_WIDTH)
+                            .h_full()
                             .flex()
                             .items_center()
+                            .justify_between()
                             .gap(space::COMPONENT)
                             .child(
-                                Icon::new(IconName::MessagesSquare)
-                                    .size(px(16.0))
-                                    .text_color(palette.text_secondary),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(space::COMPONENT)
+                                    .child(
+                                        Icon::new(IconName::MessagesSquare)
+                                            .size(icon::MD)
+                                            .text_color(palette.text_secondary),
+                                    )
+                                    .child(
+                                        apply_scale(div(), scale::BODY_SEMIBOLD)
+                                            .text_color(palette.text_primary)
+                                            .child(cjk_inline_label("全部会话")),
+                                    ),
                             )
-                            .child(
-                                apply_scale(div(), scale::BODY_SEMIBOLD)
-                                    .text_color(palette.text_primary)
-                                    .child(cjk_inline_label("全部会话")),
-                            ),
+                            .children(action_bar_opt),
                     ),
             )
             .child(
@@ -2455,12 +2397,10 @@ impl Render for AllSessionsView {
                             .h_full()
                             .flex()
                             .flex_col()
-                            .gap(space::GROUP)
                             .on_prepaint(move |bounds, _, _| {
                                 col_left.set(f32::from(bounds.origin.x));
                                 col_width.set(f32::from(bounds.size.width));
                             })
-                            .children(action_bar_opt)
                             .child(body_el)
                     })
                     .children(menu_overlay),

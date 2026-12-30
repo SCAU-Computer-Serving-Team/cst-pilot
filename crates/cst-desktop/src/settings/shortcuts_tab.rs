@@ -7,7 +7,9 @@ use gpui_kit::{
 };
 
 use crate::accessibility::A11yElementExt as _;
-use crate::theme::{DesktopPalette, apply_scale, cjk_inline_label, render_kbd_zcgs3, scale, space};
+use crate::theme::{
+    DesktopPalette, apply_scale, cjk_inline_label, layout, render_kbd_zcgs3, scale, space,
+};
 
 pub type ShortcutsKeyDownFn = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
 
@@ -19,26 +21,26 @@ pub fn render_shortcuts_tab(
     on_key_down: ShortcutsKeyDownFn,
 ) -> impl IntoElement {
     let global_shortcuts = [
-        ("Ctrl + P", "打开命令面板与常见导航"),
-        ("Ctrl + O", "打开指定会话与近期导出"),
-        ("Ctrl + B", "展开或收起侧边栏"),
-        ("Ctrl + N", "新建对话"),
-        ("Ctrl + ,", "打开设置"),
-        ("Ctrl + J", "聚焦当前页面或弹窗的输入框"),
+        ("Ctrl+P", "打开命令面板与常见导航"),
+        ("Ctrl+O", "打开指定会话与近期导出"),
+        ("Ctrl+B", "展开或收起侧边栏"),
+        ("Ctrl+N", "新建对话"),
+        ("Ctrl+,", "打开设置"),
+        ("Ctrl+J", "聚焦当前页面或弹窗的输入框"),
     ];
 
     let chat_shortcuts = [
-        ("Alt + M", "打开模型与思考强度选择器"),
+        ("Alt+M", "打开模型与思考强度选择器"),
         ("/", "打开命令与技能补全"),
         ("@", "打开工作目录文件补全"),
         ("Tab", "插入选中补全项"),
         ("↑ ↓", "在补全面板或菜单中移动焦点"),
         ("Enter", "确认选项；发送消息"),
-        ("Shift + Enter", "在输入框中换行"),
+        ("Shift+Enter", "在输入框中换行"),
         ("Esc", "关闭当前浮层；停止当前生成"),
     ];
 
-    let pref_shortcuts = [("Alt + ↑ / ↓", "在模型偏好中调整模型顺序")];
+    let pref_shortcuts = [("Alt+↑/↓", "在模型偏好中调整模型顺序")];
 
     div()
         .id("settings-shortcuts-tab")
@@ -48,10 +50,9 @@ pub fn render_shortcuts_tab(
         .track_focus(focus_handle)
         .on_key_down(move |ev, w, cx| (on_key_down)(ev, w, cx))
         .w_full()
-        .pt(px(20.0))
         .flex()
         .flex_col()
-        .gap(px(32.0))
+        .gap(layout::SETTINGS_GROUP_GAP)
         .child(shortcut_group_list(
             "全局与窗口",
             &global_shortcuts,
@@ -83,7 +84,7 @@ fn shortcut_group_list(
     for (keys, desc) in rows {
         let row = div()
             .w_full()
-            .h(px(52.0))
+            .h(layout::SETTINGS_ROW_SINGLE)
             .border_b_1()
             .border_color(palette.border_subtle)
             .flex()

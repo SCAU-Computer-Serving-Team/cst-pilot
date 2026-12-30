@@ -61,7 +61,7 @@ impl AppShell {
                                 };
                                 let _ = weak.update(cx, |this, cx| {
                                     this.show_top_notice(
-                                        format!("已打开内置Pwsh7 终端（{priv_label}）。"),
+                                        format!("已打开内置 Pwsh 7 终端（{priv_label}）。"),
                                         cx,
                                     );
                                 });

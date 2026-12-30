@@ -42,8 +42,8 @@ use crate::theme::kbd_focus::{
     resolve_menu_nav_key, scroll_dynamic_target_into_view,
 };
 use crate::theme::{
-    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, motion, radius,
-    scale, space,
+    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, icon, layout,
+    motion, radius, scale, space,
 };
 
 pub(crate) fn format_cstoa_status(
@@ -465,7 +465,7 @@ where
         .on_prepaint(move |bounds, _, _| tracker.set(track_key.clone(), bounds))
         .children(checked.then(|| {
             Icon::new(IconName::Check)
-                .size(px(11.0))
+                .size(icon::XS)
                 .text_color(palette.text_on_accent)
         }))
 }

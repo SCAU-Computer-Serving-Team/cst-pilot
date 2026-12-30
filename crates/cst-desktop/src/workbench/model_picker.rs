@@ -23,8 +23,8 @@ use crate::theme::kbd_focus::{
 };
 use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
 use crate::theme::{
-    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, motion, radius,
-    scale, space,
+    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, icon, motion,
+    radius, scale, space,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1353,7 +1353,7 @@ pub fn render_model_picker_popover(
                         )
                         .child(
                             Icon::new(IconName::ChevronRight)
-                                .size(px(13.0))
+                                .size(icon::SM)
                                 .text_color(palette.text_muted),
                         ),
                 );
@@ -1388,7 +1388,7 @@ pub fn render_model_picker_popover(
                         )
                         .child(
                             Icon::new(IconName::ChevronRight)
-                                .size(px(13.0))
+                                .size(icon::SM)
                                 .text_color(palette.text_muted),
                         ),
                 );
@@ -1449,7 +1449,7 @@ pub fn render_model_picker_popover(
                 .flex()
                 .items_center()
                 .gap(space::TIGHT)
-                .child(Icon::new(IconName::ChevronLeft).size(px(13.0)))
+                .child(Icon::new(IconName::ChevronLeft).size(icon::SM))
                 .child(cjk_inline_label("返回"));
             page_body = page_body
                 .child(if interactive {
@@ -1521,7 +1521,7 @@ pub fn render_model_picker_popover(
                         .px(space::INLINE)
                         .rounded(radius::CONTROL)
                         .bg(if is_cur {
-                            palette.bg_track_recess
+                            palette.bg_item_active
                         } else {
                             gpui_kit::transparent_black()
                         })
@@ -1544,13 +1544,13 @@ pub fn render_model_picker_popover(
                                 )
                                 .children(is_cur.then(|| {
                                     Icon::new(IconName::Check)
-                                        .size(px(13.0))
+                                        .size(icon::SM)
                                         .text_color(palette.accent_ink)
                                 })),
                         );
                     scroll = scroll.child(if interactive {
                         let hover_bg = if is_cur {
-                            palette.bg_track_recess
+                            palette.bg_item_active
                         } else {
                             palette.bg_item_hover
                         };
@@ -1589,7 +1589,7 @@ pub fn render_model_picker_popover(
                 .flex()
                 .items_center()
                 .gap(space::TIGHT)
-                .child(Icon::new(IconName::ChevronLeft).size(px(13.0)))
+                .child(Icon::new(IconName::ChevronLeft).size(icon::SM))
                 .child(cjk_inline_label("返回"));
             page_body = page_body
                 .child(if interactive {
@@ -1653,7 +1653,7 @@ pub fn render_model_picker_popover(
                     .px(space::INLINE)
                     .rounded(radius::CONTROL)
                     .bg(if is_cur {
-                        palette.bg_track_recess
+                        palette.bg_item_active
                     } else {
                         gpui_kit::transparent_black()
                     })
@@ -1665,12 +1665,12 @@ pub fn render_model_picker_popover(
                 if is_cur {
                     row = row.child(
                         Icon::new(IconName::Check)
-                            .size(px(13.0))
+                            .size(icon::SM)
                             .text_color(palette.accent_ink),
                     );
                 }
                 let hover_bg = if is_cur {
-                    palette.bg_track_recess
+                    palette.bg_item_active
                 } else {
                     palette.bg_item_hover
                 };

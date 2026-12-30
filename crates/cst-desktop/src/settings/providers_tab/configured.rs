@@ -89,7 +89,7 @@ impl ProvidersTabView {
         let cstoa_border = if kbd_active {
             palette.border_subtle
         } else {
-            motion::lerp_hsla(palette.border_subtle, palette.accent_solid, cstoa_t)
+            motion::lerp_hsla(palette.border_subtle, palette.border_strong, cstoa_t)
         };
         let cstoa_action_fg = if cstoa_requires_login {
             palette.status_warning
@@ -241,7 +241,7 @@ impl ProvidersTabView {
             let row_border = if kbd_active {
                 palette.border_subtle
             } else {
-                motion::lerp_hsla(palette.border_subtle, palette.accent_solid, row_t)
+                motion::lerp_hsla(palette.border_subtle, palette.border_strong, row_t)
             };
             let row_action_fg = if is_expired {
                 palette.status_warning
@@ -427,7 +427,6 @@ impl ProvidersTabView {
                 }
             }))
             .w_full()
-            .pt(px(4.0))
             .flex()
             .flex_col()
             .gap(space::INLINE)

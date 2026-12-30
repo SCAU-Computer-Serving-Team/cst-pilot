@@ -51,8 +51,8 @@ use crate::theme::smooth_scroll::{
     EditorSmoothScrollHandle, SmoothWheelController, smooth_wheel_scroll,
 };
 use crate::theme::{
-    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, motion, radius,
-    scale, space,
+    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, icon, motion,
+    radius, scale, space,
 };
 use crate::voice::audio::{CaptureEndReason, VoiceCaptureHandle};
 use crate::voice::hotkey::{
@@ -170,7 +170,7 @@ pub const SLASH_CATALOG: &[SlashEntrySpec] = &[
     SlashEntrySpec {
         command: "/skill:runbook",
         short_label: "runbook",
-        description: "生成可审阅的内置Pwsh7 修复命令清单",
+        description: "生成可审阅的内置 Pwsh 7 修复命令清单",
         is_skill_or_token: true,
         nav_target: None,
     },
@@ -191,14 +191,14 @@ pub const SLASH_CATALOG: &[SlashEntrySpec] = &[
     SlashEntrySpec {
         command: "/skill:pwsh",
         short_label: "pwsh",
-        description: "只读内置Pwsh7 诊断与网络排障",
+        description: "只读内置 Pwsh 7 诊断与网络排障",
         is_skill_or_token: true,
         nav_target: None,
     },
     SlashEntrySpec {
         command: "/shell",
         short_label: "shell",
-        description: "打开内置Pwsh7 终端",
+        description: "打开内置 Pwsh 7 终端",
         is_skill_or_token: false,
         nav_target: Some(SlashNavigationTarget::OpenPwshShell),
     },
@@ -1843,7 +1843,7 @@ impl ComposerView {
         if let Some(valid) = shell {
             if !valid {
                 cx.emit(ComposerHostEvent::ErrorMessage(
-                    "`/shell` 不接受参数，请直接输入 `/shell` 打开内置Pwsh7 终端。".into(),
+                    "`/shell` 不接受参数，请直接输入 `/shell` 打开内置 Pwsh 7 终端。".into(),
                 ));
                 return;
             }
@@ -4039,7 +4039,6 @@ impl ComposerView {
             self.comp_tracker.clear();
         }
         let kbd_active = interactive && self.comp_kbd_active;
-        let is_files = matches!(comp, CompletionPopupState::Files { .. });
         let ent_move = entity.clone();
         let mut pop = render_frosted_surface(
             if interactive {
@@ -4053,8 +4052,8 @@ impl ComposerView {
             scale_factor,
         )
         .w_full()
-        .when(is_files, |el| el.py(space::DETAIL).px(space::INLINE))
-        .when(!is_files, |el| el.p(space::TIGHT))
+        .py(space::DETAIL)
+        .px(space::INLINE)
         .rounded(radius::ROW)
         .border_1()
         .border_color(palette.border_hairline)
@@ -4095,6 +4094,31 @@ impl ComposerView {
                         (*selected_idx).min(items.len() - 1)
                     )));
                 }
+                pop = pop.child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .h(px(22.0))
+                        .px(space::INLINE)
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(space::INLINE)
+                        .child(
+                            apply_scale(div(), scale::CAPTION)
+                                .min_w_0()
+                                .truncate()
+                                .text_color(palette.text_muted)
+                                .child(cjk_inline_label("命令与诊断技能")),
+                        )
+                        .child(
+                            apply_scale(div(), scale::CAPTION)
+                                .flex_shrink_0()
+                                .text_color(palette.text_muted)
+                                .child(cjk_inline_label("↑↓ 选择 · Tab 补全 · Esc 关闭")),
+                        ),
+                );
                 let mut scroll = div()
                     .id(if interactive {
                         "composer-slash-list"
@@ -4131,7 +4155,7 @@ impl ComposerView {
                     let ent = entity.clone();
                     let tr = self.comp_tracker.clone();
                     let row_key = SharedString::from(format!("comp-{idx}"));
-                    let icon = icon_for_token_key(item.short_label);
+                    let item_icon = icon_for_token_key(item.short_label);
                     let slash_id = SharedString::from(format!("slash-item-{}", item.short_label));
                     let slash_label =
                         SharedString::from(format!("{} {}", item.short_label, item.description));
@@ -4145,32 +4169,29 @@ impl ComposerView {
                         .px(space::INLINE)
                         .rounded(radius::CONTROL)
                         .bg(if is_sel && !kbd_active {
-                            palette.bg_track_recess
+                            palette.bg_item_active
                         } else {
                             gpui_kit::transparent_black()
                         })
                         .flex()
                         .items_center()
-                        .justify_between()
-                        .gap(space::COMPONENT)
+                        .justify_start()
+                        .gap(space::INLINE)
+                        .child(Icon::new(item_icon).size(icon::SM).text_color(if is_sel {
+                            palette.accent_ink
+                        } else {
+                            palette.text_secondary
+                        }))
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(space::INLINE)
-                                .child(Icon::new(icon).size(px(14.0)).text_color(if is_sel {
-                                    palette.accent_ink
-                                } else {
-                                    palette.text_secondary
-                                }))
-                                .child(
-                                    apply_scale(div(), scale::CAPTION)
-                                        .text_color(palette.text_primary)
-                                        .child(item.short_label),
-                                ),
+                            apply_scale(div(), scale::CAPTION_MEDIUM)
+                                .flex_shrink_0()
+                                .text_color(palette.text_primary)
+                                .child(item.short_label),
                         )
                         .child(
                             apply_scale(div(), scale::CAPTION)
+                                .flex_1()
+                                .min_w_0()
                                 .text_color(if is_sel {
                                     palette.text_primary
                                 } else {
@@ -4179,16 +4200,15 @@ impl ComposerView {
                                 .truncate()
                                 .child(cjk_inline_label(item.description)),
                         );
+                    let hover_bg = if is_sel {
+                        palette.bg_item_active
+                    } else {
+                        palette.bg_item_hover
+                    };
                     scroll = scroll.child(if interactive {
                         row.test_support()
                             .a11y_listitem(slash_id, slash_label, is_sel)
-                            .hover(move |s| {
-                                if kbd_active {
-                                    s
-                                } else {
-                                    s.bg(palette.bg_item_hover)
-                                }
-                            })
+                            .hover(move |s| if kbd_active { s } else { s.bg(hover_bg) })
                             .on_click(move |_, w, cx| {
                                 ent.update(cx, |this, cx| {
                                     if let Some(CompletionPopupState::Slash {
@@ -4295,7 +4315,7 @@ impl ComposerView {
                         .px(space::INLINE)
                         .rounded(radius::CONTROL)
                         .bg(if is_sel && !kbd_active {
-                            palette.bg_track_recess
+                            palette.bg_item_active
                         } else {
                             gpui_kit::transparent_black()
                         })
@@ -4303,22 +4323,21 @@ impl ComposerView {
                         .flex()
                         .items_center()
                         .gap(space::INLINE)
-                        .child(Icon::new(file_icon).size(px(14.0)).text_color(if is_sel {
+                        .child(Icon::new(file_icon).size(icon::SM).text_color(if is_sel {
                             palette.accent_ink
                         } else {
                             palette.text_secondary
                         }))
                         .child(div().flex_1().min_w_0().truncate().child(path.clone()));
+                    let hover_bg = if is_sel {
+                        palette.bg_item_active
+                    } else {
+                        palette.bg_item_hover
+                    };
                     scroll = scroll.child(if interactive {
                         row.test_support()
                             .a11y_listitem(file_id, path.clone(), is_sel)
-                            .hover(move |s| {
-                                if kbd_active {
-                                    s
-                                } else {
-                                    s.bg(palette.bg_item_hover)
-                                }
-                            })
+                            .hover(move |s| if kbd_active { s } else { s.bg(hover_bg) })
                             .on_click(move |_, w, cx| {
                                 ent.update(cx, |this, cx| {
                                     if let Some(CompletionPopupState::Files {
@@ -5686,6 +5705,22 @@ impl Render for ComposerView {
             } else {
                 voice_btn.into_any_element()
             };
+            let voice_status_opt = (!is_recording
+                && (is_polishing || is_flushing)
+                && eff_composer_w >= 420.0)
+                .then(|| {
+                    apply_scale(div(), scale::CAPTION)
+                        .id("composer-voice-status-text")
+                        .test_support()
+                        .pl(space::INLINE)
+                        .text_color(palette.text_secondary)
+                        .whitespace_nowrap()
+                        .child(cjk_inline_label(if is_polishing {
+                            "正在整理文本…"
+                        } else {
+                            "正在识别…"
+                        }))
+                });
             left_morph = left_morph.child(
                 div()
                     .flex()
@@ -5711,7 +5746,8 @@ impl Render for ComposerView {
                             .left(px(motion::snap_device_px(-10.0 * p2, scale_factor)))
                             .opacity((1.0 - p2).clamp(0.0, 1.0))
                             .child(voice_btn),
-                    ),
+                    )
+                    .children(voice_status_opt),
             );
         }
 
@@ -5852,8 +5888,11 @@ impl Render for ComposerView {
                         .id("composer-voice-cancel-btn")
                         .test_support()
                         .when(is_recording, |el| {
-                            el.a11y_button("composer-voice-cancel-btn", "停止录音")
-                                .desktop_tooltip("composer-voice-cancel-btn", "停止录音（Esc）")
+                            el.a11y_button("composer-voice-cancel-btn", "停止并保留文本")
+                                .desktop_tooltip(
+                                    "composer-voice-cancel-btn",
+                                    "停止并保留文本（Esc）",
+                                )
                                 .track_focus(&self.voice_btn_focus)
                                 .tab_index(0)
                                 .on_prepaint(move |bounds, _, _| tr_cancel.set("footer-2", bounds))

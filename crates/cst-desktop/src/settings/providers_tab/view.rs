@@ -330,7 +330,7 @@ impl ProvidersTabView {
                 }))
                 .child(
                     Icon::new(IconName::Trash)
-                        .size(px(14.0))
+                        .size(icon::SM)
                         .text_color(palette.status_danger),
                 )
                 .child(cjk_inline_label("移除"));
@@ -356,7 +356,7 @@ impl ProvidersTabView {
                     .min_w_0()
                     .truncate()
                     .text_color(palette.text_muted)
-                    .child("移除后将隐藏该服务下的关联模型"),
+                    .child("移除后将隐藏该提供商下的关联模型"),
             )
             .child(right_el)
     }

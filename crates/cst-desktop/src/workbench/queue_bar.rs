@@ -22,7 +22,7 @@ use crate::theme::kbd_focus::{
 };
 use crate::theme::motion::DesktopTooltipExt as _;
 use crate::theme::{
-    DesktopPalette, apply_scale, cjk_inline_label, height, motion, radius, scale, space,
+    DesktopPalette, apply_scale, cjk_inline_label, height, icon, motion, radius, scale, space,
 };
 use crate::workbench::turn_segments::render_running_light_label_with_scale;
 
@@ -660,7 +660,7 @@ pub fn render_queue_bar(
                             })
                             .child(
                                 Icon::new(IconName::ChevronUp)
-                                    .size(px(13.0))
+                                    .size(icon::SM)
                                     .text_color(palette.text_muted),
                             ),
                     );
@@ -706,7 +706,7 @@ pub fn render_queue_bar(
                             })
                             .child(
                                 Icon::new(IconName::ChevronDown)
-                                    .size(px(13.0))
+                                    .size(icon::SM)
                                     .text_color(palette.text_muted),
                             ),
                     );

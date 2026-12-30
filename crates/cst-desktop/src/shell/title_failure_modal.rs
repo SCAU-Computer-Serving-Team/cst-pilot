@@ -12,13 +12,13 @@ use gpui_kit::{
 };
 
 use crate::accessibility::A11yElementExt as _;
-use crate::background::{FrostedGlassSpec, render_frosted_scrim, render_frosted_surface};
+use crate::shell::modal_view::{ModalShell, ModalWidth};
 use crate::theme::kbd_focus::{
     KbdBoundsTracker, KbdControlSpec, KbdRailPlacement, KbdTone, pointer_moved_past_threshold,
     render_gliding_control_indicator,
 };
 use crate::theme::{
-    DesktopPalette, apply_scale, cjk_inline_label, height, layout, motion, radius, scale, space,
+    DesktopPalette, apply_scale, cjk_inline_label, height, icon, motion, radius, scale, space,
 };
 
 pub(crate) const AI_RENAME_BATCH_CONCURRENCY: usize = 3;
@@ -32,9 +32,12 @@ pub(crate) struct TitleFailureItem {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TitleFailureKind {
+    #[allow(dead_code)]
     Automatic,
     ManualSingle,
-    ManualBatch { succeeded: usize },
+    ManualBatch {
+        succeeded: usize,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -70,6 +73,7 @@ fn normalize_session_title(raw: &str) -> String {
 }
 
 impl TitleFailureModalState {
+    #[allow(dead_code)]
     pub(crate) fn from_automatic_events(
         events: &[TitleGenerationFailedEventDto],
         prior_focus: Option<FocusHandle>,
@@ -278,8 +282,23 @@ pub(crate) fn consume_pending_title_failures(
         .collect()
 }
 
-/// Renders the centered `384px` `K3x72` frosted-glass failure modal for automatic naming and
-/// manual/batch `AI 重命名` errors, matching `render_missing_key_dialog`.
+/// Formats a concise single-line top notice for background automatic title-generation failures
+/// so background errors never interrupt typing with a fullscreen modal.
+pub(crate) fn format_automatic_title_failure_notice(
+    events: &[TitleGenerationFailedEventDto],
+) -> Option<String> {
+    let first = events.first()?;
+    let reason = sanitize_failure_text(&first.reason, "自动生成会话标题失败，请稍后重试。");
+    if events.len() == 1 {
+        let title = normalize_session_title(&first.title);
+        Some(format!("自动命名失败（{title}）：{reason}"))
+    } else {
+        Some(format!("{} 个会话自动命名失败：{reason}", events.len()))
+    }
+}
+
+/// Renders the centered `384px` `K3x72` frosted-glass failure modal for manual/batch `AI 重命名`
+/// errors, matching `render_missing_key_dialog`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_title_failure_dialog(
     state: &TitleFailureModalState,
@@ -373,22 +392,14 @@ pub(crate) fn render_title_failure_dialog(
         body = body.child(list);
     }
 
-    render_frosted_scrim(
+    ModalShell::scrim(
         "title-failure-scrim",
-        FrostedGlassSpec::scrim(palette).with_opacity(scrim_progress),
-        palette.bg_scrim,
+        scrim_progress,
+        palette,
         transparency_enabled,
         scale_factor,
     )
     .test_support()
-    .absolute()
-    .top_0()
-    .left_0()
-    .right_0()
-    .bottom_0()
-    .flex()
-    .items_center()
-    .justify_center()
     .occlude()
     .on_mouse_move(move |ev: &MouseMoveEvent, window, cx| {
         let moved = kbd_move.update(cx, |inner, _| {
@@ -433,23 +444,16 @@ pub(crate) fn render_title_failure_dialog(
                 }
             })
             .child(motion::apply_modal_motion(
-                render_frosted_surface(
+                ModalShell::surface(
                     "title-failure-dialog-k3x72",
-                    FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
-                    palette.bg_modal,
+                    ModalWidth::Standard,
+                    scrim_progress,
+                    palette,
                     transparency_enabled,
                     scale_factor,
                 )
                 .test_support()
                 .a11y_dialog("title-failure-dialog", title_text.clone())
-                .w(layout::MODAL_STANDARD_WIDTH)
-                .p(px(20.0))
-                .rounded(radius::ROW)
-                .border_1()
-                .border_color(palette.border_subtle)
-                .flex()
-                .flex_col()
-                .gap(space::COMPONENT)
                 .child(
                     div()
                         .relative()
@@ -458,7 +462,7 @@ pub(crate) fn render_title_failure_dialog(
                         .gap(space::INLINE)
                         .child(
                             Icon::new(IconName::CircleAlert)
-                                .size(px(16.0))
+                                .size(icon::MD)
                                 .text_color(palette.status_danger),
                         )
                         .child(
@@ -557,21 +561,14 @@ pub(crate) fn render_title_failure_dialog_inert(
         body = body.child(div().max_h(px(200.0)).overflow_hidden().child(inner));
     }
 
-    let card = render_frosted_surface(
+    let card = ModalShell::surface(
         "title-failure-dialog-k3x72-exit",
-        FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
-        palette.bg_modal,
+        ModalWidth::Standard,
+        scrim_progress,
+        palette,
         transparency_enabled,
         scale_factor,
     )
-    .w(layout::MODAL_STANDARD_WIDTH)
-    .p(px(20.0))
-    .rounded(radius::ROW)
-    .border_1()
-    .border_color(palette.border_subtle)
-    .flex()
-    .flex_col()
-    .gap(space::COMPONENT)
     .child(
         div()
             .relative()
@@ -580,7 +577,7 @@ pub(crate) fn render_title_failure_dialog_inert(
             .gap(space::INLINE)
             .child(
                 Icon::new(IconName::CircleAlert)
-                    .size(px(16.0))
+                    .size(icon::MD)
                     .text_color(palette.status_danger),
             )
             .child(
@@ -606,21 +603,13 @@ pub(crate) fn render_title_failure_dialog_inert(
         ),
     );
 
-    render_frosted_scrim(
+    ModalShell::scrim(
         "title-failure-scrim-exit",
-        FrostedGlassSpec::scrim(palette).with_opacity(scrim_progress),
-        palette.bg_scrim,
+        scrim_progress,
+        palette,
         transparency_enabled,
         scale_factor,
     )
-    .absolute()
-    .top_0()
-    .left_0()
-    .right_0()
-    .bottom_0()
-    .flex()
-    .items_center()
-    .justify_center()
     .child(motion::apply_modal_motion(
         card,
         scrim_progress,
@@ -632,6 +621,34 @@ pub(crate) fn render_title_failure_dialog_inert(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_title_failure_notice_formats_without_exclamations() {
+        let single = TitleGenerationFailedEventDto {
+            seq: 1,
+            session_id: "s-1".into(),
+            title: "".into(),
+            reason: format!("请求超时{}", '\u{FF01}'),
+            automatic: true,
+        };
+        let notice = format_automatic_title_failure_notice(std::slice::from_ref(&single)).unwrap();
+        assert!(notice.contains("自动命名失败（新对话）"));
+        assert!(notice.contains("请求超时。"));
+        assert!(!notice.contains('！'));
+
+        let multi = format_automatic_title_failure_notice(&[
+            single,
+            TitleGenerationFailedEventDto {
+                seq: 2,
+                session_id: "s-2".into(),
+                title: "排查日志".into(),
+                reason: "限流".into(),
+                automatic: true,
+            },
+        ])
+        .unwrap();
+        assert!(multi.starts_with("2 个会话自动命名失败："));
+    }
 
     #[test]
     fn formats_single_automatic_and_manual_failure_without_exclamations() {

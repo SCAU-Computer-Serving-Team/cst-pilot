@@ -25,7 +25,7 @@ use serde_json::Value;
 use crate::accessibility::A11yElementExt as _;
 use crate::background::{FrostedGlassSpec, render_frosted_scrim};
 use crate::theme::{
-    DesktopPalette, apply_scale, cjk_inline_label, height, motion, radius, scale, space,
+    DesktopPalette, apply_scale, cjk_inline_label, height, icon, motion, radius, scale, space,
 };
 
 pub type LightboxActionCb = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -914,7 +914,7 @@ fn render_env_context_card(
         drawer = drawer.on_click(|_, _, cx| cx.stop_propagation());
     }
 
-    // Header (`ZK1jD`: left `[Layers] 附带环境信息`, right `[Copy 26×26]` + `[移出文本]`)
+    // Header (`ZK1jD`: left `[Layers] 附带环境信息`, right `[Copy 28×28]` + `[移除文本]`)
     let mut right_actions = div()
         .flex()
         .items_center()
@@ -924,8 +924,8 @@ fn render_env_context_card(
         if inert {
             right_actions = right_actions.child(
                 div()
-                    .w(px(26.0))
-                    .h(px(26.0))
+                    .w(height::COMPACT)
+                    .h(height::COMPACT)
                     .rounded(radius::CONTROL)
                     .bg(palette.bg_surface)
                     .flex()
@@ -937,7 +937,7 @@ fn render_env_context_card(
                         } else {
                             IconName::Copy
                         })
-                        .size(px(13.0))
+                        .size(icon::SM)
                         .text_color(if copied_env {
                             palette.status_success
                         } else {
@@ -948,8 +948,8 @@ fn render_env_context_card(
             if inert_can_strip_env {
                 right_actions = right_actions.child(
                     apply_scale(div(), scale::CAPTION)
-                        .h(px(26.0))
-                        .px(px(8.0))
+                        .h(height::COMPACT)
+                        .px(space::INLINE)
                         .rounded(radius::CONTROL)
                         .border_1()
                         .border_color(palette.border_subtle)
@@ -957,7 +957,7 @@ fn render_env_context_card(
                         .text_color(palette.status_danger)
                         .flex()
                         .items_center()
-                        .child(cjk_inline_label("移出文本")),
+                        .child(cjk_inline_label("移除文本")),
                 );
             }
         } else {
@@ -967,7 +967,7 @@ fn render_env_context_card(
                     copied_env,
                     IconName::Copy,
                     IconName::Check,
-                    px(13.0),
+                    icon::SM,
                     palette.text_secondary,
                     palette.status_success,
                     window,
@@ -979,8 +979,8 @@ fn render_env_context_card(
                         .test_support()
                         .a11y_button("lightbox-copy-env-btn", "复制附带环境文本")
                         .tab_index(0)
-                        .w(px(26.0))
-                        .h(px(26.0))
+                        .w(height::COMPACT)
+                        .h(height::COMPACT)
                         .rounded(radius::CONTROL)
                         .bg(palette.bg_surface)
                         .flex()
@@ -1000,10 +1000,10 @@ fn render_env_context_card(
                     apply_scale(div(), scale::CAPTION)
                         .id("lightbox-strip-env-btn")
                         .test_support()
-                        .a11y_button("lightbox-strip-env-btn", "移出附带环境文本")
+                        .a11y_button("lightbox-strip-env-btn", "移除附带环境文本")
                         .tab_index(0)
-                        .h(px(26.0))
-                        .px(px(8.0))
+                        .h(height::COMPACT)
+                        .px(space::INLINE)
                         .rounded(radius::CONTROL)
                         .border_1()
                         .border_color(palette.border_subtle)
@@ -1017,7 +1017,7 @@ fn render_env_context_card(
                             cx.stop_propagation();
                             strip_cb(w, cx);
                         })
-                        .child(cjk_inline_label("移出文本")),
+                        .child(cjk_inline_label("移除文本")),
                 );
             }
         }
@@ -1040,7 +1040,7 @@ fn render_env_context_card(
                 .min_w_0()
                 .child(
                     Icon::new(IconName::Layers)
-                        .size(px(15.0))
+                        .size(icon::MD)
                         .text_color(palette.accent_ink),
                 )
                 .child(
@@ -1749,12 +1749,12 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
         }) as LightboxActionCb
     });
 
-    // Counter pill seated `10px` above the cards (`lSY1f` / `Cd59u`); no `×` button (Esc or scrim click closes).
+    // Counter pill seated `10px` above the cards (`lSY1f` / `Cd59u`).
     let counter_pill = (total > 1).then(|| {
         apply_scale(div(), scale::CAPTION_MEDIUM)
             .id("image-lightbox-counter")
-            .h(px(28.0))
-            .px(px(12.0))
+            .h(height::COMPACT)
+            .px(space::COMPONENT)
             .rounded(radius::FULL)
             .bg(palette.bg_elevated)
             .border_1()
@@ -1765,7 +1765,7 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
             ))
             .flex()
             .items_center()
-            .font_family(crate::theme::typography::MONO_FONT_FAMILY)
+            .font_features(motion::tabular_nums_features())
             .text_color(palette.text_primary)
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(SharedString::from(format!("{} / {total}", cur_index + 1)))
@@ -1944,7 +1944,7 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
                 inner = inner
                     .child(
                         Icon::new(IconName::TriangleAlert)
-                            .size(px(24.0))
+                            .size(icon::LG)
                             .text_color(palette.status_warning),
                     )
                     .child(
@@ -1963,7 +1963,7 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
                             .test_support()
                             .a11y_button("image-lightbox-retry-btn", "重新加载图片")
                             .tab_index(0)
-                            .h(px(28.0))
+                            .h(height::COMPACT)
                             .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .border_1()
@@ -1985,7 +1985,7 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
                             })
                             .child(
                                 Icon::new(IconName::RefreshCw)
-                                    .size(px(13.0))
+                                    .size(icon::SM)
                                     .text_color(palette.text_primary),
                             )
                             .child(cjk_inline_label("重新加载")),
@@ -1996,7 +1996,7 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
                 inner = inner
                     .child(
                         Icon::new(IconName::LoaderCircle)
-                            .size(px(22.0))
+                            .size(icon::LG)
                             .text_color(palette.text_muted),
                     )
                     .child(
@@ -2269,17 +2269,13 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
         let ui_zoom_fit = ui_state.clone();
         let file_size_text = format_image_byte_size(img_arc.bytes().len());
 
-        let file_size_pill = apply_scale(div(), scale::CAPTION_MEDIUM)
+        let file_size_pill = apply_scale(div(), scale::CAPTION)
             .id("image-lightbox-file-size")
             .test_support()
-            .h(px(28.0))
-            .px(px(10.0))
-            .rounded(radius::CONTROL)
-            .border_1()
-            .border_color(palette.border_subtle)
-            .bg(palette.bg_surface)
-            .font_family(crate::theme::typography::MONO_FONT_FAMILY)
-            .text_color(palette.text_primary)
+            .h(height::COMPACT)
+            .pr(space::TIGHT)
+            .font_features(motion::tabular_nums_features())
+            .text_color(palette.text_secondary)
             .flex()
             .items_center()
             .child(SharedString::from(file_size_text));
@@ -2289,7 +2285,7 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
             .test_support()
             .a11y_button("image-lightbox-zoom-fit-btn", "适应窗口")
             .tab_index(0)
-            .h(px(28.0))
+            .h(height::COMPACT)
             .px(px(10.0))
             .rounded(radius::CONTROL)
             .border_1()
@@ -2318,7 +2314,7 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
             copied_image,
             IconName::Copy,
             IconName::Check,
-            px(13.0),
+            icon::SM,
             palette.text_primary,
             palette.status_success,
             window,
@@ -2329,7 +2325,7 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
             .test_support()
             .a11y_button("image-lightbox-copy-btn", "复制图片")
             .tab_index(0)
-            .h(px(28.0))
+            .h(height::COMPACT)
             .px(px(10.0))
             .rounded(radius::CONTROL)
             .border_1()
@@ -2373,7 +2369,7 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
                 .test_support()
                 .a11y_button("image-lightbox-delete-btn", "删除当前图片")
                 .tab_index(0)
-                .h(px(28.0))
+                .h(height::COMPACT)
                 .px(px(10.0))
                 .rounded(radius::CONTROL)
                 .border_1()
@@ -2391,7 +2387,7 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
                 })
                 .child(
                     Icon::new(IconName::Trash)
-                        .size(px(13.0))
+                        .size(icon::SM)
                         .text_color(palette.status_danger),
                 )
                 .child(cjk_inline_label("删除")),
@@ -2400,7 +2396,7 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
 
     let mut bottom_bar = div()
         .w_full()
-        .h(px(32.0))
+        .h(height::CONTROL)
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -2416,7 +2412,7 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
                 .test_support()
                 .a11y_button("image-lightbox-env-toggle-btn", "切换附带环境信息面板")
                 .tab_index(0)
-                .h(px(28.0))
+                .h(height::COMPACT)
                 .px(px(10.0))
                 .rounded(radius::CONTROL)
                 .border_1()
@@ -2449,7 +2445,7 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
                 })
                 .child(
                     Icon::new(IconName::Layers)
-                        .size(px(13.0))
+                        .size(icon::SM)
                         .text_color(if drawer_open {
                             palette.accent_ink
                         } else {
@@ -2714,7 +2710,7 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
                 })
                 .child(
                     Icon::new(IconName::X)
-                        .size(px(22.0))
+                        .size(icon::LG)
                         .text_color(palette.text_secondary),
                 ),
         );
@@ -2837,8 +2833,8 @@ pub fn render_image_lightbox_modal_inert(
     let counter_pill = (total > 1).then(|| {
         apply_scale(div(), scale::CAPTION_MEDIUM)
             .id("image-lightbox-counter")
-            .h(px(28.0))
-            .px(px(12.0))
+            .h(height::COMPACT)
+            .px(space::COMPONENT)
             .rounded(radius::FULL)
             .bg(palette.bg_elevated)
             .border_1()
@@ -2849,7 +2845,7 @@ pub fn render_image_lightbox_modal_inert(
             ))
             .flex()
             .items_center()
-            .font_family(crate::theme::typography::MONO_FONT_FAMILY)
+            .font_features(motion::tabular_nums_features())
             .text_color(palette.text_primary)
             .child(SharedString::from(format!("{} / {total}", cur_index + 1)))
     });
@@ -2993,21 +2989,17 @@ pub fn render_image_lightbox_modal_inert(
     }
 
     let file_size_text = format_image_byte_size(target.image.bytes().len());
-    let file_size_pill = apply_scale(div(), scale::CAPTION_MEDIUM)
-        .h(px(28.0))
-        .px(px(10.0))
-        .rounded(radius::CONTROL)
-        .border_1()
-        .border_color(palette.border_subtle)
-        .bg(palette.bg_surface)
-        .font_family(crate::theme::typography::MONO_FONT_FAMILY)
-        .text_color(palette.text_primary)
+    let file_size_pill = apply_scale(div(), scale::CAPTION)
+        .h(height::COMPACT)
+        .pr(space::TIGHT)
+        .font_features(motion::tabular_nums_features())
+        .text_color(palette.text_secondary)
         .flex()
         .items_center()
         .child(SharedString::from(file_size_text));
 
     let zoom_fit_btn = apply_scale(div(), scale::CAPTION_MEDIUM)
-        .h(px(28.0))
+        .h(height::COMPACT)
         .px(px(10.0))
         .rounded(radius::CONTROL)
         .border_1()
@@ -3024,7 +3016,7 @@ pub fn render_image_lightbox_modal_inert(
     let copied_env = state_snap.copied_env_until.is_some_and(|t| now < t);
 
     let copy_img_btn = apply_scale(div(), scale::CAPTION_MEDIUM)
-        .h(px(28.0))
+        .h(height::COMPACT)
         .px(px(10.0))
         .rounded(radius::CONTROL)
         .border_1()
@@ -3046,7 +3038,7 @@ pub fn render_image_lightbox_modal_inert(
             } else {
                 IconName::Copy
             })
-            .size(px(13.0))
+            .size(icon::SM)
             .text_color(if copied_image {
                 palette.status_success
             } else {
@@ -3072,7 +3064,7 @@ pub fn render_image_lightbox_modal_inert(
     if state_snap.last_can_delete {
         bottom_left = bottom_left.child(
             apply_scale(div(), scale::CAPTION_MEDIUM)
-                .h(px(28.0))
+                .h(height::COMPACT)
                 .px(px(10.0))
                 .rounded(radius::CONTROL)
                 .border_1()
@@ -3084,7 +3076,7 @@ pub fn render_image_lightbox_modal_inert(
                 .gap(px(5.0))
                 .child(
                     Icon::new(IconName::Trash)
-                        .size(px(13.0))
+                        .size(icon::SM)
                         .text_color(palette.status_danger),
                 )
                 .child(cjk_inline_label("删除")),
@@ -3093,7 +3085,7 @@ pub fn render_image_lightbox_modal_inert(
 
     let mut bottom_bar = div()
         .w_full()
-        .h(px(32.0))
+        .h(height::CONTROL)
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -3104,7 +3096,7 @@ pub fn render_image_lightbox_modal_inert(
     if show_env_toggle {
         bottom_bar = bottom_bar.child(
             apply_scale(div(), scale::CAPTION_MEDIUM)
-                .h(px(28.0))
+                .h(height::COMPACT)
                 .px(px(10.0))
                 .rounded(radius::CONTROL)
                 .border_1()
@@ -3128,7 +3120,7 @@ pub fn render_image_lightbox_modal_inert(
                 .gap(px(6.0))
                 .child(
                     Icon::new(IconName::Layers)
-                        .size(px(13.0))
+                        .size(icon::SM)
                         .text_color(if drawer_open {
                             palette.accent_ink
                         } else {
@@ -3263,7 +3255,7 @@ pub fn render_image_lightbox_modal_inert(
                     .justify_center()
                     .child(
                         Icon::new(IconName::X)
-                            .size(px(22.0))
+                            .size(icon::LG)
                             .text_color(palette.text_secondary),
                     ),
             ),

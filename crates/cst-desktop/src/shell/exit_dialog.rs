@@ -7,14 +7,14 @@ use gpui_kit::component::{ElementExt as _, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, FocusHandle, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, TestSupportExt, Window, div, px,
+    Styled, TestSupportExt, Window, div,
 };
 
 use crate::accessibility::A11yElementExt as _;
-use crate::background::{FrostedGlassSpec, render_frosted_scrim, render_frosted_surface};
+use crate::shell::modal_view::{ModalShell, ModalWidth};
 use crate::theme::kbd_focus::{DialogActionNav, KbdTone};
 use crate::theme::{
-    DesktopPalette, apply_scale, cjk_inline_label, height, layout, motion, radius, scale, space,
+    DesktopPalette, apply_scale, cjk_inline_label, height, icon, motion, radius, scale, space,
 };
 
 /// Formats a single concise Chinese warning line for [`ExitCheckReport`] matching `pFooK`.
@@ -80,42 +80,27 @@ pub fn render_exit_confirm_dialog(
         cx,
     );
 
-    let scrim = render_frosted_scrim(
+    let scrim = ModalShell::scrim(
         "exit-dialog-scrim",
-        FrostedGlassSpec::scrim(palette).with_opacity(scrim_progress),
-        palette.bg_scrim,
+        scrim_progress,
+        palette,
         transparency_enabled,
         scale_factor,
     )
     .test_support()
-    .absolute()
-    .top_0()
-    .left_0()
-    .right_0()
-    .bottom_0()
-    .flex()
-    .items_center()
-    .justify_center()
     .occlude()
     .on_mouse_move(move |ev, window, cx| nav_move.handle_mouse_move(ev, window, cx));
 
-    let card = render_frosted_surface(
+    let card = ModalShell::surface(
         "exit-dialog-card-pfook",
-        FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
-        palette.bg_modal,
+        ModalWidth::Standard,
+        scrim_progress,
+        palette,
         transparency_enabled,
         scale_factor,
     )
     .test_support()
     .a11y_dialog("exit-confirm-dialog", "确认退出 CST Pilot")
-    .w(layout::MODAL_STANDARD_WIDTH)
-    .rounded(radius::ROW)
-    .border_1()
-    .border_color(palette.border_hairline)
-    .p(px(20.0))
-    .flex()
-    .flex_col()
-    .gap(space::COMPONENT)
     .child(
         div()
             .relative()
@@ -124,7 +109,7 @@ pub fn render_exit_confirm_dialog(
             .gap(space::INLINE)
             .child(
                 Icon::new(IconName::TriangleAlert)
-                    .size(px(16.0))
+                    .size(icon::MD)
                     .text_color(palette.status_danger),
             )
             .child(
@@ -151,7 +136,7 @@ pub fn render_exit_confirm_dialog(
                 apply_scale(div(), scale::UI)
                     .id("exit-dialog-cancel-btn")
                     .test_support()
-                    .a11y_button("exit-dialog-cancel-btn", "取消")
+                    .a11y_button("exit-dialog-cancel-btn", "继续使用")
                     .track_focus(cancel_focus)
                     .tab_index(0)
                     .h(height::CONTROL)
@@ -171,7 +156,7 @@ pub fn render_exit_confirm_dialog(
                             cb(window, cx);
                         }
                     })
-                    .child(cjk_inline_label("取消"))
+                    .child(cjk_inline_label("继续使用"))
                     .on_prepaint(move |bounds, _, _| tracker_cancel.set(0, bounds))
             })
             .child({
@@ -257,21 +242,14 @@ pub fn render_exit_confirm_dialog_inert(
     scale_factor: f32,
 ) -> impl IntoElement {
     let summary_text = summarize_exit_message(report);
-    let card = render_frosted_surface(
+    let card = ModalShell::surface(
         "exit-dialog-card-pfook-exit",
-        FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
-        palette.bg_modal,
+        ModalWidth::Standard,
+        scrim_progress,
+        palette,
         transparency_enabled,
         scale_factor,
     )
-    .w(layout::MODAL_STANDARD_WIDTH)
-    .rounded(radius::ROW)
-    .border_1()
-    .border_color(palette.border_hairline)
-    .p(px(20.0))
-    .flex()
-    .flex_col()
-    .gap(space::COMPONENT)
     .child(
         div()
             .relative()
@@ -280,7 +258,7 @@ pub fn render_exit_confirm_dialog_inert(
             .gap(space::INLINE)
             .child(
                 Icon::new(IconName::TriangleAlert)
-                    .size(px(16.0))
+                    .size(icon::MD)
                     .text_color(palette.status_danger),
             )
             .child(
@@ -314,7 +292,7 @@ pub fn render_exit_confirm_dialog_inert(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(cjk_inline_label("取消")),
+                    .child(cjk_inline_label("继续使用")),
             )
             .child(
                 apply_scale(div(), scale::UI_MEDIUM)
@@ -335,21 +313,13 @@ pub fn render_exit_confirm_dialog_inert(
             ),
     );
 
-    render_frosted_scrim(
+    ModalShell::scrim(
         "exit-dialog-scrim-exit",
-        FrostedGlassSpec::scrim(palette).with_opacity(scrim_progress),
-        palette.bg_scrim,
+        scrim_progress,
+        palette,
         transparency_enabled,
         scale_factor,
     )
-    .absolute()
-    .top_0()
-    .left_0()
-    .right_0()
-    .bottom_0()
-    .flex()
-    .items_center()
-    .justify_center()
     .child(motion::apply_modal_motion(
         card,
         scrim_progress,

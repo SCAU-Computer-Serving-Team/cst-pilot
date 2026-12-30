@@ -213,6 +213,7 @@ pub fn strip_tui_chrome_prefixes(line: &str) -> String {
         .strip_prefix("├ ")
         .or_else(|| trimmed_both.strip_prefix("│ "))
         .or_else(|| trimmed_both.strip_prefix("└ "))
+        .or_else(|| trimmed_both.strip_prefix("▌ "))
     {
         s = rest.to_owned();
     }

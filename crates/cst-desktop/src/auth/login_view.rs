@@ -1796,7 +1796,7 @@ impl LoginView {
                     .test_support()
                     .a11y_button(id, label)
                     .w_full()
-                    .h(px(36.0))
+                    .h(height::FIELD)
                     .px(space::COMPONENT)
                     .rounded(radius::CONTROL)
                     .border_1()
@@ -1852,7 +1852,7 @@ impl LoginView {
                             .test_support()
                             .a11y_button("login-entry-cstoa-qr-btn", "使用 CSTOA 扫码登录")
                             .w_full()
-                            .h(px(36.0))
+                            .h(height::FIELD)
                             .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .bg(palette.accent_solid)
@@ -1877,7 +1877,7 @@ impl LoginView {
                         entry_secondary_btn(
                             "login-entry-apikey-btn",
                             IconName::KeyRound,
-                            "APIKEY 登录",
+                            "API Key 登录",
                             palette,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1899,7 +1899,7 @@ impl LoginView {
             .child(
                 div()
                     .w_full()
-                    .h(px(18.0))
+                    .h(height::INLINE)
                     .flex()
                     .items_center()
                     .gap(space::INLINE)
@@ -2125,13 +2125,12 @@ impl LoginView {
             .w_full()
             .flex()
             .flex_col()
-            .items_center()
+            .items_start()
             .gap(space::SECTION)
-            // `NOsAI > DpDFp`: centered title only, no subtitle
+            // `NOsAI > DpDFp`: left-aligned title inside unified 300px column
             .child(
                 apply_scale(div(), scale::TITLE)
                     .w_full()
-                    .text_center()
                     .text_color(palette.text_primary)
                     .child(cjk_inline_label("扫码登录 CSTOA")),
             )
@@ -2206,14 +2205,14 @@ impl LoginView {
                             ),
                     ),
             )
-            // `xdopY > uVCh3`: `36px` outline button switching to dedicated CSTOA APIKEY (`KpugI`)
+            // `xdopY > uVCh3`: `40px` outline button switching to dedicated CSTOA API Key (`KpugI`)
             .child(
                 apply_scale(div(), scale::UI_MEDIUM)
                     .id("login-cstoa-switch-apikey-btn")
                     .test_support()
-                    .a11y_button("login-cstoa-switch-apikey-btn", "改用 CSTOA APIKEY")
+                    .a11y_button("login-cstoa-switch-apikey-btn", "改用 CSTOA API Key")
                     .w_full()
-                    .h(px(36.0))
+                    .h(height::FIELD)
                     .px(space::COMPONENT)
                     .rounded(radius::CONTROL)
                     .border_1()
@@ -2234,7 +2233,7 @@ impl LoginView {
                             .size(px(14.0))
                             .text_color(palette.text_primary),
                     )
-                    .child(cjk_inline_label("改用 CSTOA APIKEY")),
+                    .child(cjk_inline_label("改用 CSTOA API Key")),
             )
     }
 
@@ -2259,7 +2258,7 @@ impl LoginView {
             cx,
         );
         let key_border = motion::lerp_hsla(
-            motion::lerp_hsla(palette.border_strong, palette.accent_solid, focus_t),
+            motion::lerp_hsla(palette.border_strong, palette.border_focus, focus_t),
             palette.status_danger,
             err_t,
         );
@@ -2278,7 +2277,7 @@ impl LoginView {
                     .child(
                         apply_scale(div(), scale::TITLE)
                             .text_color(palette.text_primary)
-                            .child(cjk_inline_label("使用 CSTOA APIKEY 登录")),
+                            .child(cjk_inline_label("使用 CSTOA API Key 登录")),
                     )
                     .child(
                         apply_scale(div(), scale::CAPTION)
@@ -2303,12 +2302,13 @@ impl LoginView {
                     .child(
                         div()
                             .w_full()
-                            .h(px(36.0))
+                            .h(height::FIELD)
                             .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .border_1()
                             .border_color(key_border)
                             .bg(palette.bg_workspace)
+                            .shadow(palette.inline_edit_shadows(focus_t * (1.0 - err_t)))
                             .flex()
                             .items_center()
                             .child(
@@ -2354,7 +2354,7 @@ impl LoginView {
                                 },
                             )
                             .w_full()
-                            .h(px(36.0))
+                            .h(height::FIELD)
                             .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .bg(palette.accent_solid)
@@ -2379,7 +2379,7 @@ impl LoginView {
                             .test_support()
                             .a11y_button("login-cstoa-switch-qr-btn", "改用手机扫码登录")
                             .w_full()
-                            .h(px(36.0))
+                            .h(height::FIELD)
                             .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .border_1()
@@ -2566,7 +2566,7 @@ impl LoginView {
                         .into_any_element()
                 };
 
-                div().absolute().top(px(62.0)).left_0().right_0().child(
+                div().absolute().top(px(66.0)).left_0().right_0().child(
                     motion::apply_popover_motion(
                         div().rounded(radius::ROW).child(popover_panel),
                         menu_p,
@@ -2591,7 +2591,7 @@ impl LoginView {
             cx,
         );
         let prompt_border = motion::lerp_hsla(
-            motion::lerp_hsla(palette.border_strong, palette.accent_solid, prompt_focus_t),
+            motion::lerp_hsla(palette.border_strong, palette.border_focus, prompt_focus_t),
             palette.status_danger,
             prompt_err_t,
         );
@@ -2665,7 +2665,7 @@ impl LoginView {
                                         }
                                     }))
                                     .w_full()
-                                    .h(px(36.0))
+                                    .h(height::FIELD)
                                     .px(space::COMPONENT)
                                     .rounded(radius::CONTROL)
                                     .border_1()
@@ -2713,7 +2713,7 @@ impl LoginView {
                             .test_support()
                             .a11y_button("login-oauth-open-url-btn", "在浏览器打开授权页面")
                             .w_full()
-                            .h(px(36.0))
+                            .h(height::FIELD)
                             .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .border_1()
@@ -2765,12 +2765,17 @@ impl LoginView {
                             .child(
                                 div()
                                     .w_full()
-                                    .h(px(36.0))
+                                    .h(height::FIELD)
                                     .px(space::COMPONENT)
                                     .rounded(radius::CONTROL)
                                     .border_1()
                                     .border_color(prompt_border)
                                     .bg(palette.bg_workspace)
+                                    .shadow(
+                                        palette.inline_edit_shadows(
+                                            prompt_focus_t * (1.0 - prompt_err_t),
+                                        ),
+                                    )
                                     .flex()
                                     .items_center()
                                     .gap(space::INLINE)
@@ -2835,7 +2840,7 @@ impl LoginView {
                     .test_support()
                     .a11y_button("login-oauth-prompt-submit-btn", "完成授权并登录")
                     .w_full()
-                    .h(px(36.0))
+                    .h(height::FIELD)
                     .px(space::COMPONENT)
                     .rounded(radius::CONTROL)
                     .bg(palette.accent_solid)
@@ -3018,7 +3023,7 @@ impl LoginView {
 
             div()
                 .absolute()
-                .top(px(62.0))
+                .top(px(66.0))
                 .left_0()
                 .right_0()
                 .child(motion::apply_popover_motion(
@@ -3093,16 +3098,14 @@ impl LoginView {
             .read(cx)
             .focus_handle(cx)
             .is_focused(window);
-        let account_border = motion::lerp_hsla(
-            palette.border_strong,
-            palette.accent_solid,
-            motion::animated_state_progress("login-accountid-focus", account_focused, window, cx),
-        );
-        let gateway_border = motion::lerp_hsla(
-            palette.border_strong,
-            palette.accent_solid,
-            motion::animated_state_progress("login-gatewayid-focus", gateway_focused, window, cx),
-        );
+        let account_focus_t =
+            motion::animated_state_progress("login-accountid-focus", account_focused, window, cx);
+        let gateway_focus_t =
+            motion::animated_state_progress("login-gatewayid-focus", gateway_focused, window, cx);
+        let account_border =
+            motion::lerp_hsla(palette.border_strong, palette.border_focus, account_focus_t);
+        let gateway_border =
+            motion::lerp_hsla(palette.border_strong, palette.border_focus, gateway_focus_t);
         let apikey_focus_t =
             motion::animated_state_progress("login-apikey-focus", apikey_focused, window, cx);
         let apikey_err_t = motion::animated_state_progress(
@@ -3112,15 +3115,14 @@ impl LoginView {
             cx,
         );
         let apikey_border = motion::lerp_hsla(
-            motion::lerp_hsla(palette.border_strong, palette.accent_solid, apikey_focus_t),
+            motion::lerp_hsla(palette.border_strong, palette.border_focus, apikey_focus_t),
             palette.status_danger,
             apikey_err_t,
         );
-        let baseurl_border = motion::lerp_hsla(
-            palette.border_strong,
-            palette.accent_solid,
-            motion::animated_state_progress("login-baseurl-focus", baseurl_focused, window, cx),
-        );
+        let baseurl_focus_t =
+            motion::animated_state_progress("login-baseurl-focus", baseurl_focused, window, cx);
+        let baseurl_border =
+            motion::lerp_hsla(palette.border_strong, palette.border_focus, baseurl_focus_t);
 
         let override_checked = self.override_base_url;
 
@@ -3186,7 +3188,7 @@ impl LoginView {
                                         }
                                     }))
                                     .w_full()
-                                    .h(px(36.0))
+                                    .h(height::FIELD)
                                     .px(space::COMPONENT)
                                     .rounded(radius::CONTROL)
                                     .border_1()
@@ -3242,12 +3244,13 @@ impl LoginView {
                             .child(
                                 div()
                                     .w_full()
-                                    .h(px(36.0))
+                                    .h(height::FIELD)
                                     .px(space::COMPONENT)
                                     .rounded(radius::CONTROL)
                                     .border_1()
                                     .border_color(account_border)
                                     .bg(palette.bg_workspace)
+                                    .shadow(palette.inline_edit_shadows(account_focus_t))
                                     .flex()
                                     .items_center()
                                     .child(
@@ -3278,12 +3281,13 @@ impl LoginView {
                             .child(
                                 div()
                                     .w_full()
-                                    .h(px(36.0))
+                                    .h(height::FIELD)
                                     .px(space::COMPONENT)
                                     .rounded(radius::CONTROL)
                                     .border_1()
                                     .border_color(gateway_border)
                                     .bg(palette.bg_workspace)
+                                    .shadow(palette.inline_edit_shadows(gateway_focus_t))
                                     .flex()
                                     .items_center()
                                     .child(
@@ -3314,12 +3318,17 @@ impl LoginView {
                             .child(
                                 div()
                                     .w_full()
-                                    .h(px(36.0))
+                                    .h(height::FIELD)
                                     .px(space::COMPONENT)
                                     .rounded(radius::CONTROL)
                                     .border_1()
                                     .border_color(apikey_border)
                                     .bg(palette.bg_workspace)
+                                    .shadow(
+                                        palette.inline_edit_shadows(
+                                            apikey_focus_t * (1.0 - apikey_err_t),
+                                        ),
+                                    )
                                     .flex()
                                     .items_center()
                                     .child(
@@ -3389,7 +3398,7 @@ impl LoginView {
                                         override_checked,
                                     )
                                     .w_full()
-                                    .h(px(20.0))
+                                    .h(height::INLINE)
                                     .flex()
                                     .items_center()
                                     .gap(space::INLINE)
@@ -3477,12 +3486,13 @@ impl LoginView {
                                     .child(
                                         div()
                                             .w_full()
-                                            .h(px(36.0))
+                                            .h(height::FIELD)
                                             .px(space::COMPONENT)
                                             .rounded(radius::CONTROL)
                                             .border_1()
                                             .border_color(baseurl_border)
                                             .bg(palette.bg_workspace)
+                                            .shadow(palette.inline_edit_shadows(baseurl_focus_t))
                                             .flex()
                                             .items_center()
                                             .child(
@@ -3519,7 +3529,7 @@ impl LoginView {
                         },
                     )
                     .w_full()
-                    .h(px(36.0))
+                    .h(height::FIELD)
                     .px(space::COMPONENT)
                     .rounded(radius::CONTROL)
                     .bg(palette.accent_solid)
@@ -3693,7 +3703,7 @@ impl LoginView {
                     .into_any_element()
             };
 
-            div().absolute().top(px(62.0)).right_0().w(px(220.0)).child(
+            div().absolute().top(px(66.0)).right_0().w(px(220.0)).child(
                 motion::apply_popover_motion(
                     div().rounded(radius::ROW).child(popover_panel),
                     proto_menu_p,
@@ -3725,26 +3735,23 @@ impl LoginView {
             .focus_handle(cx)
             .is_focused(window);
 
-        let sid_border = motion::lerp_hsla(
-            palette.border_strong,
-            palette.accent_solid,
-            motion::animated_state_progress("login-custom-sid-focus", sid_focused, window, cx),
-        );
-        let url_border = motion::lerp_hsla(
-            palette.border_strong,
-            palette.accent_solid,
-            motion::animated_state_progress("login-custom-url-focus", url_focused, window, cx),
-        );
-        let model_border = motion::lerp_hsla(
-            palette.border_strong,
-            palette.accent_solid,
-            motion::animated_state_progress("login-custom-model-focus", model_focused, window, cx),
-        );
-        let key_border = motion::lerp_hsla(
-            palette.border_strong,
-            palette.accent_solid,
-            motion::animated_state_progress("login-custom-key-focus", key_focused, window, cx),
-        );
+        let sid_focus_t =
+            motion::animated_state_progress("login-custom-sid-focus", sid_focused, window, cx);
+        let url_focus_t =
+            motion::animated_state_progress("login-custom-url-focus", url_focused, window, cx);
+        let model_focus_t =
+            motion::animated_state_progress("login-custom-model-focus", model_focused, window, cx);
+        let key_focus_t =
+            motion::animated_state_progress("login-custom-key-focus", key_focused, window, cx);
+
+        let sid_border =
+            motion::lerp_hsla(palette.border_strong, palette.border_focus, sid_focus_t);
+        let url_border =
+            motion::lerp_hsla(palette.border_strong, palette.border_focus, url_focus_t);
+        let model_border =
+            motion::lerp_hsla(palette.border_strong, palette.border_focus, model_focus_t);
+        let key_border =
+            motion::lerp_hsla(palette.border_strong, palette.border_focus, key_focus_t);
 
         let protocol_label = SharedString::from(self.custom_protocol.label());
 
@@ -3800,12 +3807,13 @@ impl LoginView {
                                     .child(
                                         div()
                                             .w_full()
-                                            .h(px(36.0))
+                                            .h(height::FIELD)
                                             .px(space::COMPONENT)
                                             .rounded(radius::CONTROL)
                                             .border_1()
                                             .border_color(sid_border)
                                             .bg(palette.bg_workspace)
+                                            .shadow(palette.inline_edit_shadows(sid_focus_t))
                                             .flex()
                                             .items_center()
                                             .child(
@@ -3862,7 +3870,7 @@ impl LoginView {
                                                 },
                                             ))
                                             .w_full()
-                                            .h(px(36.0))
+                                            .h(height::FIELD)
                                             .px(space::COMPONENT)
                                             .rounded(radius::CONTROL)
                                             .border_1()
@@ -3917,12 +3925,13 @@ impl LoginView {
                             .child(
                                 div()
                                     .w_full()
-                                    .h(px(36.0))
+                                    .h(height::FIELD)
                                     .px(space::COMPONENT)
                                     .rounded(radius::CONTROL)
                                     .border_1()
                                     .border_color(url_border)
                                     .bg(palette.bg_workspace)
+                                    .shadow(palette.inline_edit_shadows(url_focus_t))
                                     .flex()
                                     .items_center()
                                     .gap(space::INLINE)
@@ -3964,12 +3973,13 @@ impl LoginView {
                             .child(
                                 div()
                                     .w_full()
-                                    .h(px(36.0))
+                                    .h(height::FIELD)
                                     .px(space::COMPONENT)
                                     .rounded(radius::CONTROL)
                                     .border_1()
                                     .border_color(model_border)
                                     .bg(palette.bg_workspace)
+                                    .shadow(palette.inline_edit_shadows(model_focus_t))
                                     .flex()
                                     .items_center()
                                     .child(
@@ -4007,12 +4017,13 @@ impl LoginView {
                             .child(
                                 div()
                                     .w_full()
-                                    .h(px(36.0))
+                                    .h(height::FIELD)
                                     .px(space::COMPONENT)
                                     .rounded(radius::CONTROL)
                                     .border_1()
                                     .border_color(key_border)
                                     .bg(palette.bg_workspace)
+                                    .shadow(palette.inline_edit_shadows(key_focus_t))
                                     .flex()
                                     .items_center()
                                     .child(
@@ -4054,7 +4065,7 @@ impl LoginView {
                         },
                     )
                     .w_full()
-                    .h(px(36.0))
+                    .h(height::FIELD)
                     .px(space::COMPONENT)
                     .rounded(radius::CONTROL)
                     .bg(palette.accent_solid)
@@ -4089,8 +4100,10 @@ impl Render for LoginView {
             scale_factor,
         );
         let inner_sky_w = (left_w - 8.0).max(320.0);
-        let right_w =
-            motion::snap_device_px((viewport_w * 0.4375).clamp(416.0, 560.0), scale_factor);
+        let right_w = motion::snap_device_px(
+            (viewport_w * layout::LOGIN_RIGHT_PANEL_RATIO).max(layout::LOGIN_RIGHT_PANEL_MIN_WIDTH),
+            scale_factor,
+        );
 
         // Left sky canvas (`tM7YQ` / `jiQRy`): `864×800` at `1280px`, scaling proportionally down to `1024×640`
         // along with its 9-stop horizontal feather mask so the right `300px`/`268px` column stays in the solid zone.
@@ -4171,11 +4184,7 @@ impl Render for LoginView {
             f32::from(self.enter_dy),
             scale_factor,
         ));
-        let col_w = if self.tab == LoginMethodTab::CstoaQr {
-            px(268.0)
-        } else {
-            px(300.0)
-        };
+        let col_w = layout::LOGIN_FORM_WIDTH;
 
         let right_viewport = div()
             .relative()
@@ -4183,8 +4192,9 @@ impl Render for LoginView {
             .w(px(right_w))
             .h_full()
             .flex()
-            .items_center()
+            .items_start()
             .justify_center()
+            .pt(layout::LOGIN_TOP_BASELINE)
             .px(space::GROUP)
             .pb(space::INLINE)
             .child(

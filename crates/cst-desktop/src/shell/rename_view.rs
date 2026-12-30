@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::modal_view::{ModalShell, ModalWidth};
 
 impl AppShell {
     pub(super) fn render_rename_modal(
@@ -78,28 +79,21 @@ impl AppShell {
             let click_confirm = Rc::clone(&on_confirm_rc);
 
             root = root.child(
-                render_frosted_scrim(
+                ModalShell::scrim(
                     "rename-session-scrim",
-                    FrostedGlassSpec::scrim(&palette).with_opacity(rename_scrim_p),
-                    palette.bg_scrim,
+                    rename_scrim_p,
+                    &palette,
                     transparency_enabled,
                     scale_factor,
                 )
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .flex()
-                .items_center()
-                .justify_center()
                 .occlude()
                 .on_mouse_move(move |ev, w, cx| nav_move.handle_mouse_move(ev, w, cx))
                 .child(motion::apply_modal_motion(
-                    render_frosted_surface(
+                    ModalShell::surface(
                         "rename-session-modal",
-                        FrostedGlassSpec::modal(&palette, 8.0).with_opacity(rename_scrim_p),
-                        palette.bg_modal,
+                        ModalWidth::Standard,
+                        rename_scrim_p,
+                        &palette,
                         transparency_enabled,
                         scale_factor,
                     )
@@ -135,14 +129,6 @@ impl AppShell {
                             }
                         },
                     ))
-                    .w(layout::MODAL_STANDARD_WIDTH)
-                    .p(px(20.0))
-                    .rounded(radius::ROW)
-                    .border_1()
-                    .border_color(palette.border_subtle)
-                    .flex()
-                    .flex_col()
-                    .gap(space::COMPONENT)
                     .child(
                         apply_scale(div(), scale::BODY_SEMIBOLD)
                             .relative()
@@ -161,12 +147,17 @@ impl AppShell {
                             .h(height::FIELD)
                             .px(space::SECTION)
                             .rounded(radius::CONTROL)
-                            .border(if rename_focused { px(1.5) } else { px(1.0) })
+                            .border_1()
                             .border_color(if rename_focused {
-                                palette.accent_solid
+                                palette.border_focus
                             } else {
                                 palette.border_strong
                             })
+                            .shadow(palette.inline_edit_shadows(if rename_focused {
+                                1.0
+                            } else {
+                                0.0
+                            }))
                             .bg(palette.bg_workspace)
                             .flex()
                             .items_center()
@@ -278,21 +269,14 @@ impl AppShell {
             );
         } else if rename_scrim_p > 0.001 {
             let title_text = self.last_rename_title.as_deref().unwrap_or("");
-            let inert_card = render_frosted_surface(
+            let inert_card = ModalShell::surface(
                 "rename-session-modal-exit",
-                FrostedGlassSpec::modal(&palette, 8.0).with_opacity(rename_scrim_p),
-                palette.bg_modal,
+                ModalWidth::Standard,
+                rename_scrim_p,
+                &palette,
                 transparency_enabled,
                 scale_factor,
             )
-            .w(layout::MODAL_STANDARD_WIDTH)
-            .p(px(20.0))
-            .rounded(radius::ROW)
-            .border_1()
-            .border_color(palette.border_hairline)
-            .flex()
-            .flex_col()
-            .gap(space::COMPONENT)
             .child(
                 apply_scale(div(), scale::BODY_SEMIBOLD)
                     .relative()
@@ -351,21 +335,13 @@ impl AppShell {
                     ),
             );
             root = root.child(
-                render_frosted_scrim(
+                ModalShell::scrim(
                     "rename-session-scrim-exit",
-                    FrostedGlassSpec::scrim(&palette).with_opacity(rename_scrim_p),
-                    palette.bg_scrim,
+                    rename_scrim_p,
+                    &palette,
                     transparency_enabled,
                     scale_factor,
                 )
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .flex()
-                .items_center()
-                .justify_center()
                 .child(motion::apply_modal_motion(
                     inert_card,
                     rename_scrim_p,

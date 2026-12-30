@@ -19,8 +19,8 @@ use crate::theme::kbd_focus::{
     KbdDynamicBoundsTracker, KbdDynamicSpec, KbdRailPlacement, render_gliding_dynamic_indicator,
 };
 use crate::theme::{
-    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, motion, radius,
-    scale, space,
+    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, icon, layout,
+    motion, radius, scale, space,
 };
 
 pub type CapturePatchFn = Rc<dyn Fn(Value, &mut Window, &mut App)>;
@@ -45,7 +45,7 @@ fn format_hotkey_display(raw: &str) -> String {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
-        .join(" + ")
+        .join("+")
 }
 
 fn format_label(fmt: ImageFormat) -> &'static str {
@@ -346,7 +346,7 @@ pub fn render_capture_and_compression_sections(
     let comp = &settings.compression;
     let mut g2 = div()
         .w_full()
-        .pt(px(32.0))
+        .pt(layout::SETTINGS_GROUP_GAP)
         .flex()
         .flex_col()
         .child(section_heading("图像压缩", palette));
@@ -824,7 +824,7 @@ fn render_format_dropdown(
             if selected {
                 row = row.child(
                     Icon::new(IconName::Check)
-                        .size(px(13.0))
+                        .size(icon::SM)
                         .text_color(palette.accent_ink),
                 );
             }

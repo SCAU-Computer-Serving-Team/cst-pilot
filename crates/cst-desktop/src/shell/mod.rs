@@ -4,7 +4,7 @@ pub(crate) mod input_nav;
 mod layout_view;
 mod lifecycle;
 mod menus;
-mod modal_view;
+pub(crate) mod modal_view;
 mod navigation;
 mod notifications;
 pub mod overlays;

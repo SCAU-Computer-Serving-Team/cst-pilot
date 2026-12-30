@@ -692,12 +692,17 @@ impl AppShell {
                         &latest_snap.title_generation_failures,
                     );
                     if !pending_title_failures.is_empty()
-                        && let Some(modal) = TitleFailureModalState::from_automatic_events(
-                            &pending_title_failures,
-                            window.focused(cx),
-                        )
+                        && let Some(msg) =
+                            super::title_failure_modal::format_automatic_title_failure_notice(
+                                &pending_title_failures,
+                            )
                     {
-                        this.show_title_failure_modal(modal, window, cx);
+                        this.show_top_warning_with_actions(
+                            msg,
+                            Vec::new(),
+                            std::time::Duration::from_millis(4500),
+                            cx,
+                        );
                     }
 
                     let prev_mode = prev_snap.channel_mode;

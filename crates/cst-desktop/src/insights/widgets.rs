@@ -493,7 +493,7 @@ pub(super) fn chapter_head(title: &'static str, palette: &DesktopPalette) -> gpu
         .flex_col()
         .gap(space::INLINE)
         .child(
-            apply_scale(div(), scale::TITLE)
+            apply_scale(div(), scale::BODY_SEMIBOLD)
                 .text_color(palette.text_primary)
                 .child(title),
         )
@@ -649,7 +649,7 @@ fn skel_box(
     d
 }
 
-/// 864px 对应几何的切日过渡骨架加载态（对齐 `storybook.html` `.ci-skel-view`）。
+/// 816px 对应几何的切日过渡骨架加载态（对齐 `storybook.html` `.ci-skel-view`）。
 pub(super) fn render_insights_skeleton(
     topic: InsightsTopic,
     started_at: Instant,

@@ -2500,22 +2500,10 @@ impl Render for SettingsView {
                 )
                 .into_any_element()
             }
-            SettingsCategory::Providers => div()
-                .w_full()
-                .pt(px(20.0))
-                .child(self.providers_tab.clone())
-                .into_any_element(),
+            SettingsCategory::Providers => self.providers_tab.clone().into_any_element(),
             SettingsCategory::Preferences => self.preferences_tab.clone().into_any_element(),
-            SettingsCategory::Tools => div()
-                .w_full()
-                .pt(px(20.0))
-                .child(self.tools_tab.clone())
-                .into_any_element(),
-            SettingsCategory::Capture => div()
-                .w_full()
-                .pt(px(20.0))
-                .child(self.capture_tab.clone())
-                .into_any_element(),
+            SettingsCategory::Tools => self.tools_tab.clone().into_any_element(),
+            SettingsCategory::Capture => self.capture_tab.clone().into_any_element(),
             SettingsCategory::Voice => self.voice_tab.clone().into_any_element(),
             SettingsCategory::Shortcuts => {
                 let e_short_key = entity.clone();
@@ -2536,6 +2524,7 @@ impl Render for SettingsView {
             .relative()
             .left(offset)
             .w_full()
+            .pt(layout::SETTINGS_TOP_PADDING)
             .opacity(opacity)
             .child(content_el);
 

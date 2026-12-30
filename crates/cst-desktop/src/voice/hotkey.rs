@@ -10,7 +10,7 @@ pub fn format_voice_hotkey_label(raw: &str) -> String {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
-            .join(" + "),
+            .join("+"),
     }
 }
 

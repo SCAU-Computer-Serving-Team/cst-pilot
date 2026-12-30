@@ -43,10 +43,10 @@ impl ProvidersTabView {
             .children((!use_oauth && is_cloudflare).then(|| {
                 div()
                     .w_full()
-                    .h(px(52.0))
+                    .h(layout::SETTINGS_ROW_SINGLE)
                     .border_b_1()
                     .border_color(if acc_focused {
-                        palette.accent_solid
+                        palette.border_focus
                     } else {
                         palette.border_subtle
                     })
@@ -59,7 +59,7 @@ impl ProvidersTabView {
                             .w(px(184.0))
                             .flex_shrink_0()
                             .text_color(if acc_focused {
-                                palette.accent_ink
+                                palette.text_primary
                             } else {
                                 palette.text_secondary
                             })
@@ -80,10 +80,10 @@ impl ProvidersTabView {
             .children((!use_oauth && is_cf_gateway).then(|| {
                 div()
                     .w_full()
-                    .h(px(52.0))
+                    .h(layout::SETTINGS_ROW_SINGLE)
                     .border_b_1()
                     .border_color(if gw_focused {
-                        palette.accent_solid
+                        palette.border_focus
                     } else {
                         palette.border_subtle
                     })
@@ -96,7 +96,7 @@ impl ProvidersTabView {
                             .w(px(184.0))
                             .flex_shrink_0()
                             .text_color(if gw_focused {
-                                palette.accent_ink
+                                palette.text_primary
                             } else {
                                 palette.text_secondary
                             })
@@ -167,10 +167,10 @@ impl ProvidersTabView {
             .children((!use_oauth && endpoint_mode == "single").then(|| {
                 div()
                     .w_full()
-                    .h(px(52.0))
+                    .h(layout::SETTINGS_ROW_SINGLE)
                     .border_b_1()
                     .border_color(if url_focused {
-                        palette.accent_solid
+                        palette.border_focus
                     } else {
                         palette.border_subtle
                     })
@@ -183,7 +183,7 @@ impl ProvidersTabView {
                             .w(px(184.0))
                             .flex_shrink_0()
                             .text_color(if url_focused {
-                                palette.accent_ink
+                                palette.text_primary
                             } else {
                                 palette.text_secondary
                             })
@@ -265,12 +265,12 @@ impl ProvidersTabView {
                 let tr_cancel_key = self.detail_tracker.clone();
                 div()
                     .w_full()
-                    .h(px(52.0))
+                    .h(layout::SETTINGS_ROW_SINGLE)
                     .border_b_1()
                     .border_color(if self.key_error.is_some() {
                         palette.status_danger
                     } else if key_focused {
-                        palette.accent_solid
+                        palette.border_focus
                     } else {
                         palette.border_subtle
                     })
@@ -308,7 +308,7 @@ impl ProvidersTabView {
                             .w(px(184.0))
                             .flex_shrink_0()
                             .text_color(if key_focused {
-                                palette.accent_ink
+                                palette.text_primary
                             } else {
                                 palette.text_secondary
                             })

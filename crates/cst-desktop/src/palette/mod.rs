@@ -14,8 +14,8 @@ use crate::accessibility::A11yElementExt as _;
 use crate::background::{FrostedGlassSpec, render_frosted_surface};
 use crate::sessions::input_is_composing;
 use crate::theme::{
-    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, layout, radius,
-    scale, space,
+    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, icon, layout,
+    motion, radius, scale, space,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -398,7 +398,8 @@ impl CommandPaletteModal {
 
     fn render_kbd_chip(label: &'static str, palette: &DesktopPalette) -> impl IntoElement {
         apply_scale(div(), scale::CAPTION)
-            .h(px(20.0))
+            .font_features(motion::tabular_nums_features())
+            .h(height::INLINE)
             .px(space::DETAIL)
             .rounded(radius::CONTROL)
             .bg(palette.bg_surface)
@@ -805,7 +806,7 @@ impl Render for CommandPaletteModal {
                     .flex()
                     .items_center()
                     .gap(space::INLINE)
-                    .child(Icon::new(entry.icon).size(px(14.0)).text_color(if is_sel {
+                    .child(Icon::new(entry.icon).size(icon::SM).text_color(if is_sel {
                         palette.text_primary
                     } else {
                         palette.text_secondary
@@ -814,6 +815,7 @@ impl Render for CommandPaletteModal {
 
                 if let Some(sub) = entry.subtitle.clone() {
                     let sub_el = apply_scale(div(), scale::CAPTION)
+                        .font_features(motion::tabular_nums_features())
                         .text_color(palette.text_secondary)
                         .truncate()
                         .flex()
@@ -831,7 +833,7 @@ impl Render for CommandPaletteModal {
                     .test_support()
                     .a11y_listitem(row_id, entry.title.clone(), is_sel)
                     .w_full()
-                    .h(px(34.0))
+                    .h(height::CONTROL)
                     .flex_shrink_0()
                     .px(space::COMPONENT)
                     .rounded(radius::CONTROL)
@@ -852,6 +854,7 @@ impl Render for CommandPaletteModal {
                 } else if let Some(ref meta) = entry.trailing_meta {
                     row = row.child(
                         apply_scale(div(), scale::CAPTION)
+                            .font_features(motion::tabular_nums_features())
                             .text_color(palette.text_muted)
                             .flex_shrink_0()
                             .child(meta.clone()),

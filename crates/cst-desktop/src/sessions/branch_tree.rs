@@ -18,7 +18,8 @@ use gpui_kit::{
 use serde_json::{Map, Value, json};
 
 use crate::accessibility::A11yElementExt as _;
-use crate::background::{FrostedGlassSpec, render_frosted_scrim, render_frosted_surface};
+use crate::background::{FrostedGlassSpec, render_frosted_surface};
+use crate::shell::modal_view::{ModalShell, ModalWidth};
 use crate::theme::kbd_focus::{
     DialogActionNav, KbdRowTarget, KbdTone, pointer_moved_past_threshold,
     render_gliding_row_indicator, use_dialog_action_nav,
@@ -26,8 +27,8 @@ use crate::theme::kbd_focus::{
 use crate::theme::motion::DesktopTooltipExt as _;
 use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
 use crate::theme::{
-    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, motion, radius,
-    scale, space,
+    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, icon, motion,
+    radius, scale, space,
 };
 use crate::workbench::turn_segments::extract_message_text;
 
@@ -2104,56 +2105,21 @@ impl BranchTreeView {
 
         let modal_body = if in_custom {
             // Independent custom-prompt dialog (`AtYcx` -> `l6fle`)
-            render_frosted_surface(
+            ModalShell::surface(
                 "branch-custom-prompt-card",
-                FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
-                palette.bg_modal,
+                ModalWidth::Wide,
+                scrim_progress,
+                palette,
                 transparency_enabled,
                 scale_factor,
             )
             .test_support()
             .a11y_dialog("branch-custom-prompt-card", "自定义提示词总结")
-            .w(px(440.0))
-            .p(px(20.0))
-            .rounded(radius::ROW)
-            .border_1()
-            .border_color(palette.border_subtle)
-            .flex()
-            .flex_col()
-            .gap(space::COMPONENT)
             .child(
-                div()
+                apply_scale(div(), scale::BODY_SEMIBOLD)
                     .relative()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        apply_scale(div(), scale::BODY_SEMIBOLD)
-                            .text_color(palette.text_primary)
-                            .child(cjk_inline_label("自定义提示词总结")),
-                    )
-                    .child(
-                        div()
-                            .id("branch-summary-cancel-btn")
-                            .test_support()
-                            .tab_index(0)
-                            .a11y_button("branch-summary-cancel-btn", "关闭自定义提示词窗口")
-                            .w(height::COMPACT)
-                            .h(height::COMPACT)
-                            .rounded(radius::CONTROL)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .hover(|s| s.bg(palette.bg_item_hover))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.dismiss_summary(window, cx);
-                            }))
-                            .child(
-                                Icon::new(IconName::X)
-                                    .size(px(14.0))
-                                    .text_color(palette.text_secondary),
-                            ),
-                    ),
+                    .text_color(palette.text_primary)
+                    .child(cjk_inline_label("自定义提示词总结")),
             )
             .child({
                 let prompt_focused = self
@@ -2170,13 +2136,14 @@ impl BranchTreeView {
                     .px(space::COMPONENT)
                     .py(px(10.0))
                     .rounded(radius::CONTROL)
-                    .border(if prompt_focused { px(1.5) } else { px(1.0) })
+                    .border_1()
                     .border_color(if prompt_focused {
-                        palette.accent_solid
+                        palette.border_focus
                     } else {
                         palette.border_strong
                     })
                     .bg(palette.bg_workspace)
+                    .shadow(palette.inline_edit_shadows(if prompt_focused { 1.0 } else { 0.0 }))
                     .flex()
                     .items_start()
                     .on_click(move |_, w, cx| {
@@ -2193,7 +2160,7 @@ impl BranchTreeView {
                                 .w_full()
                                 .h(px(74.0))
                                 .text_size(scale::UI.font_size)
-                                .line_height(px(21.0)),
+                                .line_height(scale::UI.line_height),
                         ),
                     )
             })
@@ -2230,7 +2197,7 @@ impl BranchTreeView {
                         apply_scale(div(), scale::UI_MEDIUM)
                             .id("branch-custom-summary-submit-btn")
                             .test_support()
-                            .a11y_button("branch-custom-summary-submit-btn", "执行总结")
+                            .a11y_button("branch-custom-summary-submit-btn", "总结后回退")
                             .h(height::CONTROL)
                             .px(space::SECTION)
                             .rounded(radius::CONTROL)
@@ -2251,29 +2218,22 @@ impl BranchTreeView {
                                     cx,
                                 );
                             }))
-                            .child(cjk_inline_label("执行总结")),
+                            .child(cjk_inline_label("总结后回退")),
                     ),
             )
             .into_any_element()
         } else {
             let sel = self.summary_selected_idx.min(2);
-            render_frosted_surface(
+            ModalShell::surface(
                 "branch-summary-mode-card",
-                FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
-                palette.bg_modal,
+                ModalWidth::Wide,
+                scrim_progress,
+                palette,
                 transparency_enabled,
                 scale_factor,
             )
             .test_support()
-            .a11y_dialog("branch-summary-mode-card", "切换至所选分支节点")
-            .w(px(424.0))
-            .p(px(20.0))
-            .rounded(radius::ROW)
-            .border_1()
-            .border_color(palette.border_subtle)
-            .flex()
-            .flex_col()
-            .gap(space::COMPONENT)
+            .a11y_dialog("branch-summary-mode-card", "切换分支节点")
             .child(
                 div()
                     .relative()
@@ -2284,7 +2244,7 @@ impl BranchTreeView {
                         apply_scale(div(), scale::BODY_SEMIBOLD)
                             .pl(space::COMPONENT)
                             .text_color(palette.text_primary)
-                            .child(cjk_inline_label("选择")),
+                            .child(cjk_inline_label("切换分支节点")),
                     )
                     .child(
                         div()
@@ -2304,7 +2264,7 @@ impl BranchTreeView {
                             }))
                             .child(
                                 Icon::new(IconName::X)
-                                    .size(px(14.0))
+                                    .size(icon::SM)
                                     .text_color(palette.text_secondary),
                             ),
                     ),
@@ -2347,7 +2307,7 @@ impl BranchTreeView {
                             }))
                             .child(
                                 Icon::new(IconName::RotateCcw)
-                                    .size(px(16.0))
+                                    .size(icon::MD)
                                     .text_color(palette.text_secondary),
                             )
                             .child(cjk_inline_label("直接回退")),
@@ -2357,7 +2317,7 @@ impl BranchTreeView {
                             .id("branch-mode-summary-btn")
                             .test_support()
                             .tab_index(0)
-                            .a11y_button("branch-mode-summary-btn", "总结")
+                            .a11y_button("branch-mode-summary-btn", "总结后回退")
                             .w_full()
                             .h(height::FIELD)
                             .px(space::COMPONENT)
@@ -2383,10 +2343,10 @@ impl BranchTreeView {
                             }))
                             .child(
                                 Icon::new(IconName::Sparkles)
-                                    .size(px(16.0))
+                                    .size(icon::MD)
                                     .text_color(palette.text_secondary),
                             )
-                            .child(cjk_inline_label("总结")),
+                            .child(cjk_inline_label("总结后回退")),
                     )
                     .child(
                         apply_scale(div(), scale::UI)
@@ -2423,7 +2383,7 @@ impl BranchTreeView {
                             }))
                             .child(
                                 Icon::new(IconName::PencilLine)
-                                    .size(px(16.0))
+                                    .size(icon::MD)
                                     .text_color(palette.text_secondary),
                             )
                             .child(cjk_inline_label("自定义提示词总结")),
@@ -2432,23 +2392,14 @@ impl BranchTreeView {
             .into_any_element()
         };
 
-        render_frosted_scrim(
+        ModalShell::workspace_scrim(
             "branch-summary-scrim-dz0fp",
-            FrostedGlassSpec::workspace_scrim(palette).with_opacity(scrim_progress),
-            palette.bg_scrim,
+            scrim_progress,
+            palette,
             transparency_enabled,
             scale_factor,
         )
-        .rounded(radius::ROW)
         .test_support()
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .bottom_0()
-        .flex()
-        .items_center()
-        .justify_center()
         .occlude()
         .child(
             div()
@@ -2578,49 +2529,23 @@ impl BranchTreeView {
         scale_factor: f32,
     ) -> gpui_kit::AnyElement {
         let modal_body = if in_custom {
-            render_frosted_surface(
+            ModalShell::surface(
                 "branch-custom-prompt-modal-exit",
-                FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
-                palette.bg_modal,
+                ModalWidth::Wide,
+                scrim_progress,
+                palette,
                 transparency_enabled,
                 scale_factor,
             )
-            .w(px(440.0))
-            .p(px(20.0))
-            .rounded(radius::ROW)
-            .border_1()
-            .border_color(palette.border_subtle)
-            .flex()
-            .flex_col()
-            .gap(space::COMPONENT)
             .child(
-                div()
+                apply_scale(div(), scale::BODY_SEMIBOLD)
                     .relative()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        apply_scale(div(), scale::BODY_SEMIBOLD)
-                            .text_color(palette.text_primary)
-                            .child(cjk_inline_label("自定义提示词总结")),
-                    )
-                    .child(
-                        div()
-                            .w(height::COMPACT)
-                            .h(height::COMPACT)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                Icon::new(IconName::X)
-                                    .size(px(14.0))
-                                    .text_color(palette.text_secondary),
-                            ),
-                    ),
+                    .text_color(palette.text_primary)
+                    .child(cjk_inline_label("自定义提示词总结")),
             )
             .child(
                 apply_scale(div(), scale::UI)
-                    .line_height(px(21.0))
+                    .line_height(scale::UI.line_height)
                     .w_full()
                     .h(px(96.0))
                     .px(space::COMPONENT)
@@ -2671,26 +2596,19 @@ impl BranchTreeView {
                             .text_color(palette.text_on_accent)
                             .flex()
                             .items_center()
-                            .child(cjk_inline_label("执行总结")),
+                            .child(cjk_inline_label("总结后回退")),
                     ),
             )
             .into_any_element()
         } else {
-            render_frosted_surface(
+            ModalShell::surface(
                 "branch-summary-modal-c1wymw-exit",
-                FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
-                palette.bg_modal,
+                ModalWidth::Wide,
+                scrim_progress,
+                palette,
                 transparency_enabled,
                 scale_factor,
             )
-            .w(px(424.0))
-            .p(px(20.0))
-            .rounded(radius::ROW)
-            .border_1()
-            .border_color(palette.border_subtle)
-            .flex()
-            .flex_col()
-            .gap(space::COMPONENT)
             .child(
                 div()
                     .relative()
@@ -2701,7 +2619,7 @@ impl BranchTreeView {
                         apply_scale(div(), scale::BODY_SEMIBOLD)
                             .pl(space::COMPONENT)
                             .text_color(palette.text_primary)
-                            .child(cjk_inline_label("选择")),
+                            .child(cjk_inline_label("切换分支节点")),
                     )
                     .child(
                         div()
@@ -2712,7 +2630,7 @@ impl BranchTreeView {
                             .justify_center()
                             .child(
                                 Icon::new(IconName::X)
-                                    .size(px(14.0))
+                                    .size(icon::SM)
                                     .text_color(palette.text_secondary),
                             ),
                     ),
@@ -2721,11 +2639,11 @@ impl BranchTreeView {
                 div().w_full().flex().flex_col().gap(space::MICRO).children(
                     [
                         (0usize, IconName::RotateCcw, "直接回退"),
-                        (1usize, IconName::Sparkles, "总结"),
+                        (1usize, IconName::Sparkles, "总结后回退"),
                         (2usize, IconName::PencilLine, "自定义提示词总结"),
                     ]
                     .into_iter()
-                    .map(|(idx, icon, label)| {
+                    .map(|(idx, ic, label)| {
                         apply_scale(div(), scale::UI)
                             .w_full()
                             .h(height::FIELD)
@@ -2741,8 +2659,8 @@ impl BranchTreeView {
                             .items_center()
                             .gap(space::COMPONENT)
                             .child(
-                                Icon::new(icon)
-                                    .size(px(16.0))
+                                Icon::new(ic)
+                                    .size(icon::MD)
                                     .text_color(palette.text_secondary),
                             )
                             .child(cjk_inline_label(label))
@@ -2752,22 +2670,13 @@ impl BranchTreeView {
             .into_any_element()
         };
 
-        render_frosted_scrim(
+        ModalShell::workspace_scrim(
             "branch-summary-scrim-dz0fp-exit",
-            FrostedGlassSpec::workspace_scrim(palette).with_opacity(scrim_progress),
-            palette.bg_scrim,
+            scrim_progress,
+            palette,
             transparency_enabled,
             scale_factor,
         )
-        .rounded(radius::ROW)
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .bottom_0()
-        .flex()
-        .items_center()
-        .justify_center()
         .child(motion::apply_modal_motion(
             div().child(modal_body),
             scrim_progress,
@@ -2835,20 +2744,16 @@ impl BranchTreeView {
         let saving = self.label_saving;
         let label_focus_ent = self.label_input.clone();
 
-        let card = render_frosted_surface(
+        let card = ModalShell::surface(
             "branch-label-modal-yneyv",
-            FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
-            palette.bg_modal,
+            ModalWidth::Standard,
+            scrim_progress,
+            palette,
             transparency_enabled,
             scale_factor,
         )
         .test_support()
         .a11y_dialog("branch-label-modal-yneyv", "编辑节点标记")
-        .w(px(400.0))
-        .p(px(20.0))
-        .rounded(radius::ROW)
-        .border_1()
-        .border_color(palette.border_subtle)
         .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
             if ev.keystroke.key == "escape" {
                 if !super::input_is_composing(&this.label_input, window, cx) {
@@ -2884,9 +2789,6 @@ impl BranchTreeView {
                 cx.stop_propagation();
             }
         }))
-        .flex()
-        .flex_col()
-        .gap(space::COMPONENT)
         .child(
             div()
                 .relative()
@@ -2895,7 +2797,7 @@ impl BranchTreeView {
                 .gap(space::INLINE)
                 .child(
                     Icon::new(IconName::Bookmark)
-                        .size(px(16.0))
+                        .size(icon::MD)
                         .text_color(palette.accent_ink),
                 )
                 .child(
@@ -2912,13 +2814,14 @@ impl BranchTreeView {
                 .h(height::FIELD)
                 .px(space::SECTION)
                 .rounded(radius::CONTROL)
-                .border(if input_focused { px(1.5) } else { px(1.0) })
+                .border_1()
                 .border_color(if input_focused {
-                    palette.accent_solid
+                    palette.border_focus
                 } else {
                     palette.border_strong
                 })
                 .bg(palette.bg_workspace)
+                .shadow(palette.inline_edit_shadows(if input_focused { 1.0 } else { 0.0 }))
                 .flex()
                 .items_center()
                 .on_click(move |_, w, cx| {
@@ -3003,23 +2906,14 @@ impl BranchTreeView {
                 .child(kbd_overlay),
         );
 
-        render_frosted_scrim(
+        ModalShell::workspace_scrim(
             "branch-label-scrim-b31iyt",
-            FrostedGlassSpec::workspace_scrim(palette).with_opacity(scrim_progress),
-            palette.bg_scrim,
+            scrim_progress,
+            palette,
             transparency_enabled,
             scale_factor,
         )
-        .rounded(radius::ROW)
         .test_support()
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .bottom_0()
-        .flex()
-        .items_center()
-        .justify_center()
         .occlude()
         .on_mouse_move(move |ev: &MouseMoveEvent, w, cx| nav_move.handle_mouse_move(ev, w, cx))
         .on_mouse_down(
@@ -3050,21 +2944,14 @@ impl BranchTreeView {
         transparency_enabled: bool,
         scale_factor: f32,
     ) -> gpui_kit::AnyElement {
-        let card = render_frosted_surface(
+        let card = ModalShell::surface(
             "branch-label-modal-yneyv-exit",
-            FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
-            palette.bg_modal,
+            ModalWidth::Standard,
+            scrim_progress,
+            palette,
             transparency_enabled,
             scale_factor,
         )
-        .w(px(400.0))
-        .p(px(20.0))
-        .rounded(radius::ROW)
-        .border_1()
-        .border_color(palette.border_subtle)
-        .flex()
-        .flex_col()
-        .gap(space::COMPONENT)
         .child(
             div()
                 .relative()
@@ -3073,7 +2960,7 @@ impl BranchTreeView {
                 .gap(space::INLINE)
                 .child(
                     Icon::new(IconName::Bookmark)
-                        .size(px(16.0))
+                        .size(icon::MD)
                         .text_color(palette.accent_ink),
                 )
                 .child(
@@ -3136,22 +3023,13 @@ impl BranchTreeView {
                 ),
         );
 
-        render_frosted_scrim(
+        ModalShell::workspace_scrim(
             "branch-label-scrim-b31iyt-exit",
-            FrostedGlassSpec::workspace_scrim(palette).with_opacity(scrim_progress),
-            palette.bg_scrim,
+            scrim_progress,
+            palette,
             transparency_enabled,
             scale_factor,
         )
-        .rounded(radius::ROW)
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .bottom_0()
-        .flex()
-        .items_center()
-        .justify_center()
         .child(motion::apply_modal_motion(
             card,
             scrim_progress,
@@ -3394,8 +3272,8 @@ impl Render for BranchTreeView {
                             .children(has_q.then(|| {
                                 div()
                                     .id("branch-tree-search-clear-btn")
-                                    .w(px(20.0))
-                                    .h(px(20.0))
+                                    .w(height::INLINE)
+                                    .h(height::INLINE)
                                     .rounded(radius::CONTROL)
                                     .flex()
                                     .items_center()
@@ -3412,7 +3290,7 @@ impl Render for BranchTreeView {
                                     }))
                                     .child(
                                         Icon::new(IconName::X)
-                                            .size(px(13.0))
+                                            .size(icon::SM)
                                             .text_color(palette.text_muted),
                                     )
                             }))
@@ -3440,7 +3318,7 @@ impl Render for BranchTreeView {
                             .on_click(cx.listener(|this, _, _, cx| this.expand_all(cx)))
                             .child(
                                 Icon::new(IconName::ChevronsUpDown)
-                                    .size(px(15.0))
+                                    .size(icon::MD)
                                     .text_color(palette.accent_ink),
                             )
                             .child(cjk_inline_label("全部展开")),
@@ -3461,7 +3339,7 @@ impl Render for BranchTreeView {
                             .on_click(cx.listener(|this, _, _, cx| this.collapse_all(cx)))
                             .child(
                                 Icon::new(IconName::ChevronsDownUp)
-                                    .size(px(15.0))
+                                    .size(icon::MD)
                                     .text_color(palette.accent_ink),
                             )
                             .child(cjk_inline_label("全部折叠")),
@@ -3830,7 +3708,7 @@ impl Render for BranchTreeView {
                                 format!("branch-fold-{nid}"),
                                 !is_folded,
                                 false,
-                                px(13.0),
+                                icon::SM,
                                 palette.text_secondary,
                                 window,
                                 cx,

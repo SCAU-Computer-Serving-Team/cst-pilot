@@ -31,8 +31,8 @@ use crate::theme::kbd_focus::{
 };
 use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
 use crate::theme::{
-    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, motion, radius,
-    scale, space,
+    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, icon, layout,
+    motion, radius, scale, space,
 };
 use crate::voice::audio::{AudioInputDevice, LiveAudioMeter, VoiceCaptureHandle};
 use crate::voice::hotkey::{detect_recorded_modifier_hotkey, format_voice_hotkey_label};
@@ -1577,7 +1577,7 @@ impl Render for VoiceTabView {
         // ─── Group 2: 使用方式 ───────────────────────────────────────────
         let mut g2 = div()
             .w_full()
-            .pt(px(32.0))
+            .pt(layout::SETTINGS_GROUP_GAP)
             .flex()
             .flex_col()
             .gap(space::INLINE)
@@ -1735,7 +1735,7 @@ impl Render for VoiceTabView {
         );
         let mut g3 = div()
             .w_full()
-            .pt(px(32.0))
+            .pt(layout::SETTINGS_GROUP_GAP)
             .flex()
             .flex_col()
             .gap(space::INLINE)
@@ -1794,7 +1794,6 @@ impl Render for VoiceTabView {
             .a11y_region("settings-voice-tab", "语音输入设置")
             .relative()
             .w_full()
-            .pt(px(20.0))
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _w, cx| {
@@ -2390,7 +2389,9 @@ impl VoiceTabView {
             .px(space::COMPONENT)
             .rounded(radius::CONTROL)
             .border_1()
-            .border_color(if is_open {
+            .border_color(if !enabled {
+                palette.border_subtle
+            } else if is_open {
                 palette.border_focus
             } else {
                 palette.border_strong
@@ -2513,7 +2514,7 @@ impl VoiceTabView {
             )
             .occlude()
             .w(px(250.0))
-            .p(px(4.0))
+            .p(space::TIGHT)
             .rounded(radius::ROW)
             .border_1()
             .border_color(palette.border_hairline)
@@ -2576,7 +2577,7 @@ impl VoiceTabView {
             .a11y_button(item_id, label.clone())
             .h(height::CONTROL)
             .flex_shrink_0()
-            .px(px(8.0))
+            .px(px(10.0))
             .rounded(radius::CONTROL)
             .flex()
             .items_center()
@@ -2611,7 +2612,7 @@ impl VoiceTabView {
                     .justify_center()
                     .children(selected.then(|| {
                         Icon::new(IconName::Check)
-                            .size(px(13.0))
+                            .size(icon::SM)
                             .text_color(palette.accent_ink)
                     })),
             );
@@ -2827,7 +2828,8 @@ impl VoiceTabView {
         let e_toggle = entity.clone();
         let e_test = entity.clone();
 
-        let trigger_width = if installed { px(320.0) } else { px(268.0) };
+        let _ = installed;
+        let trigger_width = px(320.0);
         let mut trigger = apply_scale(div(), scale::UI)
             .id("voice-polish-model-trigger")
             .test_support()
@@ -2840,7 +2842,9 @@ impl VoiceTabView {
             .px(space::COMPONENT)
             .rounded(radius::CONTROL)
             .border_1()
-            .border_color(if is_open {
+            .border_color(if !enabled {
+                palette.border_subtle
+            } else if is_open {
                 palette.border_focus
             } else {
                 palette.border_strong
@@ -2900,12 +2904,13 @@ impl VoiceTabView {
                 .id("voice-polish-model-menu-scroll")
                 .relative()
                 .w_full()
-                .max_h(px(269.0))
+                .max_h(px(280.0))
+                .pb(space::TIGHT)
                 .overflow_y_scroll()
                 .track_scroll(&self.polish_menu_scroll)
                 .flex()
                 .flex_col()
-                .gap(px(2.0));
+                .gap(space::MICRO);
 
             let auto_selected = self.settings.polish_model == VoicePolishModelDto::Auto;
             let (auto_name, auto_prov) = self.auto_polish_parts();
@@ -2974,7 +2979,7 @@ impl VoiceTabView {
             )
             .occlude()
             .w(px(320.0))
-            .p(px(4.0))
+            .p(space::TIGHT)
             .rounded(radius::ROW)
             .border_1()
             .border_color(palette.border_hairline)
@@ -3089,7 +3094,7 @@ impl VoiceTabView {
             .a11y_button(item_id, aria_label)
             .h(height::CONTROL)
             .flex_shrink_0()
-            .px(px(8.0))
+            .px(px(10.0))
             .rounded(radius::CONTROL)
             .flex()
             .items_center()
@@ -3136,7 +3141,7 @@ impl VoiceTabView {
                             .justify_center()
                             .children(selected.then(|| {
                                 Icon::new(IconName::Check)
-                                    .size(px(13.0))
+                                    .size(icon::SM)
                                     .text_color(palette.accent_ink)
                             })),
                     ),

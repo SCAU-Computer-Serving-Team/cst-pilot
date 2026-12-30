@@ -24,6 +24,7 @@ use gpui_kit::base::motion::{MotionStatus, Transition, transition_with_status};
 use gpui_kit::base::text::TextViewStyle;
 use gpui_kit::component::input::{Enter, Textarea, TextareaState};
 use gpui_kit::component::{Icon, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Focusable as _,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,
@@ -33,6 +34,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::accessibility::A11yElementExt as _;
+use crate::background::{FrostedGlassSpec, render_frosted_surface};
 use crate::theme::kbd_focus::KbdScrollTarget;
 use crate::theme::motion::{DesktopTooltipExt as _, IconPressExt as _};
 use crate::theme::smooth_scroll::{
@@ -40,8 +42,8 @@ use crate::theme::smooth_scroll::{
     smooth_wheel_list,
 };
 use crate::theme::{
-    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, layout, motion,
-    radius, scale, space,
+    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, icon, layout,
+    motion, radius, scale, space,
 };
 use crate::tools::bitlocker_card::{
     PendingBitLockerPrompt, SecretInput, SecretInputEvent, find_pending_bitlocker_request,
@@ -2857,6 +2859,12 @@ impl MessageListView {
             );
         }
         if needs_local_intervention {
+            let copy_id = SharedString::from(format!("outbox-copy-{mid}"));
+            let is_copied = self.copy_tracker.is_copied(copy_id.as_ref());
+            let copy_id_click = copy_id.clone();
+            let text_copy = item.text.clone();
+            let ent_copy = entity.clone();
+
             let sid_retry = session_id.to_owned();
             let mid_retry = mid.clone();
             let ent_retry = entity.clone();
@@ -2871,6 +2879,7 @@ impl MessageListView {
             let mid_rm = mid.clone();
             let ent_rm = entity.clone();
 
+            let copy_icon_id = SharedString::from(format!("outbox-copy-btn-{mid}"));
             let mut actions = div()
                 .id(SharedString::from(format!("outbox-actions-{mid}")))
                 .test_support()
@@ -2878,7 +2887,55 @@ impl MessageListView {
                 .flex()
                 .items_center()
                 .justify_end()
-                .gap(space::TIGHT);
+                .gap(space::TIGHT)
+                .child(icon_action_24_element(
+                    copy_icon_id.clone(),
+                    "复制消息",
+                    motion::animated_copy_icon(
+                        copy_icon_id,
+                        is_copied,
+                        icon::SM,
+                        if is_copied {
+                            palette.status_success
+                        } else {
+                            palette.text_secondary
+                        },
+                        window,
+                        cx,
+                    ),
+                    false,
+                    palette,
+                    window,
+                    cx,
+                    move |_, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text_copy.clone()));
+                        ent_copy.update(cx, |this, cx| {
+                            this.record_copied(copy_id_click.clone(), "已复制消息内容", cx);
+                        });
+                    },
+                ));
+            if can_edit {
+                actions = actions.child(icon_action_24(
+                    format!("outbox-edit-{mid}"),
+                    "修改消息",
+                    IconName::Pencil,
+                    palette.text_secondary,
+                    false,
+                    palette,
+                    window,
+                    cx,
+                    move |_, cx| {
+                        let s = sid_edit.clone();
+                        let m = mid_edit.clone();
+                        ent_edit.update(cx, |_, cx| {
+                            cx.emit(MessageListEvent::RequestEditOutboxItem {
+                                session_id: s,
+                                client_message_id: m,
+                            });
+                        });
+                    },
+                ));
+            }
             if can_retry {
                 actions = actions.child(icon_action_24(
                     format!("outbox-retry-{mid}"),
@@ -2927,28 +2984,6 @@ impl MessageListView {
                                 }
                             })
                             .detach();
-                        });
-                    },
-                ));
-            }
-            if can_edit {
-                actions = actions.child(icon_action_24(
-                    format!("outbox-edit-{mid}"),
-                    "修改消息",
-                    IconName::Pencil,
-                    palette.text_secondary,
-                    false,
-                    palette,
-                    window,
-                    cx,
-                    move |_, cx| {
-                        let s = sid_edit.clone();
-                        let m = mid_edit.clone();
-                        ent_edit.update(cx, |_, cx| {
-                            cx.emit(MessageListEvent::RequestEditOutboxItem {
-                                session_id: s,
-                                client_message_id: m,
-                            });
                         });
                     },
                 ));
@@ -3844,7 +3879,10 @@ impl MessageListView {
         if seg_idx > 0 && sub_label.is_none() {
             return None;
         }
-        if seg_idx == 0 && !is_live_turn && segment.parts.is_empty() && split.total_duration_ms == 0
+        if seg_idx == 0
+            && !is_live_turn
+            && segment.parts.is_empty()
+            && (split.total_duration_ms == 0 || split.assistant_error.is_some())
         {
             return None;
         }
@@ -4777,7 +4815,7 @@ impl MessageListView {
         turn: &Turn,
         turn_key: &str,
         locate_highlight: Option<(&str, &str, f32)>,
-        mono_family: SharedString,
+        _mono_family: SharedString,
         palette: &DesktopPalette,
         entity: &Entity<Self>,
         window: &mut Window,
@@ -4855,8 +4893,8 @@ impl MessageListView {
                         .min_w_0()
                         .child(
                             Icon::new(IconName::CircleCheck)
-                                .size(px(16.0))
-                                .text_color(palette.status_success),
+                                .size(icon::MD)
+                                .text_color(palette.status_warning),
                         )
                         .child(
                             div()
@@ -4873,7 +4911,7 @@ impl MessageListView {
                         .flex_shrink_0()
                         .children(ts_label.map(|hhmm| {
                             apply_scale(div(), scale::CAPTION)
-                                .font_family(mono_family.clone())
+                                .font_features(motion::tabular_nums_features())
                                 .text_color(palette.text_muted)
                                 .child(SharedString::from(hhmm))
                         }))
@@ -5039,7 +5077,7 @@ impl MessageListView {
         turn: &Turn,
         turn_key: &str,
         locate_highlight: Option<(&str, &str, f32)>,
-        mono_family: SharedString,
+        _mono_family: SharedString,
         palette: &DesktopPalette,
         entity: &Entity<Self>,
         window: &mut Window,
@@ -5130,7 +5168,7 @@ impl MessageListView {
                     .flex_shrink_0()
                     .children(ts_label.map(|hhmm| {
                         apply_scale(div(), scale::CAPTION)
-                            .font_family(mono_family.clone())
+                            .font_features(motion::tabular_nums_features())
                             .text_color(palette.text_muted)
                             .child(SharedString::from(hhmm))
                     }))
@@ -6018,9 +6056,25 @@ impl MessageListView {
                 .flex_col()
                 .gap(space::INLINE)
                 .child(
-                    apply_scale(div(), scale::BODY)
-                        .text_color(palette.text_primary)
-                        .child(SharedString::from(err_pres.headline.clone())),
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_start()
+                        .gap(space::INLINE)
+                        .child(
+                            div().pt(px(4.0)).flex_shrink_0().child(
+                                Icon::new(IconName::CircleAlert)
+                                    .size(icon::MD)
+                                    .text_color(palette.status_danger),
+                            ),
+                        )
+                        .child(
+                            apply_scale(div(), scale::BODY)
+                                .flex_1()
+                                .min_w_0()
+                                .text_color(palette.text_primary)
+                                .child(SharedString::from(err_pres.headline.clone())),
+                        ),
                 );
 
             if let Some(ref raw_detail) = err_pres.raw_detail {
@@ -6034,7 +6088,7 @@ impl MessageListView {
                         .id(det_btn_id.clone())
                         .test_support()
                         .a11y_toggle_button(det_btn_id, "错误详情", det_open)
-                        .h(px(22.0))
+                        .h(height::INLINE)
                         .flex()
                         .items_center()
                         .gap(space::INLINE)
@@ -6108,7 +6162,7 @@ impl MessageListView {
         turn_idx: usize,
         prepared_turn: &PreparedTurn,
         is_live_turn: bool,
-        mono_family: SharedString,
+        _mono_family: SharedString,
         palette: &DesktopPalette,
         entity: &Entity<Self>,
         window: &mut Window,
@@ -6208,7 +6262,7 @@ impl MessageListView {
                     motion::animated_copy_icon(
                         copy_icon_id,
                         is_copied,
-                        px(14.0),
+                        icon::SM,
                         if is_copied {
                             palette.status_success
                         } else {
@@ -6228,23 +6282,25 @@ impl MessageListView {
                         });
                     },
                 ))
-                .child(icon_action_24(
-                    format!("assistant-fork-btn-{turn_key}"),
-                    "分支会话",
-                    IconName::GitFork,
-                    palette.text_secondary,
-                    fork_disabled,
-                    palette,
-                    window,
-                    cx,
-                    move |_, cx| {
-                        let s = sid_fork.clone();
-                        let e = fork_eid.clone();
-                        ent_fork.update(cx, |this, cx| {
-                            this.fork_from_entry(s, e, cx);
-                        });
-                    },
-                ))
+                .when(effective_error.is_none(), |btns| {
+                    btns.child(icon_action_24(
+                        format!("assistant-fork-btn-{turn_key}"),
+                        "分支会话",
+                        IconName::GitFork,
+                        palette.text_secondary,
+                        fork_disabled,
+                        palette,
+                        window,
+                        cx,
+                        move |_, cx| {
+                            let s = sid_fork.clone();
+                            let e = fork_eid.clone();
+                            ent_fork.update(cx, |this, cx| {
+                                this.fork_from_entry(s, e, cx);
+                            });
+                        },
+                    ))
+                })
                 .child(icon_action_24(
                     format!("assistant-retry-btn-{turn_key}"),
                     "重新生成",
@@ -6277,7 +6333,7 @@ impl MessageListView {
                 .child(left_btns)
                 .children(ts_label_opt.map(|hhmm| {
                     apply_scale(div(), scale::UI)
-                        .font_family(mono_family.clone())
+                        .font_features(motion::tabular_nums_features())
                         .text_color(palette.text_secondary)
                         .child(cjk_inline_label(hhmm))
                 }));
@@ -7390,46 +7446,54 @@ impl Render for MessageListView {
                 window,
                 cx,
             );
-            let pill_bg = motion::lerp_hsla(
+            let pill_fg = motion::lerp_hsla(
                 palette.text_primary,
-                palette.text_secondary,
-                (hover_t * 0.16 + press_t * 0.12).clamp(0.0, 0.28),
+                palette.text_primary,
+                (hover_t + press_t).clamp(0.0, 1.0),
             );
-            let pill = div()
-                .h(height::FIELD)
-                .px(space::SECTION)
-                .rounded(radius::ROW)
-                .bg(pill_bg)
-                .shadow(motion::scale_shadows(
-                    palette.craft_lift_shadows(),
-                    scroll_btn_progress.powi(3),
-                ))
-                .opacity(0.01 + 0.99 * scroll_btn_progress)
-                .mb(px(motion::snap_device_px(
-                    -8.0 * (1.0 - scroll_btn_progress),
-                    scale_factor,
-                )))
-                .flex()
-                .items_center()
-                .gap(space::INLINE)
-                .child(motion::animated_icon_press(
-                    "scroll-to-bottom-btn",
-                    show_scroll_bottom_btn && btn_pressed,
-                    Icon::new(IconName::ArrowDown)
-                        .size(px(16.0))
-                        .text_color(palette.bg_workspace),
-                    window,
-                    cx,
-                ))
-                .child(
-                    apply_scale(div(), scale::UI_MEDIUM)
-                        .text_color(palette.bg_workspace)
-                        .child(cjk_inline_label("回到底部")),
-                );
+            let pill = render_frosted_surface(
+                if show_scroll_bottom_btn {
+                    "scroll-to-bottom-btn"
+                } else {
+                    "scroll-to-bottom-btn-exit"
+                },
+                FrostedGlassSpec::popover(&palette).with_opacity(scroll_btn_progress),
+                palette.bg_glass,
+                transparency_enabled,
+                scale_factor,
+            )
+            .h(height::FIELD)
+            .px(space::SECTION)
+            .rounded(radius::ROW)
+            .border_1()
+            .border_color(palette.border_hairline)
+            .opacity(0.01 + 0.99 * scroll_btn_progress)
+            .mb(px(motion::snap_device_px(
+                -8.0 * (1.0 - scroll_btn_progress),
+                scale_factor,
+            )))
+            .flex()
+            .items_center()
+            .gap(space::INLINE)
+            .child(motion::animated_icon_press(
+                "scroll-to-bottom-btn",
+                show_scroll_bottom_btn && btn_pressed,
+                Icon::new(IconName::ArrowDown)
+                    .size(icon::MD)
+                    .text_color(pill_fg),
+                window,
+                cx,
+            ))
+            .child(
+                apply_scale(div(), scale::UI_MEDIUM)
+                    .text_color(pill_fg)
+                    .child(cjk_inline_label("回到底部")),
+            );
             let pill = if show_scroll_bottom_btn {
-                pill.id("scroll-to-bottom-btn")
-                    .test_support()
+                pill.test_support()
                     .a11y_button("scroll-to-bottom-btn", "回到底部")
+                    .hover(|s| s.bg(palette.bg_item_hover))
+                    .active(|s| s.bg(palette.bg_active_press))
                     .on_hover(move |active, w, cx| {
                         if *active {
                             motion::PointerFlag::enter(&btn_hs, w, cx);

@@ -1,3 +1,4 @@
+pub mod generated_tokens;
 pub mod kbd_focus;
 pub mod smooth_scroll;
 pub mod typography;
@@ -13,42 +14,57 @@ pub use typography::{
     preload_bundled_fonts_bytes, register_preloaded_fonts, scale,
 };
 
-/// Seven-step spacing ladder (`2 / 4 / 6 / 8 / 12 / 16 / 24px`).
+/// Seven-step spacing ladder (`2 / 4 / 6 / 8 / 12 / 16 / 24px`) generated from `design/tokens.json`.
 pub mod space {
-    use gpui_kit::{Pixels, px};
+    use super::generated_tokens::numbers;
+    use gpui_kit::Pixels;
 
-    pub const MICRO: Pixels = px(2.0);
-    pub const TIGHT: Pixels = px(4.0);
-    pub const DETAIL: Pixels = px(6.0);
-    pub const INLINE: Pixels = px(8.0);
-    pub const COMPONENT: Pixels = px(12.0);
-    pub const SECTION: Pixels = px(16.0);
-    pub const GROUP: Pixels = px(24.0);
+    pub const MICRO: Pixels = numbers::SPACE_MICRO;
+    pub const TIGHT: Pixels = numbers::SPACE_TIGHT;
+    pub const DETAIL: Pixels = numbers::SPACE_DETAIL;
+    pub const INLINE: Pixels = numbers::SPACE_INLINE;
+    pub const COMPONENT: Pixels = numbers::SPACE_COMPONENT;
+    pub const SECTION: Pixels = numbers::SPACE_SECTION;
+    pub const GROUP: Pixels = numbers::SPACE_GROUP;
 }
 
-/// Four border-radius tokens matching `cst-pilot-desktop.pen`.
+/// Four border-radius tokens generated from `design/tokens.json`.
 pub mod radius {
-    use gpui_kit::{Pixels, px};
+    use super::generated_tokens::numbers;
+    use gpui_kit::Pixels;
 
-    pub const CONTROL: Pixels = px(4.0);
-    pub const ROW: Pixels = px(8.0);
-    pub const SPECIAL: Pixels = px(12.0);
-    pub const FULL: Pixels = px(9999.0);
+    pub const CONTROL: Pixels = numbers::RADIUS_CONTROL;
+    pub const ROW: Pixels = numbers::RADIUS_ROW;
+    pub const SPECIAL: Pixels = numbers::RADIUS_SPECIAL;
+    pub const FULL: Pixels = numbers::RADIUS_FULL;
 }
 
-/// Five fixed box heights (`24 / 28 / 32 / 40 / 44px`).
+/// Five fixed box heights (`24 / 28 / 32 / 40 / 44px`) generated from `design/tokens.json`.
 pub mod height {
-    use gpui_kit::{Pixels, px};
+    use super::generated_tokens::numbers;
+    use gpui_kit::Pixels;
 
-    pub const INLINE: Pixels = px(24.0);
-    pub const COMPACT: Pixels = px(28.0);
-    pub const CONTROL: Pixels = px(32.0);
-    pub const FIELD: Pixels = px(40.0);
-    pub const HEADER: Pixels = px(44.0);
+    pub const INLINE: Pixels = numbers::H_INLINE;
+    pub const COMPACT: Pixels = numbers::H_COMPACT;
+    pub const CONTROL: Pixels = numbers::H_CONTROL;
+    pub const FIELD: Pixels = numbers::H_FIELD;
+    pub const HEADER: Pixels = numbers::H_HEADER;
 }
 
-/// Layout dimension constants from `cst-pilot-desktop.pen`.
+/// Four icon size tiers (`12 / 14 / 16 / 18px`) generated from `design/tokens.json`.
+pub mod icon {
+    use super::generated_tokens::numbers;
+    use gpui_kit::Pixels;
+
+    pub const XS: Pixels = numbers::ICON_XS;
+    pub const SM: Pixels = numbers::ICON_SM;
+    pub const MD: Pixels = numbers::ICON_MD;
+    pub const LG: Pixels = numbers::ICON_LG;
+}
+
+/// Layout dimension constants generated from `design/tokens.json`.
 pub mod layout {
+    use super::generated_tokens::layout_const;
     use gpui_kit::{Pixels, px};
 
     pub const DEFAULT_WINDOW_WIDTH: f32 = 1280.0;
@@ -57,12 +73,26 @@ pub mod layout {
     pub const MIN_WINDOW_HEIGHT: f32 = 640.0;
     pub const COMPACT_SIDEBAR_BREAKPOINT_WIDTH: f32 = 1120.0;
 
-    pub const SIDEBAR_WIDTH: Pixels = px(248.0);
+    pub const SIDEBAR_WIDTH: Pixels = layout_const::SIDEBAR_WIDTH;
     pub const TOPBAR_HEIGHT: Pixels = px(40.0);
     pub const SHELL_FRAME_INSET: Pixels = px(8.0);
-    pub const CENTER_COLUMN_MAX_WIDTH: Pixels = px(816.0);
+    pub const CENTER_COLUMN_MAX_WIDTH: Pixels = layout_const::SPINE_WIDTH;
     pub const SUBPAGE_HORIZONTAL_INSET: Pixels = px(64.0);
-    pub const MODAL_STANDARD_WIDTH: Pixels = px(384.0);
+    pub const MODAL_STANDARD_WIDTH: Pixels = layout_const::MODAL_WIDTH_COMPACT;
+    pub const MODAL_WIDE_WIDTH: Pixels = layout_const::MODAL_WIDTH_WIDE;
+    pub const MODAL_PADDING: Pixels = layout_const::MODAL_PADDING;
+    pub const MODAL_GAP: Pixels = layout_const::MODAL_GAP;
+    pub const TOAST_TOP_WITH_HEADER: Pixels = layout_const::TOAST_TOP_WITH_HEADER;
+    pub const TOAST_TOP_FRAMELESS: Pixels = layout_const::TOAST_TOP_FRAMELESS;
+    pub const SETTINGS_TOP_PADDING: Pixels = layout_const::SETTINGS_TOP_PADDING;
+    pub const SETTINGS_GROUP_GAP: Pixels = layout_const::SETTINGS_GROUP_GAP;
+    pub const SETTINGS_ROW_SINGLE: Pixels = layout_const::SETTINGS_ROW_SINGLE;
+    pub const SETTINGS_ROW_DOUBLE: Pixels = layout_const::SETTINGS_ROW_DOUBLE;
+    pub const SETTINGS_TABLE_ROW: Pixels = layout_const::SETTINGS_TABLE_ROW;
+    pub const LOGIN_RIGHT_PANEL_MIN_WIDTH: f32 = layout_const::LOGIN_RIGHT_PANEL_MIN_WIDTH;
+    pub const LOGIN_RIGHT_PANEL_RATIO: f32 = layout_const::LOGIN_RIGHT_PANEL_RATIO;
+    pub const LOGIN_FORM_WIDTH: Pixels = layout_const::LOGIN_FORM_WIDTH;
+    pub const LOGIN_TOP_BASELINE: Pixels = layout_const::LOGIN_TOP_BASELINE;
     pub const PALETTE_MODAL_WIDTH: Pixels = px(540.0);
     pub const LOGIN_SHADER_WIDTH: Pixels = px(864.0);
 }
@@ -2599,92 +2629,94 @@ fn c(hex_rgba: u32) -> Hsla {
 
 impl DesktopPalette {
     pub fn light() -> Self {
+        use generated_tokens::light_colors as lc;
         Self {
             mode: ResolvedTheme::Light,
-            bg_shell: c(0xF4F4_F4FF),
-            bg_workspace: c(0xFFFF_FFFF),
-            bg_elevated: c(0xFFFF_FFFF),
-            bg_glass: c(0xFFFF_FFFF),
-            bg_glass_rgb: [1.0, 1.0, 1.0],
+            bg_shell: c(lc::BG_SHELL),
+            bg_workspace: c(lc::BG_WORKSPACE),
+            bg_elevated: c(lc::BG_ELEVATED),
+            bg_glass: c(lc::BG_GLASS),
+            bg_glass_rgb: lc::BG_GLASS_RGB,
             bg_scrim: c(0x1111_142E),
-            bg_scrim_rgb: [17.0 / 255.0, 17.0 / 255.0, 20.0 / 255.0],
+            bg_scrim_rgb: lc::BG_SCRIM_RGB,
             bg_scrim_opacity: 0.18,
-            bg_modal: c(0xFFFF_FFF2),
-            bg_modal_rgb: [1.0, 1.0, 1.0],
-            bg_surface: c(0xF4F4_F5FF),
-            bg_special: c(0xFCFC_FCFF),
+            bg_modal: c(lc::BG_MODAL),
+            bg_modal_rgb: lc::BG_MODAL_RGB,
+            bg_surface: c(lc::BG_SURFACE),
+            bg_special: c(lc::BG_SPECIAL),
             bg_item_hover: c(0x1111_110C),
             bg_active_press: c(0x1111_1114),
-            bg_item_active: c(0xEAEA_EBFF),
-            bg_track_recess: c(0x1111_110D),
-            border_subtle: c(0xE4E4_E7FF),
-            border_strong: c(0xD4D4_D8FF),
+            bg_item_active: c(lc::BG_ITEM_ACTIVE),
+            bg_track_recess: c(lc::BG_TRACK_RECESS),
+            border_subtle: c(lc::BORDER_SUBTLE),
+            border_strong: c(lc::BORDER_STRONG),
             border_focus: c(0xC2C2_C8FF),
-            border_hairline: c(0x1111_111A),
-            highlight_top: c(0xFFFF_FFF2),
-            shadow_panel_sm: c(0x1111_110F),
-            shadow_panel_lg: c(0x1111_1117),
-            text_primary: c(0x1111_11FF),
-            text_secondary: c(0x6B6B_6BFF),
-            text_muted: c(0x6E6E_73FF),
-            text_welcome: c(0xFFFF_FFFF),
-            text_on_accent: c(0xFFFF_FFFF),
-            accent_solid: c(0x1A4B_E0FF),
+            border_hairline: c(lc::BORDER_HAIRLINE),
+            highlight_top: c(lc::HIGHLIGHT_TOP),
+            shadow_panel_sm: c(lc::SHADOW_PANEL_SM),
+            shadow_panel_lg: c(lc::SHADOW_PANEL_LG),
+            text_primary: c(lc::TEXT_PRIMARY),
+            text_secondary: c(lc::TEXT_SECONDARY),
+            text_muted: c(lc::TEXT_MUTED),
+            text_welcome: c(lc::TEXT_WELCOME),
+            text_on_accent: c(lc::TEXT_ON_ACCENT),
+            accent_solid: c(lc::ACCENT_SOLID),
             accent_hover: c(0x1640_C2FF),
-            accent_ink: c(0x1A4B_E0FF),
-            accent_subtle: c(0xEEF2_FFFF),
-            status_success: c(0x1580_3DFF),
-            status_success_subtle: c(0x16A3_4A1F),
-            status_warning: c(0x8C5A_00FF),
+            accent_ink: c(lc::ACCENT_INK),
+            accent_subtle: c(lc::ACCENT_TINT),
+            status_success: c(lc::STATUS_SUCCESS),
+            status_success_subtle: c(0x1580_3D1F),
+            status_warning: c(lc::STATUS_WARNING),
             status_warning_subtle: c(0x8C5A_001F),
-            status_danger: c(0xDC26_26FF),
-            status_danger_solid: c(0xDC26_26FF),
+            status_danger: c(lc::STATUS_DANGER),
+            status_danger_solid: c(lc::STATUS_DANGER_SOLID),
             status_danger_hover: c(0xB91C_1CFF),
             status_danger_subtle: c(0xDC26_2624),
         }
     }
 
     pub fn dark() -> Self {
+        use generated_tokens::dark_colors as dc;
         Self {
             mode: ResolvedTheme::Dark,
-            bg_shell: c(0x1010_16FF),
-            bg_workspace: c(0x1616_1DFF),
-            bg_elevated: c(0x3131_40FF),
-            bg_glass: c(0x2626_34EB),
-            bg_glass_rgb: [38.0 / 255.0, 38.0 / 255.0, 52.0 / 255.0],
+            bg_shell: c(dc::BG_SHELL),
+            bg_workspace: c(dc::BG_WORKSPACE),
+            bg_elevated: c(dc::BG_ELEVATED),
+            bg_glass: c(dc::BG_GLASS),
+            bg_glass_rgb: dc::BG_GLASS_RGB,
             bg_scrim: c(0x0909_0D6B),
-            bg_scrim_rgb: [9.0 / 255.0, 9.0 / 255.0, 13.0 / 255.0],
+            bg_scrim_rgb: dc::BG_SCRIM_RGB,
             bg_scrim_opacity: 0.42,
-            bg_modal: c(0x2828_36F2),
-            bg_modal_rgb: [40.0 / 255.0, 40.0 / 255.0, 54.0 / 255.0],
-            bg_surface: c(0x2121_2CFF),
-            bg_special: c(0x1B1B_24FF),
+            bg_modal: c(dc::BG_MODAL),
+            bg_modal_rgb: dc::BG_MODAL_RGB,
+            bg_surface: c(dc::BG_SURFACE),
+            bg_special: c(dc::BG_SPECIAL),
             bg_item_hover: c(0xF2F2_F60F),
             bg_active_press: c(0xF2F2_F61A),
-            bg_item_active: c(0x2929_36FF),
-            bg_track_recess: c(0x0000_0066),
-            border_subtle: c(0x2A2A_36FF),
-            border_strong: c(0x3939_48FF),
+            bg_item_active: c(dc::BG_ITEM_ACTIVE),
+            bg_track_recess: c(dc::BG_TRACK_RECESS),
+            border_subtle: c(dc::BORDER_SUBTLE),
+            border_strong: c(dc::BORDER_STRONG),
             border_focus: c(0x5050_64FF),
-            border_hairline: c(0xF2F2_F61F),
-            highlight_top: c(0xFFFF_FF1F),
-            shadow_panel_sm: c(0x0000_0066),
-            shadow_panel_lg: c(0x0000_0080),
-            text_primary: c(0xF2F2_F6FF),
-            text_secondary: c(0x9898_A6FF),
-            text_muted: c(0x8B8B_9CFF),
-            text_welcome: c(0xFFFF_FFFF),
-            text_on_accent: c(0xFFFF_FFFF),
-            accent_solid: c(0x3B6B_F5FF),
+            border_hairline: c(dc::BORDER_HAIRLINE),
+            highlight_top: c(dc::HIGHLIGHT_TOP),
+            shadow_panel_sm: c(dc::SHADOW_PANEL_SM),
+            shadow_panel_lg: c(dc::SHADOW_PANEL_LG),
+            text_primary: c(dc::TEXT_PRIMARY),
+            text_secondary: c(dc::TEXT_SECONDARY),
+            text_muted: c(dc::TEXT_MUTED),
+            text_welcome: c(dc::TEXT_WELCOME),
+            text_on_accent: c(dc::TEXT_ON_ACCENT),
+            accent_solid: c(dc::ACCENT_SOLID),
             accent_hover: c(0x4E7A_F7FF),
-            accent_ink: c(0x688F_F8FF),
-            accent_subtle: c(0x1D28_4BFF),
-            status_success: c(0x4CC3_8AFF),
-            status_success_subtle: c(0x4CC3_8A29),
-            status_warning: c(0xE4A2_47FF),
+            accent_ink: c(dc::ACCENT_INK),
+            accent_subtle: c(dc::ACCENT_TINT),
+            status_success: c(dc::STATUS_SUCCESS),
+            status_success_subtle: c(0x22C5_5E29),
+            status_warning: c(dc::STATUS_WARNING),
             status_warning_subtle: c(0xE4A2_4729),
-            status_danger: c(0xE548_4DFF),
-            status_danger_solid: c(0xC932_37FF),
+            status_danger: c(dc::STATUS_DANGER),
+            status_danger_solid: c(dc::STATUS_DANGER_SOLID),
             status_danger_hover: c(0xCF36_3BFF),
             status_danger_subtle: c(0xE548_4D38),
         }

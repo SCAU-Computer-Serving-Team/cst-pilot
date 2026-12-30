@@ -7,9 +7,21 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::theme::{BrandingBannerPalette, Rgb, TuiPalette};
 
 const BRAND: &str = "cst-pilot";
-const TAGLINE: &str = "用心服务，真诚为您";
-const ASK_LINE: &str = "CST-pilot on your side";
-const TIP_COMMANDS: [&str; 5] = ["/login", "/scoped-models", "/model", "/resume", "/tree"];
+const TAGLINE: &str = "本地系统诊断与排障终端";
+const TIP_COMMANDS_WIDE: [&str; 5] = [
+    "/help     命令速查",
+    "Ctrl+P    命令面板",
+    "/tree     分支树",
+    "/context  上下文",
+    "/model    切换模型",
+];
+const TIP_COMMANDS_COMPACT: [&str; 5] = [
+    "/help 命令速查",
+    "Ctrl+P 命令面板",
+    "/tree 分支树",
+    "/context 上下文",
+    "/model 切换模型",
+];
 
 pub const BRANDING_FREEZE_AT_SECS: f32 = 21.0;
 const LOOP_SECS: f32 = 12.0;
@@ -888,17 +900,27 @@ pub fn render_branding_header(
     ));
 
     let tip_div = "─".repeat(right_width.clamp(8, 22));
+    let guide_lead = if right_width >= 21 {
+        "输入问题或 / 调用命令"
+    } else {
+        "输入问题或 / 命令"
+    };
+    let tip_cmds = if right_width >= 19 {
+        &TIP_COMMANDS_WIDE
+    } else {
+        &TIP_COMMANDS_COMPACT
+    };
     let tip_specs: Vec<(&str, Rgb, bool)> = vec![
         ("", palette.text_muted, false),
-        ("Welcome", palette.accent_ink, true),
-        (ASK_LINE, palette.text_secondary, false),
+        ("快捷引导", palette.accent_ink, true),
+        (guide_lead, palette.text_secondary, false),
         (&tip_div, border_c, false),
-        ("Commands", palette.accent_ink, true),
-        (TIP_COMMANDS[0], palette.text_secondary, false),
-        (TIP_COMMANDS[1], palette.text_secondary, false),
-        (TIP_COMMANDS[2], palette.text_secondary, false),
-        (TIP_COMMANDS[3], palette.text_secondary, false),
-        (TIP_COMMANDS[4], palette.text_secondary, false),
+        ("常用引导", palette.accent_ink, true),
+        (tip_cmds[0], palette.text_secondary, false),
+        (tip_cmds[1], palette.text_secondary, false),
+        (tip_cmds[2], palette.text_secondary, false),
+        (tip_cmds[3], palette.text_secondary, false),
+        (tip_cmds[4], palette.text_secondary, false),
         ("", palette.text_muted, false),
     ];
     let tip_lines: Vec<Vec<StyledRun>> = tip_specs

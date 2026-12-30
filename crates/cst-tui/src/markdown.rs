@@ -456,7 +456,7 @@ fn render_table(
         }
     }
 
-    let border_st = Style::default().fg(palette.text_primary.to_ratatui());
+    let border_st = Style::default().fg(palette.border_strong.to_ratatui());
     let draw_rule = |left: &str, mid: &str, right: &str| {
         let mut s = String::from(left);
         for (ci, &cw) in widths.iter().enumerate() {

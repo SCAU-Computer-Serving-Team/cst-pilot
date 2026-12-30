@@ -105,7 +105,7 @@ pub const TUI_SLASH_CATALOG: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         command: "/shell",
         usage: "/shell",
-        description: "打开内置Pwsh7 终端",
+        description: "打开内置 Pwsh 7 终端",
         category: SlashCategory::ViewLocal,
     },
     SlashCommandSpec {
@@ -196,7 +196,7 @@ pub const TUI_SLASH_CATALOG: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         command: "/skill:runbook",
         usage: "/skill:runbook",
-        description: "生成可审阅的内置Pwsh7 修复命令清单",
+        description: "生成可审阅的内置 Pwsh 7 修复命令清单",
         category: SlashCategory::Skill,
     },
     SlashCommandSpec {
@@ -214,7 +214,7 @@ pub const TUI_SLASH_CATALOG: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         command: "/skill:pwsh",
         usage: "/skill:pwsh",
-        description: "只读内置Pwsh7 诊断与网络排障",
+        description: "只读内置 Pwsh 7 诊断与网络排障",
         category: SlashCategory::Skill,
     },
 ];
@@ -491,7 +491,7 @@ pub fn build_help_text() -> String {
         String::new(),
         "- **会话**：`/new` 新建 · `/resume [词]` 切换 · `/name [名]` 重命名 · `/compact [说明]` 压缩 · `/context` 上下文洞察 · `/fork` 派生 · `/tree` 分支树 · `/export` 导出".to_owned(),
         "- **模型与认证**：`/model [词]` 换模型 · `/thinking [档位]` 思考强度（7 档含 `xhigh`）· `/scoped-models` 模型偏好 · `/login` 登录 · `/logout` 退出单服务".to_owned(),
-        "- **视图与终端**：`/shell` 打开内置Pwsh7 终端 · `/gui` 切回桌面 · `/web` 打开网页 · `/theme [light|dark|system]` 终端主题 · `/font [12..24|+|-|reset]` 字号 · `/clear-images` 清草稿图片".to_owned(),
+        "- **视图与终端**：`/shell` 打开内置 Pwsh 7 终端 · `/gui` 切回桌面 · `/web` 打开网页 · `/theme [light|dark|system]` 终端主题 · `/font [12..24|+|-|reset]` 字号 · `/clear-images` 清草稿图片".to_owned(),
         "- **技能**：输入 `/skill:` 补全 12 项诊断与检索技能；输入 `@` 补全工作目录文件。".to_owned(),
         "- **快捷键**：`Enter` 发送 · `Shift+Enter` 换行 · `Ctrl+Enter` 立即插话 · `Shift+Tab` 切换思考强度 · `Ctrl+A` 全选 · `Ctrl+Backspace`/`Ctrl+W`/`Alt+Backspace` 向左删词 · `Ctrl+Delete`/`Alt+D` 向右删词 · `Ctrl+U`/`Ctrl+K` 删至行首/行尾 · `Ctrl+←/→`/`Alt+B/F` 按词移动 · `Home`/`Ctrl+E` 行首/行尾 · `Ctrl+↑/↓` 队列导航 · `Ctrl+=/-/0` 调字号 · `Ctrl+C`/`Ctrl+Shift+C` 复制选区 · `F6` 切换操作焦点 · `Alt+M` 切换界面视图 · `Tab` 补全或切换 BitLocker 密码焦点 · `Esc` 逐层退出浮层或停止生成。".to_owned(),
     ];
@@ -506,19 +506,19 @@ const DEFAULT_RESERVE_COMPACT_TOKENS: u64 = 16_384;
 pub enum ContextSegmentKind {
     /// Tool results & tool calls (`$accent-solid`: dark `#3B6BF5`, light `#1A4BE0`).
     Tools = 0,
-    /// User/assistant dialogue & thinking (dark `#77B4FF`, light `#688FF8`).
+    /// User/assistant dialogue & thinking (dark `#77B4FF`, light `#4F46E5`).
     Dialog = 1,
-    /// System prompt & tool definitions (`#7F888C`).
+    /// System prompt & tool definitions (dark `#7F888C`, light `#6E6E73`).
     SystemAndDefs = 2,
-    /// Skills & hooks injection (`#9776E5`).
+    /// Skills & hooks injection (dark `#2DD4BF`, light `#0F766E`).
     SkillsAndInject = 3,
-    /// Compaction/branch summaries & streaming delta (`$text-muted`).
+    /// Compaction/branch summaries & streaming delta (dark `#E4A247`, light `#B45309`).
     SummaryAndOther = 4,
     /// Remaining free capacity (dark `#21212C`, light `#E4E4E7`).
     Free = 5,
-    /// Compaction reserve buffer (dark `#422F16`, light `#F1D8BB`).
+    /// Compaction reserve buffer (dark `#6F4E1F`, light `#F1D8BB`).
     ReserveCompact = 6,
-    /// Output reserve buffer (dark `#292936`, light `#D4D4D8`).
+    /// Output reserve buffer (dark `#393948`, light `#D4D4D8`).
     ReserveOutput = 7,
 }
 

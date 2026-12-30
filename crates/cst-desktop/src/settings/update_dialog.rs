@@ -13,10 +13,10 @@ use gpui_kit::{
 };
 
 use crate::accessibility::A11yElementExt as _;
-use crate::background::{FrostedGlassSpec, render_frosted_scrim, render_frosted_surface};
+use crate::shell::modal_view::{ModalShell, ModalWidth};
 use crate::theme::kbd_focus::{DialogActionNav, KbdTone};
 use crate::theme::{
-    DesktopPalette, apply_scale, cjk_inline_label, height, layout, motion, radius, scale, space,
+    DesktopPalette, apply_scale, cjk_inline_label, height, icon, motion, radius, scale, space,
 };
 use crate::workbench::markdown_view::{
     build_compact_markdown_style, build_compact_markdown_style_inert, render_compact_markdown,
@@ -127,19 +127,6 @@ fn format_update_header_badge(
     }
 }
 
-fn compute_download_pct(
-    downloaded_bytes: Option<u64>,
-    archive_bytes: Option<u64>,
-    fallback_ratio: f32,
-) -> u32 {
-    match (downloaded_bytes, archive_bytes) {
-        (Some(dl), Some(tot)) if tot > 0 => {
-            ((dl as f64 / tot as f64) * 100.0).round().clamp(0.0, 99.0) as u32
-        }
-        _ => (fallback_ratio * 100.0).round().clamp(0.0, 99.0) as u32,
-    }
-}
-
 pub fn compute_update_progress_ratio(update_state: Option<&UpdateStateDto>) -> Option<f32> {
     let st = &update_state?.status;
     match st.phase {
@@ -201,23 +188,16 @@ pub fn render_update_dialog(
             UpdatePhaseDto::Launching | UpdatePhaseDto::ExitRequired
         )
     {
-        let card = render_frosted_surface(
+        let card = ModalShell::surface(
             "update-handoff-lock-card",
-            FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
-            palette.bg_modal,
+            ModalWidth::Standard,
+            scrim_progress,
+            palette,
             transparency_enabled,
             scale_factor,
         )
         .test_support()
         .a11y_dialog("update-handoff-lock-card", "正在重启完成更新")
-        .w(layout::MODAL_STANDARD_WIDTH)
-        .p(px(20.0))
-        .rounded(radius::ROW)
-        .border_1()
-        .border_color(palette.border_subtle)
-        .flex()
-        .flex_col()
-        .gap(space::COMPONENT)
         .child(
             div()
                 .relative()
@@ -226,7 +206,7 @@ pub fn render_update_dialog(
                 .gap(space::INLINE)
                 .child(
                     Icon::new(IconName::CircleArrowUp)
-                        .size(px(16.0))
+                        .size(icon::MD)
                         .text_color(palette.accent_ink),
                 )
                 .child(
@@ -242,22 +222,14 @@ pub fn render_update_dialog(
                 .child("正在交接独立升级程序校验并替换组件，窗口即将自动重启。"),
         );
 
-        return render_frosted_scrim(
+        return ModalShell::scrim(
             "update-handoff-lock-scrim",
-            FrostedGlassSpec::scrim(palette).with_opacity(scrim_progress),
-            palette.bg_scrim,
+            scrim_progress,
+            palette,
             transparency_enabled,
             scale_factor,
         )
         .test_support()
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .bottom_0()
-        .flex()
-        .items_center()
-        .justify_center()
         .occlude()
         .child(
             div()
@@ -300,23 +272,16 @@ pub fn render_update_dialog(
         format_update_header_badge(is_preparing, downloaded_bytes, archive_bytes);
     let tabular = motion::tabular_nums_features();
 
-    let mut card = render_frosted_surface(
+    let mut card = ModalShell::surface(
         card_id,
-        FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
-        palette.bg_modal,
+        ModalWidth::Standard,
+        scrim_progress,
+        palette,
         transparency_enabled,
         scale_factor,
     )
     .test_support()
     .a11y_dialog("update-dialog-card", header_title.clone())
-    .w(layout::MODAL_STANDARD_WIDTH)
-    .p(px(20.0))
-    .rounded(radius::ROW)
-    .border_1()
-    .border_color(palette.border_subtle)
-    .flex()
-    .flex_col()
-    .gap(space::COMPONENT)
     .child(
         div()
             .relative()
@@ -332,7 +297,7 @@ pub fn render_update_dialog(
                     .min_w_0()
                     .child(
                         Icon::new(IconName::CircleArrowUp)
-                            .size(px(16.0))
+                            .size(icon::MD)
                             .text_color(palette.accent_ink),
                     )
                     .child(
@@ -357,7 +322,6 @@ pub fn render_update_dialog(
     } else {
         compute_update_progress_ratio(update_state).unwrap_or(0.5)
     };
-    let download_pct = compute_download_pct(downloaded_bytes, archive_bytes, preparing_ratio);
 
     if is_busy_progress {
         let ratio = motion::animated_progress_ratio("update-dialog", preparing_ratio, window, cx);
@@ -557,21 +521,6 @@ pub fn render_update_dialog(
                         tracker_right.set(1, bounds);
                     }),
             )
-            .child(
-                apply_scale(div(), scale::UI_MEDIUM)
-                    .id("update-dialog-downloading-btn")
-                    .test_support()
-                    .font_features(tabular.clone())
-                    .h(height::CONTROL)
-                    .px(space::SECTION)
-                    .rounded(radius::CONTROL)
-                    .bg(palette.accent_solid)
-                    .text_color(palette.text_on_accent)
-                    .opacity(0.5)
-                    .flex()
-                    .items_center()
-                    .child(cjk_inline_label(format!("下载中 · {download_pct}%"))),
-            )
             .child(kbd_overlay)
     } else if is_ready {
         div()
@@ -681,22 +630,14 @@ pub fn render_update_dialog(
             .child(kbd_overlay)
     };
 
-    render_frosted_scrim(
+    ModalShell::scrim(
         scrim_id,
-        FrostedGlassSpec::scrim(palette).with_opacity(scrim_progress),
-        palette.bg_scrim,
+        scrim_progress,
+        palette,
         transparency_enabled,
         scale_factor,
     )
     .test_support()
-    .absolute()
-    .top_0()
-    .left_0()
-    .right_0()
-    .bottom_0()
-    .flex()
-    .items_center()
-    .justify_center()
     .occlude()
     .on_mouse_move(move |ev: &MouseMoveEvent, w, cx| {
         nav_move.handle_mouse_move(ev, w, cx);
@@ -737,21 +678,14 @@ pub fn render_update_dialog_inert(
     scale_factor: f32,
 ) -> impl IntoElement {
     if snapshot.handoff_locked {
-        let card = render_frosted_surface(
+        let card = ModalShell::surface(
             "update-handoff-lock-card-exit",
-            FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
-            palette.bg_modal,
+            ModalWidth::Standard,
+            scrim_progress,
+            palette,
             transparency_enabled,
             scale_factor,
         )
-        .w(layout::MODAL_STANDARD_WIDTH)
-        .p(px(20.0))
-        .rounded(radius::ROW)
-        .border_1()
-        .border_color(palette.border_subtle)
-        .flex()
-        .flex_col()
-        .gap(space::COMPONENT)
         .child(
             div()
                 .relative()
@@ -760,7 +694,7 @@ pub fn render_update_dialog_inert(
                 .gap(space::INLINE)
                 .child(
                     Icon::new(IconName::CircleArrowUp)
-                        .size(px(16.0))
+                        .size(icon::MD)
                         .text_color(palette.accent_ink),
                 )
                 .child(
@@ -776,21 +710,13 @@ pub fn render_update_dialog_inert(
                 .child("正在交接独立升级程序校验并替换组件，窗口即将自动重启。"),
         );
 
-        return render_frosted_scrim(
+        return ModalShell::scrim(
             "update-handoff-lock-scrim-exit",
-            FrostedGlassSpec::scrim(palette).with_opacity(scrim_progress),
-            palette.bg_scrim,
+            scrim_progress,
+            palette,
             transparency_enabled,
             scale_factor,
         )
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .bottom_0()
-        .flex()
-        .items_center()
-        .justify_center()
         .child(motion::apply_modal_motion(
             card,
             scrim_progress,
@@ -817,28 +743,16 @@ pub fn render_update_dialog_inert(
         snapshot.downloaded_bytes,
         snapshot.archive_bytes,
     );
-    let download_pct = compute_download_pct(
-        snapshot.downloaded_bytes,
-        snapshot.archive_bytes,
-        snapshot.progress_ratio,
-    );
     let tabular = motion::tabular_nums_features();
 
-    let mut card = render_frosted_surface(
+    let mut card = ModalShell::surface(
         "update-dialog-card-exit",
-        FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
-        palette.bg_modal,
+        ModalWidth::Standard,
+        scrim_progress,
+        palette,
         transparency_enabled,
         scale_factor,
     )
-    .w(layout::MODAL_STANDARD_WIDTH)
-    .p(px(20.0))
-    .rounded(radius::ROW)
-    .border_1()
-    .border_color(palette.border_subtle)
-    .flex()
-    .flex_col()
-    .gap(space::COMPONENT)
     .child(
         div()
             .relative()
@@ -854,7 +768,7 @@ pub fn render_update_dialog_inert(
                     .min_w_0()
                     .child(
                         Icon::new(IconName::CircleArrowUp)
-                            .size(px(16.0))
+                            .size(icon::MD)
                             .text_color(palette.accent_ink),
                     )
                     .child(
@@ -952,19 +866,6 @@ pub fn render_update_dialog_inert(
                     .items_center()
                     .child(cjk_inline_label("取消")),
             )
-            .child(
-                apply_scale(div(), scale::UI_MEDIUM)
-                    .font_features(tabular)
-                    .h(height::CONTROL)
-                    .px(space::SECTION)
-                    .rounded(radius::CONTROL)
-                    .bg(palette.accent_solid)
-                    .text_color(palette.text_on_accent)
-                    .opacity(0.5)
-                    .flex()
-                    .items_center()
-                    .child(cjk_inline_label(format!("下载中 · {download_pct}%"))),
-            )
     } else {
         let primary_label = if is_checking {
             None
@@ -1004,21 +905,13 @@ pub fn render_update_dialog_inert(
             }))
     };
 
-    render_frosted_scrim(
+    ModalShell::scrim(
         "update-dialog-scrim-exit",
-        FrostedGlassSpec::scrim(palette).with_opacity(scrim_progress),
-        palette.bg_scrim,
+        scrim_progress,
+        palette,
         transparency_enabled,
         scale_factor,
     )
-    .absolute()
-    .top_0()
-    .left_0()
-    .right_0()
-    .bottom_0()
-    .flex()
-    .items_center()
-    .justify_center()
     .child(motion::apply_modal_motion(
         card.child(footer),
         scrim_progress,
