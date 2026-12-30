@@ -1,5 +1,6 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
+use std::time::Instant;
 
 use cst_client::{ContentSearchMatchDto, SessionSummary, TitleSearchMatchDto};
 use cst_search::{MatchSpan, match_query};
@@ -165,6 +166,8 @@ pub fn render_sidebar(
     active_session_id: Option<&str>,
     sessions: &[SessionSummary],
     unread_completed_ids: &BTreeSet<String>,
+    ai_rename_in_flight: &HashMap<String, Instant>,
+    ai_rename_reveals: &HashMap<String, (String, Instant)>,
     context_menu_session_id: Option<&str>,
     window: &mut Window,
     cx: &mut App,
@@ -459,14 +462,40 @@ pub fn render_sidebar(
             } else {
                 row_hover_t
             };
-            row = row
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(cjk_inline_label(title_text)),
+            let title_slot = if let Some(&started_at) = ai_rename_in_flight.get(&sid) {
+                div().flex_1().min_w_0().child(
+                    crate::workbench::turn_segments::render_running_light_label_with_scale(
+                        title_text.as_ref(),
+                        !reduce_motion,
+                        started_at,
+                        palette.text_secondary,
+                        palette.text_primary,
+                        row_scale,
+                        window,
+                        cx,
+                    ),
                 )
+            } else if let Some((reveal_title, started_at)) = ai_rename_reveals.get(&sid) {
+                div().flex_1().min_w_0().child(
+                    crate::workbench::turn_segments::render_streaming_title_label(
+                        reveal_title,
+                        !reduce_motion,
+                        *started_at,
+                        animated_row_fg,
+                        row_scale,
+                        window,
+                        cx,
+                    ),
+                )
+            } else {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(cjk_inline_label(title_text))
+            };
+            row = row
+                .child(title_slot)
                 .children(is_drop_target.then(|| {
                     apply_scale(div(), scale::CAPTION_MEDIUM)
                         .flex_shrink_0()

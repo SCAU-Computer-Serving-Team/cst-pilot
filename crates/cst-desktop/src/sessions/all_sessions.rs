@@ -1,6 +1,7 @@
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
+use std::time::Instant;
 
 use chrono::{DateTime, Local, NaiveDate};
 use cst_client::{ClientError, ClientHandle, SessionSummary};
@@ -143,6 +144,9 @@ pub struct AllSessionsView {
     selected_ids: BTreeSet<String>,
     optimistically_hidden_ids: BTreeSet<String>,
     optimistic_titles: BTreeMap<String, String>,
+    ai_rename_in_flight: HashMap<String, Instant>,
+    ai_rename_reveals: HashMap<String, (String, Instant)>,
+    ai_rename_optimistic_titles: HashMap<String, String>,
     context_menu: Option<ContextMenuTarget>,
     last_context_menu: Option<(ContextMenuTarget, Pixels)>,
     context_menu_focus: FocusHandle,
@@ -180,6 +184,9 @@ impl AllSessionsView {
             selected_ids: BTreeSet::new(),
             optimistically_hidden_ids: BTreeSet::new(),
             optimistic_titles: BTreeMap::new(),
+            ai_rename_in_flight: HashMap::new(),
+            ai_rename_reveals: HashMap::new(),
+            ai_rename_optimistic_titles: HashMap::new(),
             context_menu: None,
             last_context_menu: None,
             context_menu_focus: cx.focus_handle(),
@@ -492,6 +499,25 @@ impl AllSessionsView {
         true
     }
 
+    pub(crate) fn sync_ai_rename_state(
+        &mut self,
+        in_flight: &HashMap<String, Instant>,
+        reveals: &HashMap<String, (String, Instant)>,
+        optimistic_titles: &HashMap<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.ai_rename_in_flight != *in_flight
+            || self.ai_rename_reveals != *reveals
+            || self.ai_rename_optimistic_titles != *optimistic_titles
+        {
+            self.ai_rename_in_flight.clone_from(in_flight);
+            self.ai_rename_reveals.clone_from(reveals);
+            self.ai_rename_optimistic_titles
+                .clone_from(optimistic_titles);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn visible_sessions(&self) -> Vec<SessionSummary> {
         self.client
             .snapshot()
@@ -501,6 +527,8 @@ impl AllSessionsView {
             .cloned()
             .map(|mut s| {
                 if let Some(title) = self.optimistic_titles.get(&s.id) {
+                    s.title.clone_from(title);
+                } else if let Some(title) = self.ai_rename_optimistic_titles.get(&s.id) {
                     s.title.clone_from(title);
                 }
                 s
@@ -880,15 +908,44 @@ impl AllSessionsView {
                         );
                     }
 
+                    let reduce_motion = cx.reduce_motion();
                     let title_label = SharedString::from(title_str.clone());
-                    left_row = left_row.child(
+                    let title_slot = if let Some(&started_at) = self.ai_rename_in_flight.get(&sid) {
+                        div().flex_1().min_w_0().child(
+                            crate::workbench::turn_segments::render_running_light_label_with_scale(
+                                &title_str,
+                                !reduce_motion,
+                                started_at,
+                                palette.text_secondary,
+                                palette.text_primary,
+                                scale::BODY,
+                                window,
+                                cx,
+                            ),
+                        )
+                    } else if let Some((reveal_title, started_at)) =
+                        self.ai_rename_reveals.get(&sid)
+                    {
+                        div().flex_1().min_w_0().child(
+                            crate::workbench::turn_segments::render_streaming_title_label(
+                                reveal_title,
+                                !reduce_motion,
+                                *started_at,
+                                palette.text_primary,
+                                scale::BODY,
+                                window,
+                                cx,
+                            ),
+                        )
+                    } else {
                         apply_scale(div(), scale::BODY)
                             .flex_1()
                             .min_w_0()
                             .truncate()
                             .text_color(palette.text_primary)
-                            .child(cjk_inline_label(title_str)),
-                    );
+                            .child(cjk_inline_label(title_str))
+                    };
+                    left_row = left_row.child(title_slot);
 
                     let right_slot = (!batch_mode).then(|| {
                         let more_id = SharedString::from(format!("all-sessions-more-btn-{sid}"));

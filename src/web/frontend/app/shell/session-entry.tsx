@@ -1,4 +1,4 @@
-import { Check, Ellipsis, LoaderCircle } from "lucide-react";
+import { Check, Ellipsis } from "lucide-react";
 import {
 	type CSSProperties,
 	type KeyboardEvent,
@@ -14,6 +14,8 @@ import { useFloatingCaptures } from "../capture/floating-capture-context";
 import { prefetchSessionDetail } from "../data/web-state";
 import type { SessionItem } from "./session-actions";
 import { displaySessionTitle } from "./session-list";
+import { SessionTitleMotion } from "./session-title-motion";
+import { useWorkspaceShell } from "./workspace-shell-context";
 
 const LONG_PRESS_MS = 450;
 const MOVE_TOLERANCE_PX = 10;
@@ -60,6 +62,7 @@ export function SessionEntry({
 	const originRef = useRef<{ x: number; y: number } | null>(null);
 	const suppressClickRef = useRef(false);
 	const floatingCaptures = useFloatingCaptures();
+	const shell = useWorkspaceShell();
 	const canReceiveCaptureDrop = !managing && !preview && !disabled;
 	const canHoverPrefetch = !managing && !preview && !active && !disabled && !inactive;
 	const captureDropActive = canReceiveCaptureDrop && floatingCaptures?.hoveredDropSessionId === session.id;
@@ -154,8 +157,13 @@ export function SessionEntry({
 		}
 	}
 
-	const title = displaySessionTitle(session.title);
+	const optimisticTitle = !preview ? shell?.aiRenameOptimisticTitles.get(session.id) : undefined;
+	const title = displaySessionTitle(optimisticTitle ?? session.title);
 	const showRenaming = !managing && renaming;
+	const reveal = !managing && !preview && !showRenaming ? shell?.aiRenameReveals.get(session.id) : undefined;
+	const handleRevealDone = useCallback(() => {
+		shell?.clearAiRenameReveal(session.id);
+	}, [shell, session.id]);
 	const showUnreadDot = !managing && !active && !captureDropActive && !showRenaming && completedUnread;
 	return (
 		<div
@@ -178,12 +186,14 @@ export function SessionEntry({
 				<span className="session-check-control">
 					<Check size={12} />
 				</span>
-				<span className="sidebar-selection-text">{title}</span>
-				{showRenaming && (
-					<span className="sidebar-session-renaming-indicator">
-						<LoaderCircle size={14} className="icon-spin" />
-					</span>
-				)}
+				<span className="sidebar-selection-text">
+					<SessionTitleMotion
+						title={title}
+						renaming={showRenaming}
+						reveal={reveal}
+						onRevealDone={handleRevealDone}
+					/>
+				</span>
 				{captureDropActive && <span className="sidebar-capture-drop-hint">松开插入</span>}
 			</div>
 			{managing ? (

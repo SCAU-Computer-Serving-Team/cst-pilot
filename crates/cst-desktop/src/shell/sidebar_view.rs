@@ -52,6 +52,8 @@ impl AppShell {
                 active_session_id,
                 &sidebar_sessions,
                 self.completed_unread.unread_ids(),
+                &self.ai_rename_in_flight,
+                &self.ai_rename_reveals,
                 context_menu_sid,
                 window,
                 cx,

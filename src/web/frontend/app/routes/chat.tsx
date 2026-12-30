@@ -49,6 +49,8 @@ import { readDurationMs } from "../shell/motion-tokens";
 import { Notification } from "../shell/notification";
 import { hasOpenDismissiblePanel, usePanelDismiss } from "../shell/panel-dismiss";
 import { sampleSessions } from "../shell/sample-sessions";
+import { displaySessionTitle } from "../shell/session-list";
+import { SessionTitleMotion } from "../shell/session-title-motion";
 import { SidebarHeaderToggle, useWorkspaceShell } from "../shell/workspace-shell-context";
 import { branchSummaryChoice, type NavigateResult, summaryBody, summaryTagText } from "../tree/branch-summary";
 
@@ -355,7 +357,14 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 		const timer = window.setTimeout(() => setLinearEntering(false), duration);
 		return () => window.clearTimeout(timer);
 	}, [entranceId]);
-	const title = useSessionTitle(sessionId, example?.title ?? "会话", !example);
+	const rawTitle = useSessionTitle(sessionId, example?.title ?? "会话", !example);
+	const optimisticTitle = !example && sessionId ? shell?.aiRenameOptimisticTitles.get(sessionId) : undefined;
+	const title = displaySessionTitle(optimisticTitle ?? rawTitle);
+	const isAiRenaming = Boolean(!example && sessionId && shell?.aiRenamingIds.has(sessionId));
+	const aiRenameReveal = !example && sessionId ? shell?.aiRenameReveals.get(sessionId) : undefined;
+	const clearAiRenameReveal = useCallback(() => {
+		if (sessionId) shell?.clearAiRenameReveal(sessionId);
+	}, [shell, sessionId]);
 	const [summarizing, setSummarizing] = useState(false);
 	const startedSummary = useRef("");
 	const choice = useMemo(() => (example ? undefined : branchSummaryChoice(params)), [example, params]);
@@ -585,7 +594,14 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 			<header className="chat-header">
 				<SidebarHeaderToggle />
 				<MessageSquare size={16} aria-hidden="true" />
-				<h1>{title}</h1>
+				<h1 className="chat-title" aria-busy={isAiRenaming || undefined}>
+					<SessionTitleMotion
+						title={title}
+						renaming={isAiRenaming}
+						reveal={aiRenameReveal}
+						onRevealDone={clearAiRenameReveal}
+					/>
+				</h1>
 				{example && <span className="preview-tag">设计预览 · 示例数据</span>}
 				{!example && (
 					<Popover isOpen={messageMenuOpen} onOpenChange={setMessageMenuOpen}>

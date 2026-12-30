@@ -285,7 +285,6 @@ impl AppShell {
             || self.update_dialog.open
             || self.missing_key_modal.is_some()
             || self.missing_voice_pack_modal.is_some()
-            || self.title_failure_modal.is_some()
         {
             self.restore_surface_focus(None, window, cx);
             return;
@@ -315,7 +314,6 @@ impl AppShell {
                     && !this.update_dialog.open
                     && this.missing_key_modal.is_none()
                     && this.missing_voice_pack_modal.is_none()
-                    && this.title_failure_modal.is_none()
                     && window.focused(cx).as_ref() == Some(&verify_target)
                     && !this.root_focus.contains(&verify_target, window)
                 {

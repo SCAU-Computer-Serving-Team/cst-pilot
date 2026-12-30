@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Outlet, useLocation, useNavigate, useSearchParams, useViewTransitionState } from "react-router";
 import { AccountProvider } from "../account/use-account";
 import { type CaptureNoticeAction, FloatingCaptureProvider } from "../capture/floating-capture-context";
+import { collectTitleWordEndIndices, splitStreamTokens } from "../conversation/stream-word-tokens";
 import { apiJson, sessionPath } from "../data/api";
 import { MessageOutboxRecovery } from "../data/use-message-outbox";
 import { type SessionDetail, useGlobalEvents } from "../data/web-state";
@@ -15,7 +16,6 @@ import {
 	type RecentExportSummary,
 	willPaletteTargetChangeRoute,
 } from "../palette/palette-model";
-import { TitleGenerationFailureDialog } from "../shell/app-dialogs";
 import { BlueHour } from "../shell/blue-hour";
 import { ConnectionStatus } from "../shell/connection-status";
 import { focusableElements, resolveDialogTabTarget } from "../shell/dialog-focus";
@@ -26,10 +26,9 @@ import {
 	type AiRenameTarget,
 	aiRenameSessions,
 	createAiRenameScheduler,
+	formatTitleFailureNotice,
 	MAX_AI_RENAME_CONCURRENCY,
-	mergeTitleFailureState,
 	sanitizeTitleFailureReason,
-	type TitleFailureModalState,
 } from "../shell/session-ai-rename";
 import { SessionsProvider, useWorkspaceSessions } from "../shell/sessions-context";
 import { reconcileHardwareSamplingSessions } from "../shell/shader-gate";
@@ -38,7 +37,7 @@ import { useSidebarMotion } from "../shell/sidebar-motion";
 import { ActionTooltip } from "../shell/tooltip-group";
 import { useDrawerGesture } from "../shell/use-drawer-gesture";
 import { type PresenceState, usePresenceExit } from "../shell/use-presence-exit";
-import { WorkspaceShellProvider } from "../shell/workspace-shell-context";
+import { type AiRenameReveal, WorkspaceShellProvider } from "../shell/workspace-shell-context";
 
 /** 侧栏折叠偏好：1 = 收起，0 = 展开；无记录时按窗口宽度定初值。 */
 const SIDEBAR_KEY = "cst-ui-sidebar";
@@ -390,7 +389,6 @@ function WorkspaceShell({
 	});
 	const [recentExports, setRecentExports] = useState<RecentExportSummary[]>([]);
 	const [shellToast, setShellToast] = useState<ShellToast | null>(null);
-	const [titleFailureState, setTitleFailureState] = useState<TitleFailureModalState | null>(null);
 	const compactBusyRef = useRef(false);
 	const forkBusyRef = useRef(false);
 	const exportOpenBusyRef = useRef(false);
@@ -400,6 +398,59 @@ function WorkspaceShell({
 		if (!mountedRef.current) return;
 		setAiRenamingIds(new Set(aiRenameInFlightRef.current));
 	}, []);
+	const [aiRenameReveals, setAiRenameReveals] = useState<ReadonlyMap<string, AiRenameReveal>>(() => new Map());
+	const aiRenameRevealKeyRef = useRef(0);
+	const revealTimersRef = useRef(new Map<string, number>());
+	const [optimisticTitleEntries, setOptimisticTitleEntries] = useState<
+		ReadonlyMap<string, { title: string; prevTitle: string }>
+	>(() => new Map());
+	const aiRenameOptimisticTitles = useMemo<ReadonlyMap<string, string>>(() => {
+		const map = new Map<string, string>();
+		for (const [id, entry] of optimisticTitleEntries) {
+			map.set(id, entry.title);
+		}
+		return map;
+	}, [optimisticTitleEntries]);
+	const recentManualRevealRef = useRef(new Map<string, string>());
+	const prevSessionTitlesRef = useRef<Map<string, string> | null>(null);
+	const clearAiRenameReveal = useCallback((sessionId: string) => {
+		const timer = revealTimersRef.current.get(sessionId);
+		if (timer !== undefined) {
+			window.clearTimeout(timer);
+			revealTimersRef.current.delete(sessionId);
+		}
+		setAiRenameReveals((current) => {
+			if (!current.has(sessionId)) return current;
+			const next = new Map(current);
+			next.delete(sessionId);
+			return next;
+		});
+	}, []);
+	const triggerAiRenameReveal = useCallback(
+		(sessionId: string, title: string) => {
+			const trimmed = title.trim();
+			if (!sessionId || !trimmed || !mountedRef.current) return;
+			const existingTimer = revealTimersRef.current.get(sessionId);
+			if (existingTimer !== undefined) {
+				window.clearTimeout(existingTimer);
+				revealTimersRef.current.delete(sessionId);
+			}
+			const key = ++aiRenameRevealKeyRef.current;
+			setAiRenameReveals((current) => {
+				const next = new Map(current);
+				next.set(sessionId, { title: trimmed, key });
+				return next;
+			});
+			const wordCount = collectTitleWordEndIndices(splitStreamTokens(trimmed)).length;
+			const fallbackMs = Math.max(1500, wordCount * 48 + 700);
+			const timer = window.setTimeout(() => {
+				revealTimersRef.current.delete(sessionId);
+				if (mountedRef.current) clearAiRenameReveal(sessionId);
+			}, fallbackMs);
+			revealTimersRef.current.set(sessionId, timer);
+		},
+		[clearAiRenameReveal],
+	);
 	const aiRenameSchedulerRef = useRef(createAiRenameScheduler(MAX_AI_RENAME_CONCURRENCY));
 	const aiRenameAbortRef = useRef<AbortController | null>(null);
 	const autoRenameFailBatchRef = useRef<{ count: number; expiresAt: number; keys: Set<string> }>({
@@ -414,6 +465,10 @@ function WorkspaceShell({
 			mountedRef.current = false;
 			aiRenameAbortRef.current?.abort();
 			aiRenameAbortRef.current = null;
+			for (const timer of revealTimersRef.current.values()) {
+				window.clearTimeout(timer);
+			}
+			revealTimersRef.current.clear();
 		};
 	}, []);
 	const showShellToast = useCallback(
@@ -423,10 +478,54 @@ function WorkspaceShell({
 		[],
 	);
 
-	const reportTitleGenerationFailures = useCallback((incoming: TitleFailureModalState) => {
-		if (!incoming.items.length || appActiveRef.current) return;
-		setTitleFailureState((current) => mergeTitleFailureState(current, incoming));
-	}, []);
+	// 列表刷新后自动清理已落地的乐观标题，并检测首屏加载后的自动命名（空/「新对话」 -> 非空新标题）。
+	useEffect(() => {
+		setOptimisticTitleEntries((current) => {
+			if (!current.size) return current;
+			const byId = new Map(sessionsState.sessions.map((row) => [row.id, (row.title ?? "").trim()]));
+			let changed = false;
+			const next = new Map(current);
+			for (const [id, entry] of current) {
+				const serverTitle = byId.get(id);
+				if (
+					serverTitle === undefined ||
+					serverTitle === entry.title ||
+					(serverTitle !== "" && serverTitle !== entry.prevTitle)
+				) {
+					next.delete(id);
+					changed = true;
+				}
+			}
+			return changed ? next : current;
+		});
+
+		if (preview || appActive || sessionsState.stage === "" || sessionsState.stage === "app_active") {
+			prevSessionTitlesRef.current = null;
+			return;
+		}
+		const nextTitles = new Map<string, string>();
+		for (const row of sessionsState.sessions) {
+			nextTitles.set(row.id, (row.title ?? "").trim());
+		}
+		const prevTitles = prevSessionTitlesRef.current;
+		prevSessionTitlesRef.current = nextTitles;
+		if (!prevTitles) return;
+		for (const [id, nextTitle] of nextTitles) {
+			const prevTitle = prevTitles.get(id);
+			if (
+				prevTitle !== undefined &&
+				(prevTitle === "" || prevTitle === "新对话") &&
+				nextTitle !== "" &&
+				nextTitle !== "新对话"
+			) {
+				if (recentManualRevealRef.current.get(id) === nextTitle) {
+					recentManualRevealRef.current.delete(id);
+				} else {
+					triggerAiRenameReveal(id, nextTitle);
+				}
+			}
+		}
+	}, [appActive, preview, sessionsState.sessions, sessionsState.stage, triggerAiRenameReveal]);
 
 	const runAiRename = useCallback(
 		(targets: readonly AiRenameTarget[]) => {
@@ -455,8 +554,20 @@ function WorkspaceShell({
 						concurrency: MAX_AI_RENAME_CONCURRENCY,
 						signal,
 						scheduler: aiRenameSchedulerRef.current,
-						onItemSuccess: () => {
+						onItemSuccess: (item) => {
 							if (mountedRef.current && !appActiveRef.current && channelEpochRef.current === originEpoch) {
+								const nextTitle = item.name?.trim();
+								if (nextTitle) {
+									const prevTitle =
+										sessionsRef.current.find((row) => row.id === item.id)?.title?.trim() ?? item.title.trim();
+									setOptimisticTitleEntries((current) => {
+										const next = new Map(current);
+										next.set(item.id, { title: nextTitle, prevTitle });
+										return next;
+									});
+									recentManualRevealRef.current.set(item.id, nextTitle);
+									triggerAiRenameReveal(item.id, nextTitle);
+								}
 								void refreshSessions();
 							}
 						},
@@ -472,15 +583,19 @@ function WorkspaceShell({
 						!appActiveRef.current &&
 						channelEpochRef.current === originEpoch
 					) {
-						reportTitleGenerationFailures({
-							kind: eligible.length > 1 ? "manual_batch" : "manual_single",
-							succeededCount: result.succeeded.length,
-							items: result.failed.map((item) => ({
-								sessionId: item.id,
-								title: item.title,
-								reason: item.reason,
-							})),
-						});
+						showShellToast(
+							"danger",
+							formatTitleFailureNotice({
+								kind: eligible.length > 1 ? "manual_batch" : "manual_single",
+								succeededCount: result.succeeded.length,
+								items: result.failed.map((item) => ({
+									sessionId: item.id,
+									title: item.title,
+									reason: item.reason,
+								})),
+							}),
+							4500,
+						);
 					}
 				} finally {
 					let changed = false;
@@ -491,7 +606,7 @@ function WorkspaceShell({
 				}
 			})();
 		},
-		[preview, refreshSessions, reportTitleGenerationFailures, showShellToast, syncAiRenamingIds],
+		[preview, refreshSessions, showShellToast, syncAiRenamingIds, triggerAiRenameReveal],
 	);
 
 	const shellContext = useMemo(
@@ -504,8 +619,22 @@ function WorkspaceShell({
 			expandButtonRef,
 			runAiRename,
 			aiRenamingIds,
+			aiRenameReveals,
+			clearAiRenameReveal,
+			aiRenameOptimisticTitles,
 		}),
-		[collapsed, overlay, appActive, lastWorkspacePath, expandSidebar, runAiRename, aiRenamingIds],
+		[
+			collapsed,
+			overlay,
+			appActive,
+			lastWorkspacePath,
+			expandSidebar,
+			runAiRename,
+			aiRenamingIds,
+			aiRenameReveals,
+			clearAiRenameReveal,
+			aiRenameOptimisticTitles,
+		],
 	);
 
 	useEffect(() => {
@@ -516,8 +645,15 @@ function WorkspaceShell({
 				aiRenameInFlightRef.current.clear();
 				setAiRenamingIds(new Set());
 			}
+			for (const timer of revealTimersRef.current.values()) {
+				window.clearTimeout(timer);
+			}
+			revealTimersRef.current.clear();
+			setAiRenameReveals((current) => (current.size ? new Map() : current));
+			setOptimisticTitleEntries((current) => (current.size ? new Map() : current));
+			recentManualRevealRef.current.clear();
+			prevSessionTitlesRef.current = null;
 			setPaletteMode(null);
-			setTitleFailureState(null);
 			autoRenameFailBatchRef.current.count = 0;
 			autoRenameFailBatchRef.current.expiresAt = 0;
 			autoRenameFailBatchRef.current.keys.clear();
@@ -535,7 +671,7 @@ function WorkspaceShell({
 		try {
 			const payload = JSON.parse(event?.data ?? "null");
 			if (payload?.type !== "title_generation_failed") return;
-			// 对齐桌面端 title_failure_modal.rs：全局 SSE 仅消费自动命名失败事件，手动触发错误由写接口返回值直接呈递。
+			// 全局 SSE 仅消费自动命名失败事件，手动触发错误由写接口返回值直接呈递。
 			if (payload.automatic !== true) return;
 			const sessionId = typeof payload.sessionId === "string" ? payload.sessionId : "";
 			const title =
@@ -559,9 +695,8 @@ function WorkspaceShell({
 				batch.count += 1;
 			}
 			batch.expiresAt = now + 4500;
-			const message =
-				batch.count > 1 ? `${batch.count} 个会话自动命名失败：${reason}` : `自动命名失败（${title}）：${reason}`;
-			showShellToast("warning", message, 4500);
+			const items = Array.from({ length: batch.count }, () => ({ sessionId, title, reason }));
+			showShellToast("warning", formatTitleFailureNotice({ kind: "automatic", succeededCount: 0, items }), 4500);
 		} catch {
 			/* 忽略与标题生成无关的事件负载。 */
 		}
@@ -1096,12 +1231,6 @@ function WorkspaceShell({
 								recentExports={recentExports}
 								onExecute={executePaletteTarget}
 								onDismiss={() => setPaletteMode(null)}
-							/>
-						)}
-						{titleFailureState && titleFailureState.items.length > 0 && !appActive && (
-							<TitleGenerationFailureDialog
-								state={titleFailureState}
-								onClose={() => setTitleFailureState(null)}
 							/>
 						)}
 						{standbyPresence.mounted && (

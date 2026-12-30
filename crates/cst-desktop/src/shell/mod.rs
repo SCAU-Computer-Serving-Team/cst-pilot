@@ -25,10 +25,10 @@ mod window_interaction;
 
 pub use lifecycle::open_url_in_trusted_browser;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cst_client::{
     ChannelModeDto, ClientError, ClientHandle, ClientSnapshot, ContentSearchMatchDto,
@@ -79,10 +79,7 @@ use crate::shell::sidebar::{
     CompletedUnreadTracker, ShellRoute, SidebarCallbacks, filter_recent_sidebar_sessions,
     render_sidebar, render_sidebar_exiting,
 };
-use crate::shell::title_failure_modal::{
-    TitleFailureModalState, consume_pending_title_failures, render_title_failure_dialog,
-    render_title_failure_dialog_inert,
-};
+use crate::shell::title_failure_modal::consume_pending_title_failures;
 use crate::shell::topbar::{TopbarCallbacks, render_topbar, render_window_caption_controls};
 use crate::shell::window_bounds::{
     GEOMETRY_DEBOUNCE_MS, NormalBoundsTracker, ResolvedWindowGeometry, collect_app_displays,
@@ -242,7 +239,6 @@ pub struct AppShell {
     recent_exports_task: Option<Task<()>>,
     missing_key_modal: Option<MissingKeyModalState>,
     missing_voice_pack_modal: Option<MissingVoicePackModalState>,
-    title_failure_modal: Option<TitleFailureModalState>,
     pending_return_session_id: Option<Option<String>>,
     startup_missing_key_checked: bool,
     update_dialog: UpdateDialogState,
@@ -292,9 +288,6 @@ pub struct AppShell {
     missing_key_cancel_focus: FocusHandle,
     missing_voice_pack_trap_focus: FocusHandle,
     missing_voice_pack_cancel_focus: FocusHandle,
-    title_failure_trap_focus: FocusHandle,
-    title_failure_ok_focus: FocusHandle,
-    title_failure_list_scroll: gpui::ScrollHandle,
     last_title_failure_seq: u64,
     voice_settings: cst_client::VoiceSettingsDto,
     observed_voice_settings_rev: Option<u64>,
@@ -365,9 +358,9 @@ pub struct AppShell {
     last_sidebar_batch_delete_count: Option<usize>,
     last_missing_key: Option<MissingKeyModalState>,
     last_missing_voice_pack: Option<MissingVoicePackModalState>,
-    last_title_failure: Option<TitleFailureModalState>,
-    last_title_failure_scroll_y: Pixels,
-    ai_rename_in_flight: BTreeSet<String>,
+    ai_rename_in_flight: HashMap<String, Instant>,
+    ai_rename_reveals: HashMap<String, (String, Instant)>,
+    ai_rename_optimistic_titles: HashMap<String, String>,
     ai_rename_semaphore: Arc<tokio::sync::Semaphore>,
     ai_rename_epoch_tx: tokio::sync::watch::Sender<u64>,
     last_update_dialog: Option<UpdateDialogInertSnapshot>,

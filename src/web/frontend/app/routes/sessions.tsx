@@ -6,7 +6,7 @@ import { isNavigationKeyEvent, scrollRowIntoView } from "../shell/keyboard-navig
 import { sampleSessions } from "../shell/sample-sessions";
 import { SessionActionsOverlay, useSessionActions } from "../shell/session-actions";
 import { SessionEntry } from "../shell/session-entry";
-import { formatSessionRowTime, groupSessions } from "../shell/session-list";
+import { displaySessionTitle, formatSessionRowTime, groupSessions } from "../shell/session-list";
 import { useWorkspaceSessions } from "../shell/sessions-context";
 import { useSmoothWheel } from "../shell/smooth-wheel";
 import { SidebarHeaderToggle, useWorkspaceShell } from "../shell/workspace-shell-context";
@@ -256,7 +256,7 @@ export default function Sessions() {
 											type="button"
 											className="btn-icon session-list-more"
 											data-menu-trigger-id={session.id}
-											aria-label={`会话操作：${session.title}`}
+											aria-label={`会话操作：${displaySessionTitle(shell?.aiRenameOptimisticTitles.get(session.id) ?? session.title)}`}
 											aria-haspopup="menu"
 											aria-expanded={actions.menu?.id === session.id}
 											onClick={(event) => {

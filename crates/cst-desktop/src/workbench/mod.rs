@@ -7,6 +7,7 @@ pub mod queue_bar;
 pub mod turn_segments;
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -104,6 +105,9 @@ pub struct WorkbenchView {
     last_lightbox: Option<LightboxImageTarget>,
     lightbox_trap_focus: FocusHandle,
     lightbox_close_focus: FocusHandle,
+    ai_rename_in_flight: HashMap<String, Instant>,
+    ai_rename_reveals: HashMap<String, (String, Instant)>,
+    ai_rename_optimistic_titles: HashMap<String, String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -162,6 +166,9 @@ impl WorkbenchView {
             last_lightbox: None,
             lightbox_trap_focus,
             lightbox_close_focus,
+            ai_rename_in_flight: HashMap::new(),
+            ai_rename_reveals: HashMap::new(),
+            ai_rename_optimistic_titles: HashMap::new(),
             _subscriptions: vec![sub_home, sub_sess, sub_list],
         }
     }
@@ -270,6 +277,25 @@ impl WorkbenchView {
 
     pub fn set_sidebar_collapsed(&mut self, collapsed: bool) {
         self.sidebar_collapsed = collapsed;
+    }
+
+    pub fn sync_ai_rename_state(
+        &mut self,
+        in_flight: &HashMap<String, Instant>,
+        reveals: &HashMap<String, (String, Instant)>,
+        optimistic_titles: &HashMap<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.ai_rename_in_flight != *in_flight
+            || self.ai_rename_reveals != *reveals
+            || self.ai_rename_optimistic_titles != *optimistic_titles
+        {
+            self.ai_rename_in_flight.clone_from(in_flight);
+            self.ai_rename_reveals.clone_from(reveals);
+            self.ai_rename_optimistic_titles
+                .clone_from(optimistic_titles);
+            cx.notify();
+        }
     }
 
     pub fn sync_route_and_sky(
@@ -741,18 +767,62 @@ impl Render for WorkbenchView {
         let entity = cx.entity();
 
         let body = if let Some(ref sid) = self.active_session_id {
-            let session_title = snap
-                .sessions
-                .iter()
-                .find(|s| &s.id == sid)
-                .map(|s| {
-                    if s.title.trim().is_empty() {
-                        "新对话".to_owned()
-                    } else {
-                        s.title.clone()
-                    }
+            let session_title = self
+                .ai_rename_optimistic_titles
+                .get(sid)
+                .cloned()
+                .or_else(|| {
+                    snap.sessions.iter().find(|s| &s.id == sid).map(|s| {
+                        if s.title.trim().is_empty() {
+                            "新对话".to_owned()
+                        } else {
+                            s.title.clone()
+                        }
+                    })
                 })
                 .unwrap_or_else(|| "当前对话".to_owned());
+            let clean_title = session_title.replace(['\r', '\n'], " ");
+            let reduce_motion = cx.reduce_motion();
+            let header_title_el = if let Some(&started_at) = self.ai_rename_in_flight.get(sid) {
+                div()
+                    .min_w_0()
+                    .child(
+                        crate::workbench::turn_segments::render_running_light_label_with_scale(
+                            &clean_title,
+                            !reduce_motion,
+                            started_at,
+                            palette.text_secondary,
+                            palette.text_primary,
+                            scale::BODY_MEDIUM,
+                            window,
+                            cx,
+                        ),
+                    )
+                    .into_any_element()
+            } else if let Some((reveal_title, started_at)) = self.ai_rename_reveals.get(sid) {
+                let clean_reveal = reveal_title.replace(['\r', '\n'], " ");
+                div()
+                    .min_w_0()
+                    .child(
+                        crate::workbench::turn_segments::render_streaming_title_label(
+                            &clean_reveal,
+                            !reduce_motion,
+                            *started_at,
+                            palette.text_primary,
+                            scale::BODY_MEDIUM,
+                            window,
+                            cx,
+                        ),
+                    )
+                    .into_any_element()
+            } else {
+                apply_scale(div(), scale::BODY_MEDIUM)
+                    .min_w_0()
+                    .truncate()
+                    .text_color(palette.text_primary)
+                    .child(cjk_inline_label(clean_title))
+                    .into_any_element()
+            };
 
             let ent_more = entity.clone();
             let (title_op, title_dy) = self.title_reveal.sample(window, cx);
@@ -842,13 +912,7 @@ impl Render for WorkbenchView {
                                 .size(px(16.0))
                                 .text_color(palette.text_secondary),
                         )
-                        .child(
-                            apply_scale(div(), scale::BODY_MEDIUM)
-                                .min_w_0()
-                                .truncate()
-                                .text_color(palette.text_primary)
-                                .child(cjk_inline_label(session_title.replace(['\r', '\n'], " "))),
-                        ),
+                        .child(header_title_el),
                 )
                 .child(
                     div()

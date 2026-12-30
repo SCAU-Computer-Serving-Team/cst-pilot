@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+	collectTitleWordEndIndices,
+	computeTitleRevealStepMs,
+	splitStreamTokens,
+} from "../conversation/stream-word-tokens.ts";
+import {
 	aiRenameSessions,
 	createAiRenameScheduler,
-	formatTitleFailureDialogCopy,
+	formatTitleFailureNotice,
 	MAX_AI_RENAME_CONCURRENCY,
-	mergeTitleFailureState,
 	type ResetTitleResponse,
 	resetSessionTitle,
 	resolveBatchMenuTargets,
@@ -270,31 +274,90 @@ test("sanitizeTitleFailureReason 脱敏凭据并清洗中文感叹号", () => {
 	assert.equal(sanitizeTitleFailureReason("   ", "兜底"), "兜底");
 });
 
-test("formatTitleFailureDialogCopy 与 mergeTitleFailureState 保留批量部分成功计数与标题", () => {
-	const partial = mergeTitleFailureState(null, {
-		kind: "manual_batch",
-		succeededCount: 2,
-		items: [
-			{ sessionId: "s1", title: "网络排查", reason: "请求超时！" },
-			{ sessionId: "s2", title: " ", reason: "Bearer tok123 失败" },
-		],
-	});
-	const copy = formatTitleFailureDialogCopy(partial);
-	assert.equal(copy.heading, "部分会话 AI 重命名失败");
-	assert.equal(copy.lead, "已完成 2 个会话，以下 2 个会话未能生成标题：");
-	assert.equal(copy.rows.length, 2);
-	assert.equal(copy.rows[0]?.reason, "请求超时。");
-	assert.equal(copy.rows[1]?.title, "新对话");
-	assert.ok(!copy.rows[1]?.reason.includes("tok123"));
-
-	const singleAuto = formatTitleFailureDialogCopy(
-		mergeTitleFailureState(null, {
+test("formatTitleFailureNotice 覆盖手动与自动 5 种失败文案分支且不含中文感叹号", () => {
+	assert.equal(
+		formatTitleFailureNotice({
+			kind: "manual_single",
+			succeededCount: 0,
+			items: [{ sessionId: "s1", title: "网络排查", reason: "请求超时！" }],
+		}),
+		"AI 重命名失败（网络排查）：请求超时。",
+	);
+	assert.equal(
+		formatTitleFailureNotice({
+			kind: "manual_batch",
+			succeededCount: 0,
+			items: [{ sessionId: "s1", title: "  ", reason: "Bearer tok123 失败" }],
+		}),
+		"AI 重命名失败（新对话）：Bearer [已隐藏] 失败",
+	);
+	assert.equal(
+		formatTitleFailureNotice({
+			kind: "manual_batch",
+			succeededCount: 3,
+			items: [{ sessionId: "s1", title: "磁盘清理", reason: "频率受限！" }],
+		}),
+		"已完成 3 个会话，1 个失败（磁盘清理）：频率受限。",
+	);
+	assert.equal(
+		formatTitleFailureNotice({
+			kind: "manual_batch",
+			succeededCount: 2,
+			items: [
+				{ sessionId: "s1", title: "网络排查", reason: "请求超时！" },
+				{ sessionId: "s2", title: "启动优化", reason: "服务不可用" },
+			],
+		}),
+		"已完成 2 个会话，2 个 AI 重命名失败：请求超时。",
+	);
+	assert.equal(
+		formatTitleFailureNotice({
+			kind: "manual_batch",
+			succeededCount: 0,
+			items: [
+				{ sessionId: "s1", title: "网络排查", reason: "凭据无效" },
+				{ sessionId: "s2", title: "启动优化", reason: "凭据无效" },
+			],
+		}),
+		"2 个会话 AI 重命名失败：凭据无效",
+	);
+	assert.equal(
+		formatTitleFailureNotice({
 			kind: "automatic",
 			succeededCount: 0,
-			items: [{ sessionId: "a1", title: "磁盘清理", reason: "超时" }],
+			items: [{ sessionId: "a1", title: "磁盘清理", reason: "超时！" }],
 		}),
+		"自动命名失败（磁盘清理）：超时。",
 	);
-	assert.equal(singleAuto.heading, "自动命名失败");
-	assert.equal(singleAuto.lead, "会话「磁盘清理」未能自动生成标题：超时");
-	assert.equal(singleAuto.rows.length, 0);
+	assert.equal(
+		formatTitleFailureNotice({
+			kind: "automatic",
+			succeededCount: 0,
+			items: [
+				{ sessionId: "a1", title: "磁盘清理", reason: "超时" },
+				{ sessionId: "a2", title: "日志检查", reason: "超时" },
+			],
+		}),
+		"2 个会话自动命名失败：超时",
+	);
+	assert.equal(
+		formatTitleFailureNotice({
+			kind: "manual_single",
+			succeededCount: 0,
+			items: [],
+		}),
+		"",
+	);
+});
+
+test("splitStreamTokens、collectTitleWordEndIndices 与 computeTitleRevealStepMs 正确切分中英混排标题并夹紧步长", () => {
+	const tokens = splitStreamTokens("修复 React19 状态同步！");
+	assert.deepEqual(tokens, ["修", "复", " ", "React19", " ", "状", "态", "同", "步！"]);
+	const wordEnds = collectTitleWordEndIndices(tokens);
+	assert.deepEqual(wordEnds, [1, 2, 4, 6, 7, 8, 9]);
+	assert.equal(tokens.slice(0, wordEnds[2]).join(""), "修复 React19");
+
+	assert.equal(computeTitleRevealStepMs(1), 48);
+	assert.equal(computeTitleRevealStepMs(10), 42);
+	assert.equal(computeTitleRevealStepMs(30), 26);
 });

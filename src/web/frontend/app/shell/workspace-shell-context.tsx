@@ -3,6 +3,8 @@ import { createContext, type ReactNode, type RefObject, useContext, useMemo } fr
 import type { AiRenameTarget } from "./session-ai-rename";
 import { ActionTooltip } from "./tooltip-group";
 
+export type AiRenameReveal = { title: string; key: number };
+
 export type WorkspaceShellState = {
 	collapsed: boolean;
 	overlay: boolean;
@@ -12,6 +14,9 @@ export type WorkspaceShellState = {
 	expandButtonRef: RefObject<HTMLButtonElement | null>;
 	runAiRename: (targets: readonly AiRenameTarget[]) => void;
 	aiRenamingIds: ReadonlySet<string>;
+	aiRenameReveals: ReadonlyMap<string, AiRenameReveal>;
+	clearAiRenameReveal: (sessionId: string) => void;
+	aiRenameOptimisticTitles: ReadonlyMap<string, string>;
 };
 
 export type WorkspaceShellMeta = Omit<WorkspaceShellState, "collapsed">;
@@ -29,6 +34,9 @@ export function WorkspaceShellProvider({ value, children }: { value: WorkspaceSh
 			expandButtonRef: value.expandButtonRef,
 			runAiRename: value.runAiRename,
 			aiRenamingIds: value.aiRenamingIds,
+			aiRenameReveals: value.aiRenameReveals,
+			clearAiRenameReveal: value.clearAiRenameReveal,
+			aiRenameOptimisticTitles: value.aiRenameOptimisticTitles,
 		}),
 		[
 			value.overlay,
@@ -38,6 +46,9 @@ export function WorkspaceShellProvider({ value, children }: { value: WorkspaceSh
 			value.expandButtonRef,
 			value.runAiRename,
 			value.aiRenamingIds,
+			value.aiRenameReveals,
+			value.clearAiRenameReveal,
+			value.aiRenameOptimisticTitles,
 		],
 	);
 	return (

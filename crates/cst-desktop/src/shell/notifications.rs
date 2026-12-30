@@ -98,6 +98,15 @@ impl AppShell {
         message: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) {
+        self.show_workspace_error_with_duration(message, motion::BANNER_AUTO_DISMISS, cx);
+    }
+
+    pub fn show_workspace_error_with_duration(
+        &mut self,
+        message: impl Into<SharedString>,
+        duration: std::time::Duration,
+        cx: &mut Context<Self>,
+    ) {
         // The error replaces the notice hitbox. Unmounting it emits no leave.
         let notice_gen = self.notice_banner_timer.generation();
         self.set_banner_hovered(false, notice_gen, false, cx);
@@ -105,7 +114,7 @@ impl AppShell {
         self.workspace_error = Some(message.into());
         let deadline = self
             .error_banner_timer
-            .start(cx.background_executor().now());
+            .start_with_duration(cx.background_executor().now(), duration);
         self.schedule_banner_dismiss(true, deadline, cx);
         cx.notify();
     }

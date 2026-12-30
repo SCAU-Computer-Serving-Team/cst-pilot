@@ -60,7 +60,6 @@ impl AppShell {
             || self.update_dialog.open
             || self.missing_key_modal.is_some()
             || self.missing_voice_pack_modal.is_some()
-            || self.title_failure_modal.is_some()
             || self.sidebar_batch_delete_confirm.is_some()
             || self.web_switch_confirm.is_some()
             || self.command_palette.is_some()
@@ -109,8 +108,6 @@ impl AppShell {
                 &self.missing_voice_pack_trap_focus,
                 &self.missing_voice_pack_cancel_focus,
             )
-        } else if self.title_failure_modal.is_some() {
-            keep(&self.title_failure_trap_focus, &self.title_failure_ok_focus)
         } else if self.sidebar_batch_delete_confirm.is_some() {
             keep(
                 &self.sidebar_batch_delete_trap_focus,
@@ -147,33 +144,6 @@ impl AppShell {
         {
             self.missing_voice_pack_cancel_focus.focus(window, cx);
         }
-    }
-
-    pub(super) fn focus_title_failure(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.exit_dialog.is_none()
-            && !self.update_dialog.open
-            && self.snapshot.channel_mode != ChannelModeDto::WebActive
-            && self.web_switch_confirm.is_none()
-            && self.missing_key_modal.is_none()
-            && self.missing_voice_pack_modal.is_none()
-        {
-            self.title_failure_ok_focus.focus(window, cx);
-        }
-    }
-
-    pub(super) fn show_title_failure_modal(
-        &mut self,
-        modal: TitleFailureModalState,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(existing) = self.title_failure_modal.as_mut() {
-            existing.merge_from(modal);
-        } else {
-            self.title_failure_modal = Some(modal);
-        }
-        self.focus_title_failure(window, cx);
-        cx.notify();
     }
     pub(super) fn dismiss_sidebar_menu(
         &mut self,

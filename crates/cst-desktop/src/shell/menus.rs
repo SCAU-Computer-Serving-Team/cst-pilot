@@ -26,11 +26,50 @@ use crate::theme::{
 
 use super::sidebar::{MAX_RECENT_SIDEBAR_SESSIONS, ShellRoute, filter_recent_sidebar_sessions};
 use super::title_failure_modal::{
-    AI_RENAME_BATCH_CONCURRENCY, TitleFailureItem, TitleFailureModalState,
+    AI_RENAME_BATCH_CONCURRENCY, TitleFailureItem, TitleFailureKind, format_title_failure_notice,
 };
 use super::{AppShell, RenameSessionModalState};
 
 impl AppShell {
+    fn apply_ai_rename_result(
+        &mut self,
+        sid: &str,
+        res: Result<cst_client::ResetSessionTitleResultDto, cst_client::ClientError>,
+        run_epoch: u64,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.ai_rename_in_flight.remove(sid);
+        match res {
+            Ok(dto) => {
+                if *self.ai_rename_epoch_tx.borrow() == run_epoch
+                    && let Some(new_name) =
+                        dto.name.as_deref().map(str::trim).filter(|n| !n.is_empty())
+                {
+                    let already_synced = self
+                        .snapshot
+                        .sessions
+                        .iter()
+                        .any(|s| s.id == sid && s.title.trim() == new_name);
+                    if !already_synced {
+                        self.ai_rename_optimistic_titles
+                            .insert(sid.to_owned(), new_name.to_owned());
+                    }
+                    let keep_existing = self
+                        .ai_rename_reveals
+                        .get(sid)
+                        .is_some_and(|(existing, _)| existing == new_name);
+                    if !keep_existing {
+                        let now = cx.background_executor().now();
+                        self.ai_rename_reveals
+                            .insert(sid.to_owned(), (new_name.to_owned(), now));
+                    }
+                }
+                Ok(())
+            }
+            Err(err) => Err(err.to_string()),
+        }
+    }
+
     fn sidebar_batch_menu_targets(&self, clicked_sid: &str, cx: &App) -> Vec<String> {
         let recent_ids: Vec<String> =
             filter_recent_sidebar_sessions(&self.all_sessions_view.read(cx).visible_sessions(), "")
@@ -51,7 +90,7 @@ impl AppShell {
         let mut targets: Vec<(String, String)> = Vec::new();
         for sid in session_ids {
             if !sid.is_empty()
-                && !self.ai_rename_in_flight.contains(&sid)
+                && !self.ai_rename_in_flight.contains_key(&sid)
                 && seen.insert(sid.clone())
             {
                 let title = visible
@@ -66,9 +105,11 @@ impl AppShell {
         if targets.is_empty() {
             return;
         }
+        let started_at = cx.background_executor().now();
         for (sid, _) in &targets {
-            self.ai_rename_in_flight.insert(sid.clone());
+            self.ai_rename_in_flight.insert(sid.clone(), started_at);
         }
+        cx.notify();
 
         let client = self.client.clone();
         let sem = Arc::clone(&self.ai_rename_semaphore);
@@ -99,24 +140,37 @@ impl AppShell {
                     })
                     .await;
                 let succeeded = res.as_ref().is_some_and(Result::is_ok);
-                let _ = weak.update_in(cx, |this, window, cx| {
-                    this.ai_rename_in_flight.remove(&done_sid);
-                    if let Some(Err(err)) = res
-                        && *this.ai_rename_epoch_tx.borrow() == run_epoch
-                        && this.snapshot.channel_mode != cst_client::ChannelModeDto::WebActive
-                    {
-                        let prior = window.focused(cx);
-                        this.show_title_failure_modal(
-                            TitleFailureModalState::manual_single(
-                                done_sid,
-                                title,
-                                err.to_string(),
-                                prior,
-                            ),
-                            window,
-                            cx,
-                        );
+                let _ = weak.update_in(cx, |this, _window, cx| {
+                    match res {
+                        Some(outcome) => {
+                            if let Err(reason) =
+                                this.apply_ai_rename_result(&done_sid, outcome, run_epoch, cx)
+                                && *this.ai_rename_epoch_tx.borrow() == run_epoch
+                                && this.snapshot.channel_mode
+                                    != cst_client::ChannelModeDto::WebActive
+                            {
+                                let items = vec![TitleFailureItem {
+                                    session_id: done_sid,
+                                    title,
+                                    reason,
+                                }];
+                                if let Some(msg) = format_title_failure_notice(
+                                    TitleFailureKind::ManualSingle,
+                                    &items,
+                                ) {
+                                    this.show_workspace_error_with_duration(
+                                        msg,
+                                        std::time::Duration::from_millis(4500),
+                                        cx,
+                                    );
+                                }
+                            }
+                        }
+                        None => {
+                            this.ai_rename_in_flight.remove(&done_sid);
+                        }
                     }
+                    cx.notify();
                 });
                 if succeeded {
                     let _ = client_refresh.refresh_globals().await;
@@ -135,14 +189,15 @@ impl AppShell {
                 .enumerate()
                 .collect::<std::collections::VecDeque<_>>(),
         ));
+        let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel();
         let mut workers = Vec::with_capacity(worker_count);
         for _ in 0..worker_count {
             let queue = Arc::clone(&queue);
             let sem = Arc::clone(&sem);
             let client = client.clone();
+            let done_tx = done_tx.clone();
             let mut epoch_rx = epoch_tx.subscribe();
             workers.push(cx.background_executor().spawn(async move {
-                let mut local = Vec::new();
                 loop {
                     if *epoch_rx.borrow() != run_epoch {
                         break;
@@ -172,49 +227,71 @@ impl AppShell {
                         r = client.reset_session_title(sid.clone()) => r,
                     };
                     drop(permit);
-                    if res.is_ok() {
-                        let _ = client.refresh_globals().await;
-                    }
-                    local.push((idx, sid, title, res));
+                    let _ = done_tx.send((idx, sid, title, res));
                 }
-                local
             }));
         }
+        drop(done_tx);
 
         cx.spawn_in(window, async move |weak, cx| {
             let mut results = Vec::with_capacity(total);
+            let mut any_succeeded = false;
+            while let Some((idx, sid, title, res)) = done_rx.recv().await {
+                if res.is_ok() {
+                    any_succeeded = true;
+                }
+                let sid_clone = sid.clone();
+                let title_clone = title.clone();
+                let mut err_reason = None;
+                let _ = weak.update_in(cx, |this, _window, cx| {
+                    if let Err(reason) = this.apply_ai_rename_result(&sid, res, run_epoch, cx) {
+                        err_reason = Some(reason);
+                    }
+                    cx.notify();
+                });
+                results.push((idx, sid_clone, title_clone, err_reason));
+            }
             for worker in workers {
-                results.extend(worker.await);
+                worker.await;
             }
             results.sort_by_key(|(idx, _, _, _)| *idx);
-            let completed_total = results.len();
+            let succeeded = results
+                .iter()
+                .filter(|(_, _, _, err)| err.is_none())
+                .count();
             let failures: Vec<TitleFailureItem> = results
                 .into_iter()
-                .filter_map(|(_, sid, title, res)| {
-                    res.err().map(|err| TitleFailureItem {
+                .filter_map(|(_, sid, title, err)| {
+                    err.map(|reason| TitleFailureItem {
                         session_id: sid,
                         title,
-                        reason: err.to_string(),
+                        reason,
                     })
                 })
                 .collect();
-            let _ = weak.update_in(cx, |this, window, cx| {
+            let _ = weak.update_in(cx, |this, _window, cx| {
                 for sid in &tracked_ids {
                     this.ai_rename_in_flight.remove(sid);
                 }
                 if !failures.is_empty()
                     && *this.ai_rename_epoch_tx.borrow() == run_epoch
                     && this.snapshot.channel_mode != cst_client::ChannelModeDto::WebActive
+                    && let Some(msg) = format_title_failure_notice(
+                        TitleFailureKind::ManualBatch { succeeded },
+                        &failures,
+                    )
                 {
-                    let prior = window.focused(cx);
-                    this.show_title_failure_modal(
-                        TitleFailureModalState::manual_batch(completed_total, failures, prior),
-                        window,
+                    this.show_workspace_error_with_duration(
+                        msg,
+                        std::time::Duration::from_millis(4500),
                         cx,
                     );
                 }
+                cx.notify();
             });
-            let _ = client.refresh_globals().await;
+            if any_succeeded {
+                let _ = client.refresh_globals().await;
+            }
         })
         .detach();
     }
@@ -718,10 +795,15 @@ impl AppShell {
                 let is_active = matches!(self.route, ShellRoute::Session)
                     && active_session_id == Some(sid.as_str());
                 let is_unread = !is_active && self.completed_unread.unread_ids().contains(&sid);
-                let title = if sess.title.trim().is_empty() {
+                let resolved_title = self
+                    .ai_rename_optimistic_titles
+                    .get(&sid)
+                    .map(String::as_str)
+                    .unwrap_or(sess.title.as_str());
+                let title = if resolved_title.trim().is_empty() {
                     SharedString::from("新对话")
                 } else {
-                    SharedString::from(sess.title.clone())
+                    SharedString::from(resolved_title.to_owned())
                 };
                 let drawer_row_label = if is_unread {
                     SharedString::from(format!("{title}（已完成）"))

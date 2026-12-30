@@ -4,23 +4,17 @@ import { sanitizeErrorDetail } from "../data/error-presenter.ts";
 export const MAX_AI_RENAME_CONCURRENCY = 3;
 
 type TitleGenerationFailureItem = {
-	sessionId: string;
+	sessionId?: string;
 	title: string;
 	reason: string;
 };
 
 type TitleFailureKind = "automatic" | "manual_single" | "manual_batch";
 
-export type TitleFailureModalState = {
+export type TitleFailureNoticeState = {
 	kind: TitleFailureKind;
 	succeededCount: number;
-	items: TitleGenerationFailureItem[];
-};
-
-export type TitleFailureDialogCopy = {
-	heading: string;
-	lead: string;
-	rows: TitleGenerationFailureItem[];
+	items: readonly TitleGenerationFailureItem[];
 };
 
 /** 清洗命名失败文案：先脱敏硬凭据与票据参数，再将中文感叹号替换为句号，空串回退至兜底句。 */
@@ -31,108 +25,31 @@ export function sanitizeTitleFailureReason(raw: string | null | undefined, fallb
 	return cleaned || fallback;
 }
 
-/** 合并同屏累积的标题生成失败弹窗状态（对齐桌面端 title_failure_modal.rs）。 */
-export function mergeTitleFailureState(
-	current: TitleFailureModalState | null,
-	incoming: TitleFailureModalState,
-): TitleFailureModalState {
-	const normalizedIncoming: TitleGenerationFailureItem[] = incoming.items.map((item) => ({
-		sessionId: item.sessionId,
-		title: item.title.trim() || "新对话",
-		reason: sanitizeTitleFailureReason(
-			item.reason,
-			incoming.kind === "automatic" ? "自动生成会话标题失败，请稍后重试。" : "生成会话标题失败，请稍后重试。",
-		),
-	}));
-	if (!current) {
-		return {
-			kind: incoming.kind,
-			succeededCount: Math.max(0, incoming.succeededCount),
-			items: normalizedIncoming,
-		};
-	}
-	const items = [...current.items];
-	for (const item of normalizedIncoming) {
-		const dedupKey = `${item.sessionId}\0${item.reason}`;
-		if (!items.some((existing) => `${existing.sessionId}\0${existing.reason}` === dedupKey)) {
-			items.push(item);
-		}
-	}
-	let kind: TitleFailureKind = current.kind;
-	let succeededCount = current.succeededCount;
-	if (current.kind === "automatic" && incoming.kind === "automatic") {
-		kind = "automatic";
-		succeededCount = 0;
-	} else if (current.kind === "manual_batch" || incoming.kind === "manual_batch") {
-		kind = "manual_batch";
-		succeededCount =
-			(current.kind === "manual_batch" ? current.succeededCount : 0) +
-			(incoming.kind === "manual_batch" ? incoming.succeededCount : 0);
-	} else if (items.length > 1) {
-		kind = "manual_batch";
-		succeededCount = 0;
-	} else {
-		kind = "manual_single";
-		succeededCount = 0;
-	}
-	return { kind, succeededCount, items };
-}
+/** 生成与桌面端及 DESIGN.md 对齐的顶部气泡失败提示文案（无中文感叹号）。 */
+export function formatTitleFailureNotice(state: TitleFailureNoticeState): string {
+	const items = state.items;
+	if (!items.length) return "";
+	const succeeded = Math.max(0, state.succeededCount);
+	const failed = items.length;
+	const first = items[0]!;
+	const title = first.title.trim() || "新对话";
+	const fallback =
+		state.kind === "automatic" ? "自动生成会话标题失败，请稍后重试。" : "生成会话标题失败，请稍后重试。";
+	const reason = sanitizeTitleFailureReason(first.reason, fallback);
 
-/** 生成与桌面端 title_failure_modal.rs 一致的中文标题、引导句与失败卡片行。 */
-export function formatTitleFailureDialogCopy(state: TitleFailureModalState): TitleFailureDialogCopy {
-	const { kind, succeededCount, items } = state;
-	if (kind === "automatic") {
-		if (items.length <= 1) {
-			const item = items[0];
-			const title = item?.title.trim() || "新对话";
-			const reason = sanitizeTitleFailureReason(item?.reason, "自动生成会话标题失败，请稍后重试。");
-			return {
-				heading: "自动命名失败",
-				lead: `会话「${title}」未能自动生成标题：${reason}`,
-				rows: [],
-			};
-		}
-		return {
-			heading: "自动命名失败",
-			lead: `以下 ${items.length} 个会话未能自动生成标题：`,
-			rows: items,
-		};
+	if (state.kind === "automatic") {
+		return failed === 1 ? `自动命名失败（${title}）：${reason}` : `${failed} 个会话自动命名失败：${reason}`;
 	}
-	if (kind === "manual_single") {
-		if (items.length > 1) {
-			return {
-				heading: "AI 重命名失败",
-				lead: `以下 ${items.length} 个会话未能生成标题：`,
-				rows: items,
-			};
-		}
-		const item = items[0];
-		const title = item?.title.trim() || "新对话";
-		const reason = sanitizeTitleFailureReason(item?.reason, "生成会话标题失败，请稍后重试。");
-		return {
-			heading: "AI 重命名失败",
-			lead: `未能为会话「${title}」生成标题：${reason}`,
-			rows: [],
-		};
+	if (failed === 1 && succeeded === 0) {
+		return `AI 重命名失败（${title}）：${reason}`;
 	}
-	if (items.length === 1 && succeededCount === 0) {
-		const item = items[0]!;
-		const title = item.title.trim() || "新对话";
-		const reason = sanitizeTitleFailureReason(item.reason, "生成会话标题失败，请稍后重试。");
-		return {
-			heading: "AI 重命名失败",
-			lead: `未能为会话「${title}」生成标题：${reason}`,
-			rows: [],
-		};
+	if (succeeded > 0 && failed === 1) {
+		return `已完成 ${succeeded} 个会话，1 个失败（${title}）：${reason}`;
 	}
-	return {
-		heading: succeededCount > 0 ? "部分会话 AI 重命名失败" : "AI 重命名失败",
-		lead:
-			succeededCount > 0
-				? `已完成 ${succeededCount} 个会话，以下 ${items.length} 个会话未能生成标题：`
-				: `以下 ${items.length} 个会话未能生成标题：`,
-		rows: items,
-	};
+	if (succeeded > 0 && failed > 1) {
+		return `已完成 ${succeeded} 个会话，${failed} 个 AI 重命名失败：${reason}`;
+	}
+	return `${failed} 个会话 AI 重命名失败：${reason}`;
 }
 
 export type AiRenameTarget = {

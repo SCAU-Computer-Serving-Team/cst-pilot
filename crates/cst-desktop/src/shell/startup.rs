@@ -249,7 +249,6 @@ impl AppShell {
             recent_exports_task: None,
             missing_key_modal: None,
             missing_voice_pack_modal: None,
-            title_failure_modal: None,
             pending_return_session_id: None,
             startup_missing_key_checked: false,
             update_dialog: UpdateDialogState::default(),
@@ -299,9 +298,6 @@ impl AppShell {
             missing_key_cancel_focus: cx.focus_handle().tab_stop(true),
             missing_voice_pack_trap_focus: cx.focus_handle(),
             missing_voice_pack_cancel_focus: cx.focus_handle().tab_stop(true),
-            title_failure_trap_focus: cx.focus_handle(),
-            title_failure_ok_focus: cx.focus_handle().tab_stop(true),
-            title_failure_list_scroll: gpui::ScrollHandle::new(),
             last_title_failure_seq: initial_title_failure_seq,
             voice_settings: cst_client::VoiceSettingsDto::default(),
             observed_voice_settings_rev: None,
@@ -374,9 +370,9 @@ impl AppShell {
             last_sidebar_batch_delete_count: None,
             last_missing_key: None,
             last_missing_voice_pack: None,
-            last_title_failure: None,
-            last_title_failure_scroll_y: px(0.0),
-            ai_rename_in_flight: BTreeSet::new(),
+            ai_rename_in_flight: HashMap::new(),
+            ai_rename_reveals: HashMap::new(),
+            ai_rename_optimistic_titles: HashMap::new(),
             ai_rename_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 title_failure_modal::AI_RENAME_BATCH_CONCURRENCY,
             )),
@@ -679,8 +675,6 @@ impl AppShell {
                         != latest_snap.channel_mode_revision
                         || prev_snap.channel_mode != latest_snap.channel_mode;
                     if channel_changed {
-                        this.title_failure_modal = None;
-                        this.last_title_failure = None;
                         this.sidebar_batch_delete_confirm = None;
                         this.last_sidebar_batch_delete_count = None;
                     }
@@ -815,8 +809,9 @@ impl AppShell {
                             .send_modify(|e| *e = e.wrapping_add(1));
                         if this.snapshot.channel_mode == ChannelModeDto::WebActive {
                             this.last_title_failure_seq = this.snapshot.title_failure_revision;
-                            this.title_failure_modal = None;
-                            this.last_title_failure = None;
+                            this.ai_rename_in_flight.clear();
+                            this.ai_rename_reveals.clear();
+                            this.ai_rename_optimistic_titles.clear();
                             this.sidebar_batch_delete_confirm = None;
                             this.last_sidebar_batch_delete_count = None;
                             this.client
@@ -888,6 +883,36 @@ impl AppShell {
                     let sessions_changed =
                         !std::sync::Arc::ptr_eq(&prev_snap.sessions, &this.snapshot.sessions);
                     if sessions_changed {
+                        this.ai_rename_optimistic_titles.retain(|sid, opt_title| {
+                            this.snapshot
+                                .sessions
+                                .iter()
+                                .find(|s| &s.id == sid)
+                                .is_some_and(|s| s.title.trim() != opt_title.trim())
+                        });
+                        if (prev_snap.connected || !prev_snap.sessions.is_empty())
+                            && this.snapshot.channel_mode != ChannelModeDto::WebActive
+                        {
+                            let now = cx.background_executor().now();
+                            for new_sess in this.snapshot.sessions.iter() {
+                                let Some(prev_sess) =
+                                    prev_snap.sessions.iter().find(|s| s.id == new_sess.id)
+                                else {
+                                    continue;
+                                };
+                                let old_title = prev_sess.title.trim();
+                                let new_title = new_sess.title.trim();
+                                if (old_title.is_empty() || old_title == "新对话")
+                                    && !new_title.is_empty()
+                                    && new_title != "新对话"
+                                    && !this.ai_rename_in_flight.contains_key(&new_sess.id)
+                                    && !this.ai_rename_reveals.contains_key(&new_sess.id)
+                                {
+                                    this.ai_rename_reveals
+                                        .insert(new_sess.id.clone(), (new_sess.title.clone(), now));
+                                }
+                            }
+                        }
                         let active_chat_sid = this.active_chat_session_id();
                         this.completed_unread
                             .reconcile(&this.snapshot.sessions, active_chat_sid.as_deref());

@@ -1,4 +1,4 @@
-import { CircleAlert, TriangleAlert } from "lucide-react";
+import { TriangleAlert } from "lucide-react";
 import {
 	type FormEvent,
 	type ReactNode,
@@ -16,15 +16,12 @@ import { handleTextFieldVerticalArrow } from "./input-shortcuts";
 import { type DialogActionItem, KbdFocusOverlay, useDialogActionNav } from "./kbd-focus";
 import { ModalShell } from "./modal-shell";
 import { readDurationMs, readEasing } from "./motion-tokens";
-import { formatTitleFailureDialogCopy, type TitleFailureModalState } from "./session-ai-rename";
 import { useWorkspaceShell } from "./workspace-shell-context";
 
 const RENAME_DIALOG_ACTIONS: readonly DialogActionItem[] = [
 	{ id: "cancel", tone: "neutral" },
 	{ id: "submit", tone: "accent" },
 ];
-
-const TITLE_FAILURE_DIALOG_ACTIONS: readonly DialogActionItem[] = [{ id: "ok", tone: "accent" }];
 
 /** 软件端通道接管（appActive）时立即同步关闭原生顶层 <dialog> 并卸载，避免盖在待机遮罩之上。 */
 export function useStandbyDialogClose(dialogRef: RefObject<HTMLDialogElement | null>, onDismiss: () => void): void {
@@ -414,103 +411,6 @@ export function SessionRenameDialog({
 					/>
 				</div>
 			</form>
-		</ModalShell>
-	);
-}
-
-export function TitleGenerationFailureDialog({
-	state,
-	onClose,
-}: {
-	state: TitleFailureModalState;
-	onClose: () => void;
-}) {
-	const dialog = useRef<HTMLDialogElement>(null);
-	const okRef = useRef<HTMLButtonElement>(null);
-	const titleId = useId();
-	const descId = useId();
-	const { requestClose, closing } = useAnimatedDialogClose(dialog);
-	const actionNav = useDialogActionNav(TITLE_FAILURE_DIALOG_ACTIONS, { initialId: "ok", disabled: closing });
-	useDialogFocusTrap(dialog, okRef);
-	useStandbyDialogClose(dialog, onClose);
-	useEffect(() => {
-		const previous = document.activeElement;
-		const element = dialog.current;
-		element?.showModal();
-		okRef.current?.focus();
-		return () => restorePreviousFocus(element, previous);
-	}, []);
-
-	if (!state.items.length) return null;
-	const copy = formatTitleFailureDialogCopy(state);
-
-	return (
-		<ModalShell
-			dialogRef={dialog}
-			size="compact"
-			className="title-failure-dialog"
-			titleId={titleId}
-			descriptionId={descId}
-			title={copy.heading}
-			titleIcon={<CircleAlert size={16} aria-hidden="true" />}
-			titleTone="danger"
-			closing={closing}
-			onKeyDown={actionNav.onDialogKeyDown}
-			onCancel={() => {
-				if (!closing) requestClose(onClose);
-			}}
-			footerRef={actionNav.containerRef}
-			footerKbdActive={actionNav.kbdActive}
-			footer={
-				<>
-					<button
-						type="button"
-						ref={actionNav.registerButton("ok", okRef)}
-						className="tier-1-btn-primary dialog-primary"
-						disabled={closing}
-						onPointerDown={actionNav.onButtonPointerDown}
-						onFocus={() => actionNav.onButtonFocus("ok")}
-						onClick={() => requestClose(onClose)}
-					>
-						<span className="cjk">知道了</span>
-					</button>
-					<KbdFocusOverlay
-						containerRef={actionNav.containerRef}
-						itemRefs={actionNav.itemRefs}
-						targetId={actionNav.targetId}
-						style={actionNav.kbdStyle}
-						tone={actionNav.activeTone}
-						railPlacement="bottom"
-						bracketOutset={3}
-					/>
-				</>
-			}
-		>
-			<p id={descId} className="exit-description">
-				{copy.lead}
-			</p>
-			{copy.rows.length > 0 && (
-				<section
-					className="title-failure-list-region"
-					// biome-ignore lint/a11y/noNoninteractiveTabindex: 可滚动失败列表支持键盘聚焦与上下滚动浏览。
-					tabIndex={0}
-					aria-label="失败会话列表"
-					onKeyDown={(event) => {
-						if (event.key !== "Tab" && event.key !== "Escape") {
-							event.stopPropagation();
-						}
-					}}
-				>
-					<ul className="title-failure-list">
-						{copy.rows.map((item) => (
-							<li key={`${item.sessionId}:${item.reason}`}>
-								<strong>{item.title.trim() || "新对话"}</strong>
-								<span>{item.reason}</span>
-							</li>
-						))}
-					</ul>
-				</section>
-			)}
 		</ModalShell>
 	);
 }
