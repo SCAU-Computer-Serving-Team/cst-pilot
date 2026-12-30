@@ -1,9 +1,10 @@
 /* 会话导出页（对齐 cst-pilot-web.pen `P7uGp`：`Y8hs0` / `s0jDI` / `sCxoe`） */
 .export-workspace { flex: 1; min-width: 0; min-height: 0; height: 100%; display: flex; flex-direction: column; overflow: hidden; background: var(--bg-workspace); color: var(--text-primary); }
-.export-toolbar { display: flex; align-items: center; flex: 0 0 var(--h-header); height: var(--h-header); gap: var(--space-group); padding: 0 var(--space-section) 0 var(--space-group); background: var(--bg-workspace); border-bottom: 1px solid var(--border-subtle); }
+.export-toolbar { display: flex; align-items: center; flex: 0 0 var(--h-header); height: var(--h-header); gap: var(--space-component); padding: 0 var(--space-section) 0 var(--space-group); background: var(--bg-workspace); border-bottom: 1px solid var(--border-subtle); }
 .app-layout.sidebar-collapsed .export-toolbar { padding-left: var(--space-component); gap: var(--space-inline); }
 .export-toolbar h1 { margin: 0; font-size: var(--font-body); font-weight: 600; line-height: var(--line-body); color: var(--text-primary); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.export-back { height: var(--h-compact); min-height: var(--h-compact); padding: 0 var(--space-inline); color: var(--text-secondary); font-size: var(--font-ui); line-height: var(--line-ui); }
+.btn-ghost.export-back,
+.export-back { height: var(--h-compact); min-height: var(--h-compact); gap: var(--space-inline); padding: 0 var(--space-inline); color: var(--text-secondary); font-size: var(--font-ui); line-height: var(--line-ui); }
 .export-layout { flex: 1; min-height: 0; overflow: auto; overscroll-behavior-y: contain; display: grid; grid-template-columns: 264px minmax(0, 1fr); gap: var(--space-group); padding: var(--space-group); align-items: start; }
 .export-controls { display: grid; gap: var(--space-group); min-width: 0; }
 .export-controls:focus { outline: none; }
@@ -32,8 +33,8 @@
 .export-quality-collapse[data-open="false"] > .export-quality-collapse-inner { transform: translateY(-4px); transition: transform var(--fast) var(--ease-out); }
 .export-quality-field { display: grid; gap: var(--space-inline); width: 100%; }
 .export-field-label { font-size: var(--font-ui); line-height: var(--line-ui); color: var(--text-primary); font-weight: 400; }
-.export-quality-segmented { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: center; gap: 2px; height: 32px; padding: 3px; border-radius: var(--radius-row); background: var(--bg-track-recess); box-sizing: border-box; }
-.export-quality-option { display: inline-flex; align-items: center; justify-content: center; height: 26px; padding: 0 6px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-secondary); font: 400 var(--font-caption)/var(--line-caption) var(--font-sans); cursor: default; transition: background-color var(--fast) var(--ease-out), color var(--fast) var(--ease-out), box-shadow var(--fast) var(--ease-out); }
+.export-quality-segmented { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: center; gap: var(--space-micro); height: var(--h-control); padding: var(--space-tight); border-radius: var(--radius-row); background: var(--bg-track-recess); box-sizing: border-box; }
+.export-quality-option { display: inline-flex; align-items: center; justify-content: center; height: var(--h-inline); padding: 0 6px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-secondary); font: 400 var(--font-caption)/var(--line-caption) var(--font-sans); cursor: default; transition: background-color var(--fast) var(--ease-out), color var(--fast) var(--ease-out), box-shadow var(--fast) var(--ease-out); }
 .export-quality-option:hover:not(:disabled):not([data-selected="true"]) { color: var(--text-primary); }
 .export-quality-option[data-selected="true"] { background: var(--bg-elevated); color: var(--text-primary); font-weight: 500; box-shadow: 0 1px 3px var(--shadow-thumb); }
 .export-quality-option:disabled { opacity: 0.42; cursor: not-allowed; }

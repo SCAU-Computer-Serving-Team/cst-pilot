@@ -350,35 +350,6 @@ impl AppShell {
         }
     }
 
-    pub(super) fn activate_topbar_session_more_item(
-        &mut self,
-        idx: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(sid) = self
-            .client
-            .with_workspace(|ws| ws.active_session_id().map(str::to_owned))
-        else {
-            return;
-        };
-        match idx {
-            0 => {
-                self.topbar_session_more_open = false;
-                self.topbar_session_more_kbd_active = false;
-                self.topbar_session_more_prior_focus = None;
-                self.open_session_tree(sid, true, window, cx);
-            }
-            1 => {
-                self.topbar_session_more_open = false;
-                self.topbar_session_more_kbd_active = false;
-                self.topbar_session_more_prior_focus = None;
-                self.open_session_export(sid, true, window, cx);
-            }
-            _ => {}
-        }
-    }
-
     /// Context menu `UWt8w` (single: `200px` wide, `4px` padding) and `fNUa6` (batch: `164px` wide, `6px` padding).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_sidebar_context_menu(
@@ -455,7 +426,7 @@ impl AppShell {
             scale_factor,
         )))
         .w(px(menu_w))
-        .p(if batch_mode { px(6.0) } else { space::XS })
+        .p(if batch_mode { px(6.0) } else { space::TIGHT })
         .rounded(radius::ROW)
         .border_1()
         .border_color(palette.border_hairline)
@@ -473,12 +444,12 @@ impl AppShell {
                     })
                     .relative()
                     .h(height::CONTROL)
-                    .px(space::SM)
+                    .px(space::INLINE)
                     .rounded(radius::CONTROL)
                     .text_color(palette.text_primary)
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         Icon::new(IconName::Pencil)
                             .size(px(16.0))
@@ -513,12 +484,12 @@ impl AppShell {
                 })
                 .relative()
                 .h(height::CONTROL)
-                .px(space::SM)
+                .px(space::INLINE)
                 .rounded(radius::CONTROL)
                 .text_color(palette.text_primary)
                 .flex()
                 .items_center()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     Icon::new(IconName::Sparkles)
                         .size(px(16.0))
@@ -555,12 +526,12 @@ impl AppShell {
                     })
                     .relative()
                     .h(height::CONTROL)
-                    .px(space::SM)
+                    .px(space::INLINE)
                     .rounded(radius::CONTROL)
                     .text_color(palette.text_primary)
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         Icon::new(IconName::ListChecks)
                             .size(px(16.0))
@@ -590,7 +561,11 @@ impl AppShell {
             .child(
                 div()
                     .relative()
-                    .px(if batch_mode { space::SM } else { space::XS })
+                    .px(if batch_mode {
+                        space::INLINE
+                    } else {
+                        space::TIGHT
+                    })
                     .py(space::MICRO)
                     .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
             )
@@ -603,12 +578,12 @@ impl AppShell {
                     })
                     .relative()
                     .h(height::CONTROL)
-                    .px(space::SM)
+                    .px(space::INLINE)
                     .rounded(radius::CONTROL)
                     .text_color(palette.status_danger)
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         Icon::new(IconName::Trash)
                             .size(px(16.0))
@@ -732,8 +707,8 @@ impl AppShell {
         if sorted.is_empty() {
             rows = rows.child(
                 apply_scale(div(), scale::UI)
-                    .px(space::SM)
-                    .py(space::MD)
+                    .px(space::INLINE)
+                    .py(space::COMPONENT)
                     .text_color(palette.text_muted)
                     .child("暂无历史会话"),
             );
@@ -766,7 +741,7 @@ impl AppShell {
                     )
                     .id(drawer_row_id.clone())
                     .h(height::CONTROL)
-                    .px(space::SM)
+                    .px(space::INLINE)
                     .rounded(radius::CONTROL)
                     .bg(if is_active {
                         palette.bg_item_active
@@ -781,7 +756,7 @@ impl AppShell {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         div()
                             .flex_1()
@@ -863,7 +838,7 @@ impl AppShell {
                         scale_factor,
                     )))
                     .w(width)
-                    .p(space::XS)
+                    .p(space::TIGHT)
                     .rounded(radius::ROW)
                     .border_1()
                     .border_color(palette.border_hairline)
@@ -884,7 +859,7 @@ impl AppShell {
                     .child(
                         div()
                             .relative()
-                            .px(space::XS)
+                            .px(space::TIGHT)
                             .py(space::MICRO)
                             .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
                     )
@@ -893,12 +868,12 @@ impl AppShell {
                             .id("drawer-open-all-sessions-btn")
                             .relative()
                             .h(height::CONTROL)
-                            .px(space::SM)
+                            .px(space::INLINE)
                             .rounded(radius::CONTROL)
                             .text_color(palette.text_primary)
                             .flex()
                             .items_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .child(
                                 Icon::new(IconName::RotateCcwClock)
                                     .size(px(16.0))
@@ -1038,7 +1013,7 @@ impl AppShell {
                         scale_factor,
                     )))
                     .w(px(224.0))
-                    .p(space::XS)
+                    .p(space::TIGHT)
                     .rounded(radius::ROW)
                     .border_1()
                     .border_color(palette.border_hairline)
@@ -1059,8 +1034,8 @@ impl AppShell {
                                         "account-menu-identity-header-exit"
                                     })
                                     .w_full()
-                                    .px(space::SM)
-                                    .py(space::SM)
+                                    .px(space::INLINE)
+                                    .py(space::INLINE)
                                     .text_color(palette.text_primary)
                                     .truncate()
                                     .child(cjk_inline_label(identity_label))
@@ -1075,7 +1050,7 @@ impl AppShell {
                             .child(
                                 div()
                                     .relative()
-                                    .px(space::XS)
+                                    .px(space::TIGHT)
                                     .py(space::MICRO)
                                     .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
                             )
@@ -1089,7 +1064,7 @@ impl AppShell {
                             })
                             .relative()
                             .h(height::CONTROL)
-                            .px(space::SM)
+                            .px(space::INLINE)
                             .rounded(radius::CONTROL)
                             .when(self.route == ShellRoute::Account, |el| {
                                 el.bg(palette.bg_item_active)
@@ -1097,7 +1072,7 @@ impl AppShell {
                             .text_color(palette.text_primary)
                             .flex()
                             .items_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .child(
                                 Icon::new(IconName::User)
                                     .size(px(15.0))
@@ -1133,7 +1108,7 @@ impl AppShell {
                             })
                             .relative()
                             .h(height::CONTROL)
-                            .px(space::SM)
+                            .px(space::INLINE)
                             .rounded(radius::CONTROL)
                             .when(self.route == ShellRoute::Settings, |el| {
                                 el.bg(palette.bg_item_active)
@@ -1141,7 +1116,7 @@ impl AppShell {
                             .text_color(palette.text_primary)
                             .flex()
                             .items_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .child(
                                 Icon::new(IconName::Settings)
                                     .size(px(15.0))
@@ -1176,18 +1151,18 @@ impl AppShell {
                             })
                             .relative()
                             .h(height::CONTROL)
-                            .px(space::SM)
+                            .px(space::INLINE)
                             .rounded(radius::CONTROL)
                             .text_color(palette.text_primary)
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(space::SM)
+                                    .gap(space::INLINE)
                                     .child(
                                         Icon::new(theme_icon)
                                             .size(px(15.0))
@@ -1230,12 +1205,12 @@ impl AppShell {
                             })
                             .relative()
                             .h(height::CONTROL)
-                            .px(space::SM)
+                            .px(space::INLINE)
                             .rounded(radius::CONTROL)
                             .text_color(palette.text_primary)
                             .flex()
                             .items_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .child(
                                 Icon::new(IconName::MessageSquare)
                                     .size(px(15.0))
@@ -1265,7 +1240,7 @@ impl AppShell {
                     .child(
                         div()
                             .relative()
-                            .px(space::XS)
+                            .px(space::TIGHT)
                             .py(space::MICRO)
                             .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
                     )
@@ -1278,12 +1253,12 @@ impl AppShell {
                             })
                             .relative()
                             .h(height::CONTROL)
-                            .px(space::SM)
+                            .px(space::INLINE)
                             .rounded(radius::CONTROL)
                             .text_color(palette.status_danger)
                             .flex()
                             .items_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .child(
                                 Icon::new(IconName::LogOut)
                                     .size(px(15.0))
@@ -1347,234 +1322,6 @@ impl AppShell {
                         }
                     }),
                 ),
-            )
-    }
-
-    /// Collapsed-sidebar session more menu (`分支树`, `导出会话`, `分享`) anchored beneath
-    /// `topbar-session-more-btn` (`MKlBE` top-left).
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn render_topbar_session_more_popover(
-        &self,
-        interactive: bool,
-        progress: f32,
-        session_id: &str,
-        palette: &DesktopPalette,
-        transparency_enabled: bool,
-        scale_factor: f32,
-        entity: &Entity<Self>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> impl IntoElement {
-        let sid_tree = session_id.to_owned();
-        let sid_export = session_id.to_owned();
-        let ent_tree = entity.clone();
-        let ent_export = entity.clone();
-        let ent_backdrop = entity.clone();
-        let ent_move = entity.clone();
-        let anchor_x = self.topbar_session_more_anchor_x.get().max(16.0);
-        let kbd_active = interactive && self.topbar_session_more_kbd_active;
-        let kbd_style = self.snapshot.desktop_settings.keyboard_focus_style;
-        self.topbar_session_more_tracker.clear();
-        let tr_tree = self.topbar_session_more_tracker.clone();
-        let tr_export = self.topbar_session_more_tracker.clone();
-        let active_spec = kbd_active.then(|| {
-            let idx = self.topbar_session_more_idx.min(1);
-            KbdDynamicSpec::row(format!("more-{idx}"))
-        });
-
-        let menu_card = render_frosted_surface(
-            if interactive {
-                "topbar-session-more-menu"
-            } else {
-                "topbar-session-more-menu-exit"
-            },
-            FrostedGlassSpec::popover(palette).with_opacity(progress),
-            palette.bg_glass,
-            transparency_enabled,
-            scale_factor,
-        )
-        .opacity(0.01 + 0.99 * progress)
-        .top(px(motion::snap_device_px(
-            -6.0 * (1.0 - progress),
-            scale_factor,
-        )))
-        .w(px(200.0))
-        .p(space::XS)
-        .rounded(radius::ROW)
-        .border_1()
-        .border_color(palette.border_hairline)
-        .flex()
-        .flex_col()
-        .gap(space::MICRO)
-        .child(
-            apply_scale(div(), scale::UI)
-                .id(if interactive {
-                    "topbar-session-more-tree-btn"
-                } else {
-                    "topbar-session-more-tree-btn-exit"
-                })
-                .relative()
-                .h(height::CONTROL)
-                .px(space::SM)
-                .rounded(radius::CONTROL)
-                .flex()
-                .items_center()
-                .gap(space::SM)
-                .text_color(palette.text_primary)
-                .child(
-                    Icon::new(IconName::GitBranch)
-                        .size(px(16.0))
-                        .text_color(palette.text_secondary),
-                )
-                .child(cjk_inline_label("分支树"))
-                .map(|el| {
-                    if interactive {
-                        el.test_support()
-                            .a11y_menuitem("topbar-session-more-tree-btn", "分支树")
-                            .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
-                            .on_prepaint(move |bounds, _, _| tr_tree.set("more-0", bounds))
-                            .on_click(move |_, window, cx| {
-                                let target = sid_tree.clone();
-                                ent_tree.update(cx, |this, cx| {
-                                    this.topbar_session_more_open = false;
-                                    this.topbar_session_more_kbd_active = false;
-                                    this.topbar_session_more_prior_focus = None;
-                                    this.open_session_tree(target, false, window, cx);
-                                });
-                            })
-                            .into_any_element()
-                    } else {
-                        el.into_any_element()
-                    }
-                }),
-        )
-        .child(
-            apply_scale(div(), scale::UI)
-                .id(if interactive {
-                    "topbar-session-more-export-btn"
-                } else {
-                    "topbar-session-more-export-btn-exit"
-                })
-                .relative()
-                .h(height::CONTROL)
-                .px(space::SM)
-                .rounded(radius::CONTROL)
-                .flex()
-                .items_center()
-                .gap(space::SM)
-                .text_color(palette.text_primary)
-                .child(
-                    Icon::new(IconName::FileDown)
-                        .size(px(16.0))
-                        .text_color(palette.text_secondary),
-                )
-                .child(cjk_inline_label("导出会话"))
-                .map(|el| {
-                    if interactive {
-                        el.test_support()
-                            .a11y_menuitem("topbar-session-more-export-btn", "导出会话")
-                            .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
-                            .on_prepaint(move |bounds, _, _| tr_export.set("more-1", bounds))
-                            .on_click(move |_, window, cx| {
-                                let target = sid_export.clone();
-                                ent_export.update(cx, |this, cx| {
-                                    this.topbar_session_more_open = false;
-                                    this.topbar_session_more_kbd_active = false;
-                                    this.topbar_session_more_prior_focus = None;
-                                    this.open_session_export(target, false, window, cx);
-                                });
-                            })
-                            .into_any_element()
-                    } else {
-                        el.into_any_element()
-                    }
-                }),
-        )
-        .child(
-            div()
-                .relative()
-                .px(space::XS)
-                .py(space::MICRO)
-                .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
-        )
-        .child(
-            apply_scale(div(), scale::UI)
-                .id(if interactive {
-                    "topbar-session-more-share-disabled"
-                } else {
-                    "topbar-session-more-share-disabled-exit"
-                })
-                .relative()
-                .h(height::CONTROL)
-                .px(space::SM)
-                .rounded(radius::CONTROL)
-                .opacity(0.45)
-                .flex()
-                .items_center()
-                .gap(space::SM)
-                .text_color(palette.text_secondary)
-                .child(
-                    Icon::new(IconName::ExternalLink)
-                        .size(px(16.0))
-                        .text_color(palette.text_secondary),
-                )
-                .child(cjk_inline_label("分享")),
-        )
-        .map(|el| {
-            if interactive {
-                el.test_support()
-                    .role(gpui::Role::Menu)
-                    .accessibility_id("topbar-session-more-menu")
-                    .aria_label("会话更多菜单")
-                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_move(move |ev: &MouseMoveEvent, _, cx| {
-                        ent_move.update(cx, |this, cx| {
-                            if this.topbar_session_more_kbd_active
-                                && pointer_moved_past_threshold(
-                                    &mut this.topbar_session_more_last_pointer,
-                                    ev.position,
-                                )
-                            {
-                                this.topbar_session_more_kbd_active = false;
-                                cx.notify();
-                            }
-                        });
-                    })
-                    .child(render_gliding_dynamic_indicator(
-                        "topbar-more-menu-kbd",
-                        kbd_style,
-                        active_spec,
-                        self.topbar_session_more_tracker.clone(),
-                        palette,
-                        window,
-                        cx,
-                    ))
-                    .into_any_element()
-            } else {
-                el.into_any_element()
-            }
-        });
-
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .when(interactive, |el| {
-                el.occlude()
-                    .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                        ent_backdrop.update(cx, |this, cx| {
-                            this.close_topbar_session_more(window, cx);
-                        });
-                    })
-            })
-            .child(
-                div()
-                    .absolute()
-                    .top(px(38.0))
-                    .left(px(anchor_x))
-                    .child(menu_card),
             )
     }
 }

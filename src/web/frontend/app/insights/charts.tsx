@@ -132,18 +132,20 @@ export const DailyTrendChart = memo(function DailyTrendChart({ dailyTrend, metri
 		];
 	}, [trendMax, metric]);
 
+	const layout = useMemo(() => computeDailyTrendLayout(dailyTrend.length), [dailyTrend.length]);
+
 	const xTickIndices = useMemo(() => {
 		const n = dailyTrend.length;
 		if (n === 0) return [];
-		if (n <= 8) return dailyTrend.map((_, i) => i);
-		const step = Math.ceil((n - 1) / 7);
+		const effectiveWidth = stageWidth > 0 ? Math.max(stageWidth, layout.minWidthPx ?? 0) : 800;
+		const maxTicks = Math.min(8, Math.max(2, Math.floor(effectiveWidth / 64)));
+		if (n <= maxTicks) return dailyTrend.map((_, i) => i);
+		const step = Math.ceil((n - 1) / Math.max(1, maxTicks - 1));
 		const idxs: number[] = [];
 		for (let i = 0; i < n - 1; i += step) idxs.push(i);
 		if (idxs[idxs.length - 1] !== n - 1) idxs.push(n - 1);
 		return idxs;
-	}, [dailyTrend]);
-
-	const layout = useMemo(() => computeDailyTrendLayout(dailyTrend.length), [dailyTrend.length]);
+	}, [dailyTrend, stageWidth, layout.minWidthPx]);
 
 	const applyPointerX = useCallback(
 		(clientX: number) => {

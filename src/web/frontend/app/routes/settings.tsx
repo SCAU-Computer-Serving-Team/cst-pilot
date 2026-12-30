@@ -60,8 +60,34 @@ export default function Settings() {
 	const pendingEnterContentRef = useRef(false);
 	const handledKbdEntryKeyRef = useRef<string | null>(null);
 	const [navKbdActive, setNavKbdActive] = useState(false);
+	const [navOverflowRight, setNavOverflowRight] = useState(false);
 	const clearNavKbd = useCallback(() => setNavKbdActive(false), []);
 	usePointerMutex(navKbdActive, clearNavKbd);
+
+	useEffect(() => {
+		const nav = navRef.current;
+		if (!nav) return;
+		const updateOverflow = () => {
+			const hasOverflow =
+				nav.scrollWidth - nav.clientWidth > 2 && nav.scrollLeft + nav.clientWidth < nav.scrollWidth - 2;
+			setNavOverflowRight((prev) => (prev === hasOverflow ? prev : hasOverflow));
+		};
+		updateOverflow();
+		nav.addEventListener("scroll", updateOverflow, { passive: true });
+		if (typeof ResizeObserver === "function") {
+			const observer = new ResizeObserver(updateOverflow);
+			observer.observe(nav);
+			return () => {
+				nav.removeEventListener("scroll", updateOverflow);
+				observer.disconnect();
+			};
+		}
+		window.addEventListener("resize", updateOverflow);
+		return () => {
+			nav.removeEventListener("scroll", updateOverflow);
+			window.removeEventListener("resize", updateOverflow);
+		};
+	}, []);
 
 	const focusCurrentTab = useCallback((showKbd = true) => {
 		const currentTab = navRef.current?.querySelector<HTMLElement>(
@@ -507,6 +533,7 @@ export default function Settings() {
 							ref={navRef}
 							className="settings-nav"
 							aria-label="设置分类"
+							data-overflow-right={navOverflowRight ? "true" : undefined}
 							data-kbd-active={navKbdActive ? "true" : undefined}
 							onKeyDown={handleNavKeyDown}
 							onBlur={(event) => {

@@ -1,6 +1,4 @@
-use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,12 +7,11 @@ use cst_client::{
     VoicePolishModelDto, VoicePolishModelOptionDto, VoiceSettingsDto, VoiceTriggerModeDto,
 };
 use gpui::{
-    Bounds, FocusHandle, KeyDownEvent, ModifiersChangedEvent, MouseMoveEvent, Pixels, Point,
-    ScrollHandle, Task,
+    FocusHandle, KeyDownEvent, ModifiersChangedEvent, MouseMoveEvent, Pixels, Point, ScrollHandle,
+    Task,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt as _;
-use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -26,6 +23,7 @@ use serde_json::{Value, json};
 
 use crate::accessibility::A11yElementExt as _;
 use crate::background::{FrostedGlassSpec, render_frosted_surface};
+use crate::settings::{render_light_chip_group, render_switch};
 use crate::theme::kbd_focus::{
     KbdDynamicBoundsTracker, KbdDynamicSpec, KbdMenuStep, KbdRailPlacement,
     pointer_moved_past_threshold, render_gliding_dynamic_indicator, resolve_menu_nav_key,
@@ -95,12 +93,6 @@ impl VoiceSettingsRequests {
     fn finish(&mut self) {
         self.in_flight = false;
     }
-}
-
-#[derive(Clone, Default)]
-struct SegBoundsCache {
-    container_left: f32,
-    items: Vec<(f32, f32)>,
 }
 
 pub struct VoiceTabView {
@@ -1574,7 +1566,7 @@ impl Render for VoiceTabView {
             .w_full()
             .flex()
             .flex_col()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .child(section_heading(
                 "离线语音包",
                 pkg_sub_text.as_deref().map(|s| (s, pkg_sub_color)),
@@ -1585,10 +1577,10 @@ impl Render for VoiceTabView {
         // ─── Group 2: 使用方式 ───────────────────────────────────────────
         let mut g2 = div()
             .w_full()
-            .pt(px(28.0))
+            .pt(px(32.0))
             .flex()
             .flex_col()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .child(section_heading(
                 "使用方式",
                 (!installed).then_some(("安装语音包后可启用", palette.text_muted)),
@@ -1639,7 +1631,7 @@ impl Render for VoiceTabView {
             VoiceTriggerModeDto::Hold => "hold",
             VoiceTriggerModeDto::Toggle => "toggle",
         };
-        let mode_ctrl = render_trigger_mode_chips(
+        let mode_ctrl = render_light_chip_group(
             "voice-trigger-mode",
             &[("toggle", "点击切换"), ("hold", "按住说话")],
             mode_str,
@@ -1743,10 +1735,10 @@ impl Render for VoiceTabView {
         );
         let mut g3 = div()
             .w_full()
-            .pt(px(28.0))
+            .pt(px(32.0))
             .flex()
             .flex_col()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .child(section_heading(
                 "AI 文本整理",
                 (!installed).then_some(("安装语音包后可启用", palette.text_muted)),
@@ -1778,7 +1770,7 @@ impl Render for VoiceTabView {
                         polish_model_ctrl,
                     ))
                     .children(self.polish_test_error.clone().map(|err| {
-                        apply_scale(div(), scale::CAPTION)
+                        apply_scale(div(), scale::UI)
                             .id("voice-polish-test-error")
                             .test_support()
                             .a11y_status("voice-polish-test-error", err.clone())
@@ -1802,7 +1794,7 @@ impl Render for VoiceTabView {
             .a11y_region("settings-voice-tab", "语音输入设置")
             .relative()
             .w_full()
-            .pt(px(24.0))
+            .pt(px(20.0))
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _w, cx| {
@@ -1896,9 +1888,9 @@ impl VoiceTabView {
                     .flex_1()
                     .flex()
                     .flex_col()
-                    .gap(px(2.0))
+                    .gap(space::TIGHT)
                     .child(
-                        apply_scale(div(), scale::UI)
+                        apply_scale(div(), scale::BODY)
                             .text_color(palette.text_primary)
                             .child(cjk_inline_label("尚未安装语音输入包")),
                     );
@@ -1909,7 +1901,7 @@ impl VoiceTabView {
                         pkg.message.clone()
                     };
                     left = left.child(
-                        apply_scale(div(), scale::CAPTION)
+                        apply_scale(div(), scale::UI)
                             .text_color(palette.status_danger)
                             .child(SharedString::from(err_desc)),
                     );
@@ -1920,13 +1912,13 @@ impl VoiceTabView {
                     .test_support()
                     .a11y_button("voice-pkg-primary-btn", label)
                     .h(height::CONTROL)
-                    .px(space::LG)
+                    .px(space::SECTION)
                     .rounded(radius::CONTROL)
                     .bg(palette.accent_solid)
                     .text_color(palette.text_on_accent)
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .when(self.package_action_busy, |el| el.opacity(0.6))
                     .on_prepaint(move |bounds, _, _| tr_pri.set("voice-pkg-primary-btn", bounds))
                     .on_click(move |_, _, cx| {
@@ -1955,7 +1947,7 @@ impl VoiceTabView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(space::LG)
+                    .gap(space::SECTION)
                     .child(left)
                     .child(div().flex_shrink_0().child(btn))
             }
@@ -1969,9 +1961,9 @@ impl VoiceTabView {
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::LG)
+                .gap(space::SECTION)
                 .child(
-                    apply_scale(div(), scale::UI)
+                    apply_scale(div(), scale::BODY)
                         .min_w_0()
                         .flex_1()
                         .text_color(palette.text_primary)
@@ -2097,21 +2089,21 @@ impl VoiceTabView {
                 div()
                     .id("voice-row-package")
                     .w_full()
-                    .min_h(px(56.0))
-                    .py(px(8.0))
+                    .min_h(px(52.0))
+                    .py(space::INLINE)
                     .border_b_1()
                     .border_color(palette.border_subtle)
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(space::LG)
+                    .gap(space::SECTION)
                     .child(
                         div()
                             .min_w_0()
                             .flex_1()
                             .flex()
                             .items_end()
-                            .gap(space::MD)
+                            .gap(space::COMPONENT)
                             .child(
                                 apply_scale(div(), scale::BODY)
                                     .text_color(palette.text_primary)
@@ -2131,7 +2123,7 @@ impl VoiceTabView {
                             .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .gap(space::LG)
+                            .gap(space::SECTION)
                             .child(bar)
                             .child(right_action),
                     )
@@ -2176,7 +2168,11 @@ impl VoiceTabView {
                 .test_support()
                 .a11y_button("voice-pkg-primary-btn", pri_label)
                 .h(height::CONTROL)
-                .px(if update_avail { space::LG } else { space::MD })
+                .px(if update_avail {
+                    space::SECTION
+                } else {
+                    space::COMPONENT
+                })
                 .rounded(radius::CONTROL)
                 .flex()
                 .items_center()
@@ -2232,7 +2228,7 @@ impl VoiceTabView {
                 .px(if self.remove_confirm_armed {
                     px(10.0)
                 } else {
-                    space::SM
+                    space::INLINE
                 })
                 .when(!self.remove_confirm_armed, |el| el.mr(px(-8.0)))
                 .rounded(radius::CONTROL)
@@ -2272,14 +2268,14 @@ impl VoiceTabView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(space::LG)
+                    .gap(space::SECTION)
                     .child(
                         div()
                             .min_w_0()
                             .flex_1()
                             .flex()
                             .items_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .child(
                                 div()
                                     .w(px(6.0))
@@ -2289,7 +2285,7 @@ impl VoiceTabView {
                                     .bg(dot_color),
                             )
                             .child(
-                                apply_scale(div(), scale::UI_MEDIUM)
+                                apply_scale(div(), scale::BODY)
                                     .text_color(if has_warn {
                                         palette.status_warning
                                     } else {
@@ -2308,7 +2304,7 @@ impl VoiceTabView {
                             .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .gap(space::MD)
+                            .gap(space::COMPONENT)
                             .child(pri_btn)
                             .child(rm_btn),
                     )
@@ -2391,7 +2387,7 @@ impl VoiceTabView {
             .a11y_button("voice-mic-trigger", format!("麦克风：{label}"))
             .h(height::CONTROL)
             .w(px(224.0))
-            .px(space::MD)
+            .px(space::COMPONENT)
             .rounded(radius::CONTROL)
             .border_1()
             .border_color(if is_open {
@@ -2408,7 +2404,7 @@ impl VoiceTabView {
             .flex()
             .items_center()
             .justify_between()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .on_prepaint(move |bounds, _, _| tr.set("voice-mic-trigger", bounds))
             .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2520,7 +2516,7 @@ impl VoiceTabView {
             .p(px(4.0))
             .rounded(radius::ROW)
             .border_1()
-            .border_color(palette.border_subtle)
+            .border_color(palette.border_hairline)
             .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(smooth_wheel_scroll(
@@ -2555,7 +2551,7 @@ impl VoiceTabView {
         div()
             .flex()
             .items_center()
-            .gap(space::MD)
+            .gap(space::COMPONENT)
             .children(meter_opt)
             .child(dropdown_wrap)
             .into_any_element()
@@ -2574,13 +2570,13 @@ impl VoiceTabView {
         let tr = self.mic_menu_tracker.clone();
         let key = item_id.clone();
         let e = entity.clone();
-        let mut row = apply_scale(div(), scale::CAPTION)
+        let mut row = apply_scale(div(), scale::UI)
             .id(item_id.clone())
             .test_support()
             .a11y_button(item_id, label.clone())
-            .h(px(30.0))
+            .h(height::CONTROL)
             .flex_shrink_0()
-            .px(px(7.0))
+            .px(px(8.0))
             .rounded(radius::CONTROL)
             .flex()
             .items_center()
@@ -2656,7 +2652,7 @@ impl VoiceTabView {
                 },
             )
             .h(height::COMPACT)
-            .px(space::SM)
+            .px(space::INLINE)
             .rounded(radius::CONTROL)
             .border_1()
             .border_color(if recording {
@@ -2708,7 +2704,7 @@ impl VoiceTabView {
             .test_support()
             .a11y_button("voice-hk-change-btn", change_label)
             .h(height::COMPACT)
-            .px(space::SM)
+            .px(space::INLINE)
             .when(!show_reset, |el| el.mr(px(-8.0)))
             .rounded(radius::CONTROL)
             .text_color(if recording {
@@ -2750,7 +2746,7 @@ impl VoiceTabView {
         let mut row = div()
             .flex()
             .items_center()
-            .gap(space::MD)
+            .gap(space::COMPONENT)
             .child(rec_btn)
             .child(change_btn);
         if show_reset {
@@ -2761,7 +2757,7 @@ impl VoiceTabView {
                 .test_support()
                 .a11y_button("voice-hk-reset", "恢复默认语音快捷键")
                 .h(height::COMPACT)
-                .px(space::SM)
+                .px(space::INLINE)
                 .mr(px(-8.0))
                 .rounded(radius::CONTROL)
                 .text_color(palette.text_secondary)
@@ -2841,7 +2837,7 @@ impl VoiceTabView {
             )
             .h(height::CONTROL)
             .w(trigger_width)
-            .px(space::MD)
+            .px(space::COMPONENT)
             .rounded(radius::CONTROL)
             .border_1()
             .border_color(if is_open {
@@ -2858,7 +2854,7 @@ impl VoiceTabView {
             .flex()
             .items_center()
             .justify_between()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .on_prepaint(move |bounds, _, _| tr.set("voice-polish-model-trigger", bounds))
             .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2981,7 +2977,7 @@ impl VoiceTabView {
             .p(px(4.0))
             .rounded(radius::ROW)
             .border_1()
-            .border_color(palette.border_subtle)
+            .border_color(palette.border_hairline)
             .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(smooth_wheel_scroll(
@@ -3026,7 +3022,7 @@ impl VoiceTabView {
                 .test_support()
                 .a11y_button("voice-polish-test-btn", test_label)
                 .h(height::CONTROL)
-                .px(space::MD)
+                .px(space::COMPONENT)
                 .rounded(radius::CONTROL)
                 .border_1()
                 .border_color(palette.border_strong)
@@ -3062,7 +3058,7 @@ impl VoiceTabView {
         div()
             .flex()
             .items_center()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .child(dropdown_wrap)
             .children(test_btn_opt)
             .into_any_element()
@@ -3087,13 +3083,13 @@ impl VoiceTabView {
         let tr = self.polish_menu_tracker.clone();
         let key = item_id.clone();
         let e = entity.clone();
-        let mut row = apply_scale(div(), scale::CAPTION)
+        let mut row = apply_scale(div(), scale::UI)
             .id(item_id.clone())
             .test_support()
             .a11y_button(item_id, aria_label)
-            .h(px(30.0))
+            .h(height::CONTROL)
             .flex_shrink_0()
-            .px(px(7.0))
+            .px(px(8.0))
             .rounded(radius::CONTROL)
             .flex()
             .items_center()
@@ -3187,7 +3183,7 @@ fn section_heading(
         .h(px(28.0))
         .flex()
         .items_end()
-        .gap(space::SM)
+        .gap(space::INLINE)
         .child(
             apply_scale(div(), scale::BODY_SEMIBOLD)
                 .text_color(palette.text_primary)
@@ -3214,9 +3210,9 @@ fn render_setting_row(
         .flex_1()
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(space::TIGHT)
         .child(
-            apply_scale(div(), scale::UI)
+            apply_scale(div(), scale::BODY)
                 .text_color(if muted {
                     palette.text_muted
                 } else {
@@ -3226,7 +3222,7 @@ fn render_setting_row(
         );
     if let Some((sub, is_err)) = subtitle {
         left = left.child(
-            apply_scale(div(), scale::CAPTION)
+            apply_scale(div(), scale::UI)
                 .text_color(if is_err {
                     palette.status_danger
                 } else {
@@ -3240,237 +3236,15 @@ fn render_setting_row(
         .id(id)
         .w_full()
         .min_h(px(52.0))
-        .py(px(10.0))
+        .py(space::INLINE)
         .border_b_1()
         .border_color(palette.border_subtle)
         .flex()
         .items_center()
         .justify_between()
-        .gap(space::LG)
+        .gap(space::SECTION)
         .child(left)
         .child(div().flex_shrink_0().child(control))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_switch(
-    id: &'static str,
-    a11y_label: &'static str,
-    checked: bool,
-    interactive: bool,
-    tracker: KbdDynamicBoundsTracker,
-    palette: &DesktopPalette,
-    on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
-    window: &mut Window,
-    cx: &mut App,
-) -> gpui::AnyElement {
-    let t = motion::animated_state_progress(format!("switch-{id}"), checked, window, cx);
-    let knob_x = motion::snap_device_px(t * 16.0, window.scale_factor());
-    let track_bg = motion::lerp_hsla(palette.bg_track_recess, palette.accent_solid, t);
-
-    div()
-        .id(id)
-        .test_support()
-        .a11y_toggle_button(id, a11y_label, checked)
-        .w(px(36.0))
-        .h(px(20.0))
-        .p(px(2.0))
-        .rounded(radius::FULL)
-        .bg(track_bg)
-        .flex()
-        .items_center()
-        .on_prepaint(move |bounds, _, _| {
-            tracker.set(id, bounds);
-        })
-        .on_click(move |_, w, cx| {
-            if interactive {
-                on_toggle(!checked, w, cx);
-            }
-        })
-        .child(
-            div()
-                .relative()
-                .left(px(knob_x))
-                .w(px(16.0))
-                .h(px(16.0))
-                .rounded(radius::FULL)
-                .bg(palette.bg_elevated)
-                .shadow(palette.craft_lift_shadows()),
-        )
-        .into_any_element()
-}
-
-/// Frameless light-chip option group (`e0ZoH` / `WqGVV`, `28px` height, `4px` gap, gliding active chip).
-#[allow(clippy::too_many_arguments)]
-fn render_trigger_mode_chips(
-    prefix: &'static str,
-    options: &[(&str, &str)],
-    current: &str,
-    interactive: bool,
-    kbd_active: bool,
-    tracker: KbdDynamicBoundsTracker,
-    palette: &DesktopPalette,
-    on_select: impl Fn(&str, &mut Window, &mut App) + 'static,
-    window: &mut Window,
-    cx: &mut App,
-) -> gpui::AnyElement {
-    let on_select = Rc::new(on_select);
-    let selected_idx = options.iter().position(|(v, _)| *v == current).unwrap_or(0);
-    let cache = window.use_keyed_state(
-        SharedString::from(format!("chip-bounds-{prefix}")),
-        cx,
-        |_, _| {
-            Rc::new(RefCell::new(SegBoundsCache {
-                container_left: 0.0,
-                items: vec![(0.0, 0.0); options.len()],
-            }))
-        },
-    );
-    let cache_rc = cache.read(cx).clone();
-    let snap = cache_rc.borrow().clone();
-    let (raw_left, raw_w) = snap.items.get(selected_idx).copied().unwrap_or((0.0, 0.0));
-    let has_measured = raw_w > 1.0;
-
-    let thumb_x = if has_measured {
-        motion::snap_device_px(
-            transition(
-                SharedString::from(format!("chip-thumb-x-{prefix}")),
-                (raw_left - snap.container_left).max(0.0),
-                Transition::new(motion::NORMAL).ease(motion::ease_in_out()),
-                window,
-                cx,
-            ),
-            window.scale_factor(),
-        )
-    } else {
-        0.0
-    };
-    let thumb_w = if has_measured {
-        motion::snap_device_px(
-            transition(
-                SharedString::from(format!("chip-thumb-w-{prefix}")),
-                raw_w,
-                Transition::new(motion::NORMAL).ease(motion::ease_in_out()),
-                window,
-                cx,
-            ),
-            window.scale_factor(),
-        )
-    } else {
-        0.0
-    };
-
-    let cache_container = Rc::clone(&cache_rc);
-    let mut group = div()
-        .id(SharedString::from(format!("chip-group-{prefix}")))
-        .relative()
-        .flex()
-        .items_center()
-        .gap(space::XS)
-        .on_prepaint(move |bounds: Bounds<Pixels>, window, _| {
-            let left = f32::from(bounds.origin.x);
-            let mut c = cache_container.borrow_mut();
-            if (c.container_left - left).abs() > 0.5 {
-                c.container_left = left;
-                window.refresh();
-            }
-        });
-
-    if has_measured && thumb_w > 1.0 {
-        group = group.child(
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(px(thumb_x))
-                .w(px(thumb_w))
-                .rounded(radius::CONTROL)
-                .bg(palette.bg_surface)
-                .border_1()
-                .border_color(palette.border_subtle),
-        );
-    }
-
-    for (idx, &(val, label)) in options.iter().enumerate() {
-        let selected = idx == selected_idx;
-        let cb = Rc::clone(&on_select);
-        let val_owned = val.to_owned();
-        let btn_id = SharedString::from(format!("{prefix}-{val}"));
-        let label_owned = label.to_owned();
-        let cache_item = Rc::clone(&cache_rc);
-        let tr_item = tracker.clone();
-        let key_item = btn_id.clone();
-        let fg = if !interactive {
-            palette.text_muted
-        } else if selected {
-            palette.text_primary
-        } else {
-            palette.text_secondary
-        };
-        let mut btn = apply_scale(
-            div(),
-            if selected {
-                scale::UI_MEDIUM
-            } else {
-                scale::UI
-            },
-        )
-        .id(btn_id.clone())
-        .test_support()
-        .a11y_tab(btn_id, label_owned, selected)
-        .relative()
-        .h(height::COMPACT)
-        .px(px(10.0))
-        .rounded(radius::CONTROL)
-        .border_1()
-        .border_color(if selected && !has_measured {
-            palette.border_subtle
-        } else {
-            gpui::transparent_black()
-        })
-        .bg(if selected && !has_measured {
-            palette.bg_surface
-        } else {
-            gpui::transparent_black()
-        })
-        .text_color(fg)
-        .flex()
-        .items_center()
-        .on_prepaint(move |bounds: Bounds<Pixels>, window, _| {
-            tr_item.set(key_item.clone(), bounds);
-            let left = f32::from(bounds.origin.x);
-            let width = f32::from(bounds.size.width);
-            let mut c = cache_item.borrow_mut();
-            let changed = c
-                .items
-                .get(idx)
-                .is_none_or(|&(l, w)| (l - left).abs() > 0.5 || (w - width).abs() > 0.5);
-            if changed {
-                if idx >= c.items.len() {
-                    c.items.resize(idx + 1, (0.0, 0.0));
-                }
-                c.items[idx] = (left, width);
-                window.refresh();
-            }
-        })
-        .on_click(move |_, w, cx| {
-            if interactive && !selected {
-                cb(&val_owned, w, cx);
-            }
-        })
-        .active(move |s| {
-            if interactive && !selected {
-                s.bg(palette.bg_active_press)
-            } else {
-                s
-            }
-        })
-        .child(cjk_inline_label(label));
-        if interactive && !kbd_active && !selected {
-            btn = btn.hover(move |s| s.bg(palette.bg_item_hover).text_color(palette.text_primary));
-        }
-        group = group.child(btn);
-    }
-    group.into_any_element()
 }
 
 #[cfg(test)]

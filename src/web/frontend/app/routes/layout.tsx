@@ -42,9 +42,8 @@ import { WorkspaceShellProvider } from "../shell/workspace-shell-context";
 
 /** 侧栏折叠偏好：1 = 收起，0 = 展开；无记录时按窗口宽度定初值。 */
 const SIDEBAR_KEY = "cst-ui-sidebar";
-/** 半屏（≤960px）对话页侧栏改为浮层盖在内容上；设置页在 761–960px 保持展开，≤760px 才切换浮层。 */
+/** 窄屏（≤960px）全站侧栏统一转为浮层抽屉，避免设置页与工作台断点冲突。 */
 const NARROW_QUERY = "(max-width: 960px)";
-const MOBILE_QUERY = "(max-width: 760px)";
 
 function useMediaQuery(query: string) {
 	const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
@@ -238,21 +237,11 @@ export default function WorkspaceLayout() {
 		if (!homeTransition) setSettledHome(home);
 	}, [home, homeTransition]);
 	const narrow = useMediaQuery(NARROW_QUERY);
-	const mobile = useMediaQuery(MOBILE_QUERY);
-	const userToggledSidebarRef = useRef(false);
 	const [collapsed, setCollapsed] = useState(() => {
 		const stored = localStorage.getItem(SIDEBAR_KEY);
 		if (stored) return stored === "1";
-		return window.matchMedia(settings ? MOBILE_QUERY : NARROW_QUERY).matches;
+		return window.matchMedia(NARROW_QUERY).matches;
 	});
-	const prevSettingsRef = useRef(settings);
-	useEffect(() => {
-		const wasSettings = prevSettingsRef.current;
-		prevSettingsRef.current = settings;
-		if (!wasSettings && settings && narrow && !mobile && !userToggledSidebarRef.current) {
-			setCollapsed(false);
-		}
-	}, [settings, narrow, mobile]);
 	const motion = useSidebarMotion(collapsed);
 	const captureMotion = motion.capture;
 	const changeCollapsed = useCallback(
@@ -260,14 +249,13 @@ export default function WorkspaceLayout() {
 			captureMotion();
 			setStartup(false);
 			if (persist) {
-				userToggledSidebarRef.current = true;
 				localStorage.setItem(SIDEBAR_KEY, value ? "1" : "0");
 			}
 			setCollapsed(value);
 		},
 		[captureMotion],
 	);
-	const overlayLayout = settings ? mobile : narrow;
+	const overlayLayout = narrow;
 	const overlay = overlayLayout && !collapsed;
 	return (
 		<SessionsProvider>

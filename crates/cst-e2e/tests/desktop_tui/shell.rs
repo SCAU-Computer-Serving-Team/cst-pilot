@@ -197,10 +197,10 @@ async fn session_sidebar_rename_tree_and_batch_selection(cx: &mut TestAppContext
         .await;
 
         app.press(cx, "ctrl-b");
-        app.click(cx, "topbar-session-more-btn");
-        app.wait_for_element(cx, "topbar-session-more-menu", UI)
+        app.click(cx, "session-header-more-btn");
+        app.wait_for_element(cx, "session-header-more-menu", UI)
             .await;
-        app.click(cx, "topbar-session-more-tree-btn");
+        app.click(cx, "session-header-tree-btn");
         app.wait_for_element(cx, "branch-tree-view", UI).await;
         app.click(cx, "tree-filter-dropdown-btn");
         app.wait_for_element(cx, "tree-filter-dropdown-menu", UI)

@@ -359,29 +359,6 @@ impl AppShell {
                     }
                     _ => {}
                 }
-            } else if self.topbar_session_more_open {
-                match crate::theme::kbd_focus::resolve_menu_nav_key(
-                    key,
-                    mods,
-                    false,
-                    self.topbar_session_more_idx,
-                    2,
-                    true,
-                ) {
-                    crate::theme::kbd_focus::KbdMenuStep::Move(next) => {
-                        self.topbar_session_more_idx = next;
-                        self.topbar_session_more_kbd_active = true;
-                        self.topbar_session_more_last_pointer = Some(window.mouse_position());
-                        cx.notify();
-                        return true;
-                    }
-                    crate::theme::kbd_focus::KbdMenuStep::Activate(idx) => {
-                        self.topbar_session_more_kbd_active = true;
-                        self.activate_topbar_session_more_item(idx, window, cx);
-                        return true;
-                    }
-                    _ => {}
-                }
             } else if self.sidebar_context_menu.is_some() {
                 let count = if self.sidebar_batch_mode { 2 } else { 4 };
                 match crate::theme::kbd_focus::resolve_menu_nav_key(
@@ -636,10 +613,6 @@ impl AppShell {
         }
         if self.account_menu_open {
             self.close_account_menu(window, cx);
-            return true;
-        }
-        if self.topbar_session_more_open {
-            self.close_topbar_session_more(window, cx);
             return true;
         }
         if self.recent_drawer_open {

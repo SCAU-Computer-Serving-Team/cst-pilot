@@ -557,7 +557,7 @@ pub fn render_context_quota_popover(
             .flex()
             .items_center()
             .justify_between()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .child(
                 apply_scale(div(), scale::UI)
                     .text_color(palette.text_secondary)
@@ -809,9 +809,9 @@ const PICKER_MAX_WIDTH: f32 = 320.0;
 const PICKER_ROW_HEIGHT: f32 = 32.0;
 const PICKER_BACK_HEIGHT: f32 = 28.0;
 const PICKER_ROW_GAP: f32 = 2.0;
-const PICKER_CARD_CHROME_H: f32 = 10.0; // space::XS (4px) * 2 + 1px border * 2
-const PICKER_CARD_CHROME_V: f32 = 10.0; // space::XS (4px) * 2 + 1px border * 2
-const PICKER_ROW_PADDING_H: f32 = 16.0; // space::SM (8px) * 2
+const PICKER_CARD_CHROME_H: f32 = 10.0; // space::TIGHT (4px) * 2 + 1px border * 2
+const PICKER_CARD_CHROME_V: f32 = 10.0; // space::TIGHT (4px) * 2 + 1px border * 2
+const PICKER_ROW_PADDING_H: f32 = 16.0; // space::INLINE (8px) * 2
 
 fn shape_text_width(
     text: &str,
@@ -1283,8 +1283,8 @@ pub fn render_model_picker_popover(
     let inner_h = (target_height - PICKER_CARD_CHROME_V).max(1.0);
     let mut page_body = div()
         .absolute()
-        .right(space::XS - slide_dx)
-        .bottom(space::XS)
+        .right(space::TIGHT - slide_dx)
+        .bottom(space::TIGHT)
         .opacity(slide_opacity)
         .w(px(inner_w))
         .h(px(inner_h))
@@ -1327,12 +1327,12 @@ pub fn render_model_picker_popover(
                 })
                 .relative()
                 .h(height::CONTROL)
-                .px(space::SM)
+                .px(space::INLINE)
                 .rounded(radius::CONTROL)
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     div()
                         .text_color(palette.text_primary)
@@ -1342,7 +1342,7 @@ pub fn render_model_picker_popover(
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::XS)
+                        .gap(space::TIGHT)
                         .min_w_0()
                         .child(
                             div()
@@ -1365,12 +1365,12 @@ pub fn render_model_picker_popover(
                 })
                 .relative()
                 .h(height::CONTROL)
-                .px(space::SM)
+                .px(space::INLINE)
                 .rounded(radius::CONTROL)
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     div()
                         .text_color(palette.text_primary)
@@ -1380,7 +1380,7 @@ pub fn render_model_picker_popover(
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::XS)
+                        .gap(space::TIGHT)
                         .child(
                             div()
                                 .text_color(palette.text_secondary)
@@ -1444,11 +1444,11 @@ pub fn render_model_picker_popover(
                 })
                 .relative()
                 .h(height::COMPACT)
-                .px(space::SM)
+                .px(space::INLINE)
                 .text_color(palette.text_secondary)
                 .flex()
                 .items_center()
-                .gap(space::XS)
+                .gap(space::TIGHT)
                 .child(Icon::new(IconName::ChevronLeft).size(px(13.0)))
                 .child(cjk_inline_label("返回"));
             page_body = page_body
@@ -1491,8 +1491,8 @@ pub fn render_model_picker_popover(
             if scoped_models.is_empty() {
                 scroll = scroll.child(
                     apply_scale(div(), scale::CAPTION)
-                        .px(space::SM)
-                        .py(space::SM)
+                        .px(space::INLINE)
+                        .py(space::INLINE)
                         .text_color(palette.text_muted)
                         .child("暂无已就绪模型"),
                 );
@@ -1518,7 +1518,7 @@ pub fn render_model_picker_popover(
                             SharedString::from(format!("model-option-{prov}-{mid}-exit"))
                         })
                         .h(height::CONTROL)
-                        .px(space::SM)
+                        .px(space::INLINE)
                         .rounded(radius::CONTROL)
                         .bg(if is_cur {
                             palette.bg_track_recess
@@ -1529,13 +1529,13 @@ pub fn render_model_picker_popover(
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .child(div().flex_1().min_w_0().truncate().child(label.clone()))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(space::XS)
+                                .gap(space::TIGHT)
                                 .flex_shrink_0()
                                 .child(
                                     apply_scale(div(), scale::CAPTION)
@@ -1584,11 +1584,11 @@ pub fn render_model_picker_popover(
                 })
                 .relative()
                 .h(height::COMPACT)
-                .px(space::SM)
+                .px(space::INLINE)
                 .text_color(palette.text_secondary)
                 .flex()
                 .items_center()
-                .gap(space::XS)
+                .gap(space::TIGHT)
                 .child(Icon::new(IconName::ChevronLeft).size(px(13.0)))
                 .child(cjk_inline_label("返回"));
             page_body = page_body
@@ -1650,7 +1650,7 @@ pub fn render_model_picker_popover(
                         ))
                     })
                     .h(height::CONTROL)
-                    .px(space::SM)
+                    .px(space::INLINE)
                     .rounded(radius::CONTROL)
                     .bg(if is_cur {
                         palette.bg_track_recess

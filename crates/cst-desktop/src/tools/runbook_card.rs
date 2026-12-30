@@ -9,8 +9,8 @@ use cst_client::tool_presenter::{
 };
 use cst_client::{KeyboardFocusStyleDto, RunbookExecutionDto};
 use gpui::{
-    BoxShadow, CursorStyle, FocusHandle, Hsla, KeyDownEvent, Modifiers, MouseMoveEvent,
-    PathBuilder, Point, Transformation, canvas, point, size,
+    CursorStyle, FocusHandle, Hsla, KeyDownEvent, Modifiers, MouseMoveEvent, PathBuilder, Point,
+    Transformation, canvas, point, size,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt as _;
@@ -885,17 +885,6 @@ pub fn render_runbook_card<V: 'static>(
     } else {
         palette.border_subtle
     };
-    let card_shadows = if deprecated {
-        vec![BoxShadow {
-            color: palette.shadow_panel_sm,
-            offset: point(px(0.0), px(1.0)),
-            blur_radius: px(2.0),
-            spread_radius: px(0.0),
-            inset: false,
-        }]
-    } else {
-        palette.craft_stack_shadows()
-    };
     let mut card = div()
         .id(SharedString::from(format!(
             "special-runbook-card-{}",
@@ -908,15 +897,14 @@ pub fn render_runbook_card<V: 'static>(
             card_title,
         )
         .w_full()
-        .p(space::LG)
+        .p(space::SECTION)
         .rounded(radius::SPECIAL)
         .border_1()
         .border_color(card_border)
         .bg(card_bg)
-        .shadow(card_shadows)
         .flex()
         .flex_col()
-        .gap(space::LG);
+        .gap(space::SECTION);
 
     if let Some(ref st) = kbd_state {
         let st_move = st.clone();
@@ -967,12 +955,12 @@ pub fn render_runbook_card<V: 'static>(
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::MD)
+                .gap(space::COMPONENT)
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .min_w_0()
                         .child(Icon::new(IconName::FileTerminal).size(px(18.0)).text_color(
                             if deprecated {
@@ -1003,7 +991,7 @@ pub fn render_runbook_card<V: 'static>(
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::XS)
+                        .gap(space::TIGHT)
                         .flex_shrink_0()
                         .child(if status_icon == IconName::LoaderCircle {
                             motion::animated_spinner(
@@ -1039,7 +1027,7 @@ pub fn render_runbook_card<V: 'static>(
             .flex()
             .items_center()
             .flex_wrap()
-            .gap(space::MD)
+            .gap(space::COMPONENT)
             .text_color(if deprecated {
                 palette.text_muted
             } else {
@@ -1058,7 +1046,7 @@ pub fn render_runbook_card<V: 'static>(
 
     // 3. Command entries (`ngV3U`)
     if !props.commands.is_empty() {
-        let mut cmd_col = div().w_full().flex().flex_col().gap(space::MD);
+        let mut cmd_col = div().w_full().flex().flex_col().gap(space::COMPONENT);
         for (idx, item) in props.commands.iter().enumerate() {
             let default_step = RunbookStepUi::default();
             let step_ui = props.step_states.get(idx).unwrap_or(&default_step);
@@ -1139,7 +1127,11 @@ pub fn render_runbook_card<V: 'static>(
 
             // Build right 32x32 pure-icon actions (`AxUEZ`), omitted in export mode.
             // Deprecated cards remove all run/confirm/stop buttons and retain only copy.
-            let mut action_row = div().flex().items_center().gap(space::XS).flex_shrink_0();
+            let mut action_row = div()
+                .flex()
+                .items_center()
+                .gap(space::TIGHT)
+                .flex_shrink_0();
 
             if !props.export_mode {
                 let left_bounds_key = SharedString::from(format!("left-{idx}"));
@@ -1462,13 +1454,13 @@ pub fn render_runbook_card<V: 'static>(
                 .relative()
                 .w_full()
                 .min_h(height::FIELD)
-                .pl(space::MD)
+                .pl(space::COMPONENT)
                 .pr(if props.export_mode {
-                    space::MD
+                    space::COMPONENT
                 } else {
-                    space::XS
+                    space::TIGHT
                 })
-                .py(space::XS)
+                .py(space::TIGHT)
                 .rounded(radius::CONTROL)
                 .border_1()
                 .border_color(current_border)
@@ -1476,7 +1468,7 @@ pub fn render_runbook_card<V: 'static>(
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     apply_scale(div(), scale::CAPTION)
                         .flex_1()
@@ -1512,14 +1504,14 @@ pub fn render_runbook_card<V: 'static>(
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(space::XS)
+                .gap(space::TIGHT)
                 .child(
                     div()
                         .min_h(height::INLINE)
                         .flex()
                         .items_start()
                         .justify_between()
-                        .gap(space::MD)
+                        .gap(space::COMPONENT)
                         .child(
                             apply_scale(div(), scale::UI_MEDIUM)
                                 .flex_1()
@@ -1589,7 +1581,7 @@ pub fn render_runbook_card<V: 'static>(
                             .pt(px(2.0))
                             .flex()
                             .items_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .child(
                                 Icon::new(IconName::CircleQuestionMark)
                                     .size(px(14.0))
@@ -1704,7 +1696,7 @@ pub fn render_runbook_card<V: 'static>(
                 .min_w_0()
                 .flex()
                 .items_center()
-                .gap(space::XS)
+                .gap(space::TIGHT)
                 .text_color(palette.text_muted)
                 .child(
                     Icon::new(IconName::Archive)
@@ -1765,7 +1757,7 @@ pub fn render_runbook_card<V: 'static>(
             .cursor(CursorStyle::PointingHand)
             .flex()
             .items_center()
-            .gap(space::XS)
+            .gap(space::TIGHT)
             .text_color(palette.accent_ink)
             .hover(|s| s.text_color(palette.accent_hover))
             .on_click(move |_, w, cx| {
@@ -1850,7 +1842,7 @@ pub fn render_runbook_card<V: 'static>(
             .h(height::INLINE)
             .flex()
             .items_center()
-            .gap(space::XS)
+            .gap(space::TIGHT)
             .text_color(palette.accent_ink)
             .hover(|s| s.text_color(palette.accent_hover))
             .on_click(move |_, w, cx| {
@@ -2091,7 +2083,7 @@ fn render_step_execution_block<V: 'static>(
 
     // Header row stays visually invariant (`24px` height, `14px` icon, `12px` caption) across collapse/expand.
     let build_details_body = |interactive: bool, window: &mut Window, cx: &mut Context<V>| {
-        let mut body_col = div().w_full().flex().flex_col().gap(space::SM);
+        let mut body_col = div().w_full().flex().flex_col().gap(space::INLINE);
 
         // Scalar key-value fields (56px fixed key column); omit completely while running non-blocked
         let time_display = exec
@@ -2111,7 +2103,7 @@ fn render_step_execution_block<V: 'static>(
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(space::XS)
+                    .gap(space::TIGHT)
                     .child(scalar_row(
                         "状态",
                         "已拦截（未执行）".to_owned(),
@@ -2130,7 +2122,7 @@ fn render_step_execution_block<V: 'static>(
                     )),
             );
         } else if !is_running {
-            let mut fields_col = div().w_full().flex().flex_col().gap(space::XS);
+            let mut fields_col = div().w_full().flex().flex_col().gap(space::TIGHT);
             if let Some(code) = exec.and_then(|e| e.exit_code) {
                 let code_color = if deprecated {
                     palette.text_secondary
@@ -2244,7 +2236,7 @@ fn render_step_execution_block<V: 'static>(
                     .w_full()
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         Icon::new(IconName::Info)
                             .size(px(14.0))
@@ -2306,7 +2298,7 @@ fn render_step_execution_block<V: 'static>(
     let mut header_right = div()
         .flex()
         .items_center()
-        .gap(space::SM)
+        .gap(space::INLINE)
         .flex_shrink_0()
         .child(
             apply_scale(div(), scale::CAPTION)
@@ -2334,7 +2326,7 @@ fn render_step_execution_block<V: 'static>(
         .flex()
         .items_center()
         .justify_between()
-        .gap(space::SM);
+        .gap(space::INLINE);
     if !export_mode {
         header_row = header_row.a11y_toggle_button(toggle_id, header_title.clone(), expanded);
         if let Some(kbd) = toggle_kbd {
@@ -2375,7 +2367,7 @@ fn render_step_execution_block<V: 'static>(
                 div()
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .min_w_0()
                     .child(left_icon_el)
                     .child(
@@ -2395,7 +2387,7 @@ fn render_step_execution_block<V: 'static>(
         .min_w_0()
         .flex()
         .flex_col()
-        .gap(space::SM)
+        .gap(space::INLINE)
         .child(
             header_row
                 .child(
@@ -2415,7 +2407,7 @@ fn render_step_execution_block<V: 'static>(
         .w_full()
         .flex()
         .items_stretch()
-        .gap(space::SM)
+        .gap(space::INLINE)
         .child(
             div()
                 .w(px(14.0))
@@ -2425,7 +2417,7 @@ fn render_step_execution_block<V: 'static>(
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(space::XS)
+                .gap(space::TIGHT)
                 .child(left_icon_el)
                 .child(
                     div()
@@ -2450,7 +2442,7 @@ fn scalar_row(
         .min_h(px(20.0))
         .flex()
         .items_center()
-        .gap(space::MD)
+        .gap(space::COMPONENT)
         .child(
             apply_scale(div(), scale::CAPTION)
                 .w(px(56.0))

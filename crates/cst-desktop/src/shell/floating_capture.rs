@@ -1908,7 +1908,7 @@ impl AppShell {
             })
             .bg(palette.bg_elevated)
             .shadow(if is_dragging {
-                palette.flat_popover_shadows()
+                palette.craft_stack_shadows()
             } else {
                 motion::scale_shadows(palette.craft_lift_shadows(), presence * presence)
             })

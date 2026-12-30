@@ -269,13 +269,7 @@ impl WorkbenchView {
     }
 
     pub fn set_sidebar_collapsed(&mut self, collapsed: bool) {
-        if self.sidebar_collapsed != collapsed {
-            self.sidebar_collapsed = collapsed;
-            if collapsed {
-                self.header_menu_open = false;
-                self.header_menu_prior_focus = None;
-            }
-        }
+        self.sidebar_collapsed = collapsed;
     }
 
     pub fn sync_route_and_sky(
@@ -826,13 +820,13 @@ impl Render for WorkbenchView {
                 .w_full()
                 .h(height::HEADER)
                 .pl(space::GROUP)
-                .pr(space::LG)
+                .pr(space::SECTION)
                 .border_b_1()
                 .border_color(palette.border_subtle)
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::MD)
+                .gap(space::COMPONENT)
                 .child(
                     div()
                         .relative()
@@ -840,7 +834,7 @@ impl Render for WorkbenchView {
                         .opacity(title_op)
                         .flex()
                         .items_center()
-                        .gap(space::MD)
+                        .gap(space::COMPONENT)
                         .min_w_0()
                         .max_w(px(880.0))
                         .child(
@@ -907,7 +901,7 @@ impl Render for WorkbenchView {
                 .size_full()
                 .flex()
                 .flex_col()
-                .children((!self.sidebar_collapsed).then_some(session_header))
+                .child(session_header)
                 .child(
                     div()
                         .relative()
@@ -926,7 +920,7 @@ impl Render for WorkbenchView {
                     div()
                         .w_full()
                         .px(space::GROUP)
-                        .pb(space::MD)
+                        .pb(space::COMPONENT)
                         .flex()
                         .justify_center()
                         .on_prepaint(move |bounds, _, _| {
@@ -945,7 +939,7 @@ impl Render for WorkbenchView {
                         )
                 });
 
-            let header_menu_open = self.header_menu_open && !self.sidebar_collapsed;
+            let header_menu_open = self.header_menu_open;
             let header_menu_p = motion::surface_presence(
                 "session-header-more-presence",
                 header_menu_open,
@@ -970,7 +964,7 @@ impl Render for WorkbenchView {
                     scale_factor,
                 )
                 .w(px(200.0))
-                .p(space::XS)
+                .p(space::TIGHT)
                 .rounded(radius::ROW)
                 .border_1()
                 .border_color(palette.border_hairline)
@@ -994,11 +988,11 @@ impl Render for WorkbenchView {
                     })
                     .relative()
                     .h(height::CONTROL)
-                    .px(space::SM)
+                    .px(space::INLINE)
                     .rounded(radius::CONTROL)
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .text_color(palette.text_primary)
                     .child(
                         Icon::new(IconName::GitBranch)
@@ -1014,11 +1008,11 @@ impl Render for WorkbenchView {
                     })
                     .relative()
                     .h(height::CONTROL)
-                    .px(space::SM)
+                    .px(space::INLINE)
                     .rounded(radius::CONTROL)
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .text_color(palette.text_primary)
                     .child(
                         Icon::new(IconName::FileDown)
@@ -1034,12 +1028,12 @@ impl Render for WorkbenchView {
                     })
                     .relative()
                     .h(height::CONTROL)
-                    .px(space::SM)
+                    .px(space::INLINE)
                     .rounded(radius::CONTROL)
                     .opacity(0.45)
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .text_color(palette.text_secondary)
                     .child(
                         Icon::new(IconName::ExternalLink)
@@ -1092,7 +1086,7 @@ impl Render for WorkbenchView {
                             .relative()
                             .w_full()
                             .py(space::MICRO)
-                            .px(space::XS)
+                            .px(space::TIGHT)
                             .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
                     )
                     .child(if header_menu_open {
@@ -1133,7 +1127,7 @@ impl Render for WorkbenchView {
                     div()
                         .absolute()
                         .top(px(40.0))
-                        .right(space::LG)
+                        .right(space::SECTION)
                         .child(menu_el),
                 );
             }
@@ -1220,7 +1214,7 @@ impl Render for WorkbenchView {
                         .relative()
                         .size_full()
                         .px(space::GROUP)
-                        .pb(space::SM)
+                        .pb(space::INLINE)
                         .flex()
                         .flex_col()
                         .items_center()
@@ -1315,9 +1309,9 @@ impl Render for WorkbenchView {
                                                 .test_support()
                                                 .relative()
                                                 .w_full()
-                                                .mt(space::SM)
-                                                .px(space::MD)
-                                                .py(space::SM)
+                                                .mt(space::INLINE)
+                                                .px(space::COMPONENT)
+                                                .py(space::INLINE)
                                                 .rounded(radius::ROW)
                                                 .border_1()
                                                 .border_color(palette.border_subtle)
@@ -1325,12 +1319,12 @@ impl Render for WorkbenchView {
                                                 .flex()
                                                 .items_center()
                                                 .justify_between()
-                                                .gap(space::SM)
+                                                .gap(space::INLINE)
                                                 .child(
                                                     div()
                                                         .flex()
                                                         .items_center()
-                                                        .gap(space::SM)
+                                                        .gap(space::INLINE)
                                                         .min_w_0()
                                                         .flex_1()
                                                         .child(
@@ -1359,14 +1353,14 @@ impl Render for WorkbenchView {
                                                     div()
                                                         .flex()
                                                         .items_center()
-                                                        .gap(space::XS)
+                                                        .gap(space::TIGHT)
                                                         .flex_shrink_0()
                                                         .child(
                                                             apply_scale(div(), scale::CAPTION_MEDIUM)
                                                                 .id("home-outbox-primary-btn")
                                                                 .test_support()
                                                                 .h(height::INLINE)
-                                                                .px(space::SM)
+                                                                .px(space::INLINE)
                                                                 .rounded(radius::CONTROL)
                                                                 .border_1()
                                                                 .border_color(palette.border_strong)
@@ -1421,7 +1415,7 @@ impl Render for WorkbenchView {
                                                                     .id("home-outbox-edit-btn")
                                                                     .test_support()
                                                                     .h(height::INLINE)
-                                                                    .px(space::SM)
+                                                                    .px(space::INLINE)
                                                                     .rounded(radius::CONTROL)
                                                                     .border_1()
                                                                     .border_color(palette.border_strong)
@@ -1453,7 +1447,7 @@ impl Render for WorkbenchView {
                                                                 .id("home-outbox-remove-btn")
                                                                 .test_support()
                                                                 .h(height::INLINE)
-                                                                .px(space::SM)
+                                                                .px(space::INLINE)
                                                                 .rounded(radius::CONTROL)
                                                                 .border_1()
                                                                 .border_color(palette.border_strong)
@@ -1604,14 +1598,14 @@ impl Render for WorkbenchView {
             .p(space::GROUP)
             .flex()
             .flex_col()
-            .gap(space::LG)
+            .gap(space::SECTION)
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .relative()
                     .flex()
                     .flex_col()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         apply_scale(div(), scale::BODY_SEMIBOLD)
                             .text_color(palette.text_primary)
@@ -1629,7 +1623,7 @@ impl Render for WorkbenchView {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         apply_scale(div(), scale::UI_MEDIUM)
                             .id("overwrite-draft-keep-btn")
@@ -1638,7 +1632,7 @@ impl Render for WorkbenchView {
                             .track_focus(&self.edit_confirm_keep_focus)
                             .tab_index(0)
                             .h(height::CONTROL)
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .border_1()
                             .border_color(palette.border_strong)
@@ -1663,7 +1657,7 @@ impl Render for WorkbenchView {
                             .track_focus(&self.edit_confirm_overwrite_focus)
                             .tab_index(0)
                             .h(height::CONTROL)
-                            .px(space::LG)
+                            .px(space::SECTION)
                             .rounded(radius::CONTROL)
                             .bg(palette.accent_solid)
                             .text_color(palette.text_on_accent)
@@ -1725,13 +1719,13 @@ impl Render for WorkbenchView {
             .p(space::GROUP)
             .flex()
             .flex_col()
-            .gap(space::LG)
+            .gap(space::SECTION)
             .child(
                 div()
                     .relative()
                     .flex()
                     .flex_col()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         apply_scale(div(), scale::BODY_SEMIBOLD)
                             .text_color(palette.text_primary)
@@ -1749,11 +1743,11 @@ impl Render for WorkbenchView {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         apply_scale(div(), scale::UI_MEDIUM)
                             .h(height::CONTROL)
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .border_1()
                             .border_color(palette.border_strong)
@@ -1767,7 +1761,7 @@ impl Render for WorkbenchView {
                     .child(
                         apply_scale(div(), scale::UI_MEDIUM)
                             .h(height::CONTROL)
-                            .px(space::LG)
+                            .px(space::SECTION)
                             .rounded(radius::CONTROL)
                             .bg(palette.accent_solid)
                             .text_color(palette.text_on_accent)

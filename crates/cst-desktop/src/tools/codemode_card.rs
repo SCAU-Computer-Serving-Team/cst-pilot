@@ -404,7 +404,7 @@ pub fn render_codemode_card<V: 'static>(
         .w_full()
         .flex()
         .flex_col()
-        .gap(space::LG)
+        .gap(space::SECTION)
         // 1. `28px` Header (`UEf7g`): `18px` CodeXml + title | right status icon + RunningLight label
         .child(
             div()
@@ -412,12 +412,12 @@ pub fn render_codemode_card<V: 'static>(
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::MD)
+                .gap(space::COMPONENT)
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .min_w_0()
                         .child(
                             Icon::new(IconName::CodeXml)
@@ -435,7 +435,7 @@ pub fn render_codemode_card<V: 'static>(
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::XS)
+                        .gap(space::TIGHT)
                         .flex_shrink_0()
                         .child(if status_icon == IconName::LoaderCircle {
                             motion::animated_spinner(
@@ -634,7 +634,7 @@ pub fn render_codemode_card<V: 'static>(
             .w_full()
             .flex_shrink_0()
             .px(px(14.0))
-            .py(space::SM)
+            .py(space::INLINE)
             .on_prepaint(move |bounds, window, cx| {
                 let h = f32::from(bounds.size.height);
                 if (measure_handle.read(cx).natural_height - h).abs() > 0.5 {
@@ -683,8 +683,8 @@ pub fn render_codemode_card<V: 'static>(
             let copied = is_copied_fn(copy_id.as_ref());
             let mut copy_wrap = div()
                 .absolute()
-                .top(space::SM)
-                .right(space::SM)
+                .top(space::INLINE)
+                .right(space::INLINE)
                 .opacity(0.01 + 0.99 * copy_vis);
             if props.source_expanded {
                 copy_wrap = copy_wrap.child(render_cm_copy_button(
@@ -768,7 +768,7 @@ pub fn render_codemode_card<V: 'static>(
     //    collapse with `2px` guide rail + one-shot live row entrance)
     let mut claimed_images: HashSet<usize> = HashSet::new();
     if !props.calls.is_empty() {
-        let mut call_list = div().w_full().flex().flex_col().gap(space::XS);
+        let mut call_list = div().w_full().flex().flex_col().gap(space::TIGHT);
         for item in props.calls {
             for &img_idx in &item.image_indices {
                 claimed_images.insert(img_idx);
@@ -881,12 +881,12 @@ pub fn render_codemode_card<V: 'static>(
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::MD)
+                .gap(space::COMPONENT)
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .flex_1()
                         .min_w_0()
                         .child(
@@ -925,7 +925,7 @@ pub fn render_codemode_card<V: 'static>(
                     let mut right = div()
                         .flex()
                         .items_center()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .flex_shrink_0()
                         .child(dur_el);
                     if can_expand {
@@ -992,11 +992,15 @@ pub fn render_codemode_card<V: 'static>(
                     window,
                     cx,
                     |interactive, window, cx| {
-                        let mut detail_stack =
-                            div().flex_1().min_w_0().flex().flex_col().gap(space::SM);
+                        let mut detail_stack = div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(space::INLINE);
 
                         if !resolved_imgs.is_empty() {
-                            let mut img_row = div().w_full().flex().flex_wrap().gap(space::SM);
+                            let mut img_row = div().w_full().flex().flex_wrap().gap(space::INLINE);
                             for (img_idx, img_arc) in &resolved_imgs {
                                 let thumb_id = SharedString::from(format!(
                                     "cm-thumb-{}-{}-{}",
@@ -1031,9 +1035,9 @@ pub fn render_codemode_card<V: 'static>(
                                 .text_color(palette_copy.text_secondary);
                             let mut detail_box = div()
                                 .w_full()
-                                .pl(space::MD)
-                                .pr(space::SM)
-                                .py(space::SM)
+                                .pl(space::COMPONENT)
+                                .pr(space::INLINE)
+                                .py(space::INLINE)
                                 .rounded(radius::CONTROL)
                                 .border_1()
                                 .border_color(palette_copy.border_subtle)
@@ -1041,7 +1045,7 @@ pub fn render_codemode_card<V: 'static>(
                                 .flex()
                                 .items_start()
                                 .justify_between()
-                                .gap(space::MD)
+                                .gap(space::COMPONENT)
                                 .child(if interactive {
                                     text_el.cursor_text().child(selectable_tool_text(
                                         format!("cm-detail-txt-{}-{}", call_id_owned, item_id),
@@ -1077,11 +1081,11 @@ pub fn render_codemode_card<V: 'static>(
                         // `2px` `$border-subtle` vertical guide rail centered directly under the `14px` status icon
                         div()
                             .w_full()
-                            .pt(space::XS)
-                            .pb(space::SM)
+                            .pt(space::TIGHT)
+                            .pb(space::INLINE)
                             .flex()
                             .items_stretch()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .child(
                                 div()
                                     .w(px(14.0))
@@ -1154,7 +1158,7 @@ pub fn render_codemode_card<V: 'static>(
         .filter_map(|(idx, opt)| opt.as_ref().map(|arc| (idx, Arc::clone(arc))))
         .collect();
     if !orphan_imgs.is_empty() {
-        let mut img_row = div().w_full().flex().flex_wrap().gap(space::SM);
+        let mut img_row = div().w_full().flex().flex_wrap().gap(space::INLINE);
         for (img_idx, img_arc) in orphan_imgs {
             let thumb_id =
                 SharedString::from(format!("cm-orphan-thumb-{}-{}", props.call_id, img_idx));
@@ -1206,7 +1210,7 @@ pub fn render_codemode_card<V: 'static>(
                     .max_h(px(280.0))
                     .overflow_y_scroll()
                     .track_scroll(&out_scroll)
-                    .px(space::MD)
+                    .px(space::COMPONENT)
                     .py(px(10.0))
                     .rounded(radius::CONTROL)
                     .border_1()
@@ -1215,7 +1219,7 @@ pub fn render_codemode_card<V: 'static>(
                     .flex()
                     .items_start()
                     .justify_between()
-                    .gap(space::MD)
+                    .gap(space::COMPONENT)
                     .child(if interactive {
                         text_el.cursor_text().child(selectable_tool_text(
                             format!("cm-out-txt-{call_id_owned}"),
@@ -1245,7 +1249,7 @@ pub fn render_codemode_card<V: 'static>(
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(space::XS)
+                    .gap(space::TIGHT)
                     .child(
                         apply_scale(div(), scale::CAPTION)
                             .text_color(palette_copy.text_muted)
@@ -1318,7 +1322,11 @@ pub fn render_codemode_card<V: 'static>(
         }
     }
 
-    let mut right_controls = div().flex().items_center().gap(space::SM).flex_shrink_0();
+    let mut right_controls = div()
+        .flex()
+        .items_center()
+        .gap(space::INLINE)
+        .flex_shrink_0();
     if !props.code.is_empty() || has_return_output {
         let toggle_id = SharedString::from(format!("cm-src-toggle-{}", props.call_id));
         let (toggle_pressed, toggle_ps) = motion::icon_press_state(toggle_id.as_ref(), window, cx);
@@ -1356,12 +1364,12 @@ pub fn render_codemode_card<V: 'static>(
                     props.source_expanded,
                 )
                 .h(height::INLINE)
-                .px(space::XS)
+                .px(space::TIGHT)
                 .rounded(radius::CONTROL)
                 .bg(toggle_bg)
                 .flex()
                 .items_center()
-                .gap(space::XS)
+                .gap(space::TIGHT)
                 .text_color(toggle_fg)
                 .on_hover(move |active, w, cx| {
                     if *active {
@@ -1383,7 +1391,7 @@ pub fn render_codemode_card<V: 'static>(
                 .child(motion::animated_chevron(
                     format!("cm-src-chev-{}", props.group_key),
                     props.source_expanded,
-                    true,
+                    false,
                     px(12.0),
                     toggle_fg,
                     window,
@@ -1445,7 +1453,7 @@ pub fn render_codemode_card<V: 'static>(
         .overflow_hidden()
         .flex()
         .items_center()
-        .gap(space::TIGHT);
+        .gap(space::DETAIL);
     if !meta_text.is_empty() {
         footer_meta_el = footer_meta_el
             .child(
@@ -1477,26 +1485,25 @@ pub fn render_codemode_card<V: 'static>(
             card_title,
         )
         .w_full()
-        .p(space::LG)
+        .p(space::SECTION)
         .rounded(radius::SPECIAL)
         .border_1()
         .border_color(palette.border_subtle)
         .bg(palette.bg_special)
-        .shadow(palette.craft_stack_shadows())
         .flex()
         .flex_col()
-        .gap(space::LG)
+        .gap(space::SECTION)
         .child(body_el)
         .child(
             div()
                 .w_full()
-                .pt(space::MD)
+                .pt(space::COMPONENT)
                 .border_t_1()
                 .border_color(palette.border_subtle)
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::MD)
+                .gap(space::COMPONENT)
                 .child(footer_meta_el)
                 .child(right_controls),
         )

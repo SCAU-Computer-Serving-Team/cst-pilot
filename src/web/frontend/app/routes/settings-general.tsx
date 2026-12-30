@@ -335,7 +335,11 @@ export default function GeneralSettings() {
 						<div className="settings-row-copy">
 							<span>自动命名模型</span>
 						</div>
-						<div className="settings-autonaming-dropdown" ref={autoNamingDropdownRef}>
+						<div
+							className="settings-autonaming-dropdown"
+							ref={autoNamingDropdownRef}
+							data-open={autoNamingOpen || autoNamingPresence.mounted ? "true" : undefined}
+						>
 							<button
 								ref={autoNamingTriggerRef}
 								type="button"

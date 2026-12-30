@@ -299,7 +299,7 @@ pub fn render_bitlocker_card<V: 'static>(
     let right_status = div()
         .flex()
         .items_center()
-        .gap(space::XS)
+        .gap(space::TIGHT)
         .flex_shrink_0()
         .child(if status_icon == IconName::LoaderCircle {
             motion::animated_spinner(
@@ -364,27 +364,26 @@ pub fn render_bitlocker_card<V: 'static>(
             header_title.clone(),
         )
         .w_full()
-        .p(space::LG)
+        .p(space::SECTION)
         .rounded(radius::SPECIAL)
         .border_1()
         .border_color(palette.border_subtle)
         .bg(palette.bg_special)
-        .shadow(palette.craft_stack_shadows())
         .flex()
         .flex_col()
-        .gap(space::LG)
+        .gap(space::SECTION)
         .child(
             div()
                 .h(height::COMPACT)
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::MD)
+                .gap(space::COMPONENT)
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .min_w_0()
                         .child(
                             Icon::new(header_icon)
@@ -436,12 +435,12 @@ pub fn render_bitlocker_card<V: 'static>(
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(space::MD)
+                        .gap(space::COMPONENT)
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(space::MD)
+                                .gap(space::COMPONENT)
                                 .min_w_0()
                                 .child(
                                     apply_scale(div(), scale::CAPTION)
@@ -513,12 +512,12 @@ pub fn render_bitlocker_card<V: 'static>(
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(space::MD)
+                        .gap(space::COMPONENT)
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(space::SM)
+                                .gap(space::INLINE)
                                 .opacity(if pending_expired { 0.45 } else { 1.0 })
                                 .child(
                                     apply_scale(div(), scale::UI_MEDIUM)
@@ -535,7 +534,7 @@ pub fn render_bitlocker_card<V: 'static>(
                                             "解锁",
                                         )
                                         .h(height::CONTROL)
-                                        .px(space::LG)
+                                        .px(space::SECTION)
                                         .rounded(radius::CONTROL)
                                         .bg(palette.accent_solid)
                                         .text_color(palette.text_on_accent)
@@ -573,7 +572,7 @@ pub fn render_bitlocker_card<V: 'static>(
                                             "取消",
                                         )
                                         .h(height::CONTROL)
-                                        .px(space::MD)
+                                        .px(space::COMPONENT)
                                         .rounded(radius::CONTROL)
                                         .border_1()
                                         .border_color(palette.border_strong)
@@ -621,7 +620,7 @@ pub fn render_bitlocker_card<V: 'static>(
                             .cursor(CursorStyle::PointingHand)
                             .flex()
                             .items_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .text_color(palette.text_secondary)
                             .hover(|s| s.text_color(palette.accent_ink))
                             .on_click(|_, _, _| {
@@ -684,7 +683,7 @@ pub fn render_bitlocker_card<V: 'static>(
                         .w_full()
                         .flex()
                         .flex_col()
-                        .gap(space::XS)
+                        .gap(space::TIGHT)
                         .child(
                             apply_scale(div(), scale::CAPTION)
                                 .text_color(palette.text_secondary)
@@ -720,12 +719,12 @@ pub fn render_bitlocker_card<V: 'static>(
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(space::MD)
+                    .gap(space::COMPONENT)
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .child(
                                 apply_scale(div(), scale::UI_MEDIUM)
                                     .id(SharedString::from(format!(
@@ -745,14 +744,24 @@ pub fn render_bitlocker_card<V: 'static>(
                                         },
                                     )
                                     .h(height::CONTROL)
-                                    .px(space::LG)
+                                    .px(space::SECTION)
                                     .rounded(radius::CONTROL)
-                                    .bg(palette.accent_solid)
+                                    .bg(if is_decrypt {
+                                        palette.status_danger_solid
+                                    } else {
+                                        palette.accent_solid
+                                    })
                                     .text_color(palette.text_on_accent)
                                     .opacity(if action_disabled { 0.45 } else { 1.0 })
                                     .flex()
                                     .items_center()
-                                    .hover(|s| s.bg(palette.accent_hover))
+                                    .hover(move |s| {
+                                        s.bg(if is_decrypt {
+                                            palette.status_danger_hover
+                                        } else {
+                                            palette.accent_hover
+                                        })
+                                    })
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         if pending_expired {
                                             return;
@@ -817,7 +826,7 @@ pub fn render_bitlocker_card<V: 'static>(
                                         "取消",
                                     )
                                     .h(height::CONTROL)
-                                    .px(space::MD)
+                                    .px(space::COMPONENT)
                                     .rounded(radius::CONTROL)
                                     .border_1()
                                     .border_color(palette.border_strong)
@@ -1024,7 +1033,7 @@ fn render_volume_rows(
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(space::MD)
+            .gap(space::COMPONENT)
             .child(
                 apply_scale(div(), scale::UI)
                     .cursor_text()
@@ -1083,7 +1092,7 @@ fn render_volume_rows(
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .child(metrics_row);
 
         if let Some(pct) = progress_pct {
@@ -1112,10 +1121,10 @@ fn render_volume_rows(
 
         let mut row = div()
             .w_full()
-            .py(space::SM)
+            .py(space::INLINE)
             .flex()
             .items_start()
-            .gap(space::LG)
+            .gap(space::SECTION)
             .child(
                 apply_scale(div(), scale::UI_MEDIUM)
                     .w(px(60.0))

@@ -1797,7 +1797,7 @@ impl LoginView {
                     .a11y_button(id, label)
                     .w_full()
                     .h(px(36.0))
-                    .px(space::MD)
+                    .px(space::COMPONENT)
                     .rounded(radius::CONTROL)
                     .border_1()
                     .border_color(palette.border_subtle)
@@ -1807,7 +1807,7 @@ impl LoginView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .hover(|s| s.bg(palette.bg_surface))
                     .child(
                         Icon::new(icon)
@@ -1821,13 +1821,13 @@ impl LoginView {
             .w_full()
             .flex()
             .flex_col()
-            .gap(space::LG)
+            .gap(space::SECTION)
             .child(
                 div()
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(space::TIGHT)
+                    .gap(space::DETAIL)
                     .child(
                         apply_scale(div(), scale::TITLE)
                             .text_color(palette.text_primary)
@@ -1845,7 +1845,7 @@ impl LoginView {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         apply_scale(div(), scale::UI_MEDIUM)
                             .id("login-entry-cstoa-qr-btn")
@@ -1853,7 +1853,7 @@ impl LoginView {
                             .a11y_button("login-entry-cstoa-qr-btn", "使用 CSTOA 扫码登录")
                             .w_full()
                             .h(px(36.0))
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .bg(palette.accent_solid)
                             .shadow(primary_action_shadow(palette))
@@ -1861,7 +1861,7 @@ impl LoginView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .hover(|s| s.bg(palette.accent_hover))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.navigate_from_entry(LoginMethodTab::CstoaQr, cx);
@@ -1902,7 +1902,7 @@ impl LoginView {
                     .h(px(18.0))
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(div().flex_1().h(px(1.0)).bg(palette.border_subtle))
                     .child(
                         apply_scale(div(), scale::CAPTION)
@@ -1916,7 +1916,7 @@ impl LoginView {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         entry_secondary_btn(
                             "login-goto-custom-gateway-btn",
@@ -1935,13 +1935,13 @@ impl LoginView {
                             .a11y_button("login-skip-to-home-btn", "跳过，直接进入主页")
                             .w_full()
                             .h(height::COMPACT)
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .text_color(palette.text_secondary)
                             .flex()
                             .items_center()
                             .justify_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .hover(|s| s.bg(palette.bg_item_hover).text_color(palette.text_primary))
                             .on_click(cx.listener(|_, _, _, cx| {
                                 cx.emit(LoginViewEvent::CredentialsSavedReturn);
@@ -2080,7 +2080,7 @@ impl LoginView {
                 .a11y_status("cstoa-qr-refresh-placeholder", placeholder_msg.clone())
                 .w(px(172.0))
                 .h(px(172.0))
-                .px(space::MD)
+                .px(space::COMPONENT)
                 .rounded(radius::ROW)
                 .border_1()
                 .border_color(palette.border_subtle)
@@ -2089,7 +2089,7 @@ impl LoginView {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     apply_scale(div(), scale::CAPTION)
                         .text_color(if self.qr_error.is_some() {
@@ -2126,7 +2126,7 @@ impl LoginView {
             .flex()
             .flex_col()
             .items_center()
-            .gap(space::LG)
+            .gap(space::SECTION)
             // `NOsAI > DpDFp`: centered title only, no subtitle
             .child(
                 apply_scale(div(), scale::TITLE)
@@ -2142,14 +2142,14 @@ impl LoginView {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(space::MD)
+                    .gap(space::COMPONENT)
                     .child(qr_box)
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .justify_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .child(
                                 div()
                                     .w(px(6.0))
@@ -2180,12 +2180,12 @@ impl LoginView {
                                     .test_support()
                                     .a11y_button("cstoa-qr-refresh-btn", "刷新二维码")
                                     .h(height::INLINE)
-                                    .px(space::XS)
+                                    .px(space::TIGHT)
                                     .rounded(radius::CONTROL)
                                     .text_color(palette.accent_ink)
                                     .flex()
                                     .items_center()
-                                    .gap(space::XS)
+                                    .gap(space::TIGHT)
                                     .hover(|s| s.bg(palette.bg_item_hover))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if !this.qr_loading {
@@ -2214,7 +2214,7 @@ impl LoginView {
                     .a11y_button("login-cstoa-switch-apikey-btn", "改用 CSTOA APIKEY")
                     .w_full()
                     .h(px(36.0))
-                    .px(space::MD)
+                    .px(space::COMPONENT)
                     .rounded(radius::CONTROL)
                     .border_1()
                     .border_color(palette.border_strong)
@@ -2224,7 +2224,7 @@ impl LoginView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .hover(|s| s.bg(palette.bg_surface))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.set_tab(LoginMethodTab::CstoaApiKey, cx);
@@ -2268,13 +2268,13 @@ impl LoginView {
             .w_full()
             .flex()
             .flex_col()
-            .gap(space::LG)
+            .gap(space::SECTION)
             .child(
                 div()
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(space::TIGHT)
+                    .gap(space::DETAIL)
                     .child(
                         apply_scale(div(), scale::TITLE)
                             .text_color(palette.text_primary)
@@ -2294,7 +2294,7 @@ impl LoginView {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(space::TIGHT)
+                    .gap(space::DETAIL)
                     .child(
                         apply_scale(div(), scale::CAPTION_MEDIUM)
                             .text_color(palette.text_primary)
@@ -2304,7 +2304,7 @@ impl LoginView {
                         div()
                             .w_full()
                             .h(px(36.0))
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .border_1()
                             .border_color(key_border)
@@ -2340,7 +2340,7 @@ impl LoginView {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         apply_scale(div(), scale::UI_MEDIUM)
                             .id("login-cstoa-apikey-save-btn")
@@ -2355,7 +2355,7 @@ impl LoginView {
                             )
                             .w_full()
                             .h(px(36.0))
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .bg(palette.accent_solid)
                             .shadow(primary_action_shadow(palette))
@@ -2380,7 +2380,7 @@ impl LoginView {
                             .a11y_button("login-cstoa-switch-qr-btn", "改用手机扫码登录")
                             .w_full()
                             .h(px(36.0))
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .border_1()
                             .border_color(palette.border_strong)
@@ -2390,7 +2390,7 @@ impl LoginView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .hover(|s| s.bg(palette.bg_surface))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.set_tab(LoginMethodTab::CstoaQr, cx);
@@ -2441,7 +2441,7 @@ impl LoginView {
                         .relative()
                         .flex_shrink_0()
                         .h(height::CONTROL)
-                        .px(space::SM)
+                        .px(space::INLINE)
                         .rounded(radius::CONTROL)
                         .bg(if active {
                             palette.bg_item_active
@@ -2452,7 +2452,7 @@ impl LoginView {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .child(div().min_w_0().truncate().child(opt_label.clone()))
                         .children(active.then(|| {
                             Icon::new(IconName::Check)
@@ -2517,7 +2517,7 @@ impl LoginView {
                     transparency_enabled,
                     scale_factor,
                 )
-                .p(space::XS)
+                .p(space::TIGHT)
                 .rounded(radius::ROW)
                 .border_1()
                 .border_color(palette.border_hairline);
@@ -2607,13 +2607,13 @@ impl LoginView {
             .w_full()
             .flex()
             .flex_col()
-            .gap(space::LG)
+            .gap(space::SECTION)
             .child(
                 div()
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(space::TIGHT)
+                    .gap(space::DETAIL)
                     .child(
                         apply_scale(div(), scale::TITLE)
                             .text_color(palette.text_primary)
@@ -2632,13 +2632,13 @@ impl LoginView {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(space::MD)
+                    .gap(space::COMPONENT)
                     .child(
                         div()
                             .w_full()
                             .flex()
                             .flex_col()
-                            .gap(space::TIGHT)
+                            .gap(space::DETAIL)
                             .child(
                                 apply_scale(div(), scale::CAPTION_MEDIUM)
                                     .text_color(palette.text_primary)
@@ -2666,7 +2666,7 @@ impl LoginView {
                                     }))
                                     .w_full()
                                     .h(px(36.0))
-                                    .px(space::MD)
+                                    .px(space::COMPONENT)
                                     .rounded(radius::CONTROL)
                                     .border_1()
                                     .border_color(palette.border_strong)
@@ -2679,7 +2679,7 @@ impl LoginView {
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .gap(space::SM)
+                                    .gap(space::INLINE)
                                     .hover(|s| s.bg(palette.bg_surface))
                                     .capture_any_mouse_down(
                                         crate::shell::keep_popover_open_on_mouse_down,
@@ -2714,7 +2714,7 @@ impl LoginView {
                             .a11y_button("login-oauth-open-url-btn", "在浏览器打开授权页面")
                             .w_full()
                             .h(px(36.0))
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .border_1()
                             .border_color(palette.border_strong)
@@ -2723,7 +2723,7 @@ impl LoginView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .when(!has_oauth_choices, |el| el.opacity(0.5))
                             .when(has_oauth_choices, |el| {
                                 el.hover(|s| s.bg(palette.bg_surface)).on_click(cx.listener(
@@ -2756,7 +2756,7 @@ impl LoginView {
                             .w_full()
                             .flex()
                             .flex_col()
-                            .gap(space::TIGHT)
+                            .gap(space::DETAIL)
                             .child(
                                 apply_scale(div(), scale::CAPTION_MEDIUM)
                                     .text_color(palette.text_primary)
@@ -2766,14 +2766,14 @@ impl LoginView {
                                 div()
                                     .w_full()
                                     .h(px(36.0))
-                                    .px(space::MD)
+                                    .px(space::COMPONENT)
                                     .rounded(radius::CONTROL)
                                     .border_1()
                                     .border_color(prompt_border)
                                     .bg(palette.bg_workspace)
                                     .flex()
                                     .items_center()
-                                    .gap(space::SM)
+                                    .gap(space::INLINE)
                                     .child(
                                         div().flex_1().min_w_0().child(
                                             Input::new(&self.oauth_prompt_input)
@@ -2836,7 +2836,7 @@ impl LoginView {
                     .a11y_button("login-oauth-prompt-submit-btn", "完成授权并登录")
                     .w_full()
                     .h(px(36.0))
-                    .px(space::MD)
+                    .px(space::COMPONENT)
                     .rounded(radius::CONTROL)
                     .bg(palette.accent_solid)
                     .shadow(primary_action_shadow(palette))
@@ -2893,7 +2893,7 @@ impl LoginView {
                     .relative()
                     .flex_shrink_0()
                     .h(height::CONTROL)
-                    .px(space::SM)
+                    .px(space::INLINE)
                     .rounded(radius::CONTROL)
                     .bg(if active {
                         palette.bg_item_active
@@ -2904,7 +2904,7 @@ impl LoginView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(div().min_w_0().truncate().child(opt_label.clone()))
                     .children(active.then(|| {
                         Icon::new(IconName::Check)
@@ -2969,7 +2969,7 @@ impl LoginView {
                 transparency_enabled,
                 scale_factor,
             )
-            .p(space::XS)
+            .p(space::TIGHT)
             .rounded(radius::ROW)
             .border_1()
             .border_color(palette.border_hairline);
@@ -3128,13 +3128,13 @@ impl LoginView {
             .w_full()
             .flex()
             .flex_col()
-            .gap(space::LG)
+            .gap(space::SECTION)
             .child(
                 div()
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(space::TIGHT)
+                    .gap(space::DETAIL)
                     .child(
                         apply_scale(div(), scale::TITLE)
                             .text_color(palette.text_primary)
@@ -3153,13 +3153,13 @@ impl LoginView {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(space::MD)
+                    .gap(space::COMPONENT)
                     .child(
                         div()
                             .w_full()
                             .flex()
                             .flex_col()
-                            .gap(space::TIGHT)
+                            .gap(space::DETAIL)
                             .child(
                                 apply_scale(div(), scale::CAPTION_MEDIUM)
                                     .text_color(palette.text_primary)
@@ -3187,7 +3187,7 @@ impl LoginView {
                                     }))
                                     .w_full()
                                     .h(px(36.0))
-                                    .px(space::MD)
+                                    .px(space::COMPONENT)
                                     .rounded(radius::CONTROL)
                                     .border_1()
                                     .border_color(palette.border_strong)
@@ -3200,7 +3200,7 @@ impl LoginView {
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .gap(space::SM)
+                                    .gap(space::INLINE)
                                     .hover(|s| s.bg(palette.bg_surface))
                                     .capture_any_mouse_down(
                                         crate::shell::keep_popover_open_on_mouse_down,
@@ -3233,7 +3233,7 @@ impl LoginView {
                             .w_full()
                             .flex()
                             .flex_col()
-                            .gap(space::TIGHT)
+                            .gap(space::DETAIL)
                             .child(
                                 apply_scale(div(), scale::CAPTION_MEDIUM)
                                     .text_color(palette.text_primary)
@@ -3243,7 +3243,7 @@ impl LoginView {
                                 div()
                                     .w_full()
                                     .h(px(36.0))
-                                    .px(space::MD)
+                                    .px(space::COMPONENT)
                                     .rounded(radius::CONTROL)
                                     .border_1()
                                     .border_color(account_border)
@@ -3269,7 +3269,7 @@ impl LoginView {
                             .w_full()
                             .flex()
                             .flex_col()
-                            .gap(space::TIGHT)
+                            .gap(space::DETAIL)
                             .child(
                                 apply_scale(div(), scale::CAPTION_MEDIUM)
                                     .text_color(palette.text_primary)
@@ -3279,7 +3279,7 @@ impl LoginView {
                                 div()
                                     .w_full()
                                     .h(px(36.0))
-                                    .px(space::MD)
+                                    .px(space::COMPONENT)
                                     .rounded(radius::CONTROL)
                                     .border_1()
                                     .border_color(gateway_border)
@@ -3305,7 +3305,7 @@ impl LoginView {
                             .w_full()
                             .flex()
                             .flex_col()
-                            .gap(space::TIGHT)
+                            .gap(space::DETAIL)
                             .child(
                                 apply_scale(div(), scale::CAPTION_MEDIUM)
                                     .text_color(palette.text_primary)
@@ -3315,7 +3315,7 @@ impl LoginView {
                                 div()
                                     .w_full()
                                     .h(px(36.0))
-                                    .px(space::MD)
+                                    .px(space::COMPONENT)
                                     .rounded(radius::CONTROL)
                                     .border_1()
                                     .border_color(apikey_border)
@@ -3356,7 +3356,7 @@ impl LoginView {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .child(
                                 apply_scale(div(), scale::CAPTION_MEDIUM)
                                     .text_color(palette.text_secondary)
@@ -3378,7 +3378,7 @@ impl LoginView {
                             .w_full()
                             .flex()
                             .flex_col()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .child(
                                 div()
                                     .id("login-apikey-override-url-row")
@@ -3392,7 +3392,7 @@ impl LoginView {
                                     .h(px(20.0))
                                     .flex()
                                     .items_center()
-                                    .gap(space::SM)
+                                    .gap(space::INLINE)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.override_base_url = !this.override_base_url;
                                         cx.notify();
@@ -3434,7 +3434,7 @@ impl LoginView {
                                     .w_full()
                                     .flex()
                                     .flex_col()
-                                    .gap(space::TIGHT)
+                                    .gap(space::DETAIL)
                                     .child(
                                         div()
                                             .w_full()
@@ -3454,7 +3454,7 @@ impl LoginView {
                                                         "login-baseurl-reset-btn",
                                                         "恢复默认",
                                                     )
-                                                    .px(space::XS)
+                                                    .px(space::TIGHT)
                                                     .rounded(radius::CONTROL)
                                                     .text_color(palette.accent_ink)
                                                     .hover(|s| s.bg(palette.bg_item_hover))
@@ -3478,7 +3478,7 @@ impl LoginView {
                                         div()
                                             .w_full()
                                             .h(px(36.0))
-                                            .px(space::MD)
+                                            .px(space::COMPONENT)
                                             .rounded(radius::CONTROL)
                                             .border_1()
                                             .border_color(baseurl_border)
@@ -3520,7 +3520,7 @@ impl LoginView {
                     )
                     .w_full()
                     .h(px(36.0))
-                    .px(space::MD)
+                    .px(space::COMPONENT)
                     .rounded(radius::CONTROL)
                     .bg(palette.accent_solid)
                     .shadow(primary_action_shadow(palette))
@@ -3565,7 +3565,7 @@ impl LoginView {
                     .relative()
                     .flex_shrink_0()
                     .h(height::CONTROL)
-                    .px(space::SM)
+                    .px(space::INLINE)
                     .rounded(radius::CONTROL)
                     .bg(if active {
                         palette.bg_item_active
@@ -3576,7 +3576,7 @@ impl LoginView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(div().min_w_0().truncate().child(opt_label.clone()))
                     .children(active.then(|| {
                         Icon::new(IconName::Check)
@@ -3641,7 +3641,7 @@ impl LoginView {
                 transparency_enabled,
                 scale_factor,
             )
-            .p(space::XS)
+            .p(space::TIGHT)
             .rounded(radius::ROW)
             .border_1()
             .border_color(palette.border_hairline);
@@ -3752,13 +3752,13 @@ impl LoginView {
             .w_full()
             .flex()
             .flex_col()
-            .gap(space::LG)
+            .gap(space::SECTION)
             .child(
                 div()
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(space::TIGHT)
+                    .gap(space::DETAIL)
                     .child(
                         apply_scale(div(), scale::TITLE)
                             .text_color(palette.text_primary)
@@ -3777,21 +3777,21 @@ impl LoginView {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(space::MD)
+                    .gap(space::COMPONENT)
                     // `WrZ06`: 2-col row (`116px` Service ID + flex Protocol dropdown)
                     .child(
                         div()
                             .w_full()
                             .flex()
                             .items_start()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .child(
                                 div()
                                     .w(px(116.0))
                                     .flex_shrink_0()
                                     .flex()
                                     .flex_col()
-                                    .gap(space::TIGHT)
+                                    .gap(space::DETAIL)
                                     .child(
                                         apply_scale(div(), scale::CAPTION_MEDIUM)
                                             .text_color(palette.text_primary)
@@ -3801,7 +3801,7 @@ impl LoginView {
                                         div()
                                             .w_full()
                                             .h(px(36.0))
-                                            .px(space::MD)
+                                            .px(space::COMPONENT)
                                             .rounded(radius::CONTROL)
                                             .border_1()
                                             .border_color(sid_border)
@@ -3834,7 +3834,7 @@ impl LoginView {
                                     .min_w_0()
                                     .flex()
                                     .flex_col()
-                                    .gap(space::TIGHT)
+                                    .gap(space::DETAIL)
                                     .child(
                                         apply_scale(div(), scale::CAPTION_MEDIUM)
                                             .text_color(palette.text_primary)
@@ -3863,7 +3863,7 @@ impl LoginView {
                                             ))
                                             .w_full()
                                             .h(px(36.0))
-                                            .px(space::MD)
+                                            .px(space::COMPONENT)
                                             .rounded(radius::CONTROL)
                                             .border_1()
                                             .border_color(palette.border_strong)
@@ -3876,7 +3876,7 @@ impl LoginView {
                                             .flex()
                                             .items_center()
                                             .justify_between()
-                                            .gap(space::SM)
+                                            .gap(space::INLINE)
                                             .hover(|s| s.bg(palette.bg_surface))
                                             .capture_any_mouse_down(
                                                 crate::shell::keep_popover_open_on_mouse_down,
@@ -3908,7 +3908,7 @@ impl LoginView {
                             .w_full()
                             .flex()
                             .flex_col()
-                            .gap(space::TIGHT)
+                            .gap(space::DETAIL)
                             .child(
                                 apply_scale(div(), scale::CAPTION_MEDIUM)
                                     .text_color(palette.text_primary)
@@ -3918,14 +3918,14 @@ impl LoginView {
                                 div()
                                     .w_full()
                                     .h(px(36.0))
-                                    .px(space::MD)
+                                    .px(space::COMPONENT)
                                     .rounded(radius::CONTROL)
                                     .border_1()
                                     .border_color(url_border)
                                     .bg(palette.bg_workspace)
                                     .flex()
                                     .items_center()
-                                    .gap(space::SM)
+                                    .gap(space::INLINE)
                                     .child(
                                         div()
                                             .flex_1()
@@ -3955,7 +3955,7 @@ impl LoginView {
                             .w_full()
                             .flex()
                             .flex_col()
-                            .gap(space::TIGHT)
+                            .gap(space::DETAIL)
                             .child(
                                 apply_scale(div(), scale::CAPTION_MEDIUM)
                                     .text_color(palette.text_primary)
@@ -3965,7 +3965,7 @@ impl LoginView {
                                 div()
                                     .w_full()
                                     .h(px(36.0))
-                                    .px(space::MD)
+                                    .px(space::COMPONENT)
                                     .rounded(radius::CONTROL)
                                     .border_1()
                                     .border_color(model_border)
@@ -3998,7 +3998,7 @@ impl LoginView {
                             .w_full()
                             .flex()
                             .flex_col()
-                            .gap(space::TIGHT)
+                            .gap(space::DETAIL)
                             .child(
                                 apply_scale(div(), scale::CAPTION_MEDIUM)
                                     .text_color(palette.text_primary)
@@ -4008,7 +4008,7 @@ impl LoginView {
                                 div()
                                     .w_full()
                                     .h(px(36.0))
-                                    .px(space::MD)
+                                    .px(space::COMPONENT)
                                     .rounded(radius::CONTROL)
                                     .border_1()
                                     .border_color(key_border)
@@ -4055,7 +4055,7 @@ impl LoginView {
                     )
                     .w_full()
                     .h(px(36.0))
-                    .px(space::MD)
+                    .px(space::COMPONENT)
                     .rounded(radius::CONTROL)
                     .bg(palette.accent_solid)
                     .shadow(primary_action_shadow(palette))
@@ -4186,7 +4186,7 @@ impl Render for LoginView {
             .items_center()
             .justify_center()
             .px(space::GROUP)
-            .pb(space::SM)
+            .pb(space::INLINE)
             .child(
                 div()
                     .id("login-viewport-300")

@@ -8,7 +8,7 @@ pub mod tools_tab;
 pub mod update_dialog;
 pub mod voice_tab;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -17,14 +17,15 @@ use cst_client::{
     ClientSnapshot, DefaultViewDto, DesktopSettingsPatchDto, KeyboardFocusStyleDto, ModelChoiceDto,
     ThemeModeDto, UpdateChannelDto, UpdatePhaseDto,
 };
-use gpui::{FocusHandle, KeyDownEvent, MouseMoveEvent, Pixels, Point, ScrollHandle, point};
+use gpui::{Bounds, FocusHandle, KeyDownEvent, MouseMoveEvent, Pixels, Point, ScrollHandle, point};
 use gpui_kit::assets::IconName;
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::component::input::Escape;
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, TestSupportExt, Window,
-    div, px,
+    App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    TestSupportExt, Window, div, px,
 };
 
 use crate::accessibility::A11yElementExt as _;
@@ -45,9 +46,258 @@ use crate::theme::kbd_focus::{
 };
 use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
 use crate::theme::{
-    DesktopThemeGlobal, apply_scale, cjk_inline_label, height, layout, motion,
-    render_subpage_header_xwjof, scale, space,
+    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, layout, motion,
+    radius, render_subpage_header_xwjof, scale, space,
 };
+
+/// Shared Apple-fluid pill Switch (`36×20`, `16×16` white knob, `240ms ease_in_out` thumb slide).
+/// Dark off-state uses `bg_item_active` (`#292936`) + `1px border_strong` (`#393948`) for clear contrast.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_switch(
+    id: &'static str,
+    a11y_label: &'static str,
+    checked: bool,
+    interactive: bool,
+    tracker: KbdDynamicBoundsTracker,
+    palette: &DesktopPalette,
+    on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::AnyElement {
+    let t = transition(
+        SharedString::from(format!("switch-t-{id}")),
+        if checked { 1.0_f32 } else { 0.0_f32 },
+        Transition::new(motion::NORMAL).ease(motion::ease_in_out()),
+        window,
+        cx,
+    )
+    .clamp(0.0, 1.0);
+    let (off_bg, off_border) = if palette.mode.is_dark() {
+        (palette.bg_item_active, palette.border_strong)
+    } else {
+        (palette.bg_track_recess, palette.border_subtle)
+    };
+    let track_bg = motion::lerp_hsla(off_bg, palette.accent_solid, t);
+    let track_border = motion::lerp_hsla(off_border, palette.accent_solid, t);
+    let knob_x = motion::snap_device_px(16.0 * t, window.scale_factor());
+
+    let mut sw = div()
+        .id(id)
+        .test_support()
+        .a11y_toggle_button(id, a11y_label, checked)
+        .relative()
+        .w(px(36.0))
+        .h(px(20.0))
+        .p(px(1.0))
+        .rounded(radius::FULL)
+        .bg(track_bg)
+        .border_1()
+        .border_color(track_border)
+        .flex()
+        .items_center()
+        .on_prepaint(move |bounds, _, _| {
+            tracker.set(id, bounds);
+        })
+        .on_click(move |_, w, cx| {
+            if interactive {
+                on_toggle(!checked, w, cx);
+            }
+        })
+        .child(
+            div()
+                .relative()
+                .left(px(knob_x))
+                .w(px(16.0))
+                .h(px(16.0))
+                .rounded(radius::FULL)
+                .bg(palette.text_on_accent)
+                .shadow(palette.craft_lift_shadows()),
+        );
+    if !interactive {
+        sw = sw.opacity(0.45);
+    }
+    sw.into_any_element()
+}
+
+#[derive(Clone, Default)]
+struct LightChipBoundsCache {
+    container_left: f32,
+    items: Vec<(f32, f32)>,
+}
+
+/// Shared frameless `28px` light-chip option group (`e0ZoH` / `WqGVV`, `4px` gap, gliding active chip).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_light_chip_group(
+    prefix: &'static str,
+    options: &[(&str, &str)],
+    current: &str,
+    interactive: bool,
+    kbd_active: bool,
+    tracker: KbdDynamicBoundsTracker,
+    palette: &DesktopPalette,
+    on_select: impl Fn(&str, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::AnyElement {
+    let on_select = Rc::new(on_select);
+    let selected_idx = options.iter().position(|(v, _)| *v == current).unwrap_or(0);
+    let cache = window.use_keyed_state(
+        SharedString::from(format!("chip-bounds-{prefix}")),
+        cx,
+        |_, _| {
+            Rc::new(RefCell::new(LightChipBoundsCache {
+                container_left: 0.0,
+                items: vec![(0.0, 0.0); options.len()],
+            }))
+        },
+    );
+    let cache_rc = cache.read(cx).clone();
+    let snap = cache_rc.borrow().clone();
+    let (raw_left, raw_w) = snap.items.get(selected_idx).copied().unwrap_or((0.0, 0.0));
+    let has_measured = raw_w > 1.0;
+
+    let thumb_x = if has_measured {
+        motion::snap_device_px(
+            transition(
+                SharedString::from(format!("chip-thumb-x-{prefix}")),
+                (raw_left - snap.container_left).max(0.0),
+                Transition::new(motion::NORMAL).ease(motion::ease_in_out()),
+                window,
+                cx,
+            ),
+            window.scale_factor(),
+        )
+    } else {
+        0.0
+    };
+    let thumb_w = if has_measured {
+        motion::snap_device_px(
+            transition(
+                SharedString::from(format!("chip-thumb-w-{prefix}")),
+                raw_w,
+                Transition::new(motion::NORMAL).ease(motion::ease_in_out()),
+                window,
+                cx,
+            ),
+            window.scale_factor(),
+        )
+    } else {
+        0.0
+    };
+
+    let cache_container = Rc::clone(&cache_rc);
+    let mut group = div()
+        .id(SharedString::from(format!("chip-group-{prefix}")))
+        .relative()
+        .flex()
+        .items_center()
+        .gap(space::TIGHT)
+        .on_prepaint(move |bounds: Bounds<Pixels>, window, _| {
+            let left = f32::from(bounds.origin.x);
+            let mut c = cache_container.borrow_mut();
+            if (c.container_left - left).abs() > 0.5 {
+                c.container_left = left;
+                window.refresh();
+            }
+        });
+
+    if has_measured && thumb_w > 1.0 {
+        group = group.child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(thumb_x))
+                .w(px(thumb_w))
+                .rounded(radius::CONTROL)
+                .bg(palette.bg_surface)
+                .border_1()
+                .border_color(palette.border_subtle),
+        );
+    }
+
+    for (idx, &(val, label)) in options.iter().enumerate() {
+        let selected = idx == selected_idx;
+        let cb = Rc::clone(&on_select);
+        let val_owned = val.to_owned();
+        let btn_id = SharedString::from(format!("{prefix}-{val}"));
+        let label_owned = label.to_owned();
+        let cache_item = Rc::clone(&cache_rc);
+        let tr_item = tracker.clone();
+        let key_item = btn_id.clone();
+        let fg = if !interactive {
+            palette.text_muted
+        } else if selected {
+            palette.text_primary
+        } else {
+            palette.text_secondary
+        };
+        let mut btn = apply_scale(
+            div(),
+            if selected {
+                scale::UI_MEDIUM
+            } else {
+                scale::UI
+            },
+        )
+        .id(btn_id.clone())
+        .test_support()
+        .a11y_tab(btn_id, label_owned, selected)
+        .relative()
+        .h(height::COMPACT)
+        .px(px(10.0))
+        .rounded(radius::CONTROL)
+        .border_1()
+        .border_color(if selected && !has_measured {
+            palette.border_subtle
+        } else {
+            gpui::transparent_black()
+        })
+        .bg(if selected && !has_measured {
+            palette.bg_surface
+        } else {
+            gpui::transparent_black()
+        })
+        .text_color(fg)
+        .flex()
+        .items_center()
+        .on_prepaint(move |bounds: Bounds<Pixels>, window, _| {
+            tr_item.set(key_item.clone(), bounds);
+            let left = f32::from(bounds.origin.x);
+            let width = f32::from(bounds.size.width);
+            let mut c = cache_item.borrow_mut();
+            let changed = c
+                .items
+                .get(idx)
+                .is_none_or(|&(l, w)| (l - left).abs() > 0.5 || (w - width).abs() > 0.5);
+            if changed {
+                if idx >= c.items.len() {
+                    c.items.resize(idx + 1, (0.0, 0.0));
+                }
+                c.items[idx] = (left, width);
+                window.refresh();
+            }
+        })
+        .on_click(move |_, w, cx| {
+            if interactive && !selected {
+                cb(&val_owned, w, cx);
+            }
+        })
+        .active(move |s| {
+            if interactive && !selected {
+                s.bg(palette.bg_active_press)
+            } else {
+                s
+            }
+        })
+        .child(cjk_inline_label(label));
+        if interactive && !kbd_active && !selected {
+            btn = btn.hover(move |s| s.bg(palette.bg_item_hover).text_color(palette.text_primary));
+        }
+        group = group.child(btn);
+    }
+    group.into_any_element()
+}
 
 pub(crate) fn activates_button(event: &gpui::KeyDownEvent) -> bool {
     !event.is_held
@@ -2263,7 +2513,7 @@ impl Render for SettingsView {
                 .into_any_element(),
             SettingsCategory::Capture => div()
                 .w_full()
-                .pt(px(24.0))
+                .pt(px(20.0))
                 .child(self.capture_tab.clone())
                 .into_any_element(),
             SettingsCategory::Voice => self.voice_tab.clone().into_any_element(),

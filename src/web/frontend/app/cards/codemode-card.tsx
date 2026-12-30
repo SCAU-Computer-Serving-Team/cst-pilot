@@ -2,7 +2,6 @@ import {
 	ArrowLeft,
 	ArrowRight,
 	Check,
-	ChevronDown,
 	ChevronRight,
 	CircleAlert,
 	CircleCheck,
@@ -570,7 +569,7 @@ export const CodemodeGroupCard = memo(function CodemodeGroupCard({
 							onClick={toggleSource}
 						>
 							<span>{sourceExpanded ? "收起" : "展开"}</span>
-							<ChevronDown
+							<ChevronRight
 								size={12}
 								className={`cm-source-chev${sourceExpanded ? " cm-source-chev--open" : ""}`}
 								aria-hidden="true"

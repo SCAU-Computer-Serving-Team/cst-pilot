@@ -18,11 +18,11 @@ pub mod space {
     use gpui_kit::{Pixels, px};
 
     pub const MICRO: Pixels = px(2.0);
-    pub const XS: Pixels = px(4.0);
-    pub const TIGHT: Pixels = px(6.0);
-    pub const SM: Pixels = px(8.0);
-    pub const MD: Pixels = px(12.0);
-    pub const LG: Pixels = px(16.0);
+    pub const TIGHT: Pixels = px(4.0);
+    pub const DETAIL: Pixels = px(6.0);
+    pub const INLINE: Pixels = px(8.0);
+    pub const COMPONENT: Pixels = px(12.0);
+    pub const SECTION: Pixels = px(16.0);
     pub const GROUP: Pixels = px(24.0);
 }
 
@@ -2557,6 +2557,7 @@ pub struct DesktopPalette {
     pub bg_scrim_rgb: [f32; 3],
     pub bg_scrim_opacity: f32,
     pub bg_modal: Hsla,
+    pub bg_modal_rgb: [f32; 3],
     pub bg_surface: Hsla,
     pub bg_special: Hsla,
     pub bg_item_hover: Hsla,
@@ -2587,6 +2588,7 @@ pub struct DesktopPalette {
     pub status_warning: Hsla,
     pub status_warning_subtle: Hsla,
     pub status_danger: Hsla,
+    pub status_danger_solid: Hsla,
     pub status_danger_hover: Hsla,
     pub status_danger_subtle: Hsla,
 }
@@ -2608,6 +2610,7 @@ impl DesktopPalette {
             bg_scrim_rgb: [17.0 / 255.0, 17.0 / 255.0, 20.0 / 255.0],
             bg_scrim_opacity: 0.18,
             bg_modal: c(0xFFFF_FFF2),
+            bg_modal_rgb: [1.0, 1.0, 1.0],
             bg_surface: c(0xF4F4_F5FF),
             bg_special: c(0xFCFC_FCFF),
             bg_item_hover: c(0x1111_110C),
@@ -2623,18 +2626,19 @@ impl DesktopPalette {
             shadow_panel_lg: c(0x1111_1117),
             text_primary: c(0x1111_11FF),
             text_secondary: c(0x6B6B_6BFF),
-            text_muted: c(0x8A8A_8EFF),
+            text_muted: c(0x6E6E_73FF),
             text_welcome: c(0xFFFF_FFFF),
             text_on_accent: c(0xFFFF_FFFF),
             accent_solid: c(0x1A4B_E0FF),
             accent_hover: c(0x1640_C2FF),
             accent_ink: c(0x1A4B_E0FF),
             accent_subtle: c(0xEEF2_FFFF),
-            status_success: c(0x16A3_4AFF),
+            status_success: c(0x1580_3DFF),
             status_success_subtle: c(0x16A3_4A1F),
             status_warning: c(0x8C5A_00FF),
             status_warning_subtle: c(0x8C5A_001F),
             status_danger: c(0xDC26_26FF),
+            status_danger_solid: c(0xDC26_26FF),
             status_danger_hover: c(0xB91C_1CFF),
             status_danger_subtle: c(0xDC26_2624),
         }
@@ -2645,13 +2649,14 @@ impl DesktopPalette {
             mode: ResolvedTheme::Dark,
             bg_shell: c(0x1010_16FF),
             bg_workspace: c(0x1616_1DFF),
-            bg_elevated: c(0x2929_36FF),
-            bg_glass: c(0x1E1E_28FF),
-            bg_glass_rgb: [30.0 / 255.0, 30.0 / 255.0, 40.0 / 255.0],
+            bg_elevated: c(0x3131_40FF),
+            bg_glass: c(0x2626_34EB),
+            bg_glass_rgb: [38.0 / 255.0, 38.0 / 255.0, 52.0 / 255.0],
             bg_scrim: c(0x0909_0D6B),
             bg_scrim_rgb: [9.0 / 255.0, 9.0 / 255.0, 13.0 / 255.0],
             bg_scrim_opacity: 0.42,
-            bg_modal: c(0x1E1E_28F2),
+            bg_modal: c(0x2828_36F2),
+            bg_modal_rgb: [40.0 / 255.0, 40.0 / 255.0, 54.0 / 255.0],
             bg_surface: c(0x2121_2CFF),
             bg_special: c(0x1B1B_24FF),
             bg_item_hover: c(0xF2F2_F60F),
@@ -2667,7 +2672,7 @@ impl DesktopPalette {
             shadow_panel_lg: c(0x0000_0080),
             text_primary: c(0xF2F2_F6FF),
             text_secondary: c(0x9898_A6FF),
-            text_muted: c(0x7272_80FF),
+            text_muted: c(0x8B8B_9CFF),
             text_welcome: c(0xFFFF_FFFF),
             text_on_accent: c(0xFFFF_FFFF),
             accent_solid: c(0x3B6B_F5FF),
@@ -2679,6 +2684,7 @@ impl DesktopPalette {
             status_warning: c(0xE4A2_47FF),
             status_warning_subtle: c(0xE4A2_4729),
             status_danger: c(0xE548_4DFF),
+            status_danger_solid: c(0xC932_37FF),
             status_danger_hover: c(0xCF36_3BFF),
             status_danger_subtle: c(0xE548_4D38),
         }
@@ -2813,22 +2819,6 @@ impl DesktopPalette {
                 },
             ],
         }
-    }
-
-    /// Subtle single-layer flat shadow for small dropdowns, context menus, and tooltips
-    /// (no glossy top specular highlight or multi-layer stack).
-    pub fn flat_popover_shadows(&self) -> Vec<BoxShadow> {
-        let color = match self.mode {
-            ResolvedTheme::Light => c(0x1111_1114),
-            ResolvedTheme::Dark => c(0x0000_0048),
-        };
-        vec![BoxShadow {
-            color,
-            offset: point(px(0.0), px(4.0)),
-            blur_radius: px(12.0),
-            spread_radius: px(0.0),
-            inset: false,
-        }]
     }
 
     /// Composer elevation aligned with `ZTzRO` / `ZWAs1` and `storybook.html` `--focus-shadow`:
@@ -3214,7 +3204,7 @@ pub fn render_subpage_header_xwjof_optional_icon(
                     gpui_kit::div()
                         .flex()
                         .items_center()
-                        .gap(space::MD)
+                        .gap(space::COMPONENT)
                         .min_w_0()
                         .children(icon.map(|icon_name| {
                             gpui_kit::component::Icon::new(icon_name)
@@ -3249,7 +3239,7 @@ pub fn render_subpage_header_xwjof_optional_icon(
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .right(space::LG)
+                .right(space::SECTION)
                 .flex()
                 .items_center()
                 .child(right_el),
@@ -3268,7 +3258,7 @@ pub fn render_kbd_zcgs3(
     use gpui_kit::{ParentElement as _, Styled as _};
     apply_scale(gpui_kit::div(), scale::CAPTION_MEDIUM)
         .h(height::COMPACT)
-        .px(space::SM)
+        .px(space::INLINE)
         .rounded(radius::CONTROL)
         .border_1()
         .border_color(palette.border_subtle)

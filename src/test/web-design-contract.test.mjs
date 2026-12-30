@@ -43,10 +43,10 @@ test("桌面与 Web 画布的节点 ID 唯一，工作帧没有遗留占位标�
   }
 });
 
-test("ADR-013：Web 与桌面画布共享 50 项静态变量与浅深双态主题轴", () => {
+test("ADR-013：Web 与桌面画布共享 51 项静态变量与浅深双态主题轴", () => {
   assert.deepEqual(webCanvas.themes, { mode: ["light", "dark"] });
   assert.deepEqual(desktopCanvas.themes, { mode: ["light", "dark"] });
-  assert.equal(Object.keys(webCanvas.variables).length, 50);
+  assert.equal(Object.keys(webCanvas.variables).length, 51);
   assert.deepEqual(webCanvas.variables, desktopCanvas.variables);
 });
 

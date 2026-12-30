@@ -686,7 +686,7 @@ function CustomServiceForm({ editing }: { editing: string | null }) {
 										{form.models.length > 1 && (
 											<button
 												type="button"
-												className="btn-icon sm-28"
+												className="btn-icon sm-28 btn-icon--danger"
 												aria-label={`移除模型 ${index + 1}`}
 												onClick={() =>
 													setForm((current) => ({

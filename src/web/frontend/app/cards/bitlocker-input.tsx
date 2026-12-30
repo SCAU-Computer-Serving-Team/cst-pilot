@@ -204,7 +204,7 @@ export function BitLockerInput({ id, request, onDone }: { id: string; request: P
 			<div className="special-tool-actions">
 				<button
 					type="submit"
-					className="tier-1-btn-primary"
+					className={request.kind === "decrypt" ? "tier-1-btn-danger solid-danger" : "tier-1-btn-primary"}
 					disabled={uncertain || !seconds}
 					aria-disabled={busy || undefined}
 				>

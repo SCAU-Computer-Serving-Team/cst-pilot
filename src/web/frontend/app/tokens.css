@@ -1,6 +1,6 @@
 /* ============================================================================
    CST Pilot Web 设计令牌与表面材质底座
-   - A 段：50 项静态基础令牌，严格逐项对齐 design/cst-pilot-web.pen 变量表
+   - A 段：51 项静态基础令牌，严格逐项对齐 design/cst-pilot-web.pen 变量表
    - B 段：交互侧瞬态色、材质参数与动效曲线，严格对齐 design/storybook.html
    - C 段：过渡期语义映射，阶段 2–5 逐模块清理后移除
    ============================================================================ */
@@ -124,27 +124,27 @@
 }
 
 /* ============================================================================
-   浅色模式颜色与表面材质（A 段 29 项色值 + B 段交互瞬态色与材质）
+   浅色模式颜色与表面材质（A 段 30 项色值 + B 段交互瞬态色与材质）
    ============================================================================ */
 :root,
 :root[data-theme="light"] {
   color-scheme: light;
 
-  /* --- A. 静态颜色令牌（29 项 · 1:1 对应 cst-pilot-web.pen） --- */
+  /* --- A. 静态颜色令牌（30 项 · 1:1 对应 cst-pilot-web.pen） --- */
   --bg-shell: #F4F4F4;
   --bg-workspace: #FFFFFF;
   --bg-surface: #F4F4F5;
   --bg-elevated: #FFFFFF;
   --bg-item-active: #EAEAEB;
   --bg-special: #FCFCFC;
-  --bg-glass: #FFFFFF;
+  --bg-glass: #FFFFFFEB;
   --bg-modal: #FFFFFFF2;
   --bg-scrim: #111114;
   --bg-track-recess: #1111110D;
 
   --text-primary: #111111;
   --text-secondary: #6B6B6B;
-  --text-muted: #8A8A8E;
+  --text-muted: #6E6E73;
   --text-welcome: #FFFFFF;
   --text-on-accent: #FFFFFF;
 
@@ -156,9 +156,10 @@
   --accent-ink: #1A4BE0;
   --accent-tint: #EEF2FF;
 
-  --status-success: #16A34A;
+  --status-success: #15803D;
   --status-warning: #8C5A00;
   --status-danger: #DC2626;
+  --status-danger-solid: #DC2626;
 
   --shadow-panel-sm: #1111110F;
   --shadow-panel-lg: #11111117;
@@ -171,17 +172,18 @@
   --bg-active-press: rgba(17, 17, 17, 0.08);
   --border-focus: #C2C2C8;
   --accent-solid-hover: #1640C2;
-  --status-success-tint: rgba(22, 163, 74, 0.12);
+  --status-success-tint: rgba(21, 128, 61, 0.08);
   --status-warning-tint: rgba(140, 90, 0, 0.12);
   --status-danger-hover: #B91C1C;
   --status-danger-active: #991B1B;
-  --solid-danger-bg: var(--status-danger);
+  --solid-danger-bg: var(--status-danger-solid);
   --solid-danger-hover: var(--status-danger-hover);
   --solid-danger-active: var(--status-danger-active);
   --status-danger-tint: rgba(220, 38, 38, 0.14);
   --status-danger-border: rgba(220, 38, 38, 0.36);
 
   --craft-glass-rgb: 255, 255, 255;
+  --craft-modal-rgb: 255, 255, 255;
   --craft-bg-recess: rgba(17, 17, 17, 0.055);
   --craft-bg-thumb: #FFFFFF;
   --craft-scrim: rgba(17, 17, 20, 0.18);
@@ -192,7 +194,7 @@
 
   /* 玻璃与遮罩衍生变量：统一由 @supports 与 prefers-reduced-transparency 降级，避免后续选择器覆盖 */
   --glass-bg-2: rgba(var(--craft-glass-rgb), 0.92);
-  --glass-bg-3: rgba(var(--craft-glass-rgb), 0.95);
+  --glass-bg-3: rgba(var(--craft-modal-rgb), 0.95);
   --glass-blur-2: blur(14px) saturate(1.10);
   --glass-blur-3: blur(14px) saturate(1.05);
   --glass-shadow: inset 0 1px 0 0 var(--highlight-top), inset 0 0 0 1px var(--border-hairline), var(--craft-stack);
@@ -226,17 +228,17 @@
   --bg-shell: #101016;
   --bg-workspace: #16161D;
   --bg-surface: #21212C;
-  --bg-elevated: #292936;
+  --bg-elevated: #313140;
   --bg-item-active: #292936;
   --bg-special: #1B1B24;
-  --bg-glass: #1E1E28;
-  --bg-modal: #1E1E28F2;
+  --bg-glass: #262634EB;
+  --bg-modal: #282836F2;
   --bg-scrim: #09090D;
   --bg-track-recess: #00000066;
 
   --text-primary: #F2F2F6;
   --text-secondary: #9898A6;
-  --text-muted: #727280;
+  --text-muted: #8B8B9C;
   --text-welcome: #FFFFFF;
   --text-on-accent: #FFFFFF;
 
@@ -248,9 +250,10 @@
   --accent-ink: #688FF8;
   --accent-tint: #1D284B;
 
-  --status-success: #4CC38A;
+  --status-success: #22C55E;
   --status-warning: #E4A247;
   --status-danger: #E5484D;
+  --status-danger-solid: #C93237;
 
   --shadow-panel-sm: #00000066;
   --shadow-panel-lg: #00000080;
@@ -262,17 +265,18 @@
   --bg-active-press: rgba(242, 242, 246, 0.10);
   --border-focus: #505064;
   --accent-solid-hover: #4E7AF7;
-  --status-success-tint: rgba(76, 195, 138, 0.16);
+  --status-success-tint: rgba(34, 197, 94, 0.16);
   --status-warning-tint: rgba(228, 162, 71, 0.16);
   --status-danger-hover: #CF363B;
   --status-danger-active: #B52B30;
-  --solid-danger-bg: var(--status-danger-hover);
+  --solid-danger-bg: var(--status-danger-solid);
   --solid-danger-hover: var(--status-danger-active);
   --solid-danger-active: #9E2328;
   --status-danger-tint: rgba(229, 72, 77, 0.22);
   --status-danger-border: rgba(229, 72, 77, 0.44);
 
-  --craft-glass-rgb: 30, 30, 40;
+  --craft-glass-rgb: 38, 38, 52;
+  --craft-modal-rgb: 40, 40, 54;
   --craft-bg-recess: rgba(0, 0, 0, 0.46);
   --craft-bg-thumb: #313140;
   --craft-scrim: rgba(9, 9, 13, 0.42);
@@ -309,17 +313,17 @@
     --bg-shell: #101016;
     --bg-workspace: #16161D;
     --bg-surface: #21212C;
-    --bg-elevated: #292936;
+    --bg-elevated: #313140;
     --bg-item-active: #292936;
     --bg-special: #1B1B24;
-    --bg-glass: #1E1E28;
-    --bg-modal: #1E1E28F2;
+    --bg-glass: #262634EB;
+    --bg-modal: #282836F2;
     --bg-scrim: #09090D;
     --bg-track-recess: #00000066;
 
     --text-primary: #F2F2F6;
     --text-secondary: #9898A6;
-    --text-muted: #727280;
+    --text-muted: #8B8B9C;
     --text-welcome: #FFFFFF;
     --text-on-accent: #FFFFFF;
 
@@ -331,9 +335,10 @@
     --accent-ink: #688FF8;
     --accent-tint: #1D284B;
 
-    --status-success: #4CC38A;
+    --status-success: #22C55E;
     --status-warning: #E4A247;
     --status-danger: #E5484D;
+    --status-danger-solid: #C93237;
 
     --shadow-panel-sm: #00000066;
     --shadow-panel-lg: #00000080;
@@ -345,17 +350,18 @@
     --bg-active-press: rgba(242, 242, 246, 0.10);
     --border-focus: #505064;
     --accent-solid-hover: #4E7AF7;
-    --status-success-tint: rgba(76, 195, 138, 0.16);
+    --status-success-tint: rgba(34, 197, 94, 0.16);
     --status-warning-tint: rgba(228, 162, 71, 0.16);
     --status-danger-hover: #CF363B;
     --status-danger-active: #B52B30;
-    --solid-danger-bg: var(--status-danger-hover);
+    --solid-danger-bg: var(--status-danger-solid);
     --solid-danger-hover: var(--status-danger-active);
     --solid-danger-active: #9E2328;
     --status-danger-tint: rgba(229, 72, 77, 0.22);
     --status-danger-border: rgba(229, 72, 77, 0.44);
 
-    --craft-glass-rgb: 30, 30, 40;
+    --craft-glass-rgb: 38, 38, 52;
+    --craft-modal-rgb: 40, 40, 54;
     --craft-bg-recess: rgba(0, 0, 0, 0.46);
     --craft-bg-thumb: #313140;
     --craft-scrim: rgba(9, 9, 13, 0.42);

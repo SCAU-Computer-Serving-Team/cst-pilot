@@ -121,7 +121,7 @@ impl ProvidersTabView {
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::LG)
+                .gap(space::SECTION)
                 .active(|s| s.border_color(palette.accent_hover))
                 .on_hover(move |&is_hovered, _, cx| {
                     motion::PointerFlag::set(&cstoa_hover_state, is_hovered, cx);
@@ -137,7 +137,7 @@ impl ProvidersTabView {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(space::XS)
+                        .gap(space::TIGHT)
                         .min_w_0()
                         .child(
                             apply_scale(div(), scale::BODY_MEDIUM)
@@ -148,7 +148,7 @@ impl ProvidersTabView {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(space::TIGHT)
+                                .gap(space::DETAIL)
                                 .children(cstoa_requires_login.then(|| {
                                     Icon::new(IconName::TriangleAlert)
                                         .size(px(14.0))
@@ -178,7 +178,7 @@ impl ProvidersTabView {
                         .h(height::COMPACT)
                         .flex()
                         .items_center()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .text_color(cstoa_action_fg)
                         .child(
                             apply_scale(
@@ -273,7 +273,7 @@ impl ProvidersTabView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(space::LG)
+                    .gap(space::SECTION)
                     .active(|s| s.border_color(palette.accent_hover))
                     .on_hover(move |&is_hovered, _, cx| {
                         motion::PointerFlag::set(&row_hover_state, is_hovered, cx);
@@ -288,7 +288,7 @@ impl ProvidersTabView {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(space::XS)
+                            .gap(space::TIGHT)
                             .min_w_0()
                             .child(
                                 apply_scale(div(), scale::BODY_MEDIUM)
@@ -299,7 +299,7 @@ impl ProvidersTabView {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(space::TIGHT)
+                                    .gap(space::DETAIL)
                                     .children(is_expired.then(|| {
                                         Icon::new(IconName::TriangleAlert)
                                             .size(px(14.0))
@@ -320,7 +320,7 @@ impl ProvidersTabView {
                             .h(height::COMPACT)
                             .flex()
                             .items_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .text_color(row_action_fg)
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 this.list_kbd_active = false;
@@ -430,7 +430,7 @@ impl ProvidersTabView {
             .pt(px(4.0))
             .flex()
             .flex_col()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .child(
                 div()
                     .w_full()
@@ -450,12 +450,12 @@ impl ProvidersTabView {
                             .a11y_button("providers-new-custom-btn", "添加提供商")
                             .mr(px(-8.0))
                             .h(height::COMPACT)
-                            .px(space::SM)
+                            .px(space::INLINE)
                             .rounded(radius::CONTROL)
                             .text_color(palette.text_primary)
                             .flex()
                             .items_center()
-                            .gap(space::XS)
+                            .gap(space::TIGHT)
                             .hover(move |s| {
                                 if kbd_active {
                                     s

@@ -915,7 +915,11 @@ fn render_env_context_card(
     }
 
     // Header (`ZK1jD`: left `[Layers] 附带环境信息`, right `[Copy 26×26]` + `[移出文本]`)
-    let mut right_actions = div().flex().items_center().gap(space::SM).flex_shrink_0();
+    let mut right_actions = div()
+        .flex()
+        .items_center()
+        .gap(space::INLINE)
+        .flex_shrink_0();
     if ctx_opt.is_some() {
         if inert {
             right_actions = right_actions.child(
@@ -1027,7 +1031,7 @@ fn render_env_context_card(
         .flex()
         .items_center()
         .justify_between()
-        .gap(space::SM)
+        .gap(space::INLINE)
         .child(
             div()
                 .flex()
@@ -1184,7 +1188,7 @@ fn render_env_context_card(
     let mut ui_box = div()
         .w_full()
         .px(px(10.0))
-        .py(space::SM)
+        .py(space::INLINE)
         .rounded(radius::CONTROL)
         .bg(palette.bg_surface)
         .flex()
@@ -1929,12 +1933,12 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
             .test_support()
             .max_w(px(360.0))
             .px(space::GROUP)
-            .py(space::LG)
+            .py(space::SECTION)
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(space::MD);
+            .gap(space::COMPONENT);
         match placeholder {
             Some(LightboxStagePlaceholder::Failed { message, on_retry }) => {
                 inner = inner
@@ -1960,7 +1964,7 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
                             .a11y_button("image-lightbox-retry-btn", "重新加载图片")
                             .tab_index(0)
                             .h(px(28.0))
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .border_1()
                             .border_color(palette.border_strong)
@@ -1968,7 +1972,7 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
                             .text_color(palette.text_primary)
                             .flex()
                             .items_center()
-                            .gap(space::XS)
+                            .gap(space::TIGHT)
                             .hover(|s| s.bg(palette.bg_item_hover))
                             .active(|s| s.bg(palette.bg_active_press))
                             .on_mouse_down(MouseButton::Left, move |_, w, cx| {
@@ -2401,7 +2405,7 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
         .flex()
         .items_center()
         .justify_between()
-        .gap(space::SM)
+        .gap(space::INLINE)
         .child(bottom_left);
 
     if show_env_toggle {
@@ -2469,10 +2473,10 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
             palette.craft_lift_shadows(),
             shadow_scale,
         ))
-        .p(space::LG)
+        .p(space::SECTION)
         .flex()
         .flex_col()
-        .gap(space::LG)
+        .gap(space::SECTION)
         .overflow_hidden()
         .on_click(|_, _, cx| cx.stop_propagation())
         .child(image_stage)
@@ -3094,7 +3098,7 @@ pub fn render_image_lightbox_modal_inert(
         .flex()
         .items_center()
         .justify_between()
-        .gap(space::SM)
+        .gap(space::INLINE)
         .child(bottom_left);
 
     if show_env_toggle {
@@ -3148,10 +3152,10 @@ pub fn render_image_lightbox_modal_inert(
             palette.craft_lift_shadows(),
             shadow_scale,
         ))
-        .p(space::LG)
+        .p(space::SECTION)
         .flex()
         .flex_col()
-        .gap(space::LG)
+        .gap(space::SECTION)
         .overflow_hidden()
         .child(image_stage)
         .child(bottom_bar);

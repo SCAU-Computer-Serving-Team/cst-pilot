@@ -77,8 +77,40 @@
   color: var(--text-primary);
 }
 .composer-actions .model-current-strength {
+  display: inline-block;
   flex-shrink: 0;
+  max-width: 72px;
+  white-space: nowrap;
+  overflow: hidden;
   color: var(--text-secondary);
+  opacity: 1;
+  transform: translateX(0);
+  transition:
+    opacity calc(180ms * var(--motion-scale)) var(--ease-out),
+    max-width calc(200ms * var(--motion-scale)) var(--ease-out),
+    margin-left calc(200ms * var(--motion-scale)) var(--ease-out),
+    transform calc(180ms * var(--motion-scale)) var(--ease-out);
+}
+.composer-actions[data-narrow="true"] .model-current-strength {
+  opacity: 0;
+  max-width: 0;
+  margin-left: calc(var(--space-tight) * -1);
+  transform: translateX(-4px);
+  pointer-events: none;
+}
+@media (max-width: 520px) {
+  .composer-actions .model-current-strength {
+    opacity: 0;
+    max-width: 0;
+    margin-left: calc(var(--space-tight) * -1);
+    transform: translateX(-4px);
+    pointer-events: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .composer-actions .model-current-strength {
+    transition: none;
+  }
 }
 .composer-actions .context-meter-wrap { flex-shrink: 0; }
 

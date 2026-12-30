@@ -265,7 +265,6 @@ impl AppShell {
             web_locked,
             viewport_size,
             active_session_id,
-            active_chat,
         } = frame;
         let ShellChrome {
             palette,
@@ -339,47 +338,6 @@ impl AppShell {
                         window,
                         cx,
                     ));
-                }
-
-                let more_open = self.sidebar_collapsed
-                    && active_chat
-                    && active_session_id.is_some()
-                    && self.topbar_session_more_open;
-                if more_open && let Some(sid) = active_session_id {
-                    self.last_topbar_session_more_id = Some(sid.clone());
-                }
-                let more_progress = transition(
-                    "shell-topbar-session-more-presence",
-                    if more_open { 1.0_f32 } else { 0.0 },
-                    Transition::new(if more_open {
-                        motion::POPOVER_OPEN
-                    } else {
-                        motion::SURFACE_CLOSE
-                    })
-                    .ease(motion::ease_out()),
-                    window,
-                    cx,
-                );
-                if more_open || more_progress > 0.001 {
-                    if let Some(sid) = active_session_id
-                        .as_deref()
-                        .filter(|_| more_open)
-                        .or(self.last_topbar_session_more_id.as_deref())
-                    {
-                        root = root.child(self.render_topbar_session_more_popover(
-                            more_open,
-                            more_progress,
-                            sid,
-                            &palette,
-                            transparency_enabled,
-                            scale_factor,
-                            entity,
-                            window,
-                            cx,
-                        ));
-                    }
-                } else {
-                    self.last_topbar_session_more_id = None;
                 }
             }
 

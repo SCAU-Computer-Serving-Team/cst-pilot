@@ -254,8 +254,6 @@ impl AppShell {
             self.rename_modal = None;
             self.recent_drawer_open = false;
             self.recent_drawer_prior_focus = None;
-            self.topbar_session_more_open = false;
-            self.topbar_session_more_prior_focus = None;
             self.sidebar_context_menu = None;
             self.sidebar_menu_prior_focus = None;
             self.sidebar_batch_mode = false;
@@ -300,15 +298,8 @@ impl AppShell {
             return;
         }
         let wb = self.workbench.read(cx);
-        let header_more = wb.header_more_focus();
         let composer_focus = wb.session_composer_focus(cx);
         let target = match prior {
-            Some(focus) if focus == header_more && self.sidebar_collapsed => {
-                self.topbar_session_more_focus.clone()
-            }
-            Some(focus) if focus == self.topbar_session_more_focus && !self.sidebar_collapsed => {
-                header_more
-            }
             Some(focus) if focus != self.root_focus => focus,
             _ => composer_focus,
         };

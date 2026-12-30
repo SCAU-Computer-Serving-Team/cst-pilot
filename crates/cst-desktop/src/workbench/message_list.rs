@@ -1982,7 +1982,7 @@ impl MessageListView {
                 }
                 let queue_entries: Arc<Vec<LightboxQueueEntry>> =
                     Arc::new(resolved.iter().map(|(_, e)| e.clone()).collect());
-                let mut img_row = div().flex().flex_wrap().gap(space::SM);
+                let mut img_row = div().flex().flex_wrap().gap(space::INLINE);
                 for (q_idx, (idx, entry)) in resolved.into_iter().enumerate() {
                     let ent_open = entity.clone();
                     let img_arc = Arc::clone(&entry.image);
@@ -2226,12 +2226,12 @@ impl MessageListView {
                 .shadow(palette.inline_edit_shadows(edit_focus_t))
                 .bg(palette.bg_surface)
                 .overflow_hidden()
-                .py(space::MD)
+                .py(space::COMPONENT)
                 .flex()
                 .flex_col()
                 .items_end()
                 .justify_start()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .capture_action(move |_: &gpui_kit::component::input::MoveUp, window, cx| {
                     if crate::shell::input_nav::handle_textarea_vertical_boundary(
                         &ta_for_up, false, window, cx,
@@ -2284,7 +2284,7 @@ impl MessageListView {
                     div()
                         .self_start()
                         .flex_shrink_0()
-                        .px(space::LG)
+                        .px(space::SECTION)
                         .max_w(px(inner_box_w))
                         .child(img_row),
                 );
@@ -2354,7 +2354,7 @@ impl MessageListView {
                 .flex()
                 .items_center()
                 .justify_end()
-                .gap(space::XS)
+                .gap(space::TIGHT)
                 .child(icon_action_24(
                     format!("user-inline-edit-cancel-{turn_key}"),
                     "取消编辑",
@@ -2394,7 +2394,7 @@ impl MessageListView {
                 .flex()
                 .flex_col()
                 .items_end()
-                .gap(space::XS)
+                .gap(space::TIGHT)
                 .child(edit_bubble)
                 .child(edit_actions)
                 .into_any_element();
@@ -2418,18 +2418,18 @@ impl MessageListView {
                 .shadow(palette.inline_edit_shadows(edit_focus_t))
                 .bg(palette.bg_surface)
                 .overflow_hidden()
-                .py(space::MD)
+                .py(space::COMPONENT)
                 .flex()
                 .flex_col()
                 .items_end()
                 .justify_start()
-                .gap(space::SM);
+                .gap(space::INLINE);
             if let Some(img_row) = img_row_opt {
                 animating_bubble = animating_bubble.child(
                     div()
                         .self_start()
                         .flex_shrink_0()
-                        .px(space::LG)
+                        .px(space::SECTION)
                         .max_w(px(inner_box_w))
                         .child(img_row),
                 );
@@ -2444,7 +2444,7 @@ impl MessageListView {
                     apply_scale(div(), scale::BODY)
                         .flex_shrink_0()
                         .w(px(inner_box_w))
-                        .px(space::LG)
+                        .px(space::SECTION)
                         .pb(space::MICRO)
                         .text_color(palette.text_primary)
                         .child(text_el),
@@ -2454,11 +2454,11 @@ impl MessageListView {
         } else {
             let mut bubble_inner = div()
                 .max_w(px(metrics.max_bubble_w))
-                .px(space::LG)
-                .py(space::MD)
+                .px(space::SECTION)
+                .py(space::COMPONENT)
                 .flex()
                 .flex_col()
-                .gap(space::SM);
+                .gap(space::INLINE);
 
             if let Some(img_row) = img_row_opt {
                 bubble_inner = bubble_inner.child(img_row);
@@ -2543,7 +2543,7 @@ impl MessageListView {
             .flex()
             .items_center()
             .justify_end()
-            .gap(space::XS)
+            .gap(space::TIGHT)
             .child(icon_action_24_element(
                 copy_icon_id.clone(),
                 "复制消息",
@@ -2656,7 +2656,7 @@ impl MessageListView {
             .flex()
             .flex_col()
             .items_end()
-            .gap(space::XS)
+            .gap(space::TIGHT)
             .child(animated_bubble)
             .child(animated_actions)
             .into_any_element()
@@ -2676,14 +2676,14 @@ impl MessageListView {
 
         let mut bubble = div()
             .max_w(px(USER_BUBBLE_MAX_W))
-            .px(space::LG)
-            .py(space::MD)
+            .px(space::SECTION)
+            .py(space::COMPONENT)
             .rounded(radius::ROW)
             .bg(palette.bg_surface)
             .opacity(if in_flight { 0.76 } else { 1.0 })
             .flex()
             .flex_col()
-            .gap(space::SM);
+            .gap(space::INLINE);
 
         if !item.images.is_empty() {
             let queue_entries: Arc<Vec<LightboxQueueEntry>> = Arc::new(
@@ -2698,7 +2698,7 @@ impl MessageListView {
                     })
                     .collect(),
             );
-            let mut row = div().flex().flex_wrap().gap(space::SM);
+            let mut row = div().flex().flex_wrap().gap(space::INLINE);
             for (idx, entry) in queue_entries.iter().enumerate() {
                 let gpui_img = Arc::clone(&entry.image);
                 let ent_open = entity.clone();
@@ -2813,7 +2813,7 @@ impl MessageListView {
                 .flex()
                 .items_center()
                 .justify_end()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     Icon::new(if is_warning {
                         IconName::TriangleAlert
@@ -2839,7 +2839,7 @@ impl MessageListView {
             .flex()
             .flex_col()
             .items_end()
-            .gap(space::XS)
+            .gap(space::TIGHT)
             .child(bubble_row);
 
         if let Some(note) = status_note {
@@ -2878,7 +2878,7 @@ impl MessageListView {
                 .flex()
                 .items_center()
                 .justify_end()
-                .gap(space::XS);
+                .gap(space::TIGHT);
             if can_retry {
                 actions = actions.child(icon_action_24(
                     format!("outbox-retry-{mid}"),
@@ -3976,9 +3976,13 @@ impl MessageListView {
                 let mut pushed_assistant = false;
                 let next_asst_gap = |pushed_user: bool, pushed_assistant: &mut bool| {
                     let gap = if !*pushed_assistant {
-                        if pushed_user { space::LG } else { space::GROUP }
+                        if pushed_user {
+                            space::SECTION
+                        } else {
+                            space::GROUP
+                        }
                     } else {
-                        space::MD
+                        space::COMPONENT
                     };
                     *pushed_assistant = true;
                     gap
@@ -4299,7 +4303,7 @@ impl MessageListView {
                 key: format!("ob-work:{}", session.id),
                 height_sig: 1,
                 kind: MessageListRowKind::OutboxWorking { started_ms },
-                top_gap: space::LG,
+                top_gap: space::SECTION,
                 bottom_pad: px(0.0),
                 turn_idx: None,
                 locate_bar: None,
@@ -4367,7 +4371,7 @@ impl MessageListView {
                             .test_support()
                             .a11y_button("show-earlier-turns-btn", earlier_label.clone())
                             .h(height::CONTROL)
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .rounded(radius::FULL)
                             .border_1()
                             .border_color(palette.border_subtle)
@@ -4616,7 +4620,7 @@ impl MessageListView {
                     .px(px(0.0))
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(motion::animated_spinner(
                         format!("compacting-spin-{}", session.id),
                         px(16.0),
@@ -4655,12 +4659,12 @@ impl MessageListView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .min_w_0()
                             .child(motion::animated_spinner(
                                 format!("branch-summarizing-spin-{}", session.id),
@@ -4824,7 +4828,7 @@ impl MessageListView {
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .text_color(hdr_fg)
                 .on_hover(move |active, w, cx| {
                     if *active {
@@ -4847,7 +4851,7 @@ impl MessageListView {
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .min_w_0()
                         .child(
                             Icon::new(IconName::CircleCheck)
@@ -4865,7 +4869,7 @@ impl MessageListView {
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .flex_shrink_0()
                         .children(ts_label.map(|hhmm| {
                             apply_scale(div(), scale::CAPTION)
@@ -4985,13 +4989,13 @@ impl MessageListView {
                         .child(
                             div()
                                 .w_full()
-                                .p(space::MD)
+                                .p(space::COMPONENT)
                                 .rounded(radius::CONTROL)
                                 .bg(palette.bg_surface)
                                 .flex()
                                 .items_start()
                                 .justify_between()
-                                .gap(space::MD)
+                                .gap(space::COMPONENT)
                                 .child(
                                     apply_scale(div(), scale::CAPTION)
                                         .flex_1()
@@ -5016,7 +5020,7 @@ impl MessageListView {
                     div()
                         .w_full()
                         .flex()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .child(guide_rail)
                         .child(right_col)
                         .into_any_element()
@@ -5081,7 +5085,7 @@ impl MessageListView {
             .flex()
             .items_center()
             .justify_between()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .text_color(hdr_fg)
             .on_hover(move |active, w, cx| {
                 if *active {
@@ -5104,7 +5108,7 @@ impl MessageListView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .min_w_0()
                     .child(
                         Icon::new(IconName::GitBranch)
@@ -5122,7 +5126,7 @@ impl MessageListView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .flex_shrink_0()
                     .children(ts_label.map(|hhmm| {
                         apply_scale(div(), scale::CAPTION)
@@ -5238,13 +5242,13 @@ impl MessageListView {
                     .child(
                         div()
                             .w_full()
-                            .p(space::MD)
+                            .p(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .bg(palette.bg_surface)
                             .flex()
                             .items_start()
                             .justify_between()
-                            .gap(space::MD)
+                            .gap(space::COMPONENT)
                             .child(
                                 apply_scale(div(), scale::CAPTION)
                                     .flex_1()
@@ -5268,7 +5272,7 @@ impl MessageListView {
                 div()
                     .w_full()
                     .flex()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(guide_rail)
                     .child(right_col)
                     .into_any_element()
@@ -5315,7 +5319,7 @@ impl MessageListView {
             .border_color(palette.bg_surface)
             .flex()
             .items_center()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .text_color(palette.text_secondary)
             .child(motion::animated_status_label(
                 format!("process-hdr-optimistic-base-{session_id}"),
@@ -5541,7 +5545,7 @@ impl MessageListView {
                 .border_color(palette.bg_surface)
                 .flex()
                 .items_center()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .text_color(hdr_fg);
 
             if let Some(click_key) = expansion_key {
@@ -5645,7 +5649,7 @@ impl MessageListView {
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(header);
 
             if has_expandable_parts
@@ -5655,7 +5659,7 @@ impl MessageListView {
                     window,
                     cx,
                     |interactive, window, cx| {
-                        let mut expanded_col = div().w_full().flex().flex_col().gap(space::SM);
+                        let mut expanded_col = div().w_full().flex().flex_col().gap(space::INLINE);
                         if interactive {
                             let part_count = segment.parts.len();
                             for (part_idx, tp) in segment.parts.iter().enumerate() {
@@ -5910,7 +5914,7 @@ impl MessageListView {
                         }
                     }
                     ConversationPart::Tools(calls) => {
-                        let mut visible_tools = div().w_full().flex().flex_col().gap(space::SM);
+                        let mut visible_tools = div().w_full().flex().flex_col().gap(space::INLINE);
                         for call in calls {
                             visible_tools = visible_tools.child(self.render_normal_tool_row(
                                 call,
@@ -6012,7 +6016,7 @@ impl MessageListView {
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     apply_scale(div(), scale::BODY)
                         .text_color(palette.text_primary)
@@ -6033,7 +6037,7 @@ impl MessageListView {
                         .h(px(22.0))
                         .flex()
                         .items_center()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .text_color(palette.text_secondary)
                         .hover(|s| s.text_color(palette.text_primary))
                         .on_click(move |_, _, cx| {
@@ -6197,7 +6201,7 @@ impl MessageListView {
             let left_btns = div()
                 .flex()
                 .items_center()
-                .gap(space::XS)
+                .gap(space::TIGHT)
                 .child(icon_action_24_element(
                     copy_icon_id.clone(),
                     "复制回答",
@@ -6269,7 +6273,7 @@ impl MessageListView {
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::MD)
+                .gap(space::COMPONENT)
                 .child(left_btns)
                 .children(ts_label_opt.map(|hhmm| {
                     apply_scale(div(), scale::UI)
@@ -6349,7 +6353,7 @@ impl MessageListView {
                     .h(height::INLINE)
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .text_color(think_fg)
                     .on_hover(move |active, w, cx| {
                         if *active {
@@ -6379,7 +6383,12 @@ impl MessageListView {
                         cx,
                     ));
 
-                let mut col = div().w_full().flex().flex_col().gap(space::XS).child(hdr);
+                let mut col = div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(space::TIGHT)
+                    .child(hdr);
                 if let Some(animated_think) = motion::animated_collapse_with_exit(
                     format!("thinking-body-collapse-{think_key}"),
                     open,
@@ -6437,7 +6446,7 @@ impl MessageListView {
             }
             ConversationPart::Tools(calls) => {
                 if calls.len() <= 1 {
-                    let mut group_col = div().w_full().flex().flex_col().gap(space::XS);
+                    let mut group_col = div().w_full().flex().flex_col().gap(space::TIGHT);
                     for call in calls {
                         group_col = group_col.child(self.render_normal_tool_row(
                             call,
@@ -6634,7 +6643,7 @@ impl MessageListView {
             .flex()
             .items_center()
             .justify_between()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .text_color(hdr_fg)
             .on_hover(move |active, w, cx| {
                 if *active {
@@ -6673,7 +6682,7 @@ impl MessageListView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .min_w_0()
                     .child(status_icon_el)
                     .child(title_el),
@@ -6702,7 +6711,7 @@ impl MessageListView {
             window,
             cx,
             |interactive, window, cx| {
-                let mut children_col = div().flex_1().min_w_0().flex().flex_col().gap(space::XS);
+                let mut children_col = div().flex_1().min_w_0().flex().flex_col().gap(space::TIGHT);
                 if interactive {
                     for call in calls {
                         children_col = children_col.child(self.render_normal_tool_row(
@@ -6750,9 +6759,9 @@ impl MessageListView {
 
                 div()
                     .w_full()
-                    .pt(space::XS)
+                    .pt(space::TIGHT)
                     .flex()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(guide_rail)
                     .child(children_col)
                     .into_any_element()
@@ -6886,7 +6895,7 @@ impl Render for MessageListView {
                     ));
             }
             if show_optimistic_row && let Some(started_ms) = optimistic_working_started_ms {
-                col = col.child(div().w_full().pt(space::LG).child(
+                col = col.child(div().w_full().pt(space::SECTION).child(
                     self.render_optimistic_working_row(
                         sid,
                         started_ms,
@@ -7388,7 +7397,7 @@ impl Render for MessageListView {
             );
             let pill = div()
                 .h(height::FIELD)
-                .px(space::LG)
+                .px(space::SECTION)
                 .rounded(radius::ROW)
                 .bg(pill_bg)
                 .shadow(motion::scale_shadows(
@@ -7402,7 +7411,7 @@ impl Render for MessageListView {
                 )))
                 .flex()
                 .items_center()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(motion::animated_icon_press(
                     "scroll-to-bottom-btn",
                     show_scroll_bottom_btn && btn_pressed,
@@ -7443,7 +7452,7 @@ impl Render for MessageListView {
                     .absolute()
                     .left_0()
                     .right_0()
-                    .bottom(space::LG)
+                    .bottom(space::SECTION)
                     .flex()
                     .justify_center()
                     .child(pill),
@@ -7478,7 +7487,7 @@ impl MessageListView {
                     .h(height::INLINE)
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .text_color(palette.text_secondary)
                     .child(cjk_inline_label("已思考"))
                     .child(
@@ -7500,7 +7509,7 @@ impl MessageListView {
                         .w_full()
                         .flex()
                         .flex_col()
-                        .gap(space::XS)
+                        .gap(space::TIGHT)
                         .child(hdr)
                         .child(render_copyable_text_block_inert(
                             content,
@@ -7525,7 +7534,7 @@ impl MessageListView {
             }
             ConversationPart::Tools(calls) => {
                 if calls.len() <= 1 {
-                    let mut group_col = div().w_full().flex().flex_col().gap(space::XS);
+                    let mut group_col = div().w_full().flex().flex_col().gap(space::TIGHT);
                     for call in calls {
                         group_col = group_col.child(self.render_normal_tool_row_inert_item(
                             call,
@@ -7556,13 +7565,13 @@ impl MessageListView {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .text_color(palette.text_secondary)
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(space::SM)
+                                .gap(space::INLINE)
                                 .min_w_0()
                                 .child(
                                     Icon::new(status_icon)
@@ -7589,7 +7598,7 @@ impl MessageListView {
                     let mut shell = div().w_full().flex().flex_col().child(header_row);
                     if is_open {
                         let mut children_col =
-                            div().flex_1().min_w_0().flex().flex_col().gap(space::XS);
+                            div().flex_1().min_w_0().flex().flex_col().gap(space::TIGHT);
                         for call in calls {
                             children_col =
                                 children_col.child(self.render_normal_tool_row_inert_item(
@@ -7618,9 +7627,9 @@ impl MessageListView {
                         shell = shell.child(
                             div()
                                 .w_full()
-                                .pt(space::XS)
+                                .pt(space::TIGHT)
                                 .flex()
-                                .gap(space::SM)
+                                .gap(space::INLINE)
                                 .child(guide_rail)
                                 .child(children_col),
                         );

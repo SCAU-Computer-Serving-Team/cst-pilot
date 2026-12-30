@@ -273,13 +273,6 @@ pub struct AppShell {
     recent_drawer_open: bool,
     recent_drawer_prior_focus: Option<FocusHandle>,
     recent_btn_anchor_x: Rc<std::cell::Cell<f32>>,
-    topbar_session_more_open: bool,
-    topbar_session_more_prior_focus: Option<FocusHandle>,
-    topbar_session_more_anchor_x: Rc<std::cell::Cell<f32>>,
-    topbar_session_more_idx: usize,
-    topbar_session_more_kbd_active: bool,
-    topbar_session_more_last_pointer: Option<Point<Pixels>>,
-    topbar_session_more_tracker: crate::theme::kbd_focus::KbdDynamicBoundsTracker,
     account_menu_open: bool,
     account_menu_prior_focus: Option<FocusHandle>,
     account_menu_idx: usize,
@@ -349,7 +342,6 @@ pub struct AppShell {
     sidebar_all_sessions_focus: FocusHandle,
     topbar_expand_focus: FocusHandle,
     topbar_recent_focus: FocusHandle,
-    topbar_session_more_focus: FocusHandle,
     sidebar_account_focus: FocusHandle,
     sidebar_settings_focus: FocusHandle,
     topbar_account_focus: FocusHandle,
@@ -369,7 +361,6 @@ pub struct AppShell {
     account_presence: TransitionState<f32>,
     sidebar_menu_presence: TransitionState<f32>,
     last_sidebar_menu: Option<(String, Point<Pixels>)>,
-    last_topbar_session_more_id: Option<String>,
     last_rename_title: Option<String>,
     last_sidebar_batch_delete_count: Option<usize>,
     last_missing_key: Option<MissingKeyModalState>,
@@ -488,7 +479,6 @@ struct WorkspaceBodyCacheKey {
 struct WorkspaceFrame<'a> {
     shows_tui: bool,
     route_sample: motion::RouteTransitionSample,
-    active_chat: bool,
     active_view: WorkspaceView,
     allow_body_cache: bool,
     sidebar: SidebarFrame<'a>,
@@ -513,7 +503,6 @@ struct PopoverFrame<'a> {
     web_locked: bool,
     viewport_size: gpui::Size<Pixels>,
     active_session_id: &'a Option<String>,
-    active_chat: bool,
 }
 
 struct ModalStackFrame {

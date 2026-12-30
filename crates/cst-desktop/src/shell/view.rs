@@ -194,7 +194,6 @@ impl Render for AppShell {
                 WorkspaceFrame {
                     shows_tui,
                     route_sample,
-                    active_chat,
                     active_view,
                     allow_body_cache,
                     sidebar: SidebarFrame {
@@ -339,7 +338,6 @@ impl Render for AppShell {
                 web_locked,
                 viewport_size,
                 active_session_id: &active_session_id,
-                active_chat,
             },
             &entity,
             window,

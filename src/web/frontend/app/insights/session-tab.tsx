@@ -930,7 +930,9 @@ export function SessionTab({
 													<span className="ci-dna-seq-idx ci-mono">
 														#{String(seg.index).padStart(2, "0")}
 													</span>
-													<span className="ci-dna-seq-cat">{catLabel}</span>
+													<span className="ci-dna-seq-cat" data-category={seg.category}>
+														{catLabel}
+													</span>
 													<span className="ci-dna-seq-preview">{summary}</span>
 													<span className="ci-dna-seq-step ci-num">{sourceStep}</span>
 													<span className="ci-dna-seq-tok ci-num">

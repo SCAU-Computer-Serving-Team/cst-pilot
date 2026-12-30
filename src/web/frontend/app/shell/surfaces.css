@@ -271,6 +271,13 @@ a:is(.tier-1-btn-primary, .tier-1-btn-outline, .tier-1-btn-danger, .btn-ghost, .
   cursor: not-allowed;
   transform: none;
 }
+.btn-icon.btn-icon--danger {
+  color: var(--status-danger);
+}
+.btn-icon.btn-icon--danger:is(:hover, [data-hovered="true"]):not(:disabled, [aria-disabled="true"], [data-disabled="true"]) {
+  background: var(--status-danger-tint);
+  color: var(--status-danger);
+}
 
 /* --- Tier 2 玻璃菜单体系（UWt8w / UyJBj / WzYef：R=8px，内边距 4px => 子项同心圆角 4px） --- */
 .tier-2-menu {
@@ -624,6 +631,10 @@ a.menu-row[target="_blank"] {
   .btn-icon:hover:not(:active, [data-open="true"], [aria-expanded="true"]) {
     background: transparent;
     color: var(--text-secondary);
+  }
+  .btn-icon.btn-icon--danger:hover:not(:active) {
+    background: transparent;
+    color: var(--status-danger);
   }
 }
 

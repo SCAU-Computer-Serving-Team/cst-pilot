@@ -65,7 +65,7 @@ impl InsightsView {
         if visible_tok_rows.is_empty() {
             tok_rows = tok_rows.child(
                 apply_scale(div(), scale::UI)
-                    .py(space::XS)
+                    .py(space::TIGHT)
                     .text_color(palette.text_muted)
                     .child("暂无 Token 构成数据"),
             );
@@ -109,7 +109,7 @@ impl InsightsView {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(space::SM)
+                                .gap(space::INLINE)
                                 .child(
                                     div()
                                         .w(px(6.0))
@@ -131,7 +131,7 @@ impl InsightsView {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(space::MD)
+                                .gap(space::COMPONENT)
                                 .child(
                                     apply_scale(div(), scale::UI)
                                         .w(px(60.0))
@@ -167,7 +167,7 @@ impl InsightsView {
                         div()
                             .flex()
                             .items_center()
-                            .gap(space::MD)
+                            .gap(space::COMPONENT)
                             .child(
                                 apply_scale(div(), scale::UI_MEDIUM)
                                     .w(px(60.0))
@@ -193,7 +193,7 @@ impl InsightsView {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(space::MD)
+            .gap(space::COMPONENT)
             .child(
                 div().h(px(28.0)).flex().items_center().child(
                     apply_scale(div(), scale::TITLE)
@@ -246,7 +246,7 @@ impl InsightsView {
         if visible_time_rows.is_empty() {
             time_rows = time_rows.child(
                 apply_scale(div(), scale::UI)
-                    .py(space::XS)
+                    .py(space::TIGHT)
                     .text_color(palette.text_muted)
                     .child("暂无耗时数据"),
             );
@@ -295,7 +295,7 @@ impl InsightsView {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(space::SM)
+                                .gap(space::INLINE)
                                 .child(
                                     div()
                                         .w(px(6.0))
@@ -319,7 +319,7 @@ impl InsightsView {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(space::MD)
+                                .gap(space::COMPONENT)
                                 .child(
                                     apply_scale(div(), scale::UI)
                                         .w(px(58.0))
@@ -363,7 +363,7 @@ impl InsightsView {
                         div()
                             .flex()
                             .items_center()
-                            .gap(space::MD)
+                            .gap(space::COMPONENT)
                             .child(
                                 apply_scale(div(), scale::UI)
                                     .w(px(58.0))
@@ -399,7 +399,7 @@ impl InsightsView {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(space::MD)
+            .gap(space::COMPONENT)
             .child(
                 div()
                     .h(px(28.0))
@@ -463,7 +463,13 @@ impl InsightsView {
                     .text_color(palette.text_muted)
                     .flex()
                     .items_center()
-                    .child(div().flex_1().min_w(px(272.0)).pr(space::SM).child("工具"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(272.0))
+                            .pr(space::INLINE)
+                            .child("工具"),
+                    )
                     .child(
                         div()
                             .w(px(72.0))
@@ -526,7 +532,7 @@ impl InsightsView {
         if data.tools.is_empty() {
             tool_table = tool_table.child(
                 apply_scale(div(), scale::UI)
-                    .py(space::LG)
+                    .py(space::SECTION)
                     .text_color(palette.text_muted)
                     .child("暂无工具调用记录"),
             );
@@ -584,7 +590,7 @@ impl InsightsView {
                             div()
                                 .flex_1()
                                 .min_w(px(272.0))
-                                .pr(space::SM)
+                                .pr(space::INLINE)
                                 .flex()
                                 .flex_col()
                                 .gap(px(3.0))
@@ -717,7 +723,7 @@ impl InsightsView {
                         apply_scale(div(), scale::UI_MEDIUM)
                             .flex_1()
                             .min_w(px(272.0))
-                            .pr(space::SM)
+                            .pr(space::INLINE)
                             .text_color(palette.text_primary)
                             .child(SharedString::from(format!(
                                 "共计 · {} 类工具",
@@ -842,7 +848,7 @@ impl InsightsView {
             .max_w(px(350.0))
             .flex()
             .flex_col()
-            .gap(space::MD)
+            .gap(space::COMPONENT)
             .child(
                 apply_scale(div(), scale::TITLE)
                     .text_color(palette.text_primary)
@@ -922,7 +928,7 @@ impl InsightsView {
             .flex()
             .items_center()
             .justify_between()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .child(
                 apply_scale(div(), scale::TITLE)
                     .text_color(palette.text_primary)
@@ -937,7 +943,7 @@ impl InsightsView {
                         .id("insights-runbooks-more-btn")
                         .flex()
                         .items_center()
-                        .gap(space::XS)
+                        .gap(space::TIGHT)
                         .text_color(palette.accent_ink)
                         .hover(|s| s.text_color(palette.accent_hover))
                         .on_click(move |_, _, cx| {
@@ -960,7 +966,7 @@ impl InsightsView {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(space::MD)
+            .gap(space::COMPONENT)
             .child(rb_header);
         if data.runbooks.is_empty() {
             rb_col = rb_col.child(
@@ -981,7 +987,7 @@ impl InsightsView {
                         .w_full()
                         .flex()
                         .items_center()
-                        .gap(space::MD)
+                        .gap(space::COMPONENT)
                         .font_features(tabular.clone())
                         .child(
                             apply_scale(div(), scale::UI)
@@ -1092,7 +1098,7 @@ impl InsightsView {
         if data.skills.is_empty() {
             skill_sec = skill_sec.child(
                 apply_scale(div(), scale::UI)
-                    .py(space::SM)
+                    .py(space::INLINE)
                     .text_color(palette.text_muted)
                     .child("暂无技能加载记录"),
             );
@@ -1205,7 +1211,7 @@ impl InsightsView {
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(space::XS)
+                .gap(space::TIGHT)
                 .font_features(tabular.clone())
                 .child(
                     apply_scale(div(), scale::UI)
@@ -1225,11 +1231,11 @@ impl InsightsView {
                         .child(SharedString::from(format!("{count} 次"))),
                 );
             if first {
-                el = el.pr(space::LG);
+                el = el.pr(space::SECTION);
             } else if last {
                 el = el.pl(px(20.0));
             } else {
-                el = el.pl(px(20.0)).pr(space::LG);
+                el = el.pl(px(20.0)).pr(space::SECTION);
             }
             el
         };

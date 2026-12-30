@@ -107,7 +107,7 @@ impl InsightsView {
             .a11y_button("ci-session-picker-trigger", "选择会话")
             .h(px(36.0))
             .max_w(px(440.0))
-            .px(space::MD)
+            .px(space::COMPONENT)
             .rounded(radius::CONTROL)
             .border_1()
             .border_color(if sess_open {
@@ -119,7 +119,7 @@ impl InsightsView {
             .text_color(palette.text_primary)
             .flex()
             .items_center()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .on_hover(move |h, w, cx| {
                 if *h {
                     PointerFlag::enter(&sess_btn_hs, w, cx);
@@ -243,11 +243,11 @@ impl InsightsView {
                 .overflow_y_scroll()
                 .restrict_scroll_to_axis()
                 .track_scroll(&self.session_picker_scroll)
-                .p(space::XS)
+                .p(space::TIGHT)
                 .rounded(radius::ROW)
                 .bg(palette.bg_glass)
                 .border_1()
-                .border_color(palette.border_subtle)
+                .border_color(palette.border_hairline)
                 .flex()
                 .flex_col()
                 .gap(px(2.0));
@@ -261,8 +261,8 @@ impl InsightsView {
                 };
                 list = list.child(
                     apply_scale(div(), scale::UI)
-                        .px(space::SM)
-                        .py(space::XS)
+                        .px(space::INLINE)
+                        .py(space::TIGHT)
                         .text_color(if self.overview_error.is_some() {
                             palette.status_danger
                         } else {
@@ -310,7 +310,7 @@ impl InsightsView {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(space::MD)
+                            .gap(space::COMPONENT)
                             .hover(|st| st.bg(palette.bg_item_hover))
                             .on_click(move |_, w, cx| {
                                 e.update(cx, |this, cx| {
@@ -345,7 +345,7 @@ impl InsightsView {
                     sess_p,
                     -4.0,
                     scale_factor,
-                    palette.flat_popover_shadows(),
+                    palette.craft_stack_shadows(),
                 ),
             );
             gpui::deferred(
@@ -359,7 +359,7 @@ impl InsightsView {
             .with_priority(20)
         });
 
-        let mut right_actions = div().flex().items_center().gap(space::SM);
+        let mut right_actions = div().flex().items_center().gap(space::INLINE);
         // 右侧分支玻璃浮层下拉（有分支时显示）
         if let Some(detail) = matched_detail
             && !detail.branches.is_empty()
@@ -405,7 +405,7 @@ impl InsightsView {
                 .font_features(tabular.clone())
                 .flex()
                 .items_center()
-                .gap(space::TIGHT)
+                .gap(space::DETAIL)
                 .hover(|st| st.bg(palette.bg_item_hover))
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, w, cx| {
@@ -511,11 +511,11 @@ impl InsightsView {
                     .overflow_y_scroll()
                     .restrict_scroll_to_axis()
                     .track_scroll(&self.branch_picker_scroll)
-                    .p(space::XS)
+                    .p(space::TIGHT)
                     .rounded(radius::ROW)
                     .bg(palette.bg_glass)
                     .border_1()
-                    .border_color(palette.border_subtle)
+                    .border_color(palette.border_hairline)
                     .flex()
                     .flex_col()
                     .gap(px(2.0));
@@ -554,7 +554,7 @@ impl InsightsView {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(space::MD)
+                            .gap(space::COMPONENT)
                             .hover(|st| st.bg(palette.bg_item_hover))
                             .on_click(move |_, w, cx| {
                                 e.update(cx, |this, cx| {
@@ -589,7 +589,7 @@ impl InsightsView {
                         br_p,
                         -4.0,
                         scale_factor,
-                        palette.flat_popover_shadows(),
+                        palette.craft_stack_shadows(),
                     ),
                 );
                 gpui::deferred(
@@ -620,7 +620,7 @@ impl InsightsView {
                     .test_support()
                     .a11y_button("ci-open-chat-btn", "打开对话")
                     .h(px(36.0))
-                    .px(space::MD)
+                    .px(space::COMPONENT)
                     .rounded(radius::CONTROL)
                     .bg(open_bg)
                     .text_color(palette.text_on_accent)
@@ -659,7 +659,7 @@ impl InsightsView {
             .flex()
             .items_center()
             .justify_between()
-            .gap(space::MD)
+            .gap(space::COMPONENT)
             .child(div().relative().child(sess_trigger).children(sess_pop_opt))
             .child(right_actions);
 
@@ -846,10 +846,10 @@ impl InsightsView {
                 ("occ", "已占用（未拆分）", occupied, colors.bar[2], false),
             );
         }
-        let mut cap_legend = div().w_full().flex().flex_col().gap(space::SM);
+        let mut cap_legend = div().w_full().flex().flex_col().gap(space::INLINE);
         let multi_row_cap = visible_cap_items.len() > 4;
         for chunk in visible_cap_items.chunks(4) {
-            let mut row = div().w_full().flex().items_center().gap(space::LG);
+            let mut row = div().w_full().flex().items_center().gap(space::SECTION);
             for &(k, lbl, tok, c, is_res) in chunk {
                 let dimmed = self.hovered_cap_key.as_deref().is_some_and(|hot| hot != k);
                 let is_hot = self.hovered_cap_key.as_deref() == Some(k);
@@ -1061,7 +1061,7 @@ impl InsightsView {
                     .child(
                         div()
                             .h(px(38.0))
-                            .pt(space::MD)
+                            .pt(space::COMPONENT)
                             .flex()
                             .items_center()
                             .gap(px(24.0))
@@ -1070,7 +1070,7 @@ impl InsightsView {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(space::SM)
+                                    .gap(space::INLINE)
                                     .child(
                                         div()
                                             .w(px(6.0))
@@ -1089,7 +1089,7 @@ impl InsightsView {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(space::SM)
+                                    .gap(space::INLINE)
                                     .child(
                                         apply_scale(div(), scale::UI)
                                             .text_color(palette.text_muted)
@@ -1185,7 +1185,7 @@ impl InsightsView {
                     .id(SharedString::from(format!("ci-grp-{}", g.key)))
                     .w_full()
                     .h(px(40.0))
-                    .pl(space::SM)
+                    .pl(space::INLINE)
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1194,7 +1194,7 @@ impl InsightsView {
                         div()
                             .flex()
                             .items_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .child(
                                 div()
                                     .w(px(8.0))
@@ -1212,7 +1212,7 @@ impl InsightsView {
                         div()
                             .flex()
                             .items_center()
-                            .gap(space::MD)
+                            .gap(space::COMPONENT)
                             .child(
                                 apply_scale(div(), scale::UI)
                                     .w(px(64.0))
@@ -1265,9 +1265,9 @@ impl InsightsView {
                             move |_, _, _| {
                                 let mut box_el = div()
                                     .w_full()
-                                    .pt(space::XS)
-                                    .pb(space::MD)
-                                    .pl(space::SM)
+                                    .pt(space::TIGHT)
+                                    .pb(space::COMPONENT)
+                                    .pl(space::INLINE)
                                     .flex()
                                     .flex_col()
                                     .gap(px(4.0))
@@ -1292,14 +1292,14 @@ impl InsightsView {
                                             .flex()
                                             .items_center()
                                             .justify_between()
-                                            .gap(space::MD)
+                                            .gap(space::COMPONENT)
                                             .child(
                                                 div()
                                                     .flex_1()
                                                     .min_w_0()
                                                     .flex()
                                                     .items_center()
-                                                    .gap(space::SM)
+                                                    .gap(space::INLINE)
                                                     .child(
                                                         apply_scale(div(), scale::UI)
                                                             .font_family(mono_family.clone())
@@ -1380,7 +1380,7 @@ impl InsightsView {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(space::MD)
+                        .gap(space::COMPONENT)
                         .font_features(tabular.clone())
                         .opacity(op)
                         .on_hover(move |active, _, cx| {
@@ -1404,7 +1404,7 @@ impl InsightsView {
                                 .min_w_0()
                                 .flex()
                                 .items_center()
-                                .gap(space::SM)
+                                .gap(space::INLINE)
                                 .child(
                                     apply_scale(div(), scale::UI)
                                         .w(px(30.0))
@@ -1482,7 +1482,7 @@ impl InsightsView {
                         .w_full()
                         .flex()
                         .flex_col()
-                        .gap(space::MD)
+                        .gap(space::COMPONENT)
                         .child(
                             div()
                                 .flex()
@@ -1496,7 +1496,7 @@ impl InsightsView {
                                 .child(
                                     div()
                                         .flex()
-                                        .gap(space::XS)
+                                        .gap(space::TIGHT)
                                         .child(seg_opt_btn(
                                             "ci-evo-tot",
                                             "总量",
@@ -1539,7 +1539,7 @@ impl InsightsView {
                         .pt(px(20.0))
                         .flex()
                         .flex_col()
-                        .gap(space::MD)
+                        .gap(space::COMPONENT)
                         .child(
                             div()
                                 .flex()
@@ -1553,7 +1553,7 @@ impl InsightsView {
                                 .child(
                                     div()
                                         .flex()
-                                        .gap(space::XS)
+                                        .gap(space::TIGHT)
                                         .child(seg_opt_btn(
                                             "ci-bd-grp",
                                             "分类折叠",
@@ -1694,7 +1694,7 @@ impl InsightsView {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(space::SM)
+                                .gap(space::INLINE)
                                 .child(
                                     div()
                                         .w(px(7.0))
@@ -1714,7 +1714,7 @@ impl InsightsView {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(space::MD)
+                                .gap(space::COMPONENT)
                                 .child(
                                     apply_scale(div(), scale::UI)
                                         .w(px(60.0))
@@ -1745,23 +1745,28 @@ impl InsightsView {
             col
         };
 
-        let mut time_card = div().w_full().flex().flex_col().gap(space::MD).child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    apply_scale(div(), scale::BODY_SEMIBOLD)
-                        .text_color(palette.text_primary)
-                        .child("耗时构成"),
-                )
-                .children(detail.time_breakdown.avg_output_tok_per_sec.map(|r| {
-                    apply_scale(div(), scale::UI)
-                        .font_features(tabular.clone())
-                        .text_color(palette.text_muted)
-                        .child(SharedString::from(format!("平均输出 {r:.0} tok/s")))
-                })),
-        );
+        let mut time_card = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(space::COMPONENT)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        apply_scale(div(), scale::BODY_SEMIBOLD)
+                            .text_color(palette.text_primary)
+                            .child("耗时构成"),
+                    )
+                    .children(detail.time_breakdown.avg_output_tok_per_sec.map(|r| {
+                        apply_scale(div(), scale::UI)
+                            .font_features(tabular.clone())
+                            .text_color(palette.text_muted)
+                            .child(SharedString::from(format!("平均输出 {r:.0} tok/s")))
+                    })),
+            );
         if non_zero_stime.is_empty() {
             time_card = time_card.child(
                 apply_scale(div(), scale::UI)
@@ -1810,7 +1815,7 @@ impl InsightsView {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(space::MD)
+                                .gap(space::COMPONENT)
                                 .child(
                                     apply_scale(div(), scale::UI_MEDIUM)
                                         .text_color(palette.text_primary)
@@ -1838,7 +1843,7 @@ impl InsightsView {
         } else {
             self.step_filter
         };
-        let mut sf_seg = div().flex().gap(space::XS);
+        let mut sf_seg = div().flex().gap(space::TIGHT);
         for (sf, id, lbl) in [
             (StepFilter::All, "ci-sf-all", format!("全部 {cnt_all}")),
             (
@@ -1959,7 +1964,7 @@ impl InsightsView {
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::MD)
+                .gap(space::COMPONENT)
                 .font_features(tabular.clone())
                 .on_click(move |_, w, cx| tog_hdr(w, cx))
                 .child(
@@ -2099,7 +2104,7 @@ impl InsightsView {
                                 .w_full()
                                 .flex()
                                 .items_start()
-                                .gap(space::MD)
+                                .gap(space::COMPONENT)
                                 .child(
                                     apply_scale(div(), scale::UI)
                                         .w(px(56.0))
@@ -2113,7 +2118,7 @@ impl InsightsView {
                                         .min_w_0()
                                         .flex()
                                         .flex_col()
-                                        .gap(space::SM)
+                                        .gap(space::INLINE)
                                         .child(mini_bar)
                                         .child(leg_row),
                                 ),
@@ -2237,7 +2242,7 @@ impl InsightsView {
                                 .w_full()
                                 .flex()
                                 .items_center()
-                                .gap(space::MD)
+                                .gap(space::COMPONENT)
                                 .child(
                                     apply_scale(div(), scale::UI)
                                         .w(px(56.0))
@@ -2250,7 +2255,8 @@ impl InsightsView {
                     }
 
                     if !st.sub_calls.is_empty() {
-                        let mut sc_col = div().flex_1().min_w_0().flex().flex_col().gap(space::XS);
+                        let mut sc_col =
+                            div().flex_1().min_w_0().flex().flex_col().gap(space::TIGHT);
                         for sc in &st.sub_calls {
                             let is_err = matches!(
                                 sc.status.as_str(),
@@ -2281,14 +2287,14 @@ impl InsightsView {
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .gap(space::MD)
+                                    .gap(space::COMPONENT)
                                     .child(
                                         div()
                                             .flex_1()
                                             .min_w_0()
                                             .flex()
                                             .items_center()
-                                            .gap(space::SM)
+                                            .gap(space::INLINE)
                                             .child(
                                                 div()
                                                     .w(px(5.0))
@@ -2317,7 +2323,7 @@ impl InsightsView {
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap(space::LG)
+                                            .gap(space::SECTION)
                                             .flex_shrink_0()
                                             .child(
                                                 apply_scale(div(), scale::UI)
@@ -2355,7 +2361,7 @@ impl InsightsView {
                                 sc_col = sc_col.child(
                                     div()
                                         .h(px(24.0))
-                                        .pl(space::LG)
+                                        .pl(space::SECTION)
                                         .w_full()
                                         .flex()
                                         .items_center()
@@ -2364,7 +2370,7 @@ impl InsightsView {
                                             div()
                                                 .flex()
                                                 .items_center()
-                                                .gap(space::SM)
+                                                .gap(space::INLINE)
                                                 .child(
                                                     div()
                                                         .w(px(5.0))
@@ -2383,7 +2389,7 @@ impl InsightsView {
                                             div()
                                                 .flex()
                                                 .items_center()
-                                                .gap(space::LG)
+                                                .gap(space::SECTION)
                                                 .child(
                                                     apply_scale(div(), scale::CAPTION)
                                                         .w(px(60.0))
@@ -2424,7 +2430,7 @@ impl InsightsView {
                                 .w_full()
                                 .flex()
                                 .items_start()
-                                .gap(space::MD)
+                                .gap(space::COMPONENT)
                                 .child(
                                     apply_scale(div(), scale::UI)
                                         .w(px(56.0))
@@ -2510,7 +2516,13 @@ impl InsightsView {
                     .text_color(palette.text_muted)
                     .flex()
                     .items_center()
-                    .child(div().flex_1().min_w(px(266.0)).pr(space::SM).child("工具"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(266.0))
+                            .pr(space::INLINE)
+                            .child("工具"),
+                    )
                     .child(
                         div()
                             .w(px(72.0))
@@ -2565,7 +2577,7 @@ impl InsightsView {
         if detail.tools.is_empty() {
             st_tools_table = st_tools_table.child(
                 apply_scale(div(), scale::UI)
-                    .py(space::MD)
+                    .py(space::COMPONENT)
                     .text_color(palette.text_muted)
                     .child("本会话暂无工具调用"),
             );
@@ -2611,7 +2623,7 @@ impl InsightsView {
                             div()
                                 .flex_1()
                                 .min_w(px(266.0))
-                                .pr(space::SM)
+                                .pr(space::INLINE)
                                 .flex()
                                 .flex_col()
                                 .gap(px(3.0))
@@ -2745,7 +2757,7 @@ impl InsightsView {
                         apply_scale(div(), scale::UI_MEDIUM)
                             .flex_1()
                             .min_w(px(266.0))
-                            .pr(space::SM)
+                            .pr(space::INLINE)
                             .text_color(palette.text_primary)
                             .child(SharedString::from(format!(
                                 "共计 · {} 类工具",

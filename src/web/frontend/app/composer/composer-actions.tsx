@@ -110,10 +110,25 @@ export function ComposerActions({
 	const footerItemRefs = useRef<Map<string, HTMLElement>>(new Map());
 	const [footerKbdActive, setFooterKbdActive] = useState(false);
 	const [footerActiveId, setFooterActiveId] = useState<string | null>(null);
+	const [isNarrowFooter, setIsNarrowFooter] = useState(false);
 	const clearFooterKbd = useCallback(() => setFooterKbdActive(false), []);
 	usePointerMutex(footerKbdActive, clearFooterKbd);
 	const windowActive = useWindowMotionActive();
 	const narrowVoiceWave = useNarrowVoiceWave();
+
+	useLayoutEffect(() => {
+		const el = footerRef.current;
+		if (!el) return;
+		const sync = () => {
+			const w = el.getBoundingClientRect().width;
+			if (w > 0) setIsNarrowFooter(w <= 440);
+		};
+		sync();
+		if (typeof ResizeObserver !== "function") return;
+		const observer = new ResizeObserver(sync);
+		observer.observe(el);
+		return () => observer.disconnect();
+	}, []);
 
 	function activeToolbarButtons(container: HTMLDivElement): HTMLButtonElement[] {
 		return Array.from(container.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")).filter(
@@ -181,6 +196,7 @@ export function ComposerActions({
 			role="toolbar"
 			aria-label="输入框操作栏"
 			className="composer-actions"
+			data-narrow={isNarrowFooter ? "true" : undefined}
 			data-voice-state={voicePhase}
 			data-voice-paused={!windowActive || undefined}
 			data-kbd-active={footerKbdActive && footerActiveId !== null ? "true" : undefined}

@@ -366,7 +366,7 @@ pub(crate) fn render_tool_notice_line(
         .w_full()
         .flex()
         .items_start()
-        .gap(space::SM)
+        .gap(space::INLINE)
         .child(
             div()
                 .pt(px(2.0))
@@ -395,7 +395,7 @@ pub(crate) fn render_selectable_tool_notice_line(
         .w_full()
         .flex()
         .items_start()
-        .gap(space::SM)
+        .gap(space::INLINE)
         .child(
             div()
                 .pt(px(2.0))
@@ -525,7 +525,7 @@ pub(crate) fn render_special_details_section_with_kbd<V: 'static>(
         .w_full()
         .flex()
         .flex_col()
-        .gap(space::MD)
+        .gap(space::COMPONENT)
         .child(div().w_full().h(px(1.0)).bg(palette.border_subtle));
 
     let mut bar = div()
@@ -533,7 +533,7 @@ pub(crate) fn render_special_details_section_with_kbd<V: 'static>(
         .h(height::INLINE)
         .flex()
         .items_center()
-        .gap(space::MD);
+        .gap(space::COMPONENT);
     if let Some(left) = left_footer {
         bar = bar.justify_between().child(left);
     } else {
@@ -552,7 +552,7 @@ pub(crate) fn render_special_details_section_with_kbd<V: 'static>(
             .h(height::INLINE)
             .flex()
             .items_center()
-            .gap(space::XS)
+            .gap(space::TIGHT)
             .flex_shrink_0()
             .text_color(palette.text_secondary)
             .hover(|s| s.text_color(palette.text_primary));
@@ -604,7 +604,7 @@ pub(crate) fn render_special_details_section_with_kbd<V: 'static>(
             window,
             cx,
             |interactive, window, cx| {
-                let mut detail_col = div().w_full().flex().flex_col().gap(space::MD);
+                let mut detail_col = div().w_full().flex().flex_col().gap(space::COMPONENT);
                 if let Some(cap) = call_capsule {
                     let cap_div = apply_scale(div(), scale::CAPTION)
                         .font_family(mono_family.clone())
@@ -623,7 +623,7 @@ pub(crate) fn render_special_details_section_with_kbd<V: 'static>(
                 if fields.clone().next().is_some() {
                     let label_w = aligned_label_col_px(fields.clone());
                     let tabular = motion::tabular_nums_features();
-                    let mut rows_col = div().w_full().flex().flex_col().gap(space::XS);
+                    let mut rows_col = div().w_full().flex().flex_col().gap(space::TIGHT);
                     for (row_idx, row) in fields.enumerate() {
                         let label_div = apply_scale(div(), scale::CAPTION)
                             .w(px(label_w))
@@ -641,7 +641,7 @@ pub(crate) fn render_special_details_section_with_kbd<V: 'static>(
                                 .min_h(px(20.0))
                                 .flex()
                                 .items_start()
-                                .gap(space::MD)
+                                .gap(space::COMPONENT)
                                 .child(if interactive {
                                     label_div.cursor_text().child(selectable_tool_text(
                                         format!("{raw_block_id}-field-k-{row_idx}"),

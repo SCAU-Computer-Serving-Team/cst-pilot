@@ -516,7 +516,7 @@ impl Render for SecretInput {
             .relative()
             .w_full()
             .h(height::FIELD)
-            .px(space::MD)
+            .px(space::COMPONENT)
             .rounded(radius::CONTROL)
             .border_1()
             .border_color(border_col)
@@ -526,7 +526,7 @@ impl Render for SecretInput {
             .flex()
             .items_center()
             .justify_between()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .on_click(cx.listener(|this, _, window, cx| {
                 if this.disabled {
                     return;
@@ -650,7 +650,7 @@ impl Render for SecretInput {
             .w_full()
             .flex()
             .flex_col()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .opacity(if self.disabled { 0.45 } else { 1.0 })
             .child(
                 apply_scale(div(), scale::CAPTION_MEDIUM)
@@ -663,7 +663,7 @@ impl Render for SecretInput {
             .w_full()
             .flex()
             .flex_col()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .child(input_group);
         if let Some(ref err) = self.error_message {
             wrapper = wrapper.child(

@@ -178,18 +178,26 @@ export const SpecialTool = memo(function SpecialTool({
 					triggerClassName="special-tool-search-trigger"
 					heading={
 						<>
-							<Globe size={14} aria-hidden="true" />
-							<span>{summary}</span>
+							<Globe size={18} aria-hidden="true" />
+							<span>{view.title}</span>
+							<small className="special-tool-search-count">{view.queries.length} 个关键词</small>
+						</>
+					}
+					suffix={
+						<output
+							className="special-tool-status"
+							data-active={status === "running" || status === "pending" || undefined}
+						>
 							<StateIcon
 								status={status}
-								size={16}
+								size={14}
 								title={
 									(status === "degraded" || status === "error") && view.errors[0] ? view.errors[0] : undefined
 								}
 							/>
-						</>
+							<span>{summary}</span>
+						</output>
 					}
-					suffix={<small>{view.queries.length} 个关键词</small>}
 					indicatorSize={12}
 					isExpanded={searchOpen}
 					onExpandedChange={setSearchOpen}

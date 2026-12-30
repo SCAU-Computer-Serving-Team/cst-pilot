@@ -151,7 +151,7 @@ pub struct QueueBarMotionProps<'a> {
     pub newly_added_ids: &'a BTreeSet<String>,
 }
 
-/// Exact outer height (px) of the queue container + its `space::MD` bottom spacer
+/// Exact outer height (px) of the queue container + its `space::COMPONENT` bottom spacer
 /// inside the composer reveal slot (`24px` header + `32px * n` rows + `1px` border + `12px` spacer).
 pub fn expected_queue_slot_height(item_count: usize) -> f32 {
     if item_count == 0 {
@@ -160,7 +160,7 @@ pub fn expected_queue_slot_height(item_count: usize) -> f32 {
         f32::from(height::INLINE)
             + f32::from(height::CONTROL) * item_count as f32
             + 1.0
-            + f32::from(space::MD)
+            + f32::from(space::COMPONENT)
     }
 }
 
@@ -427,11 +427,11 @@ pub fn render_queue_bar(
 
     let mut header_row = apply_scale(div(), scale::CAPTION_MEDIUM)
         .h(height::INLINE)
-        .px(space::XS)
+        .px(space::TIGHT)
         .flex()
         .items_center()
         .justify_between()
-        .gap(space::SM)
+        .gap(space::INLINE)
         .text_color(header_color)
         .child(SharedString::from(header_text));
 
@@ -609,7 +609,11 @@ pub fn render_queue_bar(
 
         let show_buttons = is_failed || morph_raw < 0.99;
         if show_buttons {
-            let mut actions = div().flex().items_center().gap(space::XS).flex_shrink_0();
+            let mut actions = div()
+                .flex()
+                .items_center()
+                .gap(space::TIGHT)
+                .flex_shrink_0();
 
             if can_reorder
                 && queued_ids.len() > 1
@@ -1014,14 +1018,14 @@ pub fn render_queue_bar(
                 .top(flip_y + enter_dy)
                 .opacity(row_opacity)
                 .h(height::CONTROL)
-                .pl(space::XS)
+                .pl(space::TIGHT)
                 .pr(space::MICRO)
                 .border_t_1()
                 .border_color(palette.border_subtle)
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .on_prepaint(move |bounds, _, _| {
                     if !exiting {
                         tr_row.set(row_key.clone(), bounds);
@@ -1033,7 +1037,7 @@ pub fn render_queue_bar(
                         .min_w_0()
                         .flex()
                         .items_center()
-                        .gap(space::TIGHT)
+                        .gap(space::DETAIL)
                         .child(lead_slot)
                         .child(
                             div()

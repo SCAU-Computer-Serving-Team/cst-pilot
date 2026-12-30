@@ -399,7 +399,7 @@ impl CommandPaletteModal {
     fn render_kbd_chip(label: &'static str, palette: &DesktopPalette) -> impl IntoElement {
         apply_scale(div(), scale::CAPTION)
             .h(px(20.0))
-            .px(space::TIGHT)
+            .px(space::DETAIL)
             .rounded(radius::CONTROL)
             .bg(palette.bg_surface)
             .border_1()
@@ -738,7 +738,7 @@ impl Render for CommandPaletteModal {
             .w_full()
             .max_h(px(432.0))
             .overflow_y_scroll()
-            .p(space::SM)
+            .p(space::INLINE)
             .flex()
             .flex_col()
             .gap(space::MICRO);
@@ -763,7 +763,7 @@ impl Render for CommandPaletteModal {
                             div()
                                 .w_full()
                                 .flex_shrink_0()
-                                .py(space::XS)
+                                .py(space::TIGHT)
                                 .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
                         );
                     }
@@ -773,7 +773,7 @@ impl Render for CommandPaletteModal {
                             .w_full()
                             .h(height::INLINE)
                             .flex_shrink_0()
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .flex()
                             .items_center()
                             .text_color(palette.text_muted)
@@ -804,7 +804,7 @@ impl Render for CommandPaletteModal {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(Icon::new(entry.icon).size(px(14.0)).text_color(if is_sel {
                         palette.text_primary
                     } else {
@@ -833,7 +833,7 @@ impl Render for CommandPaletteModal {
                     .w_full()
                     .h(px(34.0))
                     .flex_shrink_0()
-                    .px(space::MD)
+                    .px(space::COMPONENT)
                     .rounded(radius::CONTROL)
                     .bg(if is_sel {
                         palette.bg_item_active
@@ -843,7 +843,7 @@ impl Render for CommandPaletteModal {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(space::MD)
+                    .gap(space::COMPONENT)
                     .opacity(if disabled { 0.45 } else { 1.0 })
                     .child(left_group);
 
@@ -955,12 +955,12 @@ impl Render for CommandPaletteModal {
                             .w_full()
                             .h(px(48.0))
                             .flex_shrink_0()
-                            .px(space::LG)
+                            .px(space::SECTION)
                             .border_b_1()
                             .border_color(palette.border_subtle)
                             .flex()
                             .items_center()
-                            .gap(space::MD)
+                            .gap(space::COMPONENT)
                             .child(
                                 Icon::new(IconName::Search)
                                     .size(px(16.0))

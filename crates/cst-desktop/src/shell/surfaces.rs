@@ -8,18 +8,6 @@ impl AppShell {
         cx.notify();
     }
 
-    pub(super) fn close_topbar_session_more(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.topbar_session_more_open = false;
-        self.topbar_session_more_kbd_active = false;
-        let prior = self.topbar_session_more_prior_focus.take();
-        self.restore_surface_focus(prior, window, cx);
-        cx.notify();
-    }
-
     pub(super) fn reset_account_menu(&mut self) {
         self.account_menu_open = false;
         self.account_menu_kbd_active = false;
@@ -258,14 +246,11 @@ impl AppShell {
         } else {
             self.topbar_expand_focus.is_focused(window)
                 || self.topbar_recent_focus.is_focused(window)
-                || self.topbar_session_more_focus.is_focused(window)
                 || self.topbar_account_focus.is_focused(window)
                 || self.topbar_settings_focus.is_focused(window)
         };
         self.recent_drawer_open = false;
         self.recent_drawer_prior_focus = None;
-        self.topbar_session_more_open = false;
-        self.topbar_session_more_prior_focus = None;
         self.sidebar_context_menu = None;
         self.sidebar_menu_prior_focus = None;
         self.sidebar_batch_mode = false;

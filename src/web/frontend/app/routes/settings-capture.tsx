@@ -1,15 +1,8 @@
 import { Check, ChevronDown, TriangleAlert } from "lucide-react";
-import {
-	type FocusEvent as ReactFocusEvent,
-	type MouseEvent as ReactMouseEvent,
-	useCallback,
-	useEffect,
-	useRef,
-	useState,
-} from "react";
+import { type FocusEvent as ReactFocusEvent, useCallback, useEffect, useRef, useState } from "react";
 import { patchSetting } from "../data/settings-resource-cache";
 import { formatCaptureHotkeyLabel as formatHotkeyLabel, keyEventToCaptureHotkeySpec } from "../settings/capture-hotkey";
-import { focusSettingsStop, SettingsLoadState, useSettingsFeedback } from "../settings/settings-frame";
+import { focusSettingsStop, SettingsLoadState, SettingsSwitch, useSettingsFeedback } from "../settings/settings-frame";
 import { SettingsSegment } from "../settings/settings-segment";
 import { useSettingsResource } from "../settings/use-settings-resource";
 import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
@@ -72,47 +65,6 @@ const FORMAT_LABELS: Record<CaptureImageFormat, string> = {
 	webp: "WebP",
 	jpeg: "JPEG",
 };
-
-function SettingsSwitch({
-	label,
-	checked,
-	disabled,
-	busy,
-	buttonRef,
-	onFocus,
-	onBlur,
-	onChange,
-}: {
-	label: string;
-	checked: boolean;
-	disabled?: boolean;
-	busy?: boolean;
-	buttonRef?: (node: HTMLButtonElement | null) => void;
-	onFocus?: (event: ReactFocusEvent<HTMLButtonElement>) => void;
-	onBlur?: (event: ReactFocusEvent<HTMLButtonElement>) => void;
-	onChange: (next: boolean, event: ReactMouseEvent<HTMLButtonElement>) => void;
-}) {
-	return (
-		<button
-			ref={buttonRef}
-			type="button"
-			role="switch"
-			aria-label={label}
-			aria-checked={checked}
-			aria-disabled={disabled || busy || undefined}
-			disabled={disabled}
-			className="settings-switch"
-			onFocus={onFocus}
-			onBlur={onBlur}
-			onClick={(event) => {
-				if (disabled || busy) return;
-				onChange(!checked, event);
-			}}
-		>
-			<span className="settings-switch-thumb" aria-hidden="true" />
-		</button>
-	);
-}
 
 export default function CaptureSettings() {
 	const captureState = useSettingsResource<CaptureSettingsPayload>("/api/settings/capture");
@@ -180,7 +132,9 @@ export default function CaptureSettings() {
 	useEffect(() => {
 		if (prevShowLossyRef.current !== showLossyOptions) {
 			prevShowLossyRef.current = showLossyOptions;
-			setLossyAnimating(true);
+			const reduced =
+				typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+			setLossyAnimating(!reduced);
 			if (!showLossyOptions) setFormatMenuOpen(false);
 		}
 	}, [showLossyOptions]);
@@ -356,7 +310,7 @@ export default function CaptureSettings() {
 							<span>框选截图</span>
 							{regionConflict ? (
 								<span className="settings-description settings-description--warn">
-									<TriangleAlert size={12} aria-hidden="true" />
+									<TriangleAlert size={14} aria-hidden="true" />
 									{regionConflict}
 								</span>
 							) : null}
@@ -411,7 +365,7 @@ export default function CaptureSettings() {
 							<span>快速截屏并采集环境</span>
 							{quickConflict ? (
 								<span className="settings-description settings-description--warn">
-									<TriangleAlert size={12} aria-hidden="true" />
+									<TriangleAlert size={14} aria-hidden="true" />
 									{quickConflict}
 								</span>
 							) : (
@@ -471,7 +425,6 @@ export default function CaptureSettings() {
 							label="快截默认范围"
 							value={cap.quickScope ?? "cursorMonitor"}
 							items={QUICK_SCOPE_ITEMS}
-							recessed
 							busy={busy || captureState.loading}
 							disabled={captureDisabled}
 							onChange={(val) => void patchCapture({ quickScope: val })}
@@ -535,7 +488,6 @@ export default function CaptureSettings() {
 							label="图像质量"
 							value={preset}
 							items={IMAGE_QUALITY_ITEMS}
-							recessed
 							busy={busy || captureState.loading}
 							disabled={captureDisabled}
 							onChange={(val) => {
@@ -562,7 +514,11 @@ export default function CaptureSettings() {
 								<div className="settings-row-copy">
 									<span>图片格式</span>
 								</div>
-								<div className="settings-format-dropdown" ref={formatMenuRef}>
+								<div
+									className="settings-format-dropdown"
+									ref={formatMenuRef}
+									data-open={formatMenuOpen || formatMenuPresence.mounted ? "true" : undefined}
+								>
 									<button
 										ref={registerControl("formatTrigger", (node) => {
 											formatTriggerRef.current = node;
@@ -704,7 +660,6 @@ export default function CaptureSettings() {
 									label="最大边长"
 									value={String(comp?.maxEdgePx ?? 2560)}
 									items={MAX_EDGE_ITEMS}
-									recessed
 									busy={busy || captureState.loading}
 									disabled={!showLossyOptions || captureDisabled}
 									onChange={(val) => void patchCapture({ compression: { maxEdgePx: Number(val) } })}

@@ -20,7 +20,7 @@ impl ProvidersTabView {
         if catalog_models.is_empty() {
             model_rows = model_rows.child(
                 apply_scale(div(), scale::UI)
-                    .py(space::LG)
+                    .py(space::SECTION)
                     .text_color(palette.text_muted)
                     .child("暂无匹配的可用模型"),
             );
@@ -83,7 +83,7 @@ impl ProvidersTabView {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(space::MD)
+                        .gap(space::COMPONENT)
                         .active(move |s| {
                             if is_configured {
                                 s.border_color(palette.accent_hover)
@@ -111,7 +111,7 @@ impl ProvidersTabView {
                                 .min_w_0()
                                 .flex()
                                 .items_center()
-                                .gap(space::MD)
+                                .gap(space::COMPONENT)
                                 .child(
                                     div()
                                         .id(chk_id.clone())
@@ -150,7 +150,7 @@ impl ProvidersTabView {
                                         .min_w_0()
                                         .flex()
                                         .items_end()
-                                        .gap(space::MD)
+                                        .gap(space::COMPONENT)
                                         .child(
                                             apply_scale(div(), scale::BODY_MEDIUM)
                                                 .truncate()
@@ -236,7 +236,7 @@ impl ProvidersTabView {
             .w_full()
             .flex()
             .flex_col()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .child(
                 div()
                     .w_full()
@@ -248,7 +248,7 @@ impl ProvidersTabView {
                         div()
                             .flex()
                             .items_end()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .child(
                                 apply_scale(div(), scale::BODY_SEMIBOLD)
                                     .text_color(palette.text_primary)
@@ -268,7 +268,7 @@ impl ProvidersTabView {
                             .mr(px(-4.0))
                             .flex()
                             .items_center()
-                            .gap(space::XS)
+                            .gap(space::TIGHT)
                             .child(
                                 div()
                                     .id("providers-hdr-search-btn")
@@ -445,7 +445,7 @@ impl ProvidersTabView {
                     })
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .on_prepaint(move |bounds, _, _| {
                         tr_detail_search.set("detail-search-row", bounds)
                     })

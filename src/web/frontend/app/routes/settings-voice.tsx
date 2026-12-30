@@ -1,16 +1,14 @@
 import { Check, ChevronDown, TriangleAlert } from "lucide-react";
-import {
-	type FocusEvent as ReactFocusEvent,
-	type MouseEvent as ReactMouseEvent,
-	useCallback,
-	useEffect,
-	useLayoutEffect,
-	useRef,
-	useState,
-} from "react";
+import { type FocusEvent as ReactFocusEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { apiJson } from "../data/api";
 import { cachedSetting, patchSetting, updateVoicePackage, voicePackageRevision } from "../data/settings-resource-cache";
-import { focusSettingsStop, SettingsLoadState, SettingsSection, useSettingsFeedback } from "../settings/settings-frame";
+import {
+	focusSettingsStop,
+	SettingsLoadState,
+	SettingsSection,
+	SettingsSwitch,
+	useSettingsFeedback,
+} from "../settings/settings-frame";
 import { SettingsSegment } from "../settings/settings-segment";
 import { useSettingsResource } from "../settings/use-settings-resource";
 import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
@@ -48,47 +46,6 @@ const METER_BARS = [
 	{ id: "m4", height: 11 },
 	{ id: "m5", height: 8 },
 ] as const;
-
-function VoiceSwitch({
-	label,
-	checked,
-	disabled,
-	busy,
-	buttonRef,
-	onFocus,
-	onBlur,
-	onChange,
-}: {
-	label: string;
-	checked: boolean;
-	disabled?: boolean;
-	busy?: boolean;
-	buttonRef?: (node: HTMLButtonElement | null) => void;
-	onFocus?: (event: ReactFocusEvent<HTMLButtonElement>) => void;
-	onBlur?: (event: ReactFocusEvent<HTMLButtonElement>) => void;
-	onChange: (next: boolean, event: ReactMouseEvent<HTMLButtonElement>) => void;
-}) {
-	return (
-		<button
-			ref={buttonRef}
-			type="button"
-			role="switch"
-			aria-label={label}
-			aria-checked={checked}
-			aria-disabled={disabled || busy || undefined}
-			disabled={disabled}
-			className="settings-switch"
-			onFocus={onFocus}
-			onBlur={onBlur}
-			onClick={(event) => {
-				if (disabled || busy) return;
-				onChange(!checked, event);
-			}}
-		>
-			<span className="settings-switch-thumb" aria-hidden="true" />
-		</button>
-	);
-}
 
 export default function VoiceSettings() {
 	const voiceState = useSettingsResource<VoiceSettingsPayload>("/api/settings/voice");
@@ -785,7 +742,7 @@ export default function VoiceSettings() {
 									<button
 										ref={registerControl("voice-pkg-remove")}
 										type="button"
-										className={`settings-btn-subtle${removeArmed ? " settings-voice-remove-armed" : ""}`}
+										className={`tier-1-btn-danger${removeArmed ? " solid-danger" : ""}`}
 										disabled={pkgBusy}
 										{...controlFocusProps("voice-pkg-remove")}
 										onClick={(event) => {
@@ -818,7 +775,7 @@ export default function VoiceSettings() {
 						<div className="settings-row-copy">
 							<span>启用语音输入</span>
 						</div>
-						<VoiceSwitch
+						<SettingsSwitch
 							label="启用语音输入"
 							checked={settings.enabled}
 							disabled={!installed || Boolean(configError)}
@@ -837,7 +794,7 @@ export default function VoiceSettings() {
 							<span>麦克风</span>
 							{monitorError && (
 								<span className="settings-description settings-description--warn">
-									<TriangleAlert size={12} aria-hidden="true" />
+									<TriangleAlert size={14} aria-hidden="true" />
 									<span>{monitorError}</span>
 									{currentMicId && (
 										<button
@@ -865,7 +822,11 @@ export default function VoiceSettings() {
 									/>
 								))}
 							</div>
-							<div className="settings-format-dropdown" ref={micMenuRef}>
+							<div
+								className="settings-format-dropdown"
+								ref={micMenuRef}
+								data-open={micMenuOpen || micMenuPresence.mounted ? "true" : undefined}
+							>
 								<button
 									ref={registerControl("voice-mic", (node) => {
 										micTriggerRef.current = node;
@@ -1050,7 +1011,7 @@ export default function VoiceSettings() {
 						<div className="settings-row-copy">
 							<span>AI 智能整理</span>
 						</div>
-						<VoiceSwitch
+						<SettingsSwitch
 							label="AI 智能整理"
 							checked={aiPolish}
 							disabled={!installed || Boolean(configError)}
@@ -1077,7 +1038,11 @@ export default function VoiceSettings() {
 								<span>整理模型</span>
 							</div>
 							<div className="settings-voice-polish-control">
-								<div className="settings-format-dropdown" ref={polishMenuRef}>
+								<div
+									className="settings-format-dropdown"
+									ref={polishMenuRef}
+									data-open={polishMenuOpen || polishMenuPresence.mounted ? "true" : undefined}
+								>
 									<button
 										ref={registerControl("voice-polish-model", (node) => {
 											polishTriggerRef.current = node;

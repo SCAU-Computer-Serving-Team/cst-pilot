@@ -1,5 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
-  <rect width="32" height="32" rx="8" fill="#18181B"/>
-  <path d="M9 11.5L16 8L23 11.5V20.5L16 24L9 20.5V11.5Z" fill="none" stroke="#F4F4F6" stroke-width="2" stroke-linejoin="round"/>
-  <circle cx="16" cy="16" r="2.75" fill="#4E95F5"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="32" height="32">
+  <defs>
+    <linearGradient id="ceramic-edge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.30"/>
+      <stop offset="0.35" stop-color="#FFFFFF" stop-opacity="0.12"/>
+      <stop offset="0.75" stop-color="#FFFFFF" stop-opacity="0.04"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0.28"/>
+    </linearGradient>
+  </defs>
+  <rect width="240" height="240" rx="54" fill="#16171B"/>
+  <rect x="1" y="1" width="238" height="238" rx="53" fill="none" stroke="url(#ceramic-edge)" stroke-width="2"/>
+  <svg x="54" y="31.5" width="144" height="165" viewBox="645 0 365 420">
+    <path d="M674 97h190l84 84h-66l-9-8h-199q-9 0-9-9v-58q0-9 9-9z" fill="#FFFFFF"/>
+    <path d="M750 183h63v173l-63 63z" fill="#FFFFFF"/>
+    <path d="M952 0q5 43 50 50-45 7-50 50-5-43-50-50 45-7 50-50z" fill="#FFFFFF"/>
+  </svg>
 </svg>

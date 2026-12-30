@@ -1254,7 +1254,7 @@ impl Render for InsightsView {
 
         // 玻璃态日期区间浮层（对齐 10 > gML5y：320px 宽、分隔线、无间隙连续选区色带、16×16 复选框）
         let date_pop_opt = (date_menu_open || date_p > 0.001).then(|| {
-            let mut preset_row = div().w_full().flex().items_center().gap(space::XS);
+            let mut preset_row = div().w_full().flex().items_center().gap(space::TIGHT);
             for preset in [
                 DatePreset::Today,
                 DatePreset::Yesterday,
@@ -1515,7 +1515,7 @@ impl Render for InsightsView {
                     .test_support()
                     .flex_1()
                     .h(height::COMPACT)
-                    .px(space::SM)
+                    .px(space::INLINE)
                     .rounded(radius::CONTROL)
                     .border_1()
                     .border_color(palette.border_subtle)
@@ -1534,7 +1534,7 @@ impl Render for InsightsView {
                     .test_support()
                     .flex_1()
                     .h(height::COMPACT)
-                    .px(space::SM)
+                    .px(space::INLINE)
                     .rounded(radius::CONTROL)
                     .border_1()
                     .border_color(palette.border_subtle)
@@ -1559,12 +1559,12 @@ impl Render for InsightsView {
                 .w_full()
                 .flex()
                 .items_center()
-                .gap(space::TIGHT)
+                .gap(space::DETAIL)
                 .child(
                     div()
                         .flex_1()
                         .h(height::COMPACT)
-                        .px(space::SM)
+                        .px(space::INLINE)
                         .rounded(radius::CONTROL)
                         .border_1()
                         .border_color(palette.border_subtle)
@@ -1623,7 +1623,7 @@ impl Render for InsightsView {
                 .rounded(radius::CONTROL)
                 .flex()
                 .items_center()
-                .gap(space::TIGHT)
+                .gap(space::DETAIL)
                 .on_key_down(move |ev: &gpui::KeyDownEvent, w, cx| {
                     if matches!(ev.keystroke.key.as_str(), "enter" | "space")
                         && !ev.is_held
@@ -1682,7 +1682,7 @@ impl Render for InsightsView {
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::TIGHT)
+                        .gap(space::DETAIL)
                         .child(
                             apply_scale(div(), scale::UI)
                                 .id("insights-date-reset")
@@ -1690,7 +1690,7 @@ impl Render for InsightsView {
                                 .test_support()
                                 .a11y_button("insights-date-reset", "重置")
                                 .h(height::INLINE)
-                                .px(space::SM)
+                                .px(space::INLINE)
                                 .rounded(radius::CONTROL)
                                 .text_color(palette.text_secondary)
                                 .flex()
@@ -1752,11 +1752,11 @@ impl Render for InsightsView {
                 .a11y_dialog("insights-date-popover", "选择日期区间")
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .w(px(320.0))
-                .p(space::MD)
+                .p(space::COMPONENT)
                 .rounded(radius::ROW)
                 .bg(palette.bg_glass)
                 .border_1()
-                .border_color(palette.border_subtle)
+                .border_color(palette.border_hairline)
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
@@ -1781,7 +1781,7 @@ impl Render for InsightsView {
                     date_p,
                     -4.0,
                     scale_factor,
-                    palette.flat_popover_shadows(),
+                    palette.craft_stack_shadows(),
                 ),
             ))
             .with_priority(20)
@@ -1805,7 +1805,7 @@ impl Render for InsightsView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(space::TIGHT)
+                    .gap(space::DETAIL)
                     .font_features(tabular.clone())
                     .child(
                         div()
@@ -1830,7 +1830,7 @@ impl Render for InsightsView {
         let mut tabs = div()
             .relative()
             .w_full()
-            .h(px(36.0))
+            .h(height::FIELD)
             .flex()
             .items_stretch()
             .gap(px(28.0))
@@ -1955,14 +1955,14 @@ impl Render for InsightsView {
                     .px(space::GROUP)
                     .flex()
                     .flex_col()
-                    .gap(space::MD)
+                    .gap(space::COMPONENT)
                     .child(
                         div()
                             .w_full()
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(space::LG)
+                            .gap(space::SECTION)
                             .child(head_left)
                             .child(div().relative().child(date_btn).children(date_pop_opt)),
                     )

@@ -1,5 +1,15 @@
 import { ArrowLeft, CircleCheck, TriangleAlert } from "lucide-react";
-import { type ComponentProps, createContext, type ReactNode, useContext, useEffect, useRef, useState } from "react";
+import {
+	type ComponentProps,
+	createContext,
+	type FocusEvent as ReactFocusEvent,
+	type MouseEvent as ReactMouseEvent,
+	type ReactNode,
+	useContext,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { useGlobalEvents } from "../data/web-state";
 import { hasActiveBlockingModal, hasActiveBlockingPopover } from "../shell/input-shortcuts";
@@ -244,6 +254,47 @@ export function SettingsSection({
 			</header>
 			{children}
 		</section>
+	);
+}
+
+export function SettingsSwitch({
+	label,
+	checked,
+	disabled,
+	busy,
+	buttonRef,
+	onFocus,
+	onBlur,
+	onChange,
+}: {
+	label: string;
+	checked: boolean;
+	disabled?: boolean;
+	busy?: boolean;
+	buttonRef?: (node: HTMLButtonElement | null) => void;
+	onFocus?: (event: ReactFocusEvent<HTMLButtonElement>) => void;
+	onBlur?: (event: ReactFocusEvent<HTMLButtonElement>) => void;
+	onChange: (next: boolean, event: ReactMouseEvent<HTMLButtonElement>) => void;
+}) {
+	return (
+		<button
+			ref={buttonRef}
+			type="button"
+			role="switch"
+			aria-label={label}
+			aria-checked={checked}
+			aria-disabled={disabled || busy || undefined}
+			disabled={disabled}
+			className="settings-switch"
+			onFocus={onFocus}
+			onBlur={onBlur}
+			onClick={(event) => {
+				if (disabled || busy) return;
+				onChange(!checked, event);
+			}}
+		>
+			<span className="settings-switch-thumb" aria-hidden="true" />
+		</button>
 	);
 }
 

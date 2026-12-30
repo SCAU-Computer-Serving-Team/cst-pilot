@@ -48,7 +48,7 @@ pub fn render_shortcuts_tab(
         .track_focus(focus_handle)
         .on_key_down(move |ev, w, cx| (on_key_down)(ev, w, cx))
         .w_full()
-        .pt(px(24.0))
+        .pt(px(20.0))
         .flex()
         .flex_col()
         .gap(px(32.0))
@@ -83,13 +83,13 @@ fn shortcut_group_list(
     for (keys, desc) in rows {
         let row = div()
             .w_full()
-            .h(px(48.0))
+            .h(px(52.0))
             .border_b_1()
             .border_color(palette.border_subtle)
             .flex()
             .items_center()
             .justify_between()
-            .gap(space::LG)
+            .gap(space::SECTION)
             .child(
                 apply_scale(div(), scale::BODY)
                     .min_w_0()
@@ -108,9 +108,9 @@ fn shortcut_group_list(
     div()
         .flex()
         .flex_col()
-        .gap(space::SM)
+        .gap(space::INLINE)
         .child(
-            div().w_full().h(px(28.0)).flex().items_center().child(
+            div().w_full().h(px(28.0)).flex().items_end().child(
                 apply_scale(div(), scale::BODY_SEMIBOLD)
                     .text_color(palette.text_primary)
                     .child(cjk_inline_label(group_title)),

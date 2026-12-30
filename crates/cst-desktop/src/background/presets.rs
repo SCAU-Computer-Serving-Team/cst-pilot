@@ -87,9 +87,9 @@ impl FrostedGlassSpec {
     /// Tier 2 unmasked popover / menu / top error notice (`H2p2z`).
     pub fn popover(palette: &DesktopPalette) -> Self {
         Self {
-            blur_px: 10.0,
+            blur_px: 14.0,
             refract_px: 0.0,
-            vibrancy: 1.06,
+            vibrancy: 1.10,
             grain: 0.0,
             tint_rgb: palette.bg_glass_rgb,
             tint_opacity: 0.92,
@@ -102,11 +102,11 @@ impl FrostedGlassSpec {
     /// Tier 3 masked modal dialog / command palette (`K3x72`).
     pub fn modal(palette: &DesktopPalette, corner_radius_px: f32) -> Self {
         Self {
-            blur_px: 10.0,
+            blur_px: 14.0,
             refract_px: 0.0,
-            vibrancy: 1.04,
+            vibrancy: 1.05,
             grain: 0.0,
-            tint_rgb: palette.bg_glass_rgb,
+            tint_rgb: palette.bg_modal_rgb,
             tint_opacity: 0.95,
             specular: 0.12,
             corner_radius_px,
@@ -270,9 +270,14 @@ mod tests {
         assert_eq!(scrim.blur_px, 14.0);
         assert_eq!(scrim.vibrancy, 1.02);
 
+        let popover = FrostedGlassSpec::popover(&light);
+        assert_eq!(popover.blur_px, 14.0);
+        assert_eq!(popover.vibrancy, 1.10);
+        assert_eq!(popover.tint_opacity, 0.92);
+
         let modal = FrostedGlassSpec::modal(&light, 8.0);
-        assert_eq!(modal.blur_px, 10.0);
-        assert_eq!(modal.vibrancy, 1.04);
+        assert_eq!(modal.blur_px, 14.0);
+        assert_eq!(modal.vibrancy, 1.05);
         assert_eq!(modal.tint_opacity, 0.95);
     }
 }

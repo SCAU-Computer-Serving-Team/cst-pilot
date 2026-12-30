@@ -131,7 +131,7 @@ impl ProvidersTabView {
             .flex()
             .items_center()
             .justify_between()
-            .gap(space::LG)
+            .gap(space::SECTION)
             .active(|s| s.border_color(palette.accent_hover))
             .on_hover(move |&is_hovered, _, cx| {
                 motion::PointerFlag::set(&custom_hover_state, is_hovered, cx);
@@ -145,7 +145,7 @@ impl ProvidersTabView {
                 div()
                     .flex()
                     .items_end()
-                    .gap(space::MD)
+                    .gap(space::COMPONENT)
                     .min_w_0()
                     .child(
                         apply_scale(div(), scale::BODY_MEDIUM)
@@ -164,7 +164,7 @@ impl ProvidersTabView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(space::XS)
+                    .gap(space::TIGHT)
                     .flex_shrink_0()
                     .text_color(custom_action_fg)
                     .child(apply_scale(div(), scale::UI).child(cjk_inline_label("配置")))
@@ -179,7 +179,7 @@ impl ProvidersTabView {
         if visible_avail.is_empty() {
             avail_rows = avail_rows.child(
                 apply_scale(div(), scale::UI)
-                    .py(space::LG)
+                    .py(space::SECTION)
                     .text_color(palette.text_muted)
                     .child("暂无匹配的提供商"),
             );
@@ -230,7 +230,7 @@ impl ProvidersTabView {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(space::LG)
+                        .gap(space::SECTION)
                         .active(|s| s.border_color(palette.accent_hover))
                         .on_hover(move |&is_hovered, _, cx| {
                             motion::PointerFlag::set(&row_hover_state, is_hovered, cx);
@@ -244,7 +244,7 @@ impl ProvidersTabView {
                             div()
                                 .flex()
                                 .items_end()
-                                .gap(space::MD)
+                                .gap(space::COMPONENT)
                                 .min_w_0()
                                 .child(
                                     apply_scale(div(), scale::BODY_MEDIUM)
@@ -264,7 +264,7 @@ impl ProvidersTabView {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(space::XS)
+                                .gap(space::TIGHT)
                                 .flex_shrink_0()
                                 .text_color(row_action_fg)
                                 .child(
@@ -313,7 +313,7 @@ impl ProvidersTabView {
                         .text_color(exp_fg)
                         .flex()
                         .items_center()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .active(|s| s.text_color(palette.text_primary))
                         .on_hover(move |&is_hovered, _, cx| {
                             motion::PointerFlag::set(&exp_hover_state, is_hovered, cx);
@@ -475,7 +475,7 @@ impl ProvidersTabView {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(space::MD)
+                    .gap(space::COMPONENT)
                     .child(self.render_back_bar(
                         Some(self.list_tracker.clone()),
                         kbd_active,
@@ -502,12 +502,12 @@ impl ProvidersTabView {
                                     .track_focus(&self.add_refresh_focus)
                                     .mr(px(-8.0))
                                     .h(height::COMPACT)
-                                    .px(space::SM)
+                                    .px(space::INLINE)
                                     .rounded(radius::CONTROL)
                                     .text_color(palette.text_secondary)
                                     .flex()
                                     .items_center()
-                                    .gap(space::XS)
+                                    .gap(space::TIGHT)
                                     .hover(move |s| {
                                         if kbd_active {
                                             s
@@ -532,7 +532,7 @@ impl ProvidersTabView {
                             ),
                     ),
             )
-            .child(div().mt(space::MD).w_full().child(custom_row))
+            .child(div().mt(space::COMPONENT).w_full().child(custom_row))
             .child(
                 div()
                     .mt(px(32.0))
@@ -541,7 +541,7 @@ impl ProvidersTabView {
                     .flex_col()
                     .child(
                         apply_scale(div(), scale::BODY_SEMIBOLD)
-                            .mb(space::SM)
+                            .mb(space::INLINE)
                             .text_color(palette.text_primary)
                             .child("可添加的提供商"),
                     )
@@ -559,7 +559,7 @@ impl ProvidersTabView {
                             })
                             .flex()
                             .items_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .on_prepaint(move |bounds, _, _| {
                                 tr_add_search.set("add-row-search", bounds)
                             })

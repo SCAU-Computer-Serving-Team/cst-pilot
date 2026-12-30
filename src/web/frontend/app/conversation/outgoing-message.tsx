@@ -263,6 +263,7 @@ export function OutgoingStatus({ item, visible }: { item: OutgoingMessage; visib
 						{(editable || uncertain) && (
 							<Button
 								variant="ghost"
+								className="outgoing-remove-icon"
 								aria-disabled={busy || undefined}
 								onPress={() => {
 									if (busy) return;

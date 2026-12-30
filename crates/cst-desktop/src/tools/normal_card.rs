@@ -334,7 +334,7 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
         .flex()
         .items_center()
         .justify_between()
-        .gap(space::SM)
+        .gap(space::INLINE)
         .text_color(hdr_fg)
         .on_hover(move |active, w, cx| {
             if *active {
@@ -348,7 +348,7 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
             div()
                 .flex()
                 .items_center()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .min_w_0()
                 .child(status_icon_el)
                 .child(summary_el),
@@ -357,7 +357,7 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
             div()
                 .flex()
                 .items_center()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .flex_shrink_0()
                 .children(duration_badge)
                 .child(motion::animated_chevron(
@@ -406,7 +406,7 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                 .child(
                     apply_scale(div(), scale::CAPTION)
                         .min_h(height::INLINE)
-                        .px(space::SM)
+                        .px(space::INLINE)
                         .py(px(2.0))
                         .rounded(radius::CONTROL)
                         .bg(palette.bg_surface)
@@ -439,7 +439,7 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                 .pb(space::MICRO)
                 .flex()
                 .flex_col()
-                .gap(space::MD)
+                .gap(space::COMPONENT)
                 .child(call_capsule_row);
 
             if let Some(card_view) = card_view {
@@ -519,7 +519,7 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                                 }
                             }
                             ToolBlock::Fields { title, rows, .. } => {
-                                let mut group = div().w_full().flex().flex_col().gap(space::XS);
+                                let mut group = div().w_full().flex().flex_col().gap(space::TIGHT);
                                 if let Some(t) = title.as_deref().filter(|s| !s.is_empty()) {
                                     group = group.child(
                                         apply_scale(div(), scale::CAPTION_MEDIUM)
@@ -597,13 +597,13 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                                 right_col = right_col.child(
                                     div()
                                         .w_full()
-                                        .p(space::MD)
+                                        .p(space::COMPONENT)
                                         .rounded(radius::CONTROL)
                                         .bg(palette.bg_surface)
                                         .flex()
                                         .items_start()
                                         .justify_between()
-                                        .gap(space::MD)
+                                        .gap(space::COMPONENT)
                                         .child(
                                             apply_scale(div(), scale::CAPTION)
                                                 .flex_1()
@@ -663,7 +663,7 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                         let raw_toggle_id =
                             SharedString::from(format!("normal-tool-raw-toggle-{call_id}"));
                         let mut raw_section =
-                            div().w_full().flex().flex_col().gap(space::TIGHT).child(
+                            div().w_full().flex().flex_col().gap(space::DETAIL).child(
                                 apply_scale(div(), scale::CAPTION)
                                     .id(raw_toggle_id.clone())
                                     .test_support()
@@ -680,7 +680,7 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap(space::SM)
+                                            .gap(space::INLINE)
                                             .child(
                                                 Icon::new(IconName::Braces)
                                                     .size(px(12.0))
@@ -767,7 +767,7 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
             div()
                 .w_full()
                 .flex()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(guide_rail)
                 .child(right_col)
                 .into_any_element()
@@ -836,7 +836,7 @@ fn append_normal_tool_card_inert_blocks(
                 }
             }
             ToolBlock::Fields { title, rows, .. } => {
-                let mut group = div().w_full().flex().flex_col().gap(space::XS);
+                let mut group = div().w_full().flex().flex_col().gap(space::TIGHT);
                 if let Some(t) = title.as_deref().filter(|s| !s.is_empty()) {
                     group = group.child(
                         apply_scale(div(), scale::CAPTION_MEDIUM)
@@ -890,7 +890,7 @@ fn append_normal_tool_card_inert_blocks(
     }
 
     if !card_view.raw.trim().is_empty() {
-        let mut raw_section = div().w_full().flex().flex_col().gap(space::TIGHT).child(
+        let mut raw_section = div().w_full().flex().flex_col().gap(space::DETAIL).child(
             apply_scale(div(), scale::CAPTION)
                 .w_full()
                 .h(height::INLINE)
@@ -902,7 +902,7 @@ fn append_normal_tool_card_inert_blocks(
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .child(
                             Icon::new(IconName::Braces)
                                 .size(px(12.0))
@@ -1015,7 +1015,7 @@ pub fn render_normal_tool_row_inert(
         .flex()
         .items_center()
         .justify_between()
-        .gap(space::SM)
+        .gap(space::INLINE)
         .text_color(if is_running {
             palette.text_primary
         } else {
@@ -1025,7 +1025,7 @@ pub fn render_normal_tool_row_inert(
             div()
                 .flex()
                 .items_center()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .min_w_0()
                 .child(status_icon_el)
                 .child(
@@ -1039,7 +1039,7 @@ pub fn render_normal_tool_row_inert(
             div()
                 .flex()
                 .items_center()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .flex_shrink_0()
                 .children(duration_badge)
                 .child(
@@ -1071,7 +1071,7 @@ pub fn render_normal_tool_row_inert(
     let call_capsule_row = div().w_full().flex().items_center().child(
         apply_scale(div(), scale::CAPTION)
             .h(height::INLINE)
-            .px(space::SM)
+            .px(space::INLINE)
             .rounded(radius::CONTROL)
             .bg(palette.bg_surface)
             .font_family(mono_family.clone())
@@ -1094,7 +1094,7 @@ pub fn render_normal_tool_row_inert(
         .pb(space::MICRO)
         .flex()
         .flex_col()
-        .gap(space::MD)
+        .gap(space::COMPONENT)
         .child(call_capsule_row);
 
     if let Some(view) = card_view {
@@ -1132,7 +1132,7 @@ pub fn render_normal_tool_row_inert(
             div()
                 .w_full()
                 .flex()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(guide_rail)
                 .child(right_col),
         )
@@ -1199,7 +1199,7 @@ fn render_aligned_field_row(
         .min_h(px(20.0))
         .flex()
         .items_center()
-        .gap(space::MD)
+        .gap(space::COMPONENT)
         .child(label_el)
         .child(val_el)
 }
@@ -1211,7 +1211,7 @@ fn render_listing_table(
     selectable_prefix: Option<&str>,
 ) -> impl IntoElement {
     let tabular = motion::tabular_nums_features();
-    let mut table = div().w_full().flex().flex_col().gap(space::XS);
+    let mut table = div().w_full().flex().flex_col().gap(space::TIGHT);
 
     for (idx, item) in items.iter().enumerate() {
         let mut metrics_parts: Vec<String> = Vec::with_capacity(item.metrics.len());
@@ -1264,7 +1264,7 @@ fn render_listing_table(
                 .min_h(height::INLINE)
                 .flex()
                 .items_center()
-                .gap(space::MD)
+                .gap(space::COMPONENT)
                 .child(name_el)
                 .child(metrics_el),
         );
@@ -1285,7 +1285,7 @@ fn render_inline_commands_list<V: 'static>(
     window: &mut Window,
     cx: &mut Context<V>,
 ) -> impl IntoElement {
-    let mut col = div().w_full().flex().flex_col().gap(space::XS);
+    let mut col = div().w_full().flex().flex_col().gap(space::TIGHT);
     for (idx, cmd) in items.iter().enumerate() {
         let copy_id = SharedString::from(format!("norm-cmd-copy-{call_id}-{blk_idx}-{idx}"));
         let box_id = SharedString::from(format!("norm-cmd-box-{call_id}-{blk_idx}-{idx}"));
@@ -1298,9 +1298,9 @@ fn render_inline_commands_list<V: 'static>(
             div()
                 .id(box_id)
                 .min_h(height::FIELD)
-                .pl(space::MD)
-                .pr(space::XS)
-                .py(space::XS)
+                .pl(space::COMPONENT)
+                .pr(space::TIGHT)
+                .py(space::TIGHT)
                 .rounded(radius::CONTROL)
                 .border_1()
                 .border_color(if copied {
@@ -1313,7 +1313,7 @@ fn render_inline_commands_list<V: 'static>(
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     apply_scale(div(), scale::CAPTION)
                         .flex_1()
@@ -1368,13 +1368,13 @@ fn render_inline_commands_list_inert(
     mono_family: SharedString,
     palette: &DesktopPalette,
 ) -> impl IntoElement {
-    let mut col = div().w_full().flex().flex_col().gap(space::XS);
+    let mut col = div().w_full().flex().flex_col().gap(space::TIGHT);
     for cmd in items {
         col = col.child(
             div()
                 .h(height::FIELD)
-                .pl(space::MD)
-                .pr(space::XS)
+                .pl(space::COMPONENT)
+                .pr(space::TIGHT)
                 .rounded(radius::CONTROL)
                 .border_1()
                 .border_color(palette.border_subtle)
@@ -1382,7 +1382,7 @@ fn render_inline_commands_list_inert(
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     apply_scale(div(), scale::CAPTION)
                         .flex_1()

@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -8,15 +9,16 @@ use chrono::{DateTime, Local};
 use cst_client::ClientHandle;
 use cst_client::tool_presenter::{ToolCallInput, ToolResultInput, map_special_tool, map_tool};
 use gpui::{
-    FontWeight, Hsla, Image, ImageSource, KeyDownEvent, ListAlignment, ListState, MouseMoveEvent,
-    ObjectFit, Pixels, Point, img,
+    AnyElement, Bounds, FontWeight, Hsla, Image, ImageSource, KeyDownEvent, ListAlignment,
+    ListState, MouseMoveEvent, ObjectFit, Pixels, Point, img,
 };
 use gpui_kit::assets::IconName;
+use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::component::{ElementExt, Icon};
 use gpui_kit::{
-    Context, EventEmitter, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, Task, TestSupportExt, Window,
-    div, px,
+    App, Context, EventEmitter, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Task, TestSupportExt,
+    Window, div, px,
 };
 use serde_json::Value;
 
@@ -894,19 +896,19 @@ impl ExportView {
 
         let inner: gpui::AnyElement = if ix == 0 {
             div()
-                .pb(space::LG)
+                .pb(space::SECTION)
                 .border_b_1()
                 .border_color(doc_palette.border_subtle)
                 .flex()
                 .flex_col()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     div()
                         .w_full()
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .child(
                             apply_scale(div(), scale::CAPTION)
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -949,7 +951,7 @@ impl ExportView {
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(space::MD);
+                .gap(space::COMPONENT);
 
             if let Some(ref comp_entry) = turn.compaction {
                 let comp_raw = extract_message_text(&comp_entry.raw);
@@ -993,17 +995,17 @@ impl ExportView {
                 if has_text || has_imgs {
                     let mut bubble = div()
                         .max_w(px(560.0))
-                        .px(space::LG)
-                        .py(space::SM)
+                        .px(space::SECTION)
+                        .py(space::INLINE)
                         .rounded(radius::ROW)
                         .bg(doc_palette.bg_surface)
                         .flex()
                         .flex_col()
-                        .gap(space::SM);
+                        .gap(space::INLINE);
                     if let Some(imgs) = uimgs
                         && !imgs.is_empty()
                     {
-                        let mut strip = div().flex().flex_wrap().gap(space::SM);
+                        let mut strip = div().flex().flex_wrap().gap(space::INLINE);
                         for img_arc in imgs {
                             strip = strip.child(
                                 div()
@@ -1040,7 +1042,7 @@ impl ExportView {
                         ConversationPart::Thinking(th) if !th.thinking.trim().is_empty() => {
                             turn_box = turn_box.child(
                                 apply_scale(div(), scale::CAPTION)
-                                    .p(space::MD)
+                                    .p(space::COMPONENT)
                                     .rounded(radius::ROW)
                                     .bg(doc_palette.bg_surface)
                                     .text_color(doc_palette.text_secondary)
@@ -1252,7 +1254,7 @@ impl ExportView {
                         .w_full()
                         .flex()
                         .flex_col()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .child(
                             apply_scale(div(), scale::BODY)
                                 .text_color(doc_palette.text_primary)
@@ -1262,7 +1264,7 @@ impl ExportView {
                         err_col = err_col.child(
                             div()
                                 .w_full()
-                                .p(space::MD)
+                                .p(space::COMPONENT)
                                 .rounded(radius::ROW)
                                 .bg(doc_palette.bg_surface)
                                 .border_1()
@@ -1391,7 +1393,7 @@ impl ExportView {
             .h_full()
             .flex()
             .flex_col()
-            .gap(space::MD)
+            .gap(space::COMPONENT)
             .child(
                 apply_scale(div(), scale::UI)
                     .text_color(ui_palette.text_secondary)
@@ -1442,7 +1444,7 @@ impl Render for ExportView {
             .h(height::HEADER)
             .flex_shrink_0()
             .pl(space::GROUP)
-            .pr(space::LG)
+            .pr(space::SECTION)
             .border_b_1()
             .border_color(palette.border_subtle)
             .flex()
@@ -1453,13 +1455,13 @@ impl Render for ExportView {
                     .id("export-back-btn")
                     .test_support()
                     .a11y_button("export-back-btn", "返回对话")
-                    .h(height::CONTROL)
-                    .px(space::SM)
+                    .h(height::COMPACT)
+                    .px(space::INLINE)
                     .rounded(radius::CONTROL)
                     .text_color(palette.text_secondary)
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .hover(|s| s.bg(palette.bg_item_hover).text_color(palette.text_primary))
                     .on_click(cx.listener(|_, _, _, cx| {
                         cx.emit(ExportViewEvent::BackToChat);
@@ -1483,15 +1485,8 @@ impl Render for ExportView {
         tracker.clear();
         let t_open = tracker.clone();
         let t_png = tracker.clone();
-        let t_webp = tracker.clone();
-        let t_jpeg = tracker.clone();
-        let t_html = tracker.clone();
         let t_preset_low = tracker.clone();
-        let t_preset_mid = tracker.clone();
-        let t_preset_high = tracker.clone();
-        let t_preset_lossless = tracker.clone();
         let t_light = tracker.clone();
-        let t_dark = tracker.clone();
         let t_think = tracker.clone();
         let t_tools = tracker.clone();
         let t_save = tracker.clone();
@@ -1501,13 +1496,13 @@ impl Render for ExportView {
             let dir_hint = self.last_completed_dir.clone();
             div()
                 .w_full()
-                .pt(space::LG)
+                .pt(space::SECTION)
                 .border_t_1()
                 .border_color(palette.border_subtle)
                 .flex()
                 .flex_col()
                 .items_start()
-                .gap(space::MD)
+                .gap(space::COMPONENT)
                 .child(
                     apply_scale(div(), scale::BODY_MEDIUM)
                         .text_color(palette.text_primary)
@@ -1529,7 +1524,7 @@ impl Render for ExportView {
                         .test_support()
                         .a11y_button("export-open-dir-btn", "打开保存目录")
                         .h(height::CONTROL)
-                        .px(space::MD)
+                        .px(space::COMPONENT)
                         .rounded(radius::CONTROL)
                         .border_1()
                         .border_color(palette.border_strong)
@@ -1538,7 +1533,7 @@ impl Render for ExportView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .hover(|s| s.bg(palette.bg_surface))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.focus_idx = this.focus_idx_of(ExportFocusRow::Open);
@@ -1563,6 +1558,8 @@ impl Render for ExportView {
         let current_preset = self.displayed_preset();
         let is_jpeg = self.format == ExportFormatChoice::Jpeg;
         let entity_for_preset = cx.entity().clone();
+        let entity_for_fmt = cx.entity().clone();
+        let entity_for_theme = cx.entity().clone();
         let kbd_overlay = render_gliding_control_indicator(
             "export-options",
             kbd_style,
@@ -1578,80 +1575,75 @@ impl Render for ExportView {
             self.format.is_image(),
             window,
             cx,
-            move |interactive, _window, _cx| {
-                let make_tier = |id: &'static str,
-                                 label: &'static str,
-                                 tier: cst_image::CompressionPreset,
-                                 slot: usize,
-                                 tr: KbdBoundsTracker<14>,
-                                 disabled: bool| {
-                    let selected = current_preset == Some(tier);
-                    let ent = entity_for_preset.clone();
-                    let mut btn = apply_scale(div(), scale::CAPTION_MEDIUM)
-                        .id(id)
-                        .test_support()
-                        .a11y_tab(
-                            id,
-                            if disabled {
-                                "无损（JPEG 不支持）"
-                            } else {
-                                label
-                            },
-                            selected,
-                        )
-                        .flex_1()
-                        .h(height::CONTROL)
-                        .px(space::XS)
-                        .rounded(radius::CONTROL)
-                        .border_1()
-                        .border_color(if selected {
-                            palette.border_strong
+            move |interactive, window, cx| {
+                let quality_items = [
+                    ExportSegmentItem {
+                        id: "export-preset-low-btn",
+                        label: "低",
+                        a11y_label: "低",
+                        slot: SLOT_PRESET_LOW,
+                        disabled: false,
+                        value: cst_image::CompressionPreset::Low,
+                    },
+                    ExportSegmentItem {
+                        id: "export-preset-medium-btn",
+                        label: "中",
+                        a11y_label: "中",
+                        slot: SLOT_PRESET_MEDIUM,
+                        disabled: false,
+                        value: cst_image::CompressionPreset::Medium,
+                    },
+                    ExportSegmentItem {
+                        id: "export-preset-high-btn",
+                        label: "高",
+                        a11y_label: "高",
+                        slot: SLOT_PRESET_HIGH,
+                        disabled: false,
+                        value: cst_image::CompressionPreset::High,
+                    },
+                    ExportSegmentItem {
+                        id: "export-preset-lossless-btn",
+                        label: "无损",
+                        a11y_label: if is_jpeg {
+                            "无损（JPEG 不支持）"
                         } else {
-                            palette.border_subtle
-                        })
-                        .bg(if selected {
-                            palette.bg_item_active
-                        } else {
-                            palette.bg_workspace
-                        })
-                        .text_color(if disabled {
-                            palette.text_muted
-                        } else if selected {
-                            palette.text_primary
-                        } else {
-                            palette.text_secondary
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(cjk_inline_label(label))
-                        .on_prepaint(move |bounds, _, _| {
-                            if interactive {
-                                tr.set(slot, bounds);
-                            }
+                            "无损"
+                        },
+                        slot: SLOT_PRESET_LOSSLESS,
+                        disabled: is_jpeg,
+                        value: cst_image::CompressionPreset::Lossless,
+                    },
+                ];
+                let selected_idx = quality_items
+                    .iter()
+                    .position(|item| current_preset == Some(item.value))
+                    .unwrap_or(1);
+                let ent = entity_for_preset.clone();
+                let seg_el = render_export_recessed_segmented(
+                    Some("export-quality-segmented"),
+                    "export-quality",
+                    &quality_items,
+                    selected_idx,
+                    interactive,
+                    &palette,
+                    t_preset_low,
+                    move |tier, window, cx| {
+                        ent.update(cx, |this, cx| {
+                            this.user_override_preset = Some(tier);
+                            this.focus_idx = this.focus_idx_of(ExportFocusRow::Preset);
+                            this.keyboard_active = false;
+                            this.focus_handle.focus(window, cx);
+                            cx.notify();
                         });
-                    if disabled {
-                        btn = btn.opacity(0.45);
-                    } else if interactive {
-                        btn = btn.hover(move |s| s.bg(palette.bg_item_hover)).on_click(
-                            move |_, window, cx| {
-                                ent.update(cx, |this, cx| {
-                                    this.user_override_preset = Some(tier);
-                                    this.focus_idx = this.focus_idx_of(ExportFocusRow::Preset);
-                                    this.keyboard_active = false;
-                                    this.focus_handle.focus(window, cx);
-                                    cx.notify();
-                                });
-                            },
-                        );
-                    }
-                    btn
-                };
+                    },
+                    window,
+                    cx,
+                );
 
                 div()
                     .flex()
                     .flex_col()
-                    .gap(space::XS)
+                    .gap(space::TIGHT)
                     .child(
                         div()
                             .flex()
@@ -1668,47 +1660,111 @@ impl Render for ExportView {
                                     .child(cjk_inline_label("← → 切换"))
                             })),
                     )
-                    .child(
-                        div()
-                            .id("export-quality-segmented")
-                            .w_full()
-                            .flex()
-                            .gap(space::XS)
-                            .child(make_tier(
-                                "export-preset-low-btn",
-                                "低",
-                                cst_image::CompressionPreset::Low,
-                                SLOT_PRESET_LOW,
-                                t_preset_low,
-                                false,
-                            ))
-                            .child(make_tier(
-                                "export-preset-medium-btn",
-                                "中",
-                                cst_image::CompressionPreset::Medium,
-                                SLOT_PRESET_MEDIUM,
-                                t_preset_mid,
-                                false,
-                            ))
-                            .child(make_tier(
-                                "export-preset-high-btn",
-                                "高",
-                                cst_image::CompressionPreset::High,
-                                SLOT_PRESET_HIGH,
-                                t_preset_high,
-                                false,
-                            ))
-                            .child(make_tier(
-                                "export-preset-lossless-btn",
-                                "无损",
-                                cst_image::CompressionPreset::Lossless,
-                                SLOT_PRESET_LOSSLESS,
-                                t_preset_lossless,
-                                is_jpeg,
-                            )),
-                    )
+                    .child(seg_el)
                     .into_any_element()
             },
+        );
+
+        let format_items = [
+            ExportSegmentItem {
+                id: "export-format-png-btn",
+                label: ExportFormatChoice::Png.label(),
+                a11y_label: ExportFormatChoice::Png.label(),
+                slot: SLOT_FMT_PNG,
+                disabled: false,
+                value: ExportFormatChoice::Png,
+            },
+            ExportSegmentItem {
+                id: "export-format-webp-btn",
+                label: ExportFormatChoice::Webp.label(),
+                a11y_label: ExportFormatChoice::Webp.label(),
+                slot: SLOT_FMT_WEBP,
+                disabled: false,
+                value: ExportFormatChoice::Webp,
+            },
+            ExportSegmentItem {
+                id: "export-format-jpeg-btn",
+                label: ExportFormatChoice::Jpeg.label(),
+                a11y_label: ExportFormatChoice::Jpeg.label(),
+                slot: SLOT_FMT_JPEG,
+                disabled: false,
+                value: ExportFormatChoice::Jpeg,
+            },
+            ExportSegmentItem {
+                id: "export-format-html-btn",
+                label: ExportFormatChoice::Html.label(),
+                a11y_label: ExportFormatChoice::Html.label(),
+                slot: SLOT_FMT_HTML,
+                disabled: false,
+                value: ExportFormatChoice::Html,
+            },
+        ];
+        let format_idx = format_items
+            .iter()
+            .position(|item| self.format == item.value)
+            .unwrap_or(0);
+        let format_segmented = render_export_recessed_segmented(
+            None,
+            "export-format",
+            &format_items,
+            format_idx,
+            true,
+            &palette,
+            t_png,
+            move |fmt, window, cx| {
+                entity_for_fmt.update(cx, |this, cx| {
+                    this.focus_idx = 0;
+                    this.keyboard_active = false;
+                    this.focus_handle.focus(window, cx);
+                    this.format = fmt;
+                    this.reload_preview(cx);
+                });
+            },
+            window,
+            cx,
+        );
+
+        let theme_items = [
+            ExportSegmentItem {
+                id: "export-theme-light-btn",
+                label: "日间",
+                a11y_label: "日间",
+                slot: SLOT_THEME_LIGHT,
+                disabled: false,
+                value: ExportDocTheme::Light,
+            },
+            ExportSegmentItem {
+                id: "export-theme-dark-btn",
+                label: "夜间",
+                a11y_label: "夜间",
+                slot: SLOT_THEME_DARK,
+                disabled: false,
+                value: ExportDocTheme::Dark,
+            },
+        ];
+        let theme_idx = theme_items
+            .iter()
+            .position(|item| self.doc_theme == item.value)
+            .unwrap_or(0);
+        let theme_segmented = render_export_recessed_segmented(
+            None,
+            "export-theme",
+            &theme_items,
+            theme_idx,
+            true,
+            &palette,
+            t_light,
+            move |theme, window, cx| {
+                entity_for_theme.update(cx, |this, cx| {
+                    this.focus_idx = this.focus_idx_of(ExportFocusRow::Theme);
+                    this.keyboard_active = false;
+                    this.focus_handle.focus(window, cx);
+                    this.doc_theme = theme;
+                    this.reload_preview(cx);
+                });
+            },
+            window,
+            cx,
         );
 
         let left_options = div()
@@ -1731,7 +1787,7 @@ impl Render for ExportView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(space::XS)
+                    .gap(space::TIGHT)
                     .child(
                         div()
                             .flex()
@@ -1748,71 +1804,7 @@ impl Render for ExportView {
                                     .child(cjk_inline_label("← → 切换"))
                             })),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(space::XS)
-                            .child(export_seg_btn(
-                                "export-format-png-btn",
-                                ExportFormatChoice::Png.label(),
-                                self.format == ExportFormatChoice::Png,
-                                &palette,
-                                SLOT_FMT_PNG,
-                                t_png,
-                                cx.listener(|this, _, window, cx| {
-                                    this.focus_idx = 0;
-                                    this.keyboard_active = false;
-                                    this.focus_handle.focus(window, cx);
-                                    this.format = ExportFormatChoice::Png;
-                                    this.reload_preview(cx);
-                                }),
-                            ))
-                            .child(export_seg_btn(
-                                "export-format-webp-btn",
-                                ExportFormatChoice::Webp.label(),
-                                self.format == ExportFormatChoice::Webp,
-                                &palette,
-                                SLOT_FMT_WEBP,
-                                t_webp,
-                                cx.listener(|this, _, window, cx| {
-                                    this.focus_idx = 0;
-                                    this.keyboard_active = false;
-                                    this.focus_handle.focus(window, cx);
-                                    this.format = ExportFormatChoice::Webp;
-                                    this.reload_preview(cx);
-                                }),
-                            ))
-                            .child(export_seg_btn(
-                                "export-format-jpeg-btn",
-                                ExportFormatChoice::Jpeg.label(),
-                                self.format == ExportFormatChoice::Jpeg,
-                                &palette,
-                                SLOT_FMT_JPEG,
-                                t_jpeg,
-                                cx.listener(|this, _, window, cx| {
-                                    this.focus_idx = 0;
-                                    this.keyboard_active = false;
-                                    this.focus_handle.focus(window, cx);
-                                    this.format = ExportFormatChoice::Jpeg;
-                                    this.reload_preview(cx);
-                                }),
-                            ))
-                            .child(export_seg_btn(
-                                "export-format-html-btn",
-                                ExportFormatChoice::Html.label(),
-                                self.format == ExportFormatChoice::Html,
-                                &palette,
-                                SLOT_FMT_HTML,
-                                t_html,
-                                cx.listener(|this, _, window, cx| {
-                                    this.focus_idx = 0;
-                                    this.keyboard_active = false;
-                                    this.focus_handle.focus(window, cx);
-                                    this.format = ExportFormatChoice::Html;
-                                    this.reload_preview(cx);
-                                }),
-                            )),
-                    ),
+                    .child(format_segmented),
             )
             // 图像质量四档分段（低 / 中 / 高 / 无损），HTML 格式下平滑隐藏
             .children(quality_section_opt)
@@ -1821,7 +1813,7 @@ impl Render for ExportView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(space::XS)
+                    .gap(space::TIGHT)
                     .child(
                         div()
                             .flex()
@@ -1838,48 +1830,14 @@ impl Render for ExportView {
                                     .child(cjk_inline_label("← → 切换"))
                             })),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(space::XS)
-                            .child(export_seg_btn(
-                                "export-theme-light-btn",
-                                "日间",
-                                self.doc_theme == ExportDocTheme::Light,
-                                &palette,
-                                SLOT_THEME_LIGHT,
-                                t_light,
-                                cx.listener(|this, _, window, cx| {
-                                    this.focus_idx = this.focus_idx_of(ExportFocusRow::Theme);
-                                    this.keyboard_active = false;
-                                    this.focus_handle.focus(window, cx);
-                                    this.doc_theme = ExportDocTheme::Light;
-                                    this.reload_preview(cx);
-                                }),
-                            ))
-                            .child(export_seg_btn(
-                                "export-theme-dark-btn",
-                                "夜间",
-                                self.doc_theme == ExportDocTheme::Dark,
-                                &palette,
-                                SLOT_THEME_DARK,
-                                t_dark,
-                                cx.listener(|this, _, window, cx| {
-                                    this.focus_idx = this.focus_idx_of(ExportFocusRow::Theme);
-                                    this.keyboard_active = false;
-                                    this.focus_handle.focus(window, cx);
-                                    this.doc_theme = ExportDocTheme::Dark;
-                                    this.reload_preview(cx);
-                                }),
-                            )),
-                    ),
+                    .child(theme_segmented),
             )
             // Include checkboxes (`ScJjE`: `12px` gap, `24px` rows `Qwhwo`/`zkzeE`)
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(space::MD)
+                    .gap(space::COMPONENT)
                     .child(export_check_row(
                         "export-include-thinking-chk",
                         "包含思考过程",
@@ -1958,7 +1916,7 @@ impl Render for ExportView {
                         .w_full()
                         .flex()
                         .items_start()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .child(
                             div().pt(px(2.0)).flex_shrink_0().child(
                                 Icon::new(IconName::CircleAlert)
@@ -1981,21 +1939,21 @@ impl Render for ExportView {
                     .flex()
                     .flex_col()
                     .items_start()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         apply_scale(div(), scale::UI_MEDIUM)
                             .id("export-generate-save-btn")
                             .test_support()
                             .a11y_button("export-save-btn", btn_label)
                             .h(height::CONTROL)
-                            .px(space::LG)
+                            .px(space::SECTION)
                             .rounded(radius::CONTROL)
                             .bg(palette.accent_solid)
                             .text_color(palette.text_on_accent)
                             .flex()
                             .items_center()
                             .justify_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .hover(|s| s.bg(palette.accent_hover))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.focus_idx = this.focus_idx_of(ExportFocusRow::Save);
@@ -2062,12 +2020,12 @@ fn render_export_summary_block(
         .flex()
         .items_center()
         .justify_between()
-        .gap(space::SM)
+        .gap(space::INLINE)
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .min_w_0()
                 .child(Icon::new(icon).size(px(16.0)).text_color(icon_color))
                 .child(
@@ -2102,7 +2060,7 @@ fn render_export_summary_block(
     let body = div()
         .w_full()
         .flex()
-        .gap(space::SM)
+        .gap(space::INLINE)
         .child(guide_rail)
         .child(
             div()
@@ -2113,7 +2071,7 @@ fn render_export_summary_block(
                 .child(
                     div()
                         .w_full()
-                        .p(space::MD)
+                        .p(space::COMPONENT)
                         .rounded(radius::CONTROL)
                         .bg(doc_palette.bg_surface)
                         .text_size(scale::CAPTION.font_size)
@@ -2131,49 +2089,188 @@ fn render_export_summary_block(
         .into_any_element()
 }
 
-fn export_seg_btn<F>(
+#[derive(Clone)]
+struct ExportSegmentItem<T: Copy + 'static> {
     id: &'static str,
     label: &'static str,
-    active: bool,
-    palette: &DesktopPalette,
+    a11y_label: &'static str,
     slot: usize,
+    disabled: bool,
+    value: T,
+}
+
+#[derive(Clone, Default)]
+struct ExportSegBoundsCache {
+    container_left: f32,
+    items: Vec<(f32, f32)>,
+}
+
+/// Recessed Segmented Control (`h=32px, r=8px, pad=4px`, thumb `h=24px, r=4px`, dark thumb `bg_elevated #313140`).
+#[allow(clippy::too_many_arguments)]
+fn render_export_recessed_segmented<T: Copy + 'static>(
+    track_id: Option<&'static str>,
+    anim_prefix: &'static str,
+    items: &[ExportSegmentItem<T>],
+    selected_idx: usize,
+    interactive: bool,
+    palette: &DesktopPalette,
     tracker: KbdBoundsTracker<14>,
-    on_click: F,
-) -> impl IntoElement
-where
-    F: Fn(&gpui::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
-{
-    apply_scale(div(), scale::CAPTION_MEDIUM)
-        .id(id)
-        .test_support()
-        .a11y_tab(id, label, active)
-        .flex_1()
+    on_select: impl Fn(T, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let on_select = Rc::new(on_select);
+    let cache = window.use_keyed_state(
+        SharedString::from(format!("export-seg-bounds-{anim_prefix}")),
+        cx,
+        |_, _| {
+            Rc::new(RefCell::new(ExportSegBoundsCache {
+                container_left: 0.0,
+                items: vec![(0.0, 0.0); items.len()],
+            }))
+        },
+    );
+    let cache_rc = cache.read(cx).clone();
+    let snap = cache_rc.borrow().clone();
+    let (raw_left, raw_w) = snap.items.get(selected_idx).copied().unwrap_or((0.0, 0.0));
+    let has_measured = raw_w > 1.0;
+
+    let pill_x = if has_measured {
+        motion::snap_device_px(
+            transition(
+                SharedString::from(format!("export-seg-pill-x-{anim_prefix}")),
+                (raw_left - snap.container_left).max(0.0),
+                Transition::new(motion::NORMAL).ease(motion::ease_in_out()),
+                window,
+                cx,
+            ),
+            window.scale_factor(),
+        )
+    } else {
+        0.0
+    };
+    let pill_w = if has_measured {
+        motion::snap_device_px(
+            transition(
+                SharedString::from(format!("export-seg-pill-w-{anim_prefix}")),
+                raw_w,
+                Transition::new(motion::NORMAL).ease(motion::ease_in_out()),
+                window,
+                cx,
+            ),
+            window.scale_factor(),
+        )
+    } else {
+        0.0
+    };
+
+    let cache_container = Rc::clone(&cache_rc);
+    let track_elem_id = SharedString::from(track_id.unwrap_or(anim_prefix));
+    let mut track = div()
+        .id(track_elem_id)
+        .relative()
+        .w_full()
         .h(height::CONTROL)
-        .px(space::XS)
-        .rounded(radius::CONTROL)
+        .p(space::TIGHT)
+        .rounded(radius::ROW)
+        .bg(palette.bg_track_recess)
         .border_1()
-        .border_color(if active {
-            palette.border_strong
-        } else {
-            palette.border_subtle
-        })
-        .bg(if active {
-            palette.bg_item_active
-        } else {
-            palette.bg_workspace
-        })
-        .text_color(if active {
-            palette.text_primary
-        } else {
-            palette.text_secondary
-        })
+        .border_color(palette.border_subtle)
         .flex()
         .items_center()
-        .justify_center()
-        .hover(|s| s.bg(palette.bg_item_hover))
-        .on_click(on_click)
-        .child(cjk_inline_label(label))
-        .on_prepaint(move |bounds, _, _| tracker.set(slot, bounds))
+        .gap(space::MICRO)
+        .on_prepaint(move |bounds: Bounds<Pixels>, window, _| {
+            let left = f32::from(bounds.origin.x);
+            let mut c = cache_container.borrow_mut();
+            if (c.container_left - left).abs() > 0.5 {
+                c.container_left = left;
+                window.refresh();
+            }
+        });
+
+    if has_measured && pill_w > 1.0 {
+        track = track.child(
+            div()
+                .absolute()
+                .top(space::TIGHT)
+                .left(px(pill_x))
+                .w(px(pill_w))
+                .h(height::INLINE)
+                .rounded(radius::CONTROL)
+                .bg(palette.bg_elevated)
+                .border_1()
+                .border_color(palette.border_subtle)
+                .shadow(palette.craft_lift_shadows()),
+        );
+    }
+
+    for (idx, item) in items.iter().enumerate() {
+        let active = idx == selected_idx;
+        let disabled = item.disabled;
+        let val = item.value;
+        let slot = item.slot;
+        let cb = Rc::clone(&on_select);
+        let tr_item = tracker.clone();
+        let cache_item = Rc::clone(&cache_rc);
+        let mut btn = apply_scale(div(), scale::CAPTION_MEDIUM)
+            .id(item.id)
+            .test_support()
+            .a11y_tab(item.id, item.a11y_label, active)
+            .relative()
+            .flex_1()
+            .h(height::INLINE)
+            .px(space::TIGHT)
+            .rounded(radius::CONTROL)
+            .bg(if active && !has_measured {
+                palette.bg_elevated
+            } else {
+                gpui::transparent_black()
+            })
+            .text_color(if disabled {
+                palette.text_muted
+            } else if active {
+                palette.text_primary
+            } else {
+                palette.text_secondary
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(cjk_inline_label(item.label))
+            .on_prepaint(move |bounds: Bounds<Pixels>, window, _| {
+                if interactive {
+                    tr_item.set(slot, bounds);
+                }
+                let left = f32::from(bounds.origin.x);
+                let width = f32::from(bounds.size.width);
+                let mut c = cache_item.borrow_mut();
+                let changed = c
+                    .items
+                    .get(idx)
+                    .is_none_or(|&(l, w)| (l - left).abs() > 0.5 || (w - width).abs() > 0.5);
+                if changed {
+                    if idx >= c.items.len() {
+                        c.items.resize(idx + 1, (0.0, 0.0));
+                    }
+                    c.items[idx] = (left, width);
+                    window.refresh();
+                }
+            });
+        if disabled {
+            btn = btn.opacity(0.45);
+        } else if interactive {
+            if !active {
+                let hover_fg = palette.text_primary;
+                btn = btn.hover(move |s| s.text_color(hover_fg));
+            }
+            btn = btn.on_click(move |_, window, cx| {
+                cb(val, window, cx);
+            });
+        }
+        track = track.child(btn);
+    }
+
+    track.into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2200,12 +2297,12 @@ where
         .test_support()
         .a11y_checkbox(id, label, checked)
         .h(height::INLINE)
-        .pl(space::SM)
-        .pr(space::XS)
+        .pl(space::INLINE)
+        .pr(space::TIGHT)
         .rounded(radius::CONTROL)
         .flex()
         .items_center()
-        .gap(space::SM)
+        .gap(space::INLINE)
         .on_click(on_click)
         .child(
             div()

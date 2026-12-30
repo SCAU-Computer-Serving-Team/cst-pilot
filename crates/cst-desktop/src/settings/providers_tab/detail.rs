@@ -419,7 +419,7 @@ impl ProvidersTabView {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(space::MD)
+                    .gap(space::COMPONENT)
                     .child(self.render_back_bar(
                         Some(self.detail_tracker.clone()),
                         detail_kbd,
@@ -431,7 +431,7 @@ impl ProvidersTabView {
                         div()
                             .flex()
                             .items_end()
-                            .gap(space::MD)
+                            .gap(space::COMPONENT)
                             .child(
                                 apply_scale(div(), scale::TITLE)
                                     .text_color(palette.text_primary)
@@ -442,7 +442,7 @@ impl ProvidersTabView {
                                     .pb(px(1.0))
                                     .flex()
                                     .items_center()
-                                    .gap(space::TIGHT)
+                                    .gap(space::DETAIL)
                                     .child(
                                         div()
                                             .w(px(6.0))
@@ -541,7 +541,7 @@ impl ProvidersTabView {
                 .relative()
                 .flex()
                 .items_center()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .flex_shrink_0()
                 .on_key_down(cx.listener(|this, ev: &KeyDownEvent, w, cx| {
                     let cur = usize::from(this.remove_confirm_focus.is_focused(w));
@@ -591,7 +591,7 @@ impl ProvidersTabView {
                         .track_focus(&self.remove_cancel_focus)
                         .tab_index(0)
                         .h(height::COMPACT)
-                        .px(space::SM)
+                        .px(space::INLINE)
                         .rounded(radius::CONTROL)
                         .text_color(palette.text_secondary)
                         .flex()
@@ -619,7 +619,7 @@ impl ProvidersTabView {
                         .tab_index(0)
                         .mr(px(-8.0))
                         .h(height::COMPACT)
-                        .px(space::SM)
+                        .px(space::INLINE)
                         .rounded(radius::CONTROL)
                         .text_color(palette.status_danger)
                         .flex()
@@ -661,12 +661,12 @@ impl ProvidersTabView {
                 .track_focus(&self.remove_trigger_focus)
                 .mr(px(-8.0))
                 .h(height::COMPACT)
-                .px(space::SM)
+                .px(space::INLINE)
                 .rounded(radius::CONTROL)
                 .text_color(palette.status_danger)
                 .flex()
                 .items_center()
-                .gap(space::TIGHT)
+                .gap(space::DETAIL)
                 .flex_shrink_0()
                 .hover(move |s| {
                     if parent_kbd_active {
@@ -697,7 +697,7 @@ impl ProvidersTabView {
             .flex()
             .items_center()
             .justify_between()
-            .gap(space::LG)
+            .gap(space::SECTION)
             .child(
                 apply_scale(div(), scale::UI)
                     .min_w_0()

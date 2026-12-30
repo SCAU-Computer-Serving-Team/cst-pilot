@@ -2120,7 +2120,7 @@ impl BranchTreeView {
             .border_color(palette.border_subtle)
             .flex()
             .flex_col()
-            .gap(space::MD)
+            .gap(space::COMPONENT)
             .child(
                 div()
                     .relative()
@@ -2167,7 +2167,7 @@ impl BranchTreeView {
                     .relative()
                     .w_full()
                     .h(px(96.0))
-                    .px(space::MD)
+                    .px(space::COMPONENT)
                     .py(px(10.0))
                     .rounded(radius::CONTROL)
                     .border(if prompt_focused { px(1.5) } else { px(1.0) })
@@ -2204,14 +2204,14 @@ impl BranchTreeView {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         apply_scale(div(), scale::UI)
                             .id("branch-custom-prompt-cancel-btn")
                             .test_support()
                             .a11y_button("branch-custom-prompt-cancel-btn", "取消")
                             .h(height::CONTROL)
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .border_1()
                             .border_color(palette.border_strong)
@@ -2232,7 +2232,7 @@ impl BranchTreeView {
                             .test_support()
                             .a11y_button("branch-custom-summary-submit-btn", "执行总结")
                             .h(height::CONTROL)
-                            .px(space::LG)
+                            .px(space::SECTION)
                             .rounded(radius::CONTROL)
                             .bg(palette.accent_solid)
                             .text_color(palette.text_on_accent)
@@ -2273,7 +2273,7 @@ impl BranchTreeView {
             .border_color(palette.border_subtle)
             .flex()
             .flex_col()
-            .gap(space::MD)
+            .gap(space::COMPONENT)
             .child(
                 div()
                     .relative()
@@ -2282,7 +2282,7 @@ impl BranchTreeView {
                     .justify_between()
                     .child(
                         apply_scale(div(), scale::BODY_SEMIBOLD)
-                            .pl(space::MD)
+                            .pl(space::COMPONENT)
                             .text_color(palette.text_primary)
                             .child(cjk_inline_label("选择")),
                     )
@@ -2324,7 +2324,7 @@ impl BranchTreeView {
                             .a11y_button("branch-mode-direct-btn", "直接回退")
                             .w_full()
                             .h(height::FIELD)
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .bg(if sel == 0 {
                                 palette.bg_item_active
@@ -2334,7 +2334,7 @@ impl BranchTreeView {
                             .text_color(palette.text_primary)
                             .flex()
                             .items_center()
-                            .gap(space::MD)
+                            .gap(space::COMPONENT)
                             .hover(move |s| {
                                 s.bg(if sel == 0 {
                                     palette.bg_item_active
@@ -2360,7 +2360,7 @@ impl BranchTreeView {
                             .a11y_button("branch-mode-summary-btn", "总结")
                             .w_full()
                             .h(height::FIELD)
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .bg(if sel == 1 {
                                 palette.bg_item_active
@@ -2370,7 +2370,7 @@ impl BranchTreeView {
                             .text_color(palette.text_primary)
                             .flex()
                             .items_center()
-                            .gap(space::MD)
+                            .gap(space::COMPONENT)
                             .hover(move |s| {
                                 s.bg(if sel == 1 {
                                     palette.bg_item_active
@@ -2396,7 +2396,7 @@ impl BranchTreeView {
                             .a11y_button("branch-mode-custom-summary-btn", "自定义提示词总结")
                             .w_full()
                             .h(height::FIELD)
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .bg(if sel == 2 {
                                 palette.bg_item_active
@@ -2406,7 +2406,7 @@ impl BranchTreeView {
                             .text_color(palette.text_primary)
                             .flex()
                             .items_center()
-                            .gap(space::MD)
+                            .gap(space::COMPONENT)
                             .hover(move |s| {
                                 s.bg(if sel == 2 {
                                     palette.bg_item_active
@@ -2592,7 +2592,7 @@ impl BranchTreeView {
             .border_color(palette.border_subtle)
             .flex()
             .flex_col()
-            .gap(space::MD)
+            .gap(space::COMPONENT)
             .child(
                 div()
                     .relative()
@@ -2623,7 +2623,7 @@ impl BranchTreeView {
                     .line_height(px(21.0))
                     .w_full()
                     .h(px(96.0))
-                    .px(space::MD)
+                    .px(space::COMPONENT)
                     .py(px(10.0))
                     .rounded(radius::CONTROL)
                     .border_1()
@@ -2648,11 +2648,11 @@ impl BranchTreeView {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         apply_scale(div(), scale::UI)
                             .h(height::CONTROL)
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .border_1()
                             .border_color(palette.border_strong)
@@ -2665,7 +2665,7 @@ impl BranchTreeView {
                     .child(
                         apply_scale(div(), scale::UI_MEDIUM)
                             .h(height::CONTROL)
-                            .px(space::LG)
+                            .px(space::SECTION)
                             .rounded(radius::CONTROL)
                             .bg(palette.accent_solid)
                             .text_color(palette.text_on_accent)
@@ -2690,7 +2690,7 @@ impl BranchTreeView {
             .border_color(palette.border_subtle)
             .flex()
             .flex_col()
-            .gap(space::MD)
+            .gap(space::COMPONENT)
             .child(
                 div()
                     .relative()
@@ -2699,7 +2699,7 @@ impl BranchTreeView {
                     .justify_between()
                     .child(
                         apply_scale(div(), scale::BODY_SEMIBOLD)
-                            .pl(space::MD)
+                            .pl(space::COMPONENT)
                             .text_color(palette.text_primary)
                             .child(cjk_inline_label("选择")),
                     )
@@ -2729,7 +2729,7 @@ impl BranchTreeView {
                         apply_scale(div(), scale::UI)
                             .w_full()
                             .h(height::FIELD)
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .bg(if sel == idx {
                                 palette.bg_item_active
@@ -2739,7 +2739,7 @@ impl BranchTreeView {
                             .text_color(palette.text_primary)
                             .flex()
                             .items_center()
-                            .gap(space::MD)
+                            .gap(space::COMPONENT)
                             .child(
                                 Icon::new(icon)
                                     .size(px(16.0))
@@ -2886,13 +2886,13 @@ impl BranchTreeView {
         }))
         .flex()
         .flex_col()
-        .gap(space::MD)
+        .gap(space::COMPONENT)
         .child(
             div()
                 .relative()
                 .flex()
                 .items_center()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     Icon::new(IconName::Bookmark)
                         .size(px(16.0))
@@ -2910,7 +2910,7 @@ impl BranchTreeView {
                 .relative()
                 .w_full()
                 .h(height::FIELD)
-                .px(space::LG)
+                .px(space::SECTION)
                 .rounded(radius::CONTROL)
                 .border(if input_focused { px(1.5) } else { px(1.0) })
                 .border_color(if input_focused {
@@ -2946,7 +2946,7 @@ impl BranchTreeView {
                 .flex()
                 .items_center()
                 .justify_end()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     apply_scale(div(), scale::UI)
                         .id("branch-label-cancel-btn")
@@ -2955,7 +2955,7 @@ impl BranchTreeView {
                         .track_focus(&cancel_focus)
                         .tab_index(0)
                         .h(height::CONTROL)
-                        .px(space::MD)
+                        .px(space::COMPONENT)
                         .rounded(radius::CONTROL)
                         .border_1()
                         .border_color(palette.border_strong)
@@ -2979,7 +2979,7 @@ impl BranchTreeView {
                         .track_focus(&save_focus)
                         .tab_index(0)
                         .h(height::CONTROL)
-                        .px(space::LG)
+                        .px(space::SECTION)
                         .rounded(radius::CONTROL)
                         .bg(palette.accent_solid)
                         .text_color(palette.text_on_accent)
@@ -3064,13 +3064,13 @@ impl BranchTreeView {
         .border_color(palette.border_subtle)
         .flex()
         .flex_col()
-        .gap(space::MD)
+        .gap(space::COMPONENT)
         .child(
             div()
                 .relative()
                 .flex()
                 .items_center()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     Icon::new(IconName::Bookmark)
                         .size(px(16.0))
@@ -3087,7 +3087,7 @@ impl BranchTreeView {
                 .relative()
                 .w_full()
                 .h(height::FIELD)
-                .px(space::LG)
+                .px(space::SECTION)
                 .rounded(radius::CONTROL)
                 .border_1()
                 .border_color(palette.border_strong)
@@ -3109,11 +3109,11 @@ impl BranchTreeView {
                 .flex()
                 .items_center()
                 .justify_end()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     apply_scale(div(), scale::UI)
                         .h(height::CONTROL)
-                        .px(space::MD)
+                        .px(space::COMPONENT)
                         .rounded(radius::CONTROL)
                         .border_1()
                         .border_color(palette.border_strong)
@@ -3126,7 +3126,7 @@ impl BranchTreeView {
                 .child(
                     apply_scale(div(), scale::UI_MEDIUM)
                         .h(height::CONTROL)
-                        .px(space::LG)
+                        .px(space::SECTION)
                         .rounded(radius::CONTROL)
                         .bg(palette.accent_solid)
                         .text_color(palette.text_on_accent)
@@ -3226,19 +3226,19 @@ impl Render for BranchTreeView {
             .w_full()
             .h(height::HEADER)
             .pl(space::GROUP)
-            .pr(space::LG)
+            .pr(space::SECTION)
             .border_b_1()
             .border_color(palette.border_subtle)
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_between()
-            .gap(space::MD)
+            .gap(space::COMPONENT)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::COMPONENT)
                     .min_w_0()
                     .child(
                         Icon::new(IconName::MessageSquare)
@@ -3264,8 +3264,8 @@ impl Render for BranchTreeView {
                     .id("branch-tree-back-btn")
                     .test_support()
                     .a11y_button("branch-tree-back-btn", "关闭分支树返回对话")
-                    .w(height::CONTROL)
-                    .h(height::CONTROL)
+                    .w(height::COMPACT)
+                    .h(height::COMPACT)
                     .flex_shrink_0()
                     .rounded(radius::CONTROL)
                     .flex()
@@ -3298,7 +3298,7 @@ impl Render for BranchTreeView {
             )
             .w(px(150.0))
             .h(height::CONTROL)
-            .px(space::MD)
+            .px(space::COMPONENT)
             .rounded(radius::CONTROL)
             .border_1()
             .border_color(if self.filter_dropdown_open {
@@ -3311,7 +3311,7 @@ impl Render for BranchTreeView {
             .flex()
             .items_center()
             .justify_between()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .hover(|s| s.bg(palette.bg_item_hover))
             .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -3342,12 +3342,12 @@ impl Render for BranchTreeView {
             .flex()
             .items_center()
             .justify_between()
-            .gap(space::MD)
+            .gap(space::COMPONENT)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(space::MD)
+                    .gap(space::COMPONENT)
                     .child({
                         let search_focused = self
                             .search_input
@@ -3360,7 +3360,7 @@ impl Render for BranchTreeView {
                             .id("branch-tree-search-box")
                             .w(px(240.0))
                             .h(height::CONTROL)
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .border_1()
                             .border_color(if search_focused {
@@ -3371,7 +3371,7 @@ impl Render for BranchTreeView {
                             .bg(palette.bg_workspace)
                             .flex()
                             .items_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .on_click(move |_, w, cx| {
                                 search_focus_ent.focus_handle(cx).focus(w, cx);
                             })
@@ -3423,19 +3423,19 @@ impl Render for BranchTreeView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(space::MD)
+                    .gap(space::COMPONENT)
                     .child(
                         apply_scale(div(), scale::UI)
                             .id("branch-tree-expand-all-btn")
                             .test_support()
                             .a11y_button("branch-tree-expand-all-btn", "全部展开")
                             .h(height::CONTROL)
-                            .px(space::SM)
+                            .px(space::INLINE)
                             .rounded(radius::CONTROL)
                             .text_color(palette.text_primary)
                             .flex()
                             .items_center()
-                            .gap(space::TIGHT)
+                            .gap(space::DETAIL)
                             .hover(|s| s.bg(palette.bg_item_hover))
                             .on_click(cx.listener(|this, _, _, cx| this.expand_all(cx)))
                             .child(
@@ -3451,12 +3451,12 @@ impl Render for BranchTreeView {
                             .test_support()
                             .a11y_button("branch-tree-collapse-all-btn", "全部折叠")
                             .h(height::CONTROL)
-                            .px(space::SM)
+                            .px(space::INLINE)
                             .rounded(radius::CONTROL)
                             .text_color(palette.text_primary)
                             .flex()
                             .items_center()
-                            .gap(space::TIGHT)
+                            .gap(space::DETAIL)
                             .hover(|s| s.bg(palette.bg_item_hover))
                             .on_click(cx.listener(|this, _, _, cx| this.collapse_all(cx)))
                             .child(
@@ -3479,8 +3479,8 @@ impl Render for BranchTreeView {
             .track_scroll(&self.scroll_handle)
             .size_full()
             .overflow_y_scroll()
-            .py(space::SM)
-            .pb(space::LG)
+            .py(space::INLINE)
+            .pb(space::SECTION)
             .flex()
             .flex_col();
         let search_active = !self.search_input.read(cx).value().trim().is_empty();
@@ -3668,7 +3668,7 @@ impl Render for BranchTreeView {
                 if let Some(prefix) = pres.role_prefix {
                     left_content = left_content.child(
                         apply_scale(div(), scale::BODY)
-                            .pr(space::TIGHT)
+                            .pr(space::DETAIL)
                             .text_color(prefix_color)
                             .flex_shrink_0()
                             .child(cjk_inline_label(prefix)),
@@ -3687,8 +3687,8 @@ impl Render for BranchTreeView {
                 let mut right_meta = div()
                     .flex()
                     .items_center()
-                    .gap(space::SM)
-                    .pl(space::MD)
+                    .gap(space::INLINE)
+                    .pl(space::COMPONENT)
                     .flex_shrink_0();
 
                 if let Some(ref lbl) = row.node.label {
@@ -3700,14 +3700,14 @@ impl Render for BranchTreeView {
                     };
                     right_meta = right_meta.child(
                         apply_scale(div(), scale::CAPTION_MEDIUM)
-                            .px(space::SM)
+                            .px(space::INLINE)
                             .h(height::INLINE)
                             .rounded(radius::FULL)
                             .bg(accent_tint)
                             .text_color(palette.accent_ink)
                             .flex()
                             .items_center()
-                            .gap(space::XS)
+                            .gap(space::TIGHT)
                             .child(
                                 Icon::new(IconName::Bookmark)
                                     .size(px(12.0))
@@ -3812,11 +3812,11 @@ impl Render for BranchTreeView {
                                 !is_folded,
                             )
                             .h(height::INLINE)
-                            .px(space::XS)
+                            .px(space::TIGHT)
                             .rounded(radius::CONTROL)
                             .flex()
                             .items_center()
-                            .gap(space::XS)
+                            .gap(space::TIGHT)
                             .text_color(palette.text_secondary)
                             .hover(|s| s.bg(palette.bg_surface).text_color(palette.text_primary))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -3913,7 +3913,7 @@ impl Render for BranchTreeView {
                 let base_row = apply_scale(div(), scale::UI)
                     .relative()
                     .h(height::CONTROL)
-                    .px(space::SM)
+                    .px(space::INLINE)
                     .rounded(radius::CONTROL)
                     .bg(if active {
                         palette.bg_item_active
@@ -3968,7 +3968,7 @@ impl Render for BranchTreeView {
                 scale_factor,
             )
             .w(px(164.0))
-            .p(space::TIGHT)
+            .p(space::DETAIL)
             .rounded(radius::ROW)
             .border_1()
             .border_color(palette.border_hairline)
@@ -4099,7 +4099,7 @@ impl Render for BranchTreeView {
         let kbd_target = keyboard_row.map(|idx| {
             let row_h = f32::from(height::FIELD);
             KbdRowTarget {
-                top: f32::from(space::SM) + (idx as f32) * row_h + 1.0,
+                top: f32::from(space::INLINE) + (idx as f32) * row_h + 1.0,
                 height: row_h - 2.0,
                 inset_x: 14.0,
                 corner_radius: 6.5,
@@ -4122,14 +4122,14 @@ impl Render for BranchTreeView {
                 .test_support()
                 .w_full()
                 .px(space::GROUP)
-                .py(space::SM)
+                .py(space::INLINE)
                 .bg(palette.status_danger_subtle)
                 .border_b_1()
                 .border_color(palette.border_subtle)
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::MD)
+                .gap(space::COMPONENT)
                 .child(
                     apply_scale(div(), scale::CAPTION)
                         .min_w_0()
@@ -4142,7 +4142,7 @@ impl Render for BranchTreeView {
                         .id("branch-tree-load-retry-btn")
                         .test_support()
                         .h(height::INLINE)
-                        .px(space::SM)
+                        .px(space::INLINE)
                         .rounded(radius::CONTROL)
                         .border_1()
                         .border_color(palette.border_strong)

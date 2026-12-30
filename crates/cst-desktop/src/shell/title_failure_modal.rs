@@ -329,7 +329,7 @@ pub(crate) fn render_title_failure_dialog(
     let title_text = SharedString::from(copy.heading);
     let lead_text = SharedString::from(copy.lead);
 
-    let mut body = div().relative().flex().flex_col().gap(space::SM).child(
+    let mut body = div().relative().flex().flex_col().gap(space::INLINE).child(
         apply_scale(div(), scale::UI)
             .text_color(palette.text_secondary)
             .child(lead_text),
@@ -343,13 +343,13 @@ pub(crate) fn render_title_failure_dialog(
             .track_scroll(list_scroll)
             .flex()
             .flex_col()
-            .gap(space::TIGHT);
+            .gap(space::DETAIL);
         for (sess_title, reason) in &copy.rows {
             list = list.child(
                 div()
                     .w_full()
-                    .px(space::SM)
-                    .py(space::TIGHT)
+                    .px(space::INLINE)
+                    .py(space::DETAIL)
                     .rounded(radius::CONTROL)
                     .bg(palette.bg_surface)
                     .border_1()
@@ -449,13 +449,13 @@ pub(crate) fn render_title_failure_dialog(
                 .border_color(palette.border_subtle)
                 .flex()
                 .flex_col()
-                .gap(space::MD)
+                .gap(space::COMPONENT)
                 .child(
                     div()
                         .relative()
                         .flex()
                         .items_center()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .child(
                             Icon::new(IconName::CircleAlert)
                                 .size(px(16.0))
@@ -475,7 +475,7 @@ pub(crate) fn render_title_failure_dialog(
                         .relative()
                         .flex()
                         .justify_end()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .child(
                             apply_scale(div(), scale::UI_MEDIUM)
                                 .id("title-failure-ok-btn")
@@ -484,7 +484,7 @@ pub(crate) fn render_title_failure_dialog(
                                 .track_focus(ok_focus)
                                 .a11y_button("title-failure-ok-btn", "知道了")
                                 .h(height::CONTROL)
-                                .px(space::LG)
+                                .px(space::SECTION)
                                 .rounded(radius::CONTROL)
                                 .bg(palette.accent_solid)
                                 .text_color(palette.text_on_accent)
@@ -517,7 +517,7 @@ pub(crate) fn render_title_failure_dialog_inert(
     scale_factor: f32,
 ) -> impl IntoElement {
     let copy = format_title_failure_dialog_copy(state.kind, &state.items);
-    let mut body = div().relative().flex().flex_col().gap(space::SM).child(
+    let mut body = div().relative().flex().flex_col().gap(space::INLINE).child(
         apply_scale(div(), scale::UI)
             .text_color(palette.text_secondary)
             .child(SharedString::from(copy.lead)),
@@ -527,13 +527,13 @@ pub(crate) fn render_title_failure_dialog_inert(
             .mt(scroll_offset_y)
             .flex()
             .flex_col()
-            .gap(space::TIGHT);
+            .gap(space::DETAIL);
         for (sess_title, reason) in &copy.rows {
             inner = inner.child(
                 div()
                     .w_full()
-                    .px(space::SM)
-                    .py(space::TIGHT)
+                    .px(space::INLINE)
+                    .py(space::DETAIL)
                     .rounded(radius::CONTROL)
                     .bg(palette.bg_surface)
                     .border_1()
@@ -571,13 +571,13 @@ pub(crate) fn render_title_failure_dialog_inert(
     .border_color(palette.border_subtle)
     .flex()
     .flex_col()
-    .gap(space::MD)
+    .gap(space::COMPONENT)
     .child(
         div()
             .relative()
             .flex()
             .items_center()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .child(
                 Icon::new(IconName::CircleAlert)
                     .size(px(16.0))
@@ -596,7 +596,7 @@ pub(crate) fn render_title_failure_dialog_inert(
         div().relative().flex().justify_end().child(
             apply_scale(div(), scale::UI_MEDIUM)
                 .h(height::CONTROL)
-                .px(space::LG)
+                .px(space::SECTION)
                 .rounded(radius::CONTROL)
                 .bg(palette.accent_solid)
                 .text_color(palette.text_on_accent)

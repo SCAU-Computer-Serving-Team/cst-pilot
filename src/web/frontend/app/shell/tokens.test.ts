@@ -42,7 +42,7 @@ function parseCssBlock(css: string, anchor: string): Map<string, string> {
 	return map;
 }
 
-test("tokens.css 完整且精确同步 design/cst-pilot-web.pen 全部 50 项静态基础令牌", () => {
+test("tokens.css 完整且精确同步 design/cst-pilot-web.pen 全部 51 项静态基础令牌", () => {
 	const pen = JSON.parse(readFileSync(resolve(repoRoot, "design/cst-pilot-web.pen"), "utf8")) as {
 		variables: Record<string, PenVariable>;
 	};
@@ -55,7 +55,7 @@ test("tokens.css 完整且精确同步 design/cst-pilot-web.pen 全部 50 项静
 	const systemDarkVars = parseCssBlock(css.slice(systemDarkBlockStart), ':root[data-theme="system"]');
 
 	const entries = Object.entries(pen.variables);
-	assert.equal(entries.length, 50, "cst-pilot-web.pen 静态变量数应为 50 项");
+	assert.equal(entries.length, 51, "cst-pilot-web.pen 静态变量数应为 51 项");
 
 	for (const [name, spec] of entries) {
 		if (spec.type === "number") {

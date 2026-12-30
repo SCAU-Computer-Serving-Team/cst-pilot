@@ -77,7 +77,7 @@ impl AppShell {
                     .left_0()
                     .right_0()
                     .h(layout::TOPBAR_HEIGHT)
-                    .pl(space::SM)
+                    .pl(space::INLINE)
                     .flex()
                     .items_center()
                     .child(
@@ -87,12 +87,12 @@ impl AppShell {
                             .a11y_button("login-window-back-btn", "返回工作台")
                             .tab_index(0)
                             .h(height::COMPACT)
-                            .px(space::SM)
+                            .px(space::INLINE)
                             .flex_shrink_0()
                             .rounded(radius::CONTROL)
                             .flex()
                             .items_center()
-                            .gap(space::XS)
+                            .gap(space::TIGHT)
                             .text_color(palette.text_primary)
                             .hover(|s| s.bg(palette.bg_item_hover))
                             .on_click(move |_, _, cx| {
@@ -156,12 +156,10 @@ impl AppShell {
         let WorkspaceFrame {
             shows_tui,
             route_sample,
-            active_chat,
             active_view,
             allow_body_cache,
             sidebar,
         } = frame;
-        let active_session_id = sidebar.active_session_id;
         let sidebar_open = !self.sidebar_collapsed;
         let sidebar_progress = self
             .sidebar_presence
@@ -183,7 +181,6 @@ impl AppShell {
         let topbar_el = {
             let e1 = entity.clone();
             let e2 = entity.clone();
-            let e2_more = entity.clone();
             let e3 = entity.clone();
             let e4 = entity.clone();
             let e5 = entity.clone();
@@ -191,40 +188,16 @@ impl AppShell {
             let e7 = entity.clone();
             let e8 = entity.clone();
             let e9 = entity.clone();
-            let show_topbar_session_more = active_chat && active_session_id.is_some();
-            let collapsed_session_title: Option<String> = if active_chat {
-                active_session_id.map(|sid| {
-                    self.snapshot
-                        .sessions
-                        .iter()
-                        .find(|s| s.id == sid)
-                        .map(|s| {
-                            if s.title.trim().is_empty() {
-                                "新对话".to_owned()
-                            } else {
-                                s.title.clone()
-                            }
-                        })
-                        .unwrap_or_else(|| "当前对话".to_owned())
-                })
-            } else {
-                None
-            };
             render_topbar(
                 self.sidebar_collapsed,
                 collapsed_progress,
                 self.recent_drawer_open,
-                show_topbar_session_more,
-                self.topbar_session_more_open,
-                collapsed_session_title.as_deref(),
                 Rc::clone(&self.recent_btn_anchor_x),
-                Rc::clone(&self.topbar_session_more_anchor_x),
                 active_view,
                 window.is_maximized(),
                 sidebar.account_initial.clone(),
                 &self.topbar_expand_focus,
                 &self.topbar_recent_focus,
-                &self.topbar_session_more_focus,
                 &self.topbar_account_focus,
                 &self.topbar_settings_focus,
                 &palette,
@@ -242,37 +215,10 @@ impl AppShell {
                                 if this.account_menu_open {
                                     this.close_account_menu(w, cx);
                                 }
-                                if this.topbar_session_more_open {
-                                    this.topbar_session_more_open = false;
-                                    this.topbar_session_more_prior_focus = None;
-                                }
                                 this.recent_drawer_open = true;
                                 this.recent_drawer_prior_focus =
                                     Some(this.topbar_recent_focus.clone());
                                 this.topbar_recent_focus.focus(w, cx);
-                                cx.notify();
-                            }
-                        });
-                    }),
-                    on_toggle_session_more: Rc::new(move |w, cx| {
-                        e2_more.update(cx, |this, cx| {
-                            if this.topbar_session_more_open {
-                                this.close_topbar_session_more(w, cx);
-                            } else {
-                                if this.account_menu_open {
-                                    this.close_account_menu(w, cx);
-                                }
-                                if this.recent_drawer_open {
-                                    this.recent_drawer_open = false;
-                                    this.recent_drawer_prior_focus = None;
-                                }
-                                this.topbar_session_more_open = true;
-                                this.topbar_session_more_idx = 0;
-                                this.topbar_session_more_kbd_active = false;
-                                this.topbar_session_more_last_pointer = Some(w.mouse_position());
-                                this.topbar_session_more_prior_focus =
-                                    Some(this.topbar_session_more_focus.clone());
-                                this.topbar_session_more_focus.focus(w, cx);
                                 cx.notify();
                             }
                         });
@@ -362,7 +308,7 @@ impl AppShell {
                         .relative()
                         .size_full()
                         .px(space::GROUP)
-                        .pb(space::SM)
+                        .pb(space::INLINE)
                         .flex()
                         .flex_col()
                         .items_center()

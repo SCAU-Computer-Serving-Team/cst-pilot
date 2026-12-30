@@ -784,8 +784,8 @@ impl AllSessionsView {
                             .w_full()
                             .h(if is_first { px(28.0) } else { px(52.0) })
                             .when(!is_first, |el| el.pt(space::GROUP))
-                            .pb(space::SM)
-                            .px(space::MD)
+                            .pb(space::INLINE)
+                            .px(space::COMPONENT)
                             .text_color(palette.text_secondary)
                             .flex()
                             .items_start()
@@ -963,8 +963,8 @@ impl AllSessionsView {
                         .top(flip_y)
                         .w_full()
                         .h(height::HEADER)
-                        .pl(space::MD)
-                        .pr(space::SM)
+                        .pl(space::COMPONENT)
+                        .pr(space::INLINE)
                         .rounded(radius::CONTROL)
                         .bg(if batch_mode && is_checked {
                             palette.bg_item_active
@@ -976,7 +976,7 @@ impl AllSessionsView {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(space::MD)
+                        .gap(space::COMPONENT)
                         .when(
                             self.keyboard_session.is_none() || !self.focus.is_focused(window),
                             |row| row.hover(|s| s.bg(palette.bg_item_hover)),
@@ -1062,7 +1062,7 @@ impl AllSessionsView {
             let row = apply_scale(div(), scale::UI)
                 .relative()
                 .h(height::CONTROL)
-                .px(space::SM)
+                .px(space::INLINE)
                 .rounded(radius::CONTROL)
                 .text_color(palette.text_primary)
                 .when(kbd_active && active_idx == ai_slot, |el| {
@@ -1070,7 +1070,7 @@ impl AllSessionsView {
                 })
                 .flex()
                 .items_center()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     Icon::new(IconName::Sparkles)
                         .size(px(16.0))
@@ -1095,7 +1095,7 @@ impl AllSessionsView {
             let row = apply_scale(div(), scale::UI_MEDIUM)
                 .relative()
                 .h(height::CONTROL)
-                .px(space::SM)
+                .px(space::INLINE)
                 .rounded(radius::CONTROL)
                 .text_color(palette.status_danger)
                 .when(kbd_active && active_idx == delete_slot, |el| {
@@ -1103,7 +1103,7 @@ impl AllSessionsView {
                 })
                 .flex()
                 .items_center()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     Icon::new(IconName::Trash)
                         .size(px(16.0))
@@ -1142,7 +1142,7 @@ impl AllSessionsView {
             scale_factor,
         )
         .w(if batch { px(164.0) } else { px(200.0) })
-        .p(if batch { px(6.0) } else { space::XS })
+        .p(if batch { px(6.0) } else { space::TIGHT })
         .rounded(radius::ROW)
         .border_1()
         .border_color(palette.border_hairline)
@@ -1155,7 +1155,7 @@ impl AllSessionsView {
                 let row = apply_scale(div(), scale::UI)
                     .relative()
                     .h(height::CONTROL)
-                    .px(space::SM)
+                    .px(space::INLINE)
                     .rounded(radius::CONTROL)
                     .text_color(palette.text_primary)
                     .when(kbd_active && active_idx == 0, |el| {
@@ -1163,7 +1163,7 @@ impl AllSessionsView {
                     })
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         Icon::new(IconName::Pencil)
                             .size(px(16.0))
@@ -1193,7 +1193,7 @@ impl AllSessionsView {
                 let row = apply_scale(div(), scale::UI)
                     .relative()
                     .h(height::CONTROL)
-                    .px(space::SM)
+                    .px(space::INLINE)
                     .rounded(radius::CONTROL)
                     .text_color(palette.text_primary)
                     .when(kbd_active && active_idx == 2, |el| {
@@ -1201,7 +1201,7 @@ impl AllSessionsView {
                     })
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         Icon::new(IconName::ListChecks)
                             .size(px(16.0))
@@ -1228,7 +1228,7 @@ impl AllSessionsView {
             .child(
                 div()
                     .relative()
-                    .px(if batch { space::SM } else { space::XS })
+                    .px(if batch { space::INLINE } else { space::TIGHT })
                     .py(space::MICRO)
                     .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
             )
@@ -1302,7 +1302,7 @@ impl AllSessionsView {
         if let Some(left_px) = menu.anchor_x {
             positioned = positioned.left(px(left_px));
         } else {
-            positioned = positioned.right(space::SM);
+            positioned = positioned.right(space::INLINE);
         }
 
         let backdrop = div()
@@ -1469,7 +1469,7 @@ impl AllSessionsView {
         }))
         .flex()
         .flex_col()
-        .gap(space::LG)
+        .gap(space::SECTION)
         .child(
             apply_scale(div(), scale::BODY_SEMIBOLD)
                 .relative()
@@ -1487,7 +1487,7 @@ impl AllSessionsView {
                 .relative()
                 .w_full()
                 .h(height::FIELD)
-                .px(space::LG)
+                .px(space::SECTION)
                 .rounded(radius::CONTROL)
                 .border(if rename_focused { px(1.5) } else { px(1.0) })
                 .border_color(if rename_focused {
@@ -1518,7 +1518,7 @@ impl AllSessionsView {
                 .relative()
                 .flex()
                 .justify_end()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     apply_scale(div(), scale::UI)
                         .id("all-sessions-rename-cancel-btn")
@@ -1527,7 +1527,7 @@ impl AllSessionsView {
                         .tab_index(0)
                         .a11y_button("all-sessions-rename-cancel-btn", "取消")
                         .h(height::CONTROL)
-                        .px(space::MD)
+                        .px(space::COMPONENT)
                         .rounded(radius::CONTROL)
                         .border_1()
                         .border_color(palette.border_strong)
@@ -1551,7 +1551,7 @@ impl AllSessionsView {
                         .tab_index(0)
                         .a11y_button("all-sessions-rename-save-btn", "保存")
                         .h(height::CONTROL)
-                        .px(space::LG)
+                        .px(space::SECTION)
                         .rounded(radius::CONTROL)
                         .bg(palette.accent_solid)
                         .text_color(palette.text_on_accent)
@@ -1624,7 +1624,7 @@ impl AllSessionsView {
         .border_color(palette.border_subtle)
         .flex()
         .flex_col()
-        .gap(space::LG)
+        .gap(space::SECTION)
         .child(
             apply_scale(div(), scale::BODY_SEMIBOLD)
                 .relative()
@@ -1636,7 +1636,7 @@ impl AllSessionsView {
                 .relative()
                 .w_full()
                 .h(height::FIELD)
-                .px(space::LG)
+                .px(space::SECTION)
                 .rounded(radius::CONTROL)
                 .border_1()
                 .border_color(palette.border_strong)
@@ -1656,11 +1656,11 @@ impl AllSessionsView {
                 .relative()
                 .flex()
                 .justify_end()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     apply_scale(div(), scale::UI)
                         .h(height::CONTROL)
-                        .px(space::MD)
+                        .px(space::COMPONENT)
                         .rounded(radius::CONTROL)
                         .border_1()
                         .border_color(palette.border_strong)
@@ -1673,7 +1673,7 @@ impl AllSessionsView {
                 .child(
                     apply_scale(div(), scale::UI_MEDIUM)
                         .h(height::CONTROL)
-                        .px(space::LG)
+                        .px(space::SECTION)
                         .rounded(radius::CONTROL)
                         .bg(palette.accent_solid)
                         .text_color(palette.text_on_accent)
@@ -1718,7 +1718,7 @@ fn menu_top_in_viewport(row_top: Pixels, viewport_height: Pixels, batch: bool) -
     let menu_height = if batch {
         height::CONTROL * 2.0 + space::MICRO * 5.0 + px(12.0) + px(3.0)
     } else {
-        height::CONTROL * 4.0 + space::MICRO * 7.0 + space::XS * 2.0 + px(3.0)
+        height::CONTROL * 4.0 + space::MICRO * 7.0 + space::TIGHT * 2.0 + px(3.0)
     };
     let top = if row_bottom + menu_height <= viewport_height {
         row_bottom
@@ -1789,7 +1789,7 @@ impl Render for AllSessionsView {
                     .w_full()
                     .h(height::CONTROL)
                     .flex_shrink_0()
-                    .px(space::MD)
+                    .px(space::COMPONENT)
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1802,7 +1802,7 @@ impl Render for AllSessionsView {
                         div()
                             .flex()
                             .items_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .child(
                                 apply_scale(div(), scale::UI)
                                     .id("all-sessions-select-all-btn")
@@ -1816,7 +1816,7 @@ impl Render for AllSessionsView {
                                         },
                                     )
                                     .h(height::CONTROL)
-                                    .px(space::SM)
+                                    .px(space::INLINE)
                                     .rounded(radius::CONTROL)
                                     .text_color(palette.text_primary)
                                     .flex()
@@ -1840,7 +1840,7 @@ impl Render for AllSessionsView {
                                         "批量删除所选会话",
                                     )
                                     .h(height::CONTROL)
-                                    .px(space::SM)
+                                    .px(space::INLINE)
                                     .rounded(radius::CONTROL)
                                     .text_color(if selected_count == 0 {
                                         palette.text_muted
@@ -1849,7 +1849,7 @@ impl Render for AllSessionsView {
                                     })
                                     .flex()
                                     .items_center()
-                                    .gap(space::SM)
+                                    .gap(space::INLINE)
                                     .when(selected_count > 0, |el| {
                                         el.hover(|s| s.bg(palette.status_danger_subtle))
                                     })
@@ -1871,7 +1871,7 @@ impl Render for AllSessionsView {
                                     .test_support()
                                     .a11y_button("all-sessions-done-btn", "完成批量管理")
                                     .h(height::CONTROL)
-                                    .px(space::SM)
+                                    .px(space::INLINE)
                                     .rounded(radius::CONTROL)
                                     .text_color(palette.text_primary)
                                     .flex()
@@ -1893,7 +1893,7 @@ impl Render for AllSessionsView {
                     .w_full()
                     .h(height::CONTROL)
                     .flex_shrink_0()
-                    .px(space::MD)
+                    .px(space::COMPONENT)
                     .flex()
                     .items_center()
                     .justify_end()
@@ -1903,12 +1903,12 @@ impl Render for AllSessionsView {
                             .test_support()
                             .a11y_button("all-sessions-manage-btn", "管理会话")
                             .h(height::CONTROL)
-                            .px(space::SM)
+                            .px(space::INLINE)
                             .rounded(radius::CONTROL)
                             .text_color(palette.text_secondary)
                             .flex()
                             .items_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .hover(|s| s.bg(palette.bg_item_hover).text_color(palette.text_primary))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.context_menu = None;
@@ -1963,7 +1963,7 @@ impl Render for AllSessionsView {
                         .flex()
                         .flex_col()
                         .items_center()
-                        .gap(space::LG)
+                        .gap(space::SECTION)
                         .child(
                             div()
                                 .w(px(44.0))
@@ -1993,14 +1993,14 @@ impl Render for AllSessionsView {
                                 .test_support()
                                 .a11y_button("all-sessions-empty-new-btn", "新建对话")
                                 .h(height::CONTROL)
-                                .px(space::LG)
+                                .px(space::SECTION)
                                 .rounded(radius::CONTROL)
                                 .bg(palette.accent_solid)
                                 .text_color(palette.text_on_accent)
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .gap(space::SM)
+                                .gap(space::INLINE)
                                 .hover(|s| s.bg(palette.accent_hover))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.focus.dispatch_action(
@@ -2159,7 +2159,7 @@ impl Render for AllSessionsView {
             .p(px(20.0))
             .flex()
             .flex_col()
-            .gap(space::MD)
+            .gap(space::COMPONENT)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key.as_str() == "escape" {
                     cx.stop_propagation();
@@ -2174,7 +2174,7 @@ impl Render for AllSessionsView {
                     .relative()
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         Icon::new(IconName::Trash)
                             .size(px(16.0))
@@ -2198,14 +2198,14 @@ impl Render for AllSessionsView {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         apply_scale(div(), scale::UI)
                             .id("all-sessions-cancel-batch-delete-btn")
                             .test_support()
                             .a11y_button("all-sessions-cancel-batch-delete-btn", "取消")
                             .h(height::CONTROL)
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .border_1()
                             .border_color(palette.border_strong)
@@ -2229,9 +2229,9 @@ impl Render for AllSessionsView {
                             .test_support()
                             .a11y_button("all-sessions-confirm-batch-delete-btn", "确认删除")
                             .h(height::CONTROL)
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
-                            .bg(palette.status_danger)
+                            .bg(palette.status_danger_solid)
                             .text_color(palette.text_on_accent)
                             .flex()
                             .items_center()
@@ -2302,13 +2302,13 @@ impl Render for AllSessionsView {
             .p(px(20.0))
             .flex()
             .flex_col()
-            .gap(space::MD)
+            .gap(space::COMPONENT)
             .child(
                 div()
                     .relative()
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         Icon::new(IconName::Trash)
                             .size(px(16.0))
@@ -2332,11 +2332,11 @@ impl Render for AllSessionsView {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         apply_scale(div(), scale::UI)
                             .h(height::CONTROL)
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .border_1()
                             .border_color(palette.border_strong)
@@ -2350,9 +2350,9 @@ impl Render for AllSessionsView {
                     .child(
                         apply_scale(div(), scale::UI_MEDIUM)
                             .h(height::CONTROL)
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
-                            .bg(palette.status_danger)
+                            .bg(palette.status_danger_solid)
                             .text_color(palette.text_on_accent)
                             .flex()
                             .items_center()
@@ -2408,7 +2408,7 @@ impl Render for AllSessionsView {
                     .w_full()
                     .h(height::HEADER)
                     .pl(space::GROUP)
-                    .pr(space::LG)
+                    .pr(space::SECTION)
                     .bg(palette.bg_workspace)
                     .border_b_1()
                     .border_color(palette.border_subtle)
@@ -2420,7 +2420,7 @@ impl Render for AllSessionsView {
                         div()
                             .flex()
                             .items_center()
-                            .gap(space::MD)
+                            .gap(space::COMPONENT)
                             .child(
                                 Icon::new(IconName::MessagesSquare)
                                     .size(px(16.0))

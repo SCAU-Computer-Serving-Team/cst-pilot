@@ -4053,8 +4053,8 @@ impl ComposerView {
             scale_factor,
         )
         .w_full()
-        .when(is_files, |el| el.py(space::TIGHT).px(space::SM))
-        .when(!is_files, |el| el.p(space::XS))
+        .when(is_files, |el| el.py(space::DETAIL).px(space::INLINE))
+        .when(!is_files, |el| el.p(space::TIGHT))
         .rounded(radius::ROW)
         .border_1()
         .border_color(palette.border_hairline)
@@ -4123,7 +4123,7 @@ impl ComposerView {
                         scroll = scroll.child(
                             div()
                                 .w_full()
-                                .py(space::XS)
+                                .py(space::TIGHT)
                                 .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
                         );
                     }
@@ -4142,7 +4142,7 @@ impl ComposerView {
                             SharedString::from(format!("slash-item-{}-exit", item.short_label))
                         })
                         .h(height::COMPACT)
-                        .px(space::SM)
+                        .px(space::INLINE)
                         .rounded(radius::CONTROL)
                         .bg(if is_sel && !kbd_active {
                             palette.bg_track_recess
@@ -4152,12 +4152,12 @@ impl ComposerView {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(space::MD)
+                        .gap(space::COMPONENT)
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(space::SM)
+                                .gap(space::INLINE)
                                 .child(Icon::new(icon).size(px(14.0)).text_color(if is_sel {
                                     palette.accent_ink
                                 } else {
@@ -4241,12 +4241,12 @@ impl ComposerView {
                         .relative()
                         .w_full()
                         .h(px(22.0))
-                        .px(space::SM)
+                        .px(space::INLINE)
                         .flex_shrink_0()
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .child(
                             apply_scale(div(), scale::CAPTION)
                                 .min_w_0()
@@ -4292,7 +4292,7 @@ impl ComposerView {
                             SharedString::from(format!("file-completion-item-{idx}-exit"))
                         })
                         .h(height::COMPACT)
-                        .px(space::SM)
+                        .px(space::INLINE)
                         .rounded(radius::CONTROL)
                         .bg(if is_sel && !kbd_active {
                             palette.bg_track_recess
@@ -4302,7 +4302,7 @@ impl ComposerView {
                         .text_color(palette.text_primary)
                         .flex()
                         .items_center()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .child(Icon::new(file_icon).size(px(14.0)).text_color(if is_sel {
                             palette.accent_ink
                         } else {
@@ -4667,7 +4667,7 @@ impl Render for ComposerView {
                 let live_item_count = display_queue.items.len();
                 let mut inner = div()
                     .w_full()
-                    .pb(space::MD)
+                    .pb(space::COMPONENT)
                     .flex_shrink_0()
                     .opacity(anim_queue_op)
                     .child(bar_el);
@@ -4733,7 +4733,7 @@ impl Render for ComposerView {
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap(space::MD);
+                .gap(space::COMPONENT);
 
             for (idx, handle) in draft_images.iter().enumerate() {
                 let gpui_img = gpui_image_from_handle(handle);
@@ -4798,8 +4798,8 @@ impl Render for ComposerView {
                                 .a11y_button(thumb_rm_id, thumb_rm_label)
                                 .tab_index(0)
                                 .absolute()
-                                .top(space::XS)
-                                .right(space::XS)
+                                .top(space::TIGHT)
+                                .right(space::TIGHT)
                                 .w(px(20.0))
                                 .h(px(20.0))
                                 .rounded(radius::FULL)
@@ -4867,8 +4867,8 @@ impl Render for ComposerView {
 
                     div()
                         .h(height::COMPACT)
-                        .pl(space::XS)
-                        .pr(space::SM)
+                        .pl(space::TIGHT)
+                        .pr(space::INLINE)
                         .rounded(radius::CONTROL)
                         .border_1()
                         .border_color(palette.border_hairline)
@@ -4876,7 +4876,7 @@ impl Render for ComposerView {
                         .shadow(chip_shadow)
                         .flex()
                         .items_center()
-                        .gap(space::TIGHT)
+                        .gap(space::DETAIL)
                         .child(
                             div()
                                 .w(px(20.0))
@@ -5026,6 +5026,96 @@ impl Render for ComposerView {
                 },
             ));
 
+        let is_recording = self.is_voice_recording();
+        let eff_composer_w = {
+            let measured = self.composer_card_width.get();
+            if measured > 0.0 {
+                measured
+            } else {
+                f32::from(window.viewport_size().width)
+            }
+        };
+        let show_thinking = eff_composer_w > 460.0;
+        let thinking_label = thinking_level_label(&cur_thinking);
+        let thinking_dur = if cx.reduce_motion() {
+            Duration::ZERO
+        } else {
+            motion::FLIP_ENTER
+        };
+        let thinking_p = gpui_kit::base::motion::transition(
+            SharedString::from(format!("composer-thinking-vis-{session_scope}")),
+            if show_thinking { 1.0_f32 } else { 0.0_f32 },
+            Transition::new(thinking_dur).ease(motion::ease_out()),
+            window,
+            cx,
+        )
+        .clamp(0.0, 1.0);
+
+        #[derive(Clone, Default)]
+        struct ThinkingWidthCache {
+            label_and_width: Rc<std::cell::RefCell<(String, f32)>>,
+        }
+        let thinking_measure = window.use_keyed_state(
+            SharedString::from(format!("composer-thinking-width-{session_scope}")),
+            cx,
+            |_, _| ThinkingWidthCache::default(),
+        );
+        let thinking_measure_cell = thinking_measure.read(cx).label_and_width.clone();
+        let target_thinking_w = {
+            let borrowed = thinking_measure_cell.borrow();
+            if borrowed.0 == thinking_label && borrowed.1 > 0.0 {
+                borrowed.1
+            } else {
+                let mut est = 0.0_f32;
+                for ch in thinking_label.chars() {
+                    est += if ch.is_ascii() { 7.5 } else { 12.5 };
+                }
+                est.max(16.0)
+            }
+        };
+        let composer_scale_factor = window.scale_factor();
+        let thinking_slot = (show_thinking || thinking_p > 0.001).then(|| {
+            let anim_w =
+                motion::snap_device_px(target_thinking_w * thinking_p, composer_scale_factor);
+            let anim_gap =
+                motion::snap_device_px(f32::from(space::TIGHT) * thinking_p, composer_scale_factor);
+            let shift_x = motion::snap_device_px(-4.0 * (1.0 - thinking_p), composer_scale_factor);
+            let measure_capture = thinking_measure_cell.clone();
+            let measured_text = thinking_label.to_owned();
+            div()
+                .id("composer-model-thinking-label")
+                .ml(px(anim_gap))
+                .w(px(anim_w))
+                .overflow_hidden()
+                .opacity(thinking_p)
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .relative()
+                        .left(px(shift_x))
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .text_color(palette.text_secondary)
+                        .on_children_prepainted(move |bounds, window, _| {
+                            if let Some(child_bounds) = bounds.first() {
+                                let w = f32::from(child_bounds.size.width).ceil();
+                                let mut cell = measure_capture.borrow_mut();
+                                if cell.0 != measured_text || (cell.1 - w).abs() > 0.5 {
+                                    cell.0.clone_from(&measured_text);
+                                    cell.1 = w;
+                                    window.request_animation_frame();
+                                }
+                            }
+                        })
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .child(cjk_inline_label(thinking_label)),
+                        ),
+                )
+        });
+
         let ent_picker_btn = entity.clone();
         let picker_open_btn = self.picker_open;
         let model_hover_bg = if picker_open_btn {
@@ -5038,17 +5128,13 @@ impl Render for ComposerView {
             .test_support()
             .a11y_toggle_button(
                 "composer-model-picker-btn",
-                format!(
-                    "模型与思考强度：{} {}",
-                    cur_model_label,
-                    thinking_level_label(&cur_thinking)
-                ),
+                format!("模型与思考强度：{} {}", cur_model_label, thinking_label),
                 picker_open_btn,
             )
             .track_focus(&self.model_btn_focus)
             .tab_index(0)
             .h(height::COMPACT)
-            .px(space::TIGHT)
+            .px(space::DETAIL)
             .rounded(radius::CONTROL)
             .bg(if picker_open_btn {
                 palette.bg_surface
@@ -5063,7 +5149,6 @@ impl Render for ComposerView {
             })
             .flex()
             .items_center()
-            .gap(space::XS)
             .hover(move |s| s.bg(model_hover_bg))
             .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
@@ -5082,26 +5167,29 @@ impl Render for ComposerView {
                     .text_color(palette.text_primary)
                     .child(cjk_inline_label(cur_model_label.clone())),
             )
+            .children(thinking_slot)
             .child(
                 div()
-                    .text_color(palette.text_secondary)
-                    .child(cjk_inline_label(thinking_level_label(&cur_thinking))),
-            )
-            .child(motion::animated_chevron(
-                format!(
-                    "composer-model-{}",
-                    match &self.draft_key {
-                        DraftKey::NewSession => "home",
-                        DraftKey::Session(s) => s.as_str(),
-                    }
-                ),
-                self.picker_open,
-                true,
-                px(12.0),
-                palette.text_secondary,
-                window,
-                cx,
-            ));
+                    .ml(space::TIGHT)
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .child(motion::animated_chevron(
+                        format!(
+                            "composer-model-{}",
+                            match &self.draft_key {
+                                DraftKey::NewSession => "home",
+                                DraftKey::Session(s) => s.as_str(),
+                            }
+                        ),
+                        self.picker_open,
+                        true,
+                        px(12.0),
+                        palette.text_secondary,
+                        window,
+                        cx,
+                    )),
+            );
 
         // Unified `28×28px` primary button (`composer-send-btn-b0mrik`, `OQrq0`):
         // when session is running AND draft has neither text/tokens nor attached images, displays `12px` white `Square` to abort;
@@ -5235,7 +5323,7 @@ impl Render for ComposerView {
                     .absolute()
                     .right(px(36.0))
                     .bottom_full()
-                    .pb(space::SM)
+                    .pb(space::INLINE)
                     .child(render_context_quota_popover(
                         ctx_open,
                         &ctx_metric_scope,
@@ -5290,7 +5378,7 @@ impl Render for ComposerView {
                     .absolute()
                     .right_0()
                     .bottom_full()
-                    .pb(space::SM)
+                    .pb(space::INLINE)
                     .flex()
                     .flex_col()
                     .items_end()
@@ -5350,28 +5438,19 @@ impl Render for ComposerView {
             .with_priority(20)
         });
 
-        let is_recording = self.is_voice_recording();
-        let eff_composer_w = {
-            let measured = self.composer_card_width.get();
-            if measured > 0.0 {
-                measured
-            } else {
-                f32::from(window.viewport_size().width)
-            }
-        };
         let narrow_recording = is_recording && eff_composer_w < 520.0;
 
         let right_cluster = div()
             .relative()
             .flex()
             .items_center()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .when(!narrow_recording, |el| {
                 el.child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::XS)
+                        .gap(space::TIGHT)
                         .child(context_ring)
                         .child(
                             div()
@@ -5703,13 +5782,17 @@ impl Render for ComposerView {
                 .max_w_full()
                 .flex()
                 .items_center()
-                .gap(if compact_wave { space::SM } else { space::MD })
+                .gap(if compact_wave {
+                    space::INLINE
+                } else {
+                    space::COMPONENT
+                })
                 .opacity(voice_rail_t.clamp(0.01, 1.0))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .flex_shrink_0()
                         .child(
                             div()
@@ -5829,7 +5912,7 @@ impl Render for ComposerView {
             .flex()
             .items_center()
             .justify_between()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, w, cx| {
                 this.handle_footer_key(
                     footer_prov.clone(),
@@ -5907,7 +5990,7 @@ impl Render for ComposerView {
             .a11y_region("composer-card-zwas1", "消息输入卡片")
             .w_full()
             .min_h(px(88.0))
-            .p(space::MD)
+            .p(space::COMPONENT)
             .rounded(radius::ROW)
             .border_1()
             .border_color(card_border_color)
@@ -6031,7 +6114,7 @@ impl Render for ComposerView {
             .flex()
             .flex_col()
             .justify_between()
-            .gap(space::MD);
+            .gap(space::COMPONENT);
         if let Some(th) = thumbs_element {
             lower_col = lower_col.child(th);
         }

@@ -15,6 +15,7 @@ use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
 
 use crate::accessibility::A11yElementExt as _;
+use crate::settings::render_switch;
 use crate::theme::kbd_focus::{
     KbdDynamicBoundsTracker, KbdDynamicSpec, KbdRailPlacement, KbdTone,
     pointer_moved_past_threshold, render_gliding_dynamic_indicator,
@@ -770,24 +771,15 @@ impl ToolsTabView {
     }
 
     fn main_spec_for_target(&self, target: ToolsMainTarget) -> KbdDynamicSpec {
-        let allow_tun = !self.settings.ssrf.allow_ranges.is_empty();
         match target {
-            ToolsMainTarget::EnabledChip => KbdDynamicSpec::control(
-                if self.settings.enabled {
-                    "tools-enabled-on"
-                } else {
-                    "tools-enabled-off"
-                },
-                KbdRailPlacement::BottomCenter,
-            ),
-            ToolsMainTarget::TunChip => KbdDynamicSpec::control(
-                if allow_tun {
-                    "tools-tun-on"
-                } else {
-                    "tools-tun-off"
-                },
-                KbdRailPlacement::BottomCenter,
-            ),
+            ToolsMainTarget::EnabledChip => {
+                KbdDynamicSpec::control("tools-enabled", KbdRailPlacement::LeftOutside)
+                    .with_radius(10.0)
+            }
+            ToolsMainTarget::TunChip => {
+                KbdDynamicSpec::control("tools-tun", KbdRailPlacement::LeftOutside)
+                    .with_radius(10.0)
+            }
             ToolsMainTarget::ProviderRow(idx) => {
                 KbdDynamicSpec::hairline_row(format!("tools-row-prov-{idx}"))
             }
@@ -1337,45 +1329,6 @@ impl ToolsTabView {
         }
     }
 
-    fn render_chip_pair(
-        &self,
-        id_prefix: &'static str,
-        active_on: bool,
-        kbd_active: bool,
-        tracker: KbdDynamicBoundsTracker,
-        palette: &DesktopPalette,
-        on_change: ToggleCallback,
-    ) -> impl IntoElement {
-        let on_enable = on_change.clone();
-        let on_disable = on_change;
-        let on_key = SharedString::from(format!("{id_prefix}-on"));
-        let off_key = SharedString::from(format!("{id_prefix}-off"));
-        div()
-            .flex()
-            .items_center()
-            .gap(space::XS)
-            .child(render_light_chip(
-                on_key.clone(),
-                on_key,
-                "开启",
-                active_on,
-                kbd_active,
-                palette,
-                tracker.clone(),
-                Rc::new(move |w, cx| (on_enable)(true, w, cx)),
-            ))
-            .child(render_light_chip(
-                off_key.clone(),
-                off_key,
-                "关闭",
-                !active_on,
-                kbd_active,
-                palette,
-                tracker,
-                Rc::new(move |w, cx| (on_disable)(false, w, cx)),
-            ))
-    }
-
     fn render_main_view(
         &mut self,
         palette: &DesktopPalette,
@@ -1518,7 +1471,7 @@ impl ToolsTabView {
                     .border_color(row_border)
                     .flex()
                     .items_center()
-                    .gap(space::MD)
+                    .gap(space::COMPONENT)
                     .on_hover(move |&h, _, cx| {
                         motion::PointerFlag::set(&hover_flag, h, cx);
                     })
@@ -1559,7 +1512,7 @@ impl ToolsTabView {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(space::XS)
+                            .gap(space::TIGHT)
                             .child(
                                 apply_scale(div(), scale::BODY_MEDIUM)
                                     .text_color(palette.text_primary)
@@ -1575,13 +1528,13 @@ impl ToolsTabView {
                         div()
                             .flex()
                             .items_center()
-                            .gap(space::LG)
+                            .gap(space::SECTION)
                             .flex_shrink_0()
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(space::XS)
+                                    .gap(space::TIGHT)
                                     .child(
                                         div()
                                             .id(SharedString::from(format!(
@@ -1676,12 +1629,12 @@ impl ToolsTabView {
                                         format!("配置 {title}"),
                                     )
                                     .h(px(28.0))
-                                    .px(space::XS)
+                                    .px(space::TIGHT)
                                     .mr(px(-4.0))
                                     .rounded(radius::CONTROL)
                                     .flex()
                                     .items_center()
-                                    .gap(space::SM)
+                                    .gap(space::INLINE)
                                     .text_color(action_fg)
                                     .on_click(cx.listener(move |this, _, w, cx| {
                                         this.main_kbd_active = false;
@@ -1743,7 +1696,7 @@ impl ToolsTabView {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         div().w_full().h(px(28.0)).flex().items_end().child(
                             apply_scale(div(), scale::BODY_SEMIBOLD)
@@ -1774,18 +1727,21 @@ impl ToolsTabView {
                                             .text_color(palette.text_primary)
                                             .child(cjk_inline_label("启用联网检索")),
                                     )
-                                    .child(self.render_chip_pair(
+                                    .child(render_switch(
                                         "tools-enabled",
+                                        "启用联网检索",
                                         self.settings.enabled,
-                                        kbd_active,
+                                        true,
                                         self.main_tracker.clone(),
                                         palette,
-                                        Rc::new(move |val, _, cx| {
+                                        move |val, _, cx| {
                                             e_en.update(cx, |this, cx| {
                                                 this.main_kbd_active = false;
                                                 this.toggle_enabled(val, cx)
                                             });
-                                        }),
+                                        },
+                                        window,
+                                        cx,
                                     )),
                             )
                             .child(
@@ -1805,7 +1761,7 @@ impl ToolsTabView {
                                         div()
                                             .flex()
                                             .items_end()
-                                            .gap(space::MD)
+                                            .gap(space::COMPONENT)
                                             .child(
                                                 apply_scale(div(), scale::BODY)
                                                     .text_color(palette.text_primary)
@@ -1818,18 +1774,21 @@ impl ToolsTabView {
                                                     .child("198.18.0.0/15"),
                                             ),
                                     )
-                                    .child(self.render_chip_pair(
+                                    .child(render_switch(
                                         "tools-tun",
+                                        "放行 TUN 代理网段",
                                         allow_tun,
-                                        kbd_active,
+                                        true,
                                         self.main_tracker.clone(),
                                         palette,
-                                        Rc::new(move |val, _, cx| {
+                                        move |val, _, cx| {
                                             e_tun.update(cx, |this, cx| {
                                                 this.main_kbd_active = false;
                                                 this.toggle_tun_allow(val, cx)
                                             });
-                                        }),
+                                        },
+                                        window,
+                                        cx,
                                     )),
                             ),
                     ),
@@ -1838,17 +1797,17 @@ impl ToolsTabView {
             .child(
                 div()
                     .w_full()
-                    .pt(px(40.0))
+                    .pt(px(32.0))
                     .flex()
                     .flex_col()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         div()
                             .w_full()
                             .h(px(28.0))
                             .flex()
                             .items_end()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .child(
                                 apply_scale(div(), scale::BODY_SEMIBOLD)
                                     .text_color(palette.text_primary)
@@ -2066,7 +2025,7 @@ impl ToolsTabView {
                             .min_w_0()
                             .flex()
                             .items_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .child(
                                 div()
                                     .id("tools-ds-reuse-checkbox")
@@ -2181,7 +2140,7 @@ impl ToolsTabView {
                                     },
                                 )
                                 .h(height::COMPACT)
-                                .px(space::XS)
+                                .px(space::TIGHT)
                                 .rounded(radius::CONTROL)
                                 .text_color(palette.text_secondary)
                                 .flex()
@@ -2219,7 +2178,7 @@ impl ToolsTabView {
                                 .test_support()
                                 .a11y_button("tools-subpage-edit-key-btn", label)
                                 .h(height::COMPACT)
-                                .px(space::XS)
+                                .px(space::TIGHT)
                                 .rounded(radius::CONTROL)
                                 .text_color(palette.text_primary)
                                 .flex()
@@ -2253,7 +2212,7 @@ impl ToolsTabView {
                                 .test_support()
                                 .a11y_button("tools-subpage-clear-key-btn", "清除")
                                 .h(height::COMPACT)
-                                .px(space::XS)
+                                .px(space::TIGHT)
                                 .rounded(radius::CONTROL)
                                 .text_color(palette.text_secondary)
                                 .flex()
@@ -2283,22 +2242,7 @@ impl ToolsTabView {
         );
 
         let exa_deep_section = (page == ToolsSubpage::Exa).then(|| {
-            let chk_mark = motion::animated_checkbox_mark(
-                "tools-exa-deep-chk",
-                exa_deep_checked,
-                px(11.0),
-                palette.text_on_accent,
-                window,
-                cx,
-            );
-            let (chk_bg, chk_border) = motion::animated_checkbox_colors(
-                "tools-exa-deep-chk-box",
-                exa_deep_checked,
-                false,
-                palette,
-                window,
-                cx,
-            );
+            let e_deep_switch = entity.clone();
             let e_deep_std = entity.clone();
             let e_deep_lite = entity.clone();
             let mut deep_rows = div().w_full().flex().flex_col().child(
@@ -2311,60 +2255,46 @@ impl ToolsTabView {
                     .opacity(if exa_has_key { 1.0 } else { 0.45 })
                     .flex()
                     .items_center()
+                    .justify_between()
                     .gap(space::GROUP)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.sub_kbd_active = false;
-                        if exa_has_key {
-                            this.exa_deep_enabled = !this.exa_deep_enabled;
-                            cx.notify();
-                        }
-                    }))
                     .on_prepaint(move |bounds, _, _| tr_deep.set("tools-sub-deep-row", bounds))
-                    .child(
-                        apply_scale(div(), scale::UI)
-                            .w(px(184.0))
-                            .flex_shrink_0()
-                            .text_color(palette.text_secondary)
-                            .child(cjk_inline_label("启用深度检索")),
-                    )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
-                            .items_center()
-                            .gap(space::SM)
+                            .flex_col()
+                            .gap(space::TIGHT)
                             .child(
-                                div()
-                                    .id("tools-exa-deep-checkbox")
-                                    .test_support()
-                                    .a11y_checkbox(
-                                        "tools-exa-deep-checkbox",
-                                        "启用深度检索",
-                                        exa_deep_checked,
-                                    )
-                                    .w(px(16.0))
-                                    .h(px(16.0))
-                                    .rounded(radius::CONTROL)
-                                    .border_1()
-                                    .border_color(chk_border)
-                                    .bg(chk_bg)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .flex_shrink_0()
-                                    .children(chk_mark),
+                                apply_scale(div(), scale::BODY)
+                                    .text_color(palette.text_primary)
+                                    .child(cjk_inline_label("启用深度检索")),
                             )
                             .child(
                                 apply_scale(div(), scale::UI)
-                                    .text_color(if exa_has_key {
-                                        palette.text_primary
-                                    } else {
-                                        palette.text_secondary
-                                    })
+                                    .text_color(palette.text_secondary)
                                     .child(cjk_inline_label("允许调用 Exa 深度检索模式")),
                             ),
-                    ),
+                    )
+                    .child(render_switch(
+                        "tools-exa-deep-switch",
+                        "启用深度检索",
+                        exa_deep_checked,
+                        exa_has_key,
+                        self.sub_tracker.clone(),
+                        palette,
+                        move |next, _, cx| {
+                            e_deep_switch.update(cx, |this, cx| {
+                                this.sub_kbd_active = false;
+                                if this.has_effective_exa_key(cx) {
+                                    this.exa_deep_enabled = next;
+                                    cx.notify();
+                                }
+                            });
+                        },
+                        window,
+                        cx,
+                    )),
             );
 
             if exa_deep_checked {
@@ -2390,7 +2320,7 @@ impl ToolsTabView {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(space::XS)
+                                    .gap(space::TIGHT)
                                     .child(render_light_chip(
                                         "tools-exa-deep-std".into(),
                                         "tools-sub-deep-std".into(),
@@ -2426,7 +2356,7 @@ impl ToolsTabView {
                             ),
                     )
                     .child({
-                        let mut timeout_chips = div().flex().items_center().gap(space::XS);
+                        let mut timeout_chips = div().flex().items_center().gap(space::TIGHT);
                         for (ms, label) in DEEP_TIMEOUT_OPTIONS {
                             let e_to = entity.clone();
                             timeout_chips = timeout_chips.child(render_light_chip(
@@ -2470,14 +2400,14 @@ impl ToolsTabView {
                 .pt(px(40.0))
                 .flex()
                 .flex_col()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     div()
                         .w_full()
                         .h(px(28.0))
                         .flex()
                         .items_end()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .child(
                             apply_scale(div(), scale::BODY_SEMIBOLD)
                                 .text_color(palette.text_primary)
@@ -2531,7 +2461,7 @@ impl ToolsTabView {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(space::MD)
+                    .gap(space::COMPONENT)
                     .child(
                         div().w_full().flex().items_center().child(
                             div()
@@ -2539,7 +2469,7 @@ impl ToolsTabView {
                                 .test_support()
                                 .a11y_button("tools-subpage-back-btn", "返回工具配置")
                                 .h(px(24.0))
-                                .px(space::XS)
+                                .px(space::TIGHT)
                                 .ml(px(-4.0))
                                 .rounded(radius::CONTROL)
                                 .flex()
@@ -2576,7 +2506,7 @@ impl ToolsTabView {
                             .h(px(28.0))
                             .flex()
                             .items_end()
-                            .gap(space::MD)
+                            .gap(space::COMPONENT)
                             .child(
                                 apply_scale(div(), scale::TITLE)
                                     .text_color(palette.text_primary)
@@ -2609,7 +2539,7 @@ impl ToolsTabView {
                     .id("tools-subpage-error")
                     .test_support()
                     .a11y_status("tools-subpage-error", err.clone())
-                    .mt(space::SM)
+                    .mt(space::INLINE)
                     .text_color(palette.status_danger)
                     .child(err)
             }))
@@ -2622,14 +2552,14 @@ impl ToolsTabView {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         apply_scale(div(), scale::UI)
                             .id("tools-subpage-cancel-btn")
                             .test_support()
                             .a11y_button("tools-subpage-cancel-btn", "取消")
                             .h(height::CONTROL)
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .border_1()
                             .border_color(palette.border_strong)
@@ -2660,7 +2590,7 @@ impl ToolsTabView {
                                 },
                             )
                             .h(height::CONTROL)
-                            .px(space::LG)
+                            .px(space::SECTION)
                             .rounded(radius::CONTROL)
                             .bg(palette.accent_solid)
                             .text_color(palette.text_on_accent)
@@ -2723,7 +2653,7 @@ impl Render for ToolsTabView {
             apply_scale(div(), scale::CAPTION)
                 .flex()
                 .items_center()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .text_color(palette.status_danger)
                 .child(error)
                 .child(
@@ -2752,7 +2682,6 @@ impl Render for ToolsTabView {
     }
 }
 
-type ToggleCallback = Rc<dyn Fn(bool, &mut Window, &mut gpui::App)>;
 type ClickCallback = Rc<dyn Fn(&mut Window, &mut gpui::App)>;
 
 #[allow(clippy::too_many_arguments)]

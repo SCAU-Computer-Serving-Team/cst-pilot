@@ -127,7 +127,7 @@ pub(super) fn expand_all_btn(
         .text_color(fg)
         .flex()
         .items_center()
-        .gap(space::XS)
+        .gap(space::TIGHT)
         .on_hover(move |h, w, cx| {
             if *h {
                 PointerFlag::enter(&hover_state, w, cx);
@@ -491,7 +491,7 @@ pub(super) fn chapter_head(title: &'static str, palette: &DesktopPalette) -> gpu
         .w_full()
         .flex()
         .flex_col()
-        .gap(space::SM)
+        .gap(space::INLINE)
         .child(
             apply_scale(div(), scale::TITLE)
                 .text_color(palette.text_primary)
@@ -569,7 +569,7 @@ pub(super) fn fold_toggle_row(
         .flex()
         .items_center()
         .justify_center()
-        .gap(space::XS)
+        .gap(space::TIGHT)
         .on_hover(move |h, w, cx| {
             if *h {
                 PointerFlag::enter(&hover_state, w, cx);
@@ -753,7 +753,7 @@ pub(super) fn render_insights_skeleton(
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(space::LG)
+                .gap(space::SECTION)
                 .child(
                     div()
                         .flex()
@@ -794,7 +794,7 @@ pub(super) fn render_insights_skeleton(
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(space::MD)
+                    .gap(space::COMPONENT)
                     .child(skel_box(Some(px(112.0)), px(22.0), false, pulse_t, palette))
                     .child(skel_box(None, px(8.0), true, pulse_t, palette));
                 for _ in 0..5 {
@@ -894,7 +894,7 @@ pub(super) fn render_insights_skeleton(
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(space::MD)
+                    .gap(space::COMPONENT)
                     .child(skel_box(Some(px(120.0)), px(22.0), false, pulse_t, palette))
                     .child(evo),
             );

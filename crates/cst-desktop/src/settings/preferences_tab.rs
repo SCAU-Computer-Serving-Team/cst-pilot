@@ -1104,7 +1104,7 @@ impl Render for PreferencesTabView {
                     .w_full()
                     .child(
                         apply_scale(div(), scale::CAPTION)
-                            .p(space::SM)
+                            .p(space::INLINE)
                             .text_color(palette.text_muted)
                             .child(if ready_models.is_empty() {
                                 "暂无已登录服务的可用模型"
@@ -1169,13 +1169,13 @@ impl Render for PreferencesTabView {
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .gap(space::SM)
+                                    .gap(space::INLINE)
                                     .child(div().flex_1().min_w_0().truncate().child(mname_label))
                                     .child(
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap(space::TIGHT)
+                                            .gap(space::DETAIL)
                                             .flex_shrink_0()
                                             .child(
                                                 apply_scale(div(), scale::CAPTION)
@@ -1250,7 +1250,7 @@ impl Render for PreferencesTabView {
                 window.scale_factor(),
             )
             .w(px(320.0))
-            .p(space::XS)
+            .p(space::TIGHT)
             .rounded(radius::ROW)
             .border_1()
             .border_color(palette.border_subtle);
@@ -1377,7 +1377,7 @@ impl Render for PreferencesTabView {
             .flex()
             .items_center()
             .justify_between()
-            .gap(space::LG)
+            .gap(space::SECTION)
             .child(
                 apply_scale(div(), scale::BODY_SEMIBOLD)
                     .text_color(palette.text_primary)
@@ -1436,7 +1436,7 @@ impl Render for PreferencesTabView {
                     })
                     .flex()
                     .items_center()
-                    .gap(space::TIGHT)
+                    .gap(space::DETAIL)
                     .hover(move |s| {
                         if controls_kbd {
                             s
@@ -1529,7 +1529,7 @@ impl Render for PreferencesTabView {
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(cjk_inline_label("全部提供商"))
                 .children(active_provider_filter.is_none().then(|| {
                     Icon::new(IconName::Check)
@@ -1599,7 +1599,7 @@ impl Render for PreferencesTabView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         div()
                             .flex_1()
@@ -1657,7 +1657,7 @@ impl Render for PreferencesTabView {
                 window.scale_factor(),
             )
             .w(px(220.0))
-            .p(space::XS)
+            .p(space::TIGHT)
             .rounded(radius::ROW)
             .border_1()
             .border_color(palette.border_subtle);
@@ -1889,7 +1889,7 @@ impl Render for PreferencesTabView {
             .flex()
             .items_center()
             .justify_between()
-            .gap(space::MD)
+            .gap(space::COMPONENT)
             .child(
                 div()
                     .id("preferences-search-box")
@@ -1899,7 +1899,7 @@ impl Render for PreferencesTabView {
                     .h_full()
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .on_prepaint(move |bounds, _, _| tr_search_row.set("pref-search-row", bounds))
                     .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                         if !this.search_row_focus.is_focused(window)
@@ -2096,7 +2096,7 @@ impl Render for PreferencesTabView {
                     })
                     .flex()
                     .items_center()
-                    .gap(space::XS)
+                    .gap(space::TIGHT)
                     .hover(move |s| {
                         if controls_kbd {
                             s
@@ -2147,7 +2147,7 @@ impl Render for PreferencesTabView {
                 div()
                     .flex()
                     .items_end()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         apply_scale(div(), scale::BODY_SEMIBOLD)
                             .text_color(palette.text_primary)
@@ -2168,7 +2168,7 @@ impl Render for PreferencesTabView {
                     .mr(px(-10.0))
                     .flex()
                     .items_center()
-                    .gap(space::XS)
+                    .gap(space::TIGHT)
                     .child(
                         apply_scale(div(), scale::UI)
                             .id(if all_visible_enabled {
@@ -2356,7 +2356,7 @@ impl Render for PreferencesTabView {
         if display_row_count == 0 {
             list_body = list_body.child(
                 apply_scale(div(), scale::UI)
-                    .py(space::LG)
+                    .py(space::SECTION)
                     .text_color(palette.text_muted)
                     .child(if ready_models.is_empty() {
                         "暂无已登录提供商的可用模型，请先在「提供商」中登录"
@@ -2449,7 +2449,7 @@ impl Render for PreferencesTabView {
                                             .border_color(hairline_color)
                                             .flex()
                                             .items_center()
-                                            .gap(space::MD)
+                                            .gap(space::COMPONENT)
                                             .active(|s| s.border_color(palette.accent_hover))
                                             .on_hover(move |&is_hovered, _, cx| {
                                                 motion::PointerFlag::set(
@@ -2519,7 +2519,7 @@ impl Render for PreferencesTabView {
                                                     .min_w_0()
                                                     .flex()
                                                     .items_end()
-                                                    .gap(space::MD)
+                                                    .gap(space::COMPONENT)
                                                     .child(
                                                         apply_scale(div(), scale::BODY_MEDIUM)
                                                             .truncate()
@@ -2690,7 +2690,7 @@ impl Render for PreferencesTabView {
                                             .border_color(hairline_color)
                                             .flex()
                                             .items_center()
-                                            .gap(space::MD)
+                                            .gap(space::COMPONENT)
                                             .active(|s| s.border_color(palette.accent_hover))
                                             .on_hover(move |&is_hovered, _, cx| {
                                                 motion::PointerFlag::set(
@@ -2743,7 +2743,7 @@ impl Render for PreferencesTabView {
                                                     .min_w_0()
                                                     .flex()
                                                     .items_end()
-                                                    .gap(space::MD)
+                                                    .gap(space::COMPONENT)
                                                     .child(
                                                         apply_scale(div(), scale::BODY)
                                                             .truncate()
@@ -2808,7 +2808,7 @@ impl Render for PreferencesTabView {
                         .text_color(expand_fg)
                         .flex()
                         .items_center()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .active(|s| s.text_color(palette.text_primary))
                         .on_hover(move |&is_hovered, _, cx| {
                             motion::PointerFlag::set(&expand_hover_state, is_hovered, cx);
@@ -2893,7 +2893,7 @@ impl Render for PreferencesTabView {
             }))
             .on_key_down(cx.listener(Self::on_key_down))
             .w_full()
-            .pt(space::LG)
+            .pt(space::SECTION)
             .flex()
             .flex_col()
             .child(
@@ -2909,7 +2909,7 @@ impl Render for PreferencesTabView {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(space::MD)
+                    .gap(space::COMPONENT)
                     .child(section_header)
                     .child(
                         div()

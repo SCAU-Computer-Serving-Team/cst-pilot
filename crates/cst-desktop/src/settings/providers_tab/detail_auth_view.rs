@@ -80,7 +80,7 @@ impl ProvidersTabView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(space::LG)
+                    .gap(space::SECTION)
                     .on_prepaint(move |bounds, _, _| tr_auth.set("detail-auth-method", bounds))
                     .child(
                         apply_scale(div(), scale::UI)
@@ -93,7 +93,7 @@ impl ProvidersTabView {
                         div()
                             .flex()
                             .items_center()
-                            .gap(space::XS)
+                            .gap(space::TIGHT)
                             .child(
                                 apply_scale(div(), scale::UI)
                                     .id("providers-method-oauth-chip")
@@ -201,7 +201,7 @@ impl ProvidersTabView {
                             .border_color(palette.border_subtle)
                             .flex()
                             .items_center()
-                            .gap(space::LG)
+                            .gap(space::SECTION)
                             .child(
                                 apply_scale(div(), scale::UI)
                                     .w(px(184.0))
@@ -226,7 +226,7 @@ impl ProvidersTabView {
                                     .track_focus(&self.reset_url_btn_focus)
                                     .mr(px(-8.0))
                                     .h(height::COMPACT)
-                                    .px(space::SM)
+                                    .px(space::INLINE)
                                     .rounded(radius::CONTROL)
                                     .text_color(palette.text_secondary)
                                     .flex()
@@ -280,7 +280,7 @@ impl ProvidersTabView {
                     })
                     .flex()
                     .items_center()
-                    .gap(space::LG)
+                    .gap(space::SECTION)
                     .capture_action(cx.listener(move |this, _: &MoveDown, window, cx| {
                         if has_detail_models && this.oauth_btn_focus.is_focused(window) {
                             this.detail_selected_idx = first_model_stop_idx;
@@ -330,7 +330,7 @@ impl ProvidersTabView {
                             .track_focus(&self.oauth_btn_focus)
                             .mr(px(-8.0))
                             .h(height::COMPACT)
-                            .px(space::SM)
+                            .px(space::INLINE)
                             .rounded(radius::CONTROL)
                             .text_color(palette.accent_ink)
                             .flex()
@@ -364,7 +364,7 @@ impl ProvidersTabView {
                     .border_color(palette.border_subtle)
                     .flex()
                     .items_center()
-                    .gap(space::LG)
+                    .gap(space::SECTION)
                     .on_prepaint(move |bounds, _, _| {
                         tr_oauth_prompt.set("detail-oauth-prompt-row", bounds)
                     })
@@ -394,7 +394,7 @@ impl ProvidersTabView {
                             .track_focus(&self.oauth_prompt_submit_focus)
                             .mr(px(-8.0))
                             .h(height::COMPACT)
-                            .px(space::SM)
+                            .px(space::INLINE)
                             .rounded(radius::CONTROL)
                             .text_color(palette.accent_ink)
                             .flex()

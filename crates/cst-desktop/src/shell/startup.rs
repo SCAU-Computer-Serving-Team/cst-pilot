@@ -65,7 +65,6 @@ impl AppShell {
         let sidebar_all_sessions_focus = cx.focus_handle().tab_stop(true);
         let topbar_expand_focus = cx.focus_handle().tab_stop(true);
         let topbar_recent_focus = cx.focus_handle().tab_stop(true);
-        let topbar_session_more_focus = cx.focus_handle().tab_stop(true);
         let sidebar_account_focus = cx.focus_handle();
         let sidebar_settings_focus = cx.focus_handle().tab_stop(true);
         let topbar_account_focus = cx.focus_handle().tab_stop(true);
@@ -281,13 +280,6 @@ impl AppShell {
             recent_drawer_open: false,
             recent_drawer_prior_focus: None,
             recent_btn_anchor_x: Rc::new(std::cell::Cell::new(134.0)),
-            topbar_session_more_open: false,
-            topbar_session_more_prior_focus: None,
-            topbar_session_more_anchor_x: Rc::new(std::cell::Cell::new(220.0)),
-            topbar_session_more_idx: 0,
-            topbar_session_more_kbd_active: false,
-            topbar_session_more_last_pointer: None,
-            topbar_session_more_tracker: crate::theme::kbd_focus::KbdDynamicBoundsTracker::new(),
             account_menu_open: false,
             account_menu_prior_focus: None,
             account_menu_idx: 0,
@@ -359,7 +351,6 @@ impl AppShell {
             sidebar_all_sessions_focus,
             topbar_expand_focus,
             topbar_recent_focus,
-            topbar_session_more_focus,
             sidebar_account_focus,
             sidebar_settings_focus,
             topbar_account_focus,
@@ -379,7 +370,6 @@ impl AppShell {
             account_presence: TransitionState::default(),
             sidebar_menu_presence: TransitionState::default(),
             last_sidebar_menu: None,
-            last_topbar_session_more_id: None,
             last_rename_title: None,
             last_sidebar_batch_delete_count: None,
             last_missing_key: None,

@@ -175,11 +175,11 @@ test("cst-desktop/src/theme/mod.rs 间距、圆角与固定盒高常量与 deskt
   const themeRs = readText("crates/cst-desktop/src/theme/mod.rs");
   const expectedMap = [
     ["pub const MICRO: Pixels = px(", "space-micro"],
-    ["pub const XS: Pixels = px(", "space-tight"],
-    ["pub const TIGHT: Pixels = px(", "space-detail"],
-    ["pub const SM: Pixels = px(", "space-inline"],
-    ["pub const MD: Pixels = px(", "space-component"],
-    ["pub const LG: Pixels = px(", "space-section"],
+    ["pub const TIGHT: Pixels = px(", "space-tight"],
+    ["pub const DETAIL: Pixels = px(", "space-detail"],
+    ["pub const INLINE: Pixels = px(", "space-inline"],
+    ["pub const COMPONENT: Pixels = px(", "space-component"],
+    ["pub const SECTION: Pixels = px(", "space-section"],
     ["pub const GROUP: Pixels = px(", "space-group"],
     ["pub const CONTROL: Pixels = px(", "radius-control"],
     ["pub const ROW: Pixels = px(", "radius-row"],
@@ -187,6 +187,7 @@ test("cst-desktop/src/theme/mod.rs 间距、圆角与固定盒高常量与 deskt
     ["pub const FULL: Pixels = px(", "radius-full"],
     ["pub const INLINE: Pixels = px(", "h-inline"],
     ["pub const COMPACT: Pixels = px(", "h-compact"],
+    ["pub const CONTROL: Pixels = px(", "h-control"],
     ["pub const FIELD: Pixels = px(", "h-field"],
     ["pub const HEADER: Pixels = px(", "h-header"],
   ];
@@ -206,8 +207,12 @@ test("DESIGN.md WCAG AA：主要正文与交互控件色对在浅深双态下满
     ["text-primary", "bg-surface"],
     ["text-secondary", "bg-workspace"],
     ["text-secondary", "bg-surface"],
+    ["text-muted", "bg-workspace"],
     ["text-on-accent", "accent-solid"],
+    ["text-on-accent", "status-danger-solid"],
     ["accent-ink", "bg-workspace"],
+    ["status-success", "bg-workspace"],
+    ["status-success", "bg-surface"],
   ];
   for (const mode of ["light", "dark"]) {
     const get = (k) => {

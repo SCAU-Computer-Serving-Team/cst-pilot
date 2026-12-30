@@ -231,13 +231,13 @@ pub fn render_web_active_lock_overlay(
     .p(px(20.0))
     .flex()
     .flex_col()
-    .gap(space::MD)
+    .gap(space::COMPONENT)
     .child(
         div()
             .relative()
             .flex()
             .items_center()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .child(
                 Icon::new(IconName::Globe)
                     .size(px(16.0))
@@ -261,7 +261,7 @@ pub fn render_web_active_lock_overlay(
             .flex()
             .items_center()
             .justify_end()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .child({
                 let cb = Rc::clone(&on_open_browser);
                 apply_scale(div(), scale::UI)
@@ -271,7 +271,7 @@ pub fn render_web_active_lock_overlay(
                     .track_focus(&open_focus)
                     .tab_index(0)
                     .h(height::CONTROL)
-                    .px(space::MD)
+                    .px(space::COMPONENT)
                     .rounded(radius::CONTROL)
                     .border_1()
                     .border_color(palette.border_strong)
@@ -297,7 +297,7 @@ pub fn render_web_active_lock_overlay(
                     .track_focus(switch_back_focus)
                     .tab_index(0)
                     .h(height::CONTROL)
-                    .px(space::LG)
+                    .px(space::SECTION)
                     .rounded(radius::CONTROL)
                     .bg(palette.accent_solid)
                     .text_color(palette.text_on_accent)
@@ -362,13 +362,13 @@ pub fn render_web_active_lock_overlay_inert(
     .p(px(20.0))
     .flex()
     .flex_col()
-    .gap(space::MD)
+    .gap(space::COMPONENT)
     .child(
         div()
             .relative()
             .flex()
             .items_center()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .child(
                 Icon::new(IconName::Globe)
                     .size(px(16.0))
@@ -392,11 +392,11 @@ pub fn render_web_active_lock_overlay_inert(
             .flex()
             .items_center()
             .justify_end()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .child(
                 apply_scale(div(), scale::UI)
                     .h(height::CONTROL)
-                    .px(space::MD)
+                    .px(space::COMPONENT)
                     .rounded(radius::CONTROL)
                     .border_1()
                     .border_color(palette.border_strong)
@@ -410,7 +410,7 @@ pub fn render_web_active_lock_overlay_inert(
             .child(
                 apply_scale(div(), scale::UI_MEDIUM)
                     .h(height::CONTROL)
-                    .px(space::LG)
+                    .px(space::SECTION)
                     .rounded(radius::CONTROL)
                     .bg(palette.accent_solid)
                     .text_color(palette.text_on_accent)
@@ -477,7 +477,7 @@ pub fn render_workspace_error_bar(
     )))
     .h(height::FIELD)
     .max_w(px(640.0))
-    .px(space::LG)
+    .px(space::SECTION)
     .rounded(radius::ROW)
     .border_1()
     .border_color(palette.border_subtle)
@@ -488,7 +488,7 @@ pub fn render_workspace_error_bar(
             .relative()
             .flex()
             .items_center()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .min_w_0()
             .child(
                 Icon::new(IconName::CircleAlert)
@@ -573,7 +573,7 @@ pub fn render_top_notice_banner(
                             el.track_focus(fh).tab_index(0)
                         })
                         .h(height::INLINE)
-                        .px(space::SM)
+                        .px(space::INLINE)
                         .rounded(radius::CONTROL)
                         .border_1()
                         .border_color(if is_focused {
@@ -605,7 +605,7 @@ pub fn render_top_notice_banner(
                 }
                 _ => apply_scale(div(), scale::UI_MEDIUM)
                     .h(height::INLINE)
-                    .px(space::SM)
+                    .px(space::INLINE)
                     .rounded(radius::CONTROL)
                     .text_color(palette.accent_ink)
                     .flex()
@@ -647,7 +647,7 @@ pub fn render_top_notice_banner(
     )))
     .h(height::FIELD)
     .max_w(px(if action_count > 1 { 660.0 } else { 520.0 }))
-    .px(space::LG)
+    .px(space::SECTION)
     .rounded(radius::ROW)
     .border_1()
     .border_color(if is_quick_capture {
@@ -663,9 +663,9 @@ pub fn render_top_notice_banner(
             .flex()
             .items_center()
             .gap(if is_quick_capture {
-                space::SM
+                space::INLINE
             } else {
-                space::MD
+                space::COMPONENT
             })
             .min_w_0()
             .child(Icon::new(icon_name).size(icon_size).text_color(icon_color))
