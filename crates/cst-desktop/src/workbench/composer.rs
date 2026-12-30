@@ -297,6 +297,56 @@ enum CompletionPopupState {
     },
 }
 
+/// Splits a workspace relative path into `(primary_name, parent_dir)` for completion display.
+fn split_workspace_path_display(path: &str) -> (&str, Option<&str>) {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return (path, None);
+    }
+    match trimmed.rfind(['/', '\\']) {
+        Some(idx) => {
+            let name = &path[idx + 1..];
+            let parent = &trimmed[..idx];
+            if parent.is_empty() {
+                (name, None)
+            } else {
+                (name, Some(parent))
+            }
+        }
+        None => (path, None),
+    }
+}
+
+fn render_completion_header(
+    title: impl Into<SharedString>,
+    hint: &'static str,
+    palette: &DesktopPalette,
+) -> gpui_kit::Div {
+    div()
+        .relative()
+        .w_full()
+        .h(height::COMPACT)
+        .px(space::INLINE)
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(space::INLINE)
+        .child(
+            apply_scale(div(), scale::CAPTION_MEDIUM)
+                .min_w_0()
+                .truncate()
+                .text_color(palette.text_secondary)
+                .child(cjk_inline_label(title)),
+        )
+        .child(
+            apply_scale(div(), scale::CAPTION)
+                .flex_shrink_0()
+                .text_color(palette.text_muted)
+                .child(cjk_inline_label(hint)),
+        )
+}
+
 fn icon_for_workspace_path(path: &str) -> IconName {
     if path.ends_with('/') || path.ends_with('\\') {
         return IconName::Folder;
@@ -4058,8 +4108,7 @@ impl ComposerView {
             scale_factor,
         )
         .w_full()
-        .py(space::DETAIL)
-        .px(space::INLINE)
+        .p(space::INLINE)
         .rounded(radius::ROW)
         .border_1()
         .border_color(palette.border_hairline)
@@ -4086,6 +4135,11 @@ impl ComposerView {
                 });
         }
 
+        let list_max_h = if matches!(self.draft_key, DraftKey::NewSession) {
+            px(320.0)
+        } else {
+            px(360.0)
+        };
         let mut active_spec: Option<KbdDynamicSpec> = None;
 
         match comp {
@@ -4100,31 +4154,11 @@ impl ComposerView {
                         (*selected_idx).min(items.len() - 1)
                     )));
                 }
-                pop = pop.child(
-                    div()
-                        .relative()
-                        .w_full()
-                        .h(px(22.0))
-                        .px(space::INLINE)
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(space::INLINE)
-                        .child(
-                            apply_scale(div(), scale::CAPTION)
-                                .min_w_0()
-                                .truncate()
-                                .text_color(palette.text_muted)
-                                .child(cjk_inline_label("命令与诊断技能")),
-                        )
-                        .child(
-                            apply_scale(div(), scale::CAPTION)
-                                .flex_shrink_0()
-                                .text_color(palette.text_muted)
-                                .child(cjk_inline_label("↑↓ 选择 · Tab 补全 · Esc 关闭")),
-                        ),
-                );
+                pop = pop.child(render_completion_header(
+                    "命令与诊断技能",
+                    "↑↓ 选择 · Tab 补全 · Esc 关闭",
+                    palette,
+                ));
                 let mut scroll = div()
                     .id(if interactive {
                         "composer-slash-list"
@@ -4132,7 +4166,7 @@ impl ComposerView {
                         "composer-slash-list-exit"
                     })
                     .relative()
-                    .max_h(px(264.0))
+                    .max_h(list_max_h)
                     .flex()
                     .flex_col()
                     .gap(space::MICRO);
@@ -4171,7 +4205,7 @@ impl ComposerView {
                         } else {
                             SharedString::from(format!("slash-item-{}-exit", item.short_label))
                         })
-                        .h(height::COMPACT)
+                        .h(height::CONTROL)
                         .px(space::INLINE)
                         .rounded(radius::CONTROL)
                         .bg(if is_sel && !kbd_active {
@@ -4182,17 +4216,23 @@ impl ComposerView {
                         .flex()
                         .items_center()
                         .justify_start()
-                        .gap(space::INLINE)
-                        .child(Icon::new(item_icon).size(icon::SM).text_color(if is_sel {
-                            palette.accent_ink
-                        } else {
-                            palette.text_secondary
-                        }))
+                        .gap(space::COMPONENT)
                         .child(
-                            apply_scale(div(), scale::CAPTION_MEDIUM)
+                            div()
+                                .flex()
+                                .items_center()
                                 .flex_shrink_0()
-                                .text_color(palette.text_primary)
-                                .child(item.short_label),
+                                .gap(space::INLINE)
+                                .child(Icon::new(item_icon).size(icon::MD).text_color(if is_sel {
+                                    palette.accent_ink
+                                } else {
+                                    palette.text_secondary
+                                }))
+                                .child(
+                                    apply_scale(div(), scale::UI_MEDIUM)
+                                        .text_color(palette.text_primary)
+                                        .child(item.short_label),
+                                ),
                         )
                         .child(
                             apply_scale(div(), scale::CAPTION)
@@ -4262,31 +4302,11 @@ impl ComposerView {
                 } else {
                     SharedString::from(format!("工作目录文件 · 匹配 \"@{query}\""))
                 };
-                pop = pop.child(
-                    div()
-                        .relative()
-                        .w_full()
-                        .h(px(22.0))
-                        .px(space::INLINE)
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(space::INLINE)
-                        .child(
-                            apply_scale(div(), scale::CAPTION)
-                                .min_w_0()
-                                .truncate()
-                                .text_color(palette.text_muted)
-                                .child(cjk_inline_label(match_label)),
-                        )
-                        .child(
-                            apply_scale(div(), scale::CAPTION)
-                                .flex_shrink_0()
-                                .text_color(palette.text_muted)
-                                .child(cjk_inline_label("↑↓ 选择 · Tab 引用 · Esc 关闭")),
-                        ),
-                );
+                pop = pop.child(render_completion_header(
+                    match_label,
+                    "↑↓ 选择 · Tab 引用 · Esc 关闭",
+                    palette,
+                ));
                 let mut scroll = div()
                     .id(if interactive {
                         "composer-files-list"
@@ -4294,7 +4314,7 @@ impl ComposerView {
                         "composer-files-list-exit"
                     })
                     .relative()
-                    .max_h(px(240.0))
+                    .max_h(list_max_h)
                     .flex()
                     .flex_col()
                     .gap(space::MICRO);
@@ -4311,13 +4331,14 @@ impl ComposerView {
                     let row_key = SharedString::from(format!("comp-{idx}"));
                     let file_id = SharedString::from(format!("file-completion-item-{idx}"));
                     let file_icon = icon_for_workspace_path(path);
-                    let row = apply_scale(div(), scale::CAPTION)
+                    let (primary_name, parent_dir) = split_workspace_path_display(path);
+                    let row = apply_scale(div(), scale::UI)
                         .id(if interactive {
                             file_id.clone()
                         } else {
                             SharedString::from(format!("file-completion-item-{idx}-exit"))
                         })
-                        .h(height::COMPACT)
+                        .h(height::CONTROL)
                         .px(space::INLINE)
                         .rounded(radius::CONTROL)
                         .bg(if is_sel && !kbd_active {
@@ -4325,16 +4346,43 @@ impl ComposerView {
                         } else {
                             gpui_kit::transparent_black()
                         })
-                        .text_color(palette.text_primary)
                         .flex()
                         .items_center()
-                        .gap(space::INLINE)
-                        .child(Icon::new(file_icon).size(icon::SM).text_color(if is_sel {
-                            palette.accent_ink
-                        } else {
-                            palette.text_secondary
-                        }))
-                        .child(div().flex_1().min_w_0().truncate().child(path.clone()));
+                        .justify_start()
+                        .gap(space::COMPONENT)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(space::INLINE)
+                                .when(parent_dir.is_some(), |el| el.flex_shrink_0())
+                                .when(parent_dir.is_none(), |el| el.flex_1().min_w_0())
+                                .child(Icon::new(file_icon).size(icon::MD).text_color(if is_sel {
+                                    palette.accent_ink
+                                } else {
+                                    palette.text_secondary
+                                }))
+                                .child(
+                                    apply_scale(div(), scale::UI_MEDIUM)
+                                        .text_color(palette.text_primary)
+                                        .truncate()
+                                        .when(parent_dir.is_some(), |el| {
+                                            el.flex_shrink_0().max_w(px(320.0))
+                                        })
+                                        .when(parent_dir.is_none(), |el| el.flex_1().min_w_0())
+                                        .child(SharedString::from(primary_name.to_owned())),
+                                ),
+                        )
+                        .when_some(parent_dir, |row, parent| {
+                            row.child(
+                                apply_scale(div(), scale::CAPTION)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_color(palette.text_secondary)
+                                    .truncate()
+                                    .child(SharedString::from(parent.to_owned())),
+                            )
+                        });
                     let hover_bg = if is_sel {
                         palette.bg_item_active
                     } else {
@@ -4401,7 +4449,7 @@ impl ComposerView {
                 .left_0()
                 .right_0()
                 .bottom_full()
-                .pb(px(2.0))
+                .pb(space::INLINE)
                 .child(pop_el)
                 .into_any_element(),
         )
@@ -6556,6 +6604,33 @@ fn remove_range_preserving_tokens(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_workspace_path_display_separates_primary_and_parent() {
+        assert_eq!(
+            split_workspace_path_display("artifacts/2026-11-15/runbook/"),
+            ("runbook/", Some("artifacts/2026-11-15"))
+        );
+        assert_eq!(split_workspace_path_display("runbook/"), ("runbook/", None));
+        assert_eq!(
+            split_workspace_path_display(r"artifacts\2026-11-15\runbook\"),
+            (r"runbook\", Some(r"artifacts\2026-11-15"))
+        );
+        assert_eq!(
+            split_workspace_path_display("app/defaults/models-store.json"),
+            ("models-store.json", Some("app/defaults"))
+        );
+        assert_eq!(
+            split_workspace_path_display("AGENTS.md"),
+            ("AGENTS.md", None)
+        );
+        assert_eq!(
+            split_workspace_path_display(r"crates\cst-desktop\composer.rs"),
+            ("composer.rs", Some(r"crates\cst-desktop"))
+        );
+        assert_eq!(split_workspace_path_display("/"), ("/", None));
+        assert_eq!(split_workspace_path_display(""), ("", None));
+    }
 
     #[test]
     fn shell_is_a_local_command_and_rejects_extra_draft_content() {

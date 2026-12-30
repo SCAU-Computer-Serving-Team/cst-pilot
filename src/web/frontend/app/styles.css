@@ -470,8 +470,8 @@ a.context-more[target="_blank"] { cursor: pointer; }
 .composer-error { margin: 0 0 var(--space-tight); }
 /* 自定义总结标记块（对齐 MkfFr 胶囊样式） */
 .composer-command { display: inline-flex; align-items: center; align-self: flex-start; gap: var(--space-detail); height: var(--h-compact); padding: 0 var(--space-tight); border-radius: var(--radius-control); color: var(--text-primary); background: var(--bg-special); box-shadow: inset 0 1px 0 var(--highlight-top), inset 0 0 0 1px var(--border-hairline), 0 1px 2px var(--shadow-panel-sm); font-size: var(--font-ui); font-weight: 500; line-height: var(--line-ui); }
-/* 命令、技能与文件补全（对齐 p2biT：Tier 2 玻璃、圆角 8px、内边距 4px、悬浮在输入框上方 2px） */
-.command-suggestions { position: absolute; bottom: calc(100% + 2px); left: 0; z-index: 30; display: flex; flex-direction: column; gap: var(--space-micro); margin: 0; min-inline-size: 0; width: 100%; max-height: min(360px, 50vh); overflow-y: auto; padding: var(--space-tight); border: 0; border-radius: var(--radius-row); transform-origin: bottom left; opacity: 0; transform: translateY(6px) scale(var(--scale-press)); }
+/* 命令、技能与文件补全（对齐 p2biT / EaNe9 / H2p2z：Tier 2 玻璃、圆角 8px、内边距 8px、悬浮在输入框上方 8px） */
+.command-suggestions { position: absolute; bottom: calc(100% + var(--space-inline)); left: 0; z-index: 30; display: flex; flex-direction: column; gap: var(--space-micro); margin: 0; min-inline-size: 0; width: 100%; max-height: min(360px, 50vh); overflow-y: auto; padding: var(--space-inline); border: 0; border-radius: var(--radius-row); transform-origin: bottom left; opacity: 0; transform: translateY(6px) scale(var(--scale-press)); }
 .command-suggestions[data-state="open"] { opacity: 1; transform: translateY(0) scale(1); transition: opacity var(--duration-open) var(--ease-out), transform var(--duration-open) var(--ease-out); }
 .command-suggestions[data-state="exiting"] { opacity: 0; transform: translateY(4px) scale(var(--scale-press)); pointer-events: none; transition: opacity var(--fast) var(--ease-out), transform var(--fast) var(--ease-out); }
 .composer--home .command-suggestions { max-height: min(320px, calc(50vh - 32px)); }
@@ -483,14 +483,15 @@ a.context-more[target="_blank"] { cursor: pointer; }
 .command-suggestions-body { display: flex; flex-direction: column; gap: var(--space-micro); }
 .command-group { display: flex; flex-direction: column; gap: var(--space-micro); }
 .file-suggestions { gap: var(--space-micro); }
-.command-group-title { display: flex; align-items: center; justify-content: space-between; gap: var(--space-inline); flex-shrink: 0; height: 22px; padding: 0 var(--space-inline); color: var(--text-muted); font-size: var(--font-caption); font-weight: 500; line-height: var(--line-caption); }
+.command-group-title { display: flex; align-items: center; justify-content: space-between; gap: var(--space-inline); flex-shrink: 0; height: var(--h-compact); padding: 0 var(--space-inline); color: var(--text-secondary); font-size: var(--font-caption); font-weight: 500; line-height: var(--line-caption); }
 .command-group-hint { flex-shrink: 0; color: var(--text-muted); font-size: var(--font-caption); font-weight: 400; line-height: var(--line-caption); }
 .command-suggestions-sep { height: 1px; margin: var(--space-tight) 0; background: var(--border-subtle); flex-shrink: 0; }
-.command-suggestions .command-option { display: flex; align-items: center; justify-content: flex-start; gap: var(--space-inline); width: 100%; height: var(--h-compact); min-height: var(--h-compact); padding: 0 var(--space-inline); border: 0; border-radius: var(--radius-control); background: transparent; box-shadow: none; color: var(--text-primary); text-align: left; font-size: var(--font-caption); line-height: var(--line-caption); transform: none; transition: background-color var(--fast) var(--ease-out), color var(--fast) var(--ease-out); }
-.command-suggestions .command-option > svg { width: 14px; height: 14px; margin: 0; flex: 0 0 14px; color: var(--text-secondary); }
-.command-suggestions .command-option > span { flex: 0 0 auto; max-width: 192px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-.command-suggestions .command-option--file > span.command-file-path { flex: 1; min-width: 0; max-width: none; font-weight: 400; }
-.command-suggestions .command-option small { flex: 1; min-width: 0; margin-left: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); font-size: var(--font-caption); line-height: var(--line-caption); }
+.command-suggestions .command-option { display: flex; align-items: center; justify-content: flex-start; gap: var(--space-inline); width: 100%; height: var(--h-control); min-height: var(--h-control); padding: 0 var(--space-inline); border: 0; border-radius: var(--radius-control); background: transparent; box-shadow: none; color: var(--text-primary); text-align: left; font-size: var(--font-ui); line-height: var(--line-ui); cursor: default; transform: none; transition: background-color var(--fast) var(--ease-out), color var(--fast) var(--ease-out); }
+.command-suggestions .command-option > svg { width: 16px; height: 16px; margin: 0; flex: 0 0 16px; color: var(--text-secondary); }
+.command-suggestions .command-option > span { flex: 0 0 auto; max-width: 192px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); font-size: var(--font-ui); font-weight: 500; line-height: var(--line-ui); }
+.command-suggestions .command-option--file > span { flex: 0 1 auto; min-width: 0; max-width: 60%; }
+.command-suggestions .command-option--file > span:last-child { max-width: none; }
+.command-suggestions .command-option small { flex: 1; min-width: 0; margin-left: var(--space-tight); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); font-size: var(--font-caption); font-weight: 400; line-height: var(--line-caption); }
 .command-suggestions .command-option:is(:hover, [data-hovered="true"]) { background: var(--bg-hover); color: var(--text-primary); }
 .command-suggestions .command-active { background: var(--bg-item-active); color: var(--text-primary); }
 .command-suggestions[data-kbd-active="true"] .command-active { background: transparent; }

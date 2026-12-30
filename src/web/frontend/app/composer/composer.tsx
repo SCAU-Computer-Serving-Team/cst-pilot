@@ -194,6 +194,24 @@ function filePathIcon(path: string) {
 	if (CODE_EXTS.has(ext)) return FileCode;
 	return FileText;
 }
+
+function formatFileSuggestion(path: string): { name: string; parentDir: string } {
+	const isDir = path.endsWith("/") || path.endsWith("\\");
+	if (isDir) {
+		const trimmed = path.replace(/[/\\]+$/, "");
+		if (!trimmed) return { name: "/", parentDir: "" };
+		const sep = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+		return {
+			name: `${sep >= 0 ? trimmed.slice(sep + 1) : trimmed}/`,
+			parentDir: sep > 0 ? trimmed.slice(0, sep) : "",
+		};
+	}
+	const sep = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+	return {
+		name: sep >= 0 ? path.slice(sep + 1) : path,
+		parentDir: sep > 0 ? path.slice(0, sep) : "",
+	};
+}
 const COMPOSER_INPUT_MIN_H = 24;
 const COMPOSER_INPUT_MAX_H = 192;
 
@@ -1394,7 +1412,7 @@ export function Composer({
 											variant="ghost"
 											onPress={() => selectCommand(item)}
 										>
-											<Icon size={14} aria-hidden="true" />
+											<Icon size={16} aria-hidden="true" />
 											<span>{isSkill ? item.slice("/skill:".length) : item.slice(1)}</span>
 											<small>{commandLabels[item]}</small>
 										</Button>
@@ -1449,6 +1467,7 @@ export function Composer({
 							<div className="command-group">
 								{renderedFileSuggestions.map((file, index) => {
 									const FileIcon = filePathIcon(file.path);
+									const { name, parentDir } = formatFileSuggestion(file.path);
 									return (
 										<Button
 											key={file.path}
@@ -1460,10 +1479,9 @@ export function Composer({
 											variant="ghost"
 											onPress={() => selectFile(file.path)}
 										>
-											<FileIcon size={14} aria-hidden="true" />
-											<span className="command-file-path" title={file.path}>
-												{file.path}
-											</span>
+											<FileIcon size={16} aria-hidden="true" />
+											<span title={file.path}>{name}</span>
+											{parentDir && <small title={parentDir}>{parentDir}</small>}
 										</Button>
 									);
 								})}

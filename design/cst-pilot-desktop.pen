@@ -43377,14 +43377,12 @@
                                   "ref": "H2p2z",
                                   "name": "浮层 · 斜杠命令与诊断技能补全",
                                   "width": 816,
-                                  "x": 112,
-                                  "y": 425,
-                                  "padding": [
-                                    6,
-                                    "$space-inline"
-                                  ],
+                                  "x": 104,
+                                  "y": 377,
+                                  "padding": "$space-inline",
                                   "stroke": "$border-hairline",
                                   "layoutPosition": "absolute",
+                                  "gap": "$space-micro",
                                   "children": [
                                     {
                                       "type": "frame",
@@ -43392,20 +43390,86 @@
                                       "name": "内容容器",
                                       "width": "fill_container",
                                       "layout": "vertical",
+                                      "gap": "$space-micro",
                                       "children": [
                                         {
                                           "type": "frame",
-                                          "id": "EmWV1",
-                                          "name": "补全项 · /skill:sys",
+                                          "id": "XZFds",
+                                          "name": "命令补全组标行",
                                           "width": "fill_container",
                                           "height": 28,
-                                          "fill": "$bg-track-recess",
-                                          "cornerRadius": "$radius-control",
                                           "padding": [
                                             0,
                                             "$space-inline"
                                           ],
                                           "justifyContent": "space_between",
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "frame",
+                                              "id": "feZOT",
+                                              "name": "组标文字对齐槽",
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "Z5gOU",
+                                                  "name": "组标文字",
+                                                  "fill": "$text-secondary",
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "500",
+                                                  "lineHeight": 1.3333,
+                                                  "content": "命令与诊断技能"
+                                                }
+                                              ]
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "jzBW2",
+                                              "name": "按键提示对齐槽",
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "L5xbQO",
+                                                  "name": "按键提示",
+                                                  "fill": "$text-muted",
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "normal",
+                                                  "lineHeight": 1.3333,
+                                                  "content": "↑↓ 选择 · Tab 补全 · Esc 关闭"
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "EmWV1",
+                                          "name": "补全项 · /skill:sys",
+                                          "width": "fill_container",
+                                          "height": 32,
+                                          "fill": "$bg-track-recess",
+                                          "cornerRadius": "$radius-control",
+                                          "gap": "$space-component",
+                                          "padding": [
+                                            0,
+                                            "$space-inline"
+                                          ],
                                           "alignItems": "center",
                                           "children": [
                                             {
@@ -43419,8 +43483,8 @@
                                                   "type": "icon",
                                                   "id": "MT6tW",
                                                   "name": "技能图标",
-                                                  "width": 14,
-                                                  "height": 14,
+                                                  "width": 16,
+                                                  "height": 16,
                                                   "library": "lucide",
                                                   "icon": "activity",
                                                   "fill": "$accent-ink"
@@ -43443,9 +43507,9 @@
                                                       "name": "命令名称",
                                                       "fill": "$text-primary",
                                                       "fontFamily": "Source Han Sans CN",
-                                                      "fontSize": "$font-caption",
-                                                      "fontWeight": "normal",
-                                                      "lineHeight": 1.3333,
+                                                      "fontSize": "$font-ui",
+                                                      "fontWeight": "500",
+                                                      "lineHeight": 1.4286,
                                                       "content": "sys"
                                                     }
                                                   ]
@@ -43470,9 +43534,9 @@
                                                   "name": "命令说明",
                                                   "fill": "$text-primary",
                                                   "fontFamily": "Source Han Sans CN",
-                                                  "fontSize": 12,
+                                                  "fontSize": "$font-caption",
                                                   "fontWeight": "normal",
-                                                  "lineHeight": 1.4545,
+                                                  "lineHeight": 1.3333,
                                                   "content": "进程、GPU、传感器与整机概况只读采集规范"
                                                 }
                                               ]
@@ -43484,13 +43548,13 @@
                                           "id": "UK2UT",
                                           "name": "补全项 · /skill:startup",
                                           "width": "fill_container",
-                                          "height": 28,
+                                          "height": 32,
                                           "cornerRadius": "$radius-control",
+                                          "gap": "$space-component",
                                           "padding": [
                                             0,
                                             "$space-inline"
                                           ],
-                                          "justifyContent": "space_between",
                                           "alignItems": "center",
                                           "children": [
                                             {
@@ -43504,8 +43568,8 @@
                                                   "type": "icon",
                                                   "id": "QiboM",
                                                   "name": "技能图标",
-                                                  "width": 14,
-                                                  "height": 14,
+                                                  "width": 16,
+                                                  "height": 16,
                                                   "library": "lucide",
                                                   "icon": "play",
                                                   "fill": "$text-secondary"
@@ -43528,9 +43592,9 @@
                                                       "name": "命令名称",
                                                       "fill": "$text-primary",
                                                       "fontFamily": "Source Han Sans CN",
-                                                      "fontSize": "$font-caption",
-                                                      "fontWeight": "normal",
-                                                      "lineHeight": 1.3333,
+                                                      "fontSize": "$font-ui",
+                                                      "fontWeight": "500",
+                                                      "lineHeight": 1.4286,
                                                       "content": "startup"
                                                     }
                                                   ]
@@ -43555,9 +43619,9 @@
                                                   "name": "命令说明",
                                                   "fill": "$text-secondary",
                                                   "fontFamily": "Source Han Sans CN",
-                                                  "fontSize": 12,
+                                                  "fontSize": "$font-caption",
                                                   "fontWeight": "normal",
-                                                  "lineHeight": 1.4545,
+                                                  "lineHeight": 1.3333,
                                                   "content": "注册表、启动文件夹与自启服务盘点规范"
                                                 }
                                               ]
@@ -43569,13 +43633,13 @@
                                           "id": "mLjT6",
                                           "name": "补全项 · /skill:disk",
                                           "width": "fill_container",
-                                          "height": 28,
+                                          "height": 32,
                                           "cornerRadius": "$radius-control",
+                                          "gap": "$space-component",
                                           "padding": [
                                             0,
                                             "$space-inline"
                                           ],
-                                          "justifyContent": "space_between",
                                           "alignItems": "center",
                                           "children": [
                                             {
@@ -43589,8 +43653,8 @@
                                                   "type": "icon",
                                                   "id": "vlxzH",
                                                   "name": "技能图标",
-                                                  "width": 14,
-                                                  "height": 14,
+                                                  "width": 16,
+                                                  "height": 16,
                                                   "library": "lucide",
                                                   "icon": "hard-drive",
                                                   "fill": "$text-secondary"
@@ -43613,9 +43677,9 @@
                                                       "name": "命令名称",
                                                       "fill": "$text-primary",
                                                       "fontFamily": "Source Han Sans CN",
-                                                      "fontSize": "$font-caption",
-                                                      "fontWeight": "normal",
-                                                      "lineHeight": 1.3333,
+                                                      "fontSize": "$font-ui",
+                                                      "fontWeight": "500",
+                                                      "lineHeight": 1.4286,
                                                       "content": "disk"
                                                     }
                                                   ]
@@ -43640,9 +43704,9 @@
                                                   "name": "命令说明",
                                                   "fill": "$text-secondary",
                                                   "fontFamily": "Source Han Sans CN",
-                                                  "fontSize": 12,
+                                                  "fontSize": "$font-caption",
                                                   "fontWeight": "normal",
-                                                  "lineHeight": 1.4545,
+                                                  "lineHeight": 1.3333,
                                                   "content": "卷空间、SMART 健康度与 MFT 目录占用扫描"
                                                 }
                                               ]
@@ -43654,13 +43718,13 @@
                                           "id": "UMi7P",
                                           "name": "补全项 · /skill:bitlocker",
                                           "width": "fill_container",
-                                          "height": 28,
+                                          "height": 32,
                                           "cornerRadius": "$radius-control",
+                                          "gap": "$space-component",
                                           "padding": [
                                             0,
                                             "$space-inline"
                                           ],
-                                          "justifyContent": "space_between",
                                           "alignItems": "center",
                                           "children": [
                                             {
@@ -43674,8 +43738,8 @@
                                                   "type": "icon",
                                                   "id": "gZGIH",
                                                   "name": "技能图标",
-                                                  "width": 14,
-                                                  "height": 14,
+                                                  "width": 16,
+                                                  "height": 16,
                                                   "library": "lucide",
                                                   "icon": "shield",
                                                   "fill": "$text-secondary"
@@ -43698,9 +43762,9 @@
                                                       "name": "命令名称",
                                                       "fill": "$text-primary",
                                                       "fontFamily": "Source Han Sans CN",
-                                                      "fontSize": "$font-caption",
-                                                      "fontWeight": "normal",
-                                                      "lineHeight": 1.3333,
+                                                      "fontSize": "$font-ui",
+                                                      "fontWeight": "500",
+                                                      "lineHeight": 1.4286,
                                                       "content": "bitlocker"
                                                     }
                                                   ]
@@ -43725,9 +43789,9 @@
                                                   "name": "命令说明",
                                                   "fill": "$text-secondary",
                                                   "fontFamily": "Source Han Sans CN",
-                                                  "fontSize": 12,
+                                                  "fontSize": "$font-caption",
                                                   "fontWeight": "normal",
-                                                  "lineHeight": 1.4545,
+                                                  "lineHeight": 1.3333,
                                                   "content": "BitLocker 状态查询、恢复密码解锁与解密确认"
                                                 }
                                               ]
@@ -43739,13 +43803,13 @@
                                           "id": "S7F9jn",
                                           "name": "补全项 · /skill:runbook",
                                           "width": "fill_container",
-                                          "height": 28,
+                                          "height": 32,
                                           "cornerRadius": "$radius-control",
+                                          "gap": "$space-component",
                                           "padding": [
                                             0,
                                             "$space-inline"
                                           ],
-                                          "justifyContent": "space_between",
                                           "alignItems": "center",
                                           "children": [
                                             {
@@ -43759,8 +43823,8 @@
                                                   "type": "icon",
                                                   "id": "I0IJn5",
                                                   "name": "技能图标",
-                                                  "width": 14,
-                                                  "height": 14,
+                                                  "width": 16,
+                                                  "height": 16,
                                                   "library": "lucide",
                                                   "icon": "file-text",
                                                   "fill": "$text-secondary"
@@ -43783,9 +43847,9 @@
                                                       "name": "命令名称",
                                                       "fill": "$text-primary",
                                                       "fontFamily": "Source Han Sans CN",
-                                                      "fontSize": "$font-caption",
-                                                      "fontWeight": "normal",
-                                                      "lineHeight": 1.3333,
+                                                      "fontSize": "$font-ui",
+                                                      "fontWeight": "500",
+                                                      "lineHeight": 1.4286,
                                                       "content": "runbook"
                                                     }
                                                   ]
@@ -43810,9 +43874,9 @@
                                                   "name": "命令说明",
                                                   "fill": "$text-secondary",
                                                   "fontFamily": "Source Han Sans CN",
-                                                  "fontSize": 12,
+                                                  "fontSize": "$font-caption",
                                                   "fontWeight": "normal",
-                                                  "lineHeight": 1.4545,
+                                                  "lineHeight": 1.3333,
                                                   "content": "按风险分档生成手动修复命令 TXT 清单"
                                                 }
                                               ]
@@ -43845,13 +43909,13 @@
                                           "id": "SNEw2",
                                           "name": "补全项 · /tree",
                                           "width": "fill_container",
-                                          "height": 28,
+                                          "height": 32,
                                           "cornerRadius": "$radius-control",
+                                          "gap": "$space-component",
                                           "padding": [
                                             0,
                                             "$space-inline"
                                           ],
-                                          "justifyContent": "space_between",
                                           "alignItems": "center",
                                           "children": [
                                             {
@@ -43865,8 +43929,8 @@
                                                   "type": "icon",
                                                   "id": "BtK6w",
                                                   "name": "命令图标",
-                                                  "width": 14,
-                                                  "height": 14,
+                                                  "width": 16,
+                                                  "height": 16,
                                                   "library": "lucide",
                                                   "icon": "git-branch",
                                                   "fill": "$text-secondary"
@@ -43889,9 +43953,9 @@
                                                       "name": "命令名称",
                                                       "fill": "$text-primary",
                                                       "fontFamily": "Source Han Sans CN",
-                                                      "fontSize": "$font-caption",
-                                                      "fontWeight": "normal",
-                                                      "lineHeight": 1.3333,
+                                                      "fontSize": "$font-ui",
+                                                      "fontWeight": "500",
+                                                      "lineHeight": 1.4286,
                                                       "content": "tree"
                                                     }
                                                   ]
@@ -43916,9 +43980,9 @@
                                                   "name": "命令说明",
                                                   "fill": "$text-secondary",
                                                   "fontFamily": "Source Han Sans CN",
-                                                  "fontSize": 12,
+                                                  "fontSize": "$font-caption",
                                                   "fontWeight": "normal",
-                                                  "lineHeight": 1.4545,
+                                                  "lineHeight": 1.3333,
                                                   "content": "跳转到当前会话分支树视图"
                                                 }
                                               ]
@@ -44796,14 +44860,12 @@
                                   "ref": "H2p2z",
                                   "name": "浮层 · 工作区文件引用补全",
                                   "width": 816,
-                                  "x": 112,
-                                  "y": 412,
-                                  "padding": [
-                                    6,
-                                    "$space-inline"
-                                  ],
+                                  "x": 104,
+                                  "y": 376,
+                                  "padding": "$space-inline",
                                   "stroke": "$border-hairline",
                                   "layoutPosition": "absolute",
+                                  "gap": "$space-micro",
                                   "children": [
                                     {
                                       "type": "frame",
@@ -44811,13 +44873,14 @@
                                       "name": "内容容器",
                                       "width": "fill_container",
                                       "layout": "vertical",
+                                      "gap": "$space-micro",
                                       "children": [
                                         {
                                           "type": "frame",
                                           "id": "DlGXy",
                                           "name": "文件补全组标行",
                                           "width": "fill_container",
-                                          "height": 22,
+                                          "height": 28,
                                           "padding": [
                                             0,
                                             "$space-inline"
@@ -44841,10 +44904,10 @@
                                                   "type": "text",
                                                   "id": "N4Lxj",
                                                   "name": "组标文字",
-                                                  "fill": "$text-muted",
+                                                  "fill": "$text-secondary",
                                                   "fontFamily": "Source Han Sans CN",
                                                   "fontSize": "$font-caption",
-                                                  "fontWeight": "normal",
+                                                  "fontWeight": "500",
                                                   "lineHeight": 1.3333,
                                                   "content": "工作目录文件 · 匹配 \"@art\""
                                                 }
@@ -44882,14 +44945,14 @@
                                           "id": "FOSMw",
                                           "name": "文件补全项 · 01-修复系统文件与驱动.txt",
                                           "width": "fill_container",
-                                          "height": 28,
+                                          "height": 32,
                                           "fill": "$bg-track-recess",
                                           "cornerRadius": "$radius-control",
+                                          "gap": "$space-component",
                                           "padding": [
                                             0,
                                             "$space-inline"
                                           ],
-                                          "justifyContent": "space_between",
                                           "alignItems": "center",
                                           "children": [
                                             {
@@ -44903,8 +44966,8 @@
                                                   "type": "icon",
                                                   "id": "oDN0q",
                                                   "name": "文件图标",
-                                                  "width": 14,
-                                                  "height": 14,
+                                                  "width": 16,
+                                                  "height": 16,
                                                   "library": "lucide",
                                                   "icon": "file-text",
                                                   "fill": "$accent-ink"
@@ -44912,15 +44975,26 @@
                                                 {
                                                   "type": "text",
                                                   "id": "IYvzF",
-                                                  "name": "相对路径",
+                                                  "name": "主文件名",
                                                   "fill": "$text-primary",
                                                   "fontFamily": "Source Han Sans CN",
-                                                  "fontSize": "$font-caption",
-                                                  "fontWeight": "normal",
-                                                  "lineHeight": 1.3333,
-                                                  "content": "artifacts/2026-11-16/runbook/01-修复系统文件与驱动.txt"
+                                                  "fontSize": "$font-ui",
+                                                  "fontWeight": "500",
+                                                  "lineHeight": 1.4286,
+                                                  "content": "01-修复系统文件与驱动.txt"
                                                 }
                                               ]
+                                            },
+                                            {
+                                              "type": "text",
+                                              "id": "QUq4H",
+                                              "name": "次目录路径",
+                                              "fill": "$text-secondary",
+                                              "fontFamily": "Source Han Sans CN",
+                                              "fontSize": "$font-caption",
+                                              "fontWeight": "normal",
+                                              "lineHeight": 1.3333,
+                                              "content": "artifacts/2026-11-16/runbook"
                                             }
                                           ]
                                         },
@@ -44929,13 +45003,13 @@
                                           "id": "Sy7GA",
                                           "name": "文件补全项 · 蓝屏与驱动排查-20261116.png",
                                           "width": "fill_container",
-                                          "height": 28,
+                                          "height": 32,
                                           "cornerRadius": "$radius-control",
+                                          "gap": "$space-component",
                                           "padding": [
                                             0,
                                             "$space-inline"
                                           ],
-                                          "justifyContent": "space_between",
                                           "alignItems": "center",
                                           "children": [
                                             {
@@ -44949,8 +45023,8 @@
                                                   "type": "icon",
                                                   "id": "r3OJJ8",
                                                   "name": "文件图标",
-                                                  "width": 14,
-                                                  "height": 14,
+                                                  "width": 16,
+                                                  "height": 16,
                                                   "library": "lucide",
                                                   "icon": "image",
                                                   "fill": "$text-secondary"
@@ -44958,15 +45032,26 @@
                                                 {
                                                   "type": "text",
                                                   "id": "kXkTH",
-                                                  "name": "相对路径",
+                                                  "name": "主文件名",
                                                   "fill": "$text-primary",
                                                   "fontFamily": "Source Han Sans CN",
-                                                  "fontSize": "$font-caption",
-                                                  "fontWeight": "normal",
-                                                  "lineHeight": 1.3333,
-                                                  "content": "artifacts/2026-11-16/sessions/蓝屏与驱动排查-20261116.png"
+                                                  "fontSize": "$font-ui",
+                                                  "fontWeight": "500",
+                                                  "lineHeight": 1.4286,
+                                                  "content": "蓝屏与驱动排查-20261116.png"
                                                 }
                                               ]
+                                            },
+                                            {
+                                              "type": "text",
+                                              "id": "BCAJL",
+                                              "name": "次目录路径",
+                                              "fill": "$text-secondary",
+                                              "fontFamily": "Source Han Sans CN",
+                                              "fontSize": "$font-caption",
+                                              "fontWeight": "normal",
+                                              "lineHeight": 1.3333,
+                                              "content": "artifacts/2026-11-16/sessions"
                                             }
                                           ]
                                         },
@@ -44975,13 +45060,13 @@
                                           "id": "fS2o7",
                                           "name": "文件补全项 · 蓝屏与驱动排查-20261116.html",
                                           "width": "fill_container",
-                                          "height": 28,
+                                          "height": 32,
                                           "cornerRadius": "$radius-control",
+                                          "gap": "$space-component",
                                           "padding": [
                                             0,
                                             "$space-inline"
                                           ],
-                                          "justifyContent": "space_between",
                                           "alignItems": "center",
                                           "children": [
                                             {
@@ -44995,8 +45080,8 @@
                                                   "type": "icon",
                                                   "id": "aoCSi",
                                                   "name": "文件图标",
-                                                  "width": 14,
-                                                  "height": 14,
+                                                  "width": 16,
+                                                  "height": 16,
                                                   "library": "lucide",
                                                   "icon": "file-code",
                                                   "fill": "$text-secondary"
@@ -45004,15 +45089,26 @@
                                                 {
                                                   "type": "text",
                                                   "id": "EWW6W",
-                                                  "name": "相对路径",
+                                                  "name": "主文件名",
                                                   "fill": "$text-primary",
                                                   "fontFamily": "Source Han Sans CN",
-                                                  "fontSize": "$font-caption",
-                                                  "fontWeight": "normal",
-                                                  "lineHeight": 1.3333,
-                                                  "content": "artifacts/2026-11-16/sessions/蓝屏与驱动排查-20261116.html"
+                                                  "fontSize": "$font-ui",
+                                                  "fontWeight": "500",
+                                                  "lineHeight": 1.4286,
+                                                  "content": "蓝屏与驱动排查-20261116.html"
                                                 }
                                               ]
+                                            },
+                                            {
+                                              "type": "text",
+                                              "id": "vio9o",
+                                              "name": "次目录路径",
+                                              "fill": "$text-secondary",
+                                              "fontFamily": "Source Han Sans CN",
+                                              "fontSize": "$font-caption",
+                                              "fontWeight": "normal",
+                                              "lineHeight": 1.3333,
+                                              "content": "artifacts/2026-11-16/sessions"
                                             }
                                           ]
                                         },
@@ -45021,7 +45117,7 @@
                                           "id": "A8ze7",
                                           "name": "文件补全项 · runbook",
                                           "width": "fill_container",
-                                          "height": 28,
+                                          "height": 32,
                                           "cornerRadius": "$radius-control",
                                           "padding": [
                                             0,
@@ -45032,31 +45128,51 @@
                                           "children": [
                                             {
                                               "type": "frame",
-                                              "id": "zm5Q4",
-                                              "name": "文件路径左组",
-                                              "gap": "$space-inline",
+                                              "id": "f774Jy",
+                                              "name": "文件路径与目录组",
+                                              "gap": "$space-component",
                                               "alignItems": "center",
                                               "children": [
                                                 {
-                                                  "type": "icon",
-                                                  "id": "d67zx",
-                                                  "name": "文件图标",
-                                                  "width": 14,
-                                                  "height": 14,
-                                                  "library": "lucide",
-                                                  "icon": "folder",
-                                                  "fill": "$text-secondary"
+                                                  "type": "frame",
+                                                  "id": "zm5Q4",
+                                                  "name": "文件路径左组",
+                                                  "gap": "$space-inline",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "icon",
+                                                      "id": "d67zx",
+                                                      "name": "文件图标",
+                                                      "width": 16,
+                                                      "height": 16,
+                                                      "library": "lucide",
+                                                      "icon": "folder",
+                                                      "fill": "$text-secondary"
+                                                    },
+                                                    {
+                                                      "type": "text",
+                                                      "id": "Zr1SM",
+                                                      "name": "主文件名",
+                                                      "fill": "$text-primary",
+                                                      "fontFamily": "Source Han Sans CN",
+                                                      "fontSize": "$font-ui",
+                                                      "fontWeight": "500",
+                                                      "lineHeight": 1.4286,
+                                                      "content": "runbook/"
+                                                    }
+                                                  ]
                                                 },
                                                 {
                                                   "type": "text",
-                                                  "id": "Zr1SM",
-                                                  "name": "相对路径",
-                                                  "fill": "$text-primary",
+                                                  "id": "sp91I",
+                                                  "name": "次目录路径",
+                                                  "fill": "$text-secondary",
                                                   "fontFamily": "Source Han Sans CN",
                                                   "fontSize": "$font-caption",
                                                   "fontWeight": "normal",
                                                   "lineHeight": 1.3333,
-                                                  "content": "artifacts/2026-11-15/runbook/"
+                                                  "content": "artifacts/2026-11-15"
                                                 }
                                               ]
                                             },
@@ -45081,7 +45197,7 @@
                                                   "fontSize": "$font-caption",
                                                   "fontWeight": "normal",
                                                   "lineHeight": 1.3333,
-                                                  "content": " 3 个文件"
+                                                  "content": "3 个文件"
                                                 }
                                               ]
                                             }
