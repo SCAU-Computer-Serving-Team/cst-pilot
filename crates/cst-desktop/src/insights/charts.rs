@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use cst_client::{ContextInsightsOverviewDto, ContextInsightsSessionDto};
 use gpui::{
-    App, Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
-    px, relative,
+    App, Context, FocusHandle, InteractiveElement as _, IntoElement, MouseMoveEvent,
+    ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Task, Window, div, px, relative,
 };
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::ScrollbarHandle as _;
@@ -21,18 +21,115 @@ use super::format::{
 };
 use super::widgets::linked_row_opacity;
 use crate::accessibility::A11yElementExt as _;
-use crate::theme::{DesktopThemeGlobal, apply_scale, motion, radius, scale, space};
+use crate::theme::{DesktopThemeGlobal, apply_scale, layout, motion, radius, scale, space};
 
 const VIRTUALIZE_THRESHOLD: usize = 96;
 const VIRTUAL_SLOT_PX: f32 = 10.0;
 const VIRTUAL_OVERSCAN: usize = 8;
 const TIP_DWELL_MS: u64 = 80;
 const TIP_SLIDE_MS: u64 = 120;
+const SCRUB_GLIDE_MS: u64 = 140;
+const HOVER_BRIDGE_MS: u64 = 48;
+const DIMMED_BAR_OPACITY: f32 = 0.42;
 
 type SelectDateAction = Rc<dyn Fn(String, &mut App)>;
 type HoverDnaAction = Rc<dyn Fn(Option<usize>, &mut App)>;
 
-/// 每日趋势交互柱状图独立实体（悬停仅重绘本图表，不触发外层 `InsightsView` 重绘）。
+fn nearest_bar_index(
+    pointer_x: f32,
+    stage_origin_x: f32,
+    stage_width: f32,
+    bar_centers: &HashMap<usize, f32>,
+    visible_start: usize,
+    visible_end: usize,
+    total_bars: usize,
+) -> Option<usize> {
+    if total_bars == 0 {
+        return None;
+    }
+    let mut best_idx = None;
+    let mut best_dist = f32::INFINITY;
+    for (&idx, &cx) in bar_centers {
+        if idx >= visible_start && idx < visible_end && idx < total_bars {
+            let d = (pointer_x - cx).abs();
+            if d < best_dist {
+                best_dist = d;
+                best_idx = Some(idx);
+            }
+        }
+    }
+    if best_idx.is_some() {
+        return best_idx;
+    }
+    let w = stage_width.max(1.0);
+    let rel = ((pointer_x - stage_origin_x) / w).clamp(0.0, 0.999999);
+    Some(((rel * total_bars as f32).floor() as usize).min(total_bars - 1))
+}
+
+fn tick_collides_with_hover(tick_cx: f32, hover_cx: f32, clear_radius: f32) -> bool {
+    (tick_cx - hover_cx).abs() < clear_radius
+}
+
+fn delta_y_ticks(max_pos: u64, max_neg: u64) -> Vec<SharedString> {
+    let pos_top = if max_pos > 0 {
+        format!("+{}", fmt_tokens(max_pos))
+    } else {
+        "0".to_owned()
+    };
+    let pos_mid = if max_pos > 0 {
+        format!("+{}", fmt_tokens(((max_pos as f64) / 2.0).round() as u64))
+    } else {
+        "0".to_owned()
+    };
+    let neg_mid = if max_neg > 0 {
+        format!("-{}", fmt_tokens(((max_neg as f64) / 2.0).round() as u64))
+    } else {
+        "0".to_owned()
+    };
+    let neg_bot = if max_neg > 0 {
+        format!("-{}", fmt_tokens(max_neg))
+    } else {
+        "0".to_owned()
+    };
+    vec![
+        SharedString::from(pos_top),
+        SharedString::from(pos_mid),
+        SharedString::from("0"),
+        SharedString::from(neg_mid),
+        SharedString::from(neg_bot),
+    ]
+}
+
+fn delta_stack_ratios(detail: &ContextInsightsSessionDto) -> [f32; 3] {
+    let mut tool_w = 0u64;
+    let mut dialog_w = 0u64;
+    let mut other_w = 0u64;
+    for g in &detail.breakdown_groups {
+        match g.key.as_str() {
+            "tool_results" | "tool_calls" | "tool_definitions" => {
+                tool_w = tool_w.saturating_add(g.tokens);
+            }
+            "messages" | "dialog" => {
+                dialog_w = dialog_w.saturating_add(g.tokens);
+            }
+            _ => {
+                other_w = other_w.saturating_add(g.tokens);
+            }
+        }
+    }
+    let sum = tool_w.saturating_add(dialog_w).saturating_add(other_w);
+    if sum == 0 {
+        // Fallback proportions aligned with 10 > OegnX (20 : 9 : 7).
+        return [20.0 / 36.0, 9.0 / 36.0, 7.0 / 36.0];
+    }
+    let r0 = (tool_w as f32 / sum as f32).clamp(0.15, 0.75);
+    let r1 = (dialog_w as f32 / sum as f32).clamp(0.15, 0.55);
+    let r2 = (1.0 - r0 - r1).max(0.10);
+    let norm = r0 + r1 + r2;
+    [r0 / norm, r1 / norm, r2 / norm]
+}
+
+/// 每日趋势交互柱状图独立实体（容器级连续擦洗 + 单刻度避让，悬停仅重绘本图表）。
 pub(super) struct DailyTrendChartView {
     overview: Option<Arc<ContextInsightsOverviewDto>>,
     data_version: u64,
@@ -42,8 +139,15 @@ pub(super) struct DailyTrendChartView {
     peak_idx: Option<usize>,
     y_ticks: [SharedString; 4],
     x_indices: Vec<usize>,
-    range_span: Option<SharedString>,
     hovered_idx: Option<usize>,
+    hover_epoch: u64,
+    leave_generation: u64,
+    leave_task: Option<Task<()>>,
+    stage_origin_x: Rc<Cell<f32>>,
+    stage_width: Rc<Cell<f32>>,
+    bar_centers_x: Rc<RefCell<HashMap<usize, f32>>>,
+    x_axis_origin_x: Rc<Cell<f32>>,
+    tick_centers_x: Rc<RefCell<HashMap<usize, f32>>>,
     scroll_handle: ScrollHandle,
 }
 
@@ -63,13 +167,46 @@ impl DailyTrendChartView {
                 SharedString::from("0"),
             ],
             x_indices: Vec::new(),
-            range_span: None,
             hovered_idx: None,
+            hover_epoch: 0,
+            leave_generation: 0,
+            leave_task: None,
+            stage_origin_x: Rc::new(Cell::new(0.0)),
+            stage_width: Rc::new(Cell::new(800.0)),
+            bar_centers_x: Rc::new(RefCell::new(HashMap::new())),
+            x_axis_origin_x: Rc::new(Cell::new(0.0)),
+            tick_centers_x: Rc::new(RefCell::new(HashMap::new())),
             scroll_handle: ScrollHandle::new(),
         }
     }
 
+    fn cancel_leave_bridge(&mut self) {
+        self.leave_generation = self.leave_generation.wrapping_add(1);
+        self.leave_task = None;
+    }
+
+    fn schedule_clear_hover(&mut self, cx: &mut Context<Self>) {
+        if self.hovered_idx.is_none() {
+            return;
+        }
+        self.leave_generation = self.leave_generation.wrapping_add(1);
+        let expected_gen = self.leave_generation;
+        self.leave_task = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(HOVER_BRIDGE_MS))
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.leave_generation == expected_gen && this.hovered_idx.is_some() {
+                    this.hovered_idx = None;
+                    this.leave_task = None;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     pub(super) fn clear_hover(&mut self, cx: &mut Context<Self>) {
+        self.cancel_leave_bridge();
         if self.hovered_idx.is_some() {
             self.hovered_idx = None;
             cx.notify();
@@ -93,7 +230,10 @@ impl DailyTrendChartView {
             return;
         }
         if self.data_version != version {
+            self.cancel_leave_bridge();
             self.hovered_idx = None;
+            self.bar_centers_x.borrow_mut().clear();
+            self.tick_centers_x.borrow_mut().clear();
         }
         self.data_version = version;
         self.metric = eff_metric;
@@ -160,10 +300,6 @@ impl DailyTrendChartView {
             }
             v
         };
-        self.range_span = buckets
-            .first()
-            .zip(buckets.last())
-            .map(|(f, l)| SharedString::from(format!("{} – {}", fmt_md(&f.date), fmt_md(&l.date))));
         self.overview = Some(overview);
         cx.notify();
     }
@@ -219,6 +355,12 @@ impl Render for DailyTrendChartView {
         };
 
         let e_leave = entity.clone();
+        let e_move = entity.clone();
+        let st_orig_move = self.stage_origin_x.clone();
+        let st_w_move = self.stage_width.clone();
+        let bar_ctrs_move = self.bar_centers_x.clone();
+        let st_orig_pp = self.stage_origin_x.clone();
+        let st_w_pp = self.stage_width.clone();
         let mut bars = div()
             .id("ci-trend-bars-stage")
             .w_full()
@@ -229,15 +371,37 @@ impl Render for DailyTrendChartView {
             .flex()
             .items_end()
             .gap(px(bar_gap_px))
-            .on_hover(move |active, _, cx| {
-                if !*active {
-                    e_leave.update(cx, |this, cx| {
-                        if this.hovered_idx.is_some() {
-                            this.hovered_idx = None;
+            .on_mouse_move(move |ev: &MouseMoveEvent, _, cx| {
+                let ptr_x = f32::from(ev.position.x);
+                if let Some(idx) = nearest_bar_index(
+                    ptr_x,
+                    st_orig_move.get(),
+                    st_w_move.get(),
+                    &bar_ctrs_move.borrow(),
+                    start_idx,
+                    end_idx,
+                    n,
+                ) {
+                    e_move.update(cx, |this, cx| {
+                        this.cancel_leave_bridge();
+                        if this.hovered_idx != Some(idx) {
+                            if this.hovered_idx.is_none() {
+                                this.hover_epoch = this.hover_epoch.wrapping_add(1);
+                            }
+                            this.hovered_idx = Some(idx);
                             cx.notify();
                         }
                     });
                 }
+            })
+            .on_hover(move |active, _, cx| {
+                e_leave.update(cx, |this, cx| {
+                    if *active {
+                        this.cancel_leave_bridge();
+                    } else {
+                        this.schedule_clear_hover(cx);
+                    }
+                });
             });
 
         if virtualized && start_idx > 0 {
@@ -273,16 +437,16 @@ impl Render for DailyTrendChartView {
             let is_hov = self.hovered_idx == Some(idx);
             let dimmed = has_bar_hover && !is_hov;
             let col_op = if virtualized {
-                if dimmed { 0.38_f32 } else { 1.0_f32 }
+                if dimmed { DIMMED_BAR_OPACITY } else { 1.0_f32 }
             } else {
                 transition(
                     TransitionId::from(SharedString::from(format!("ci-dbar-op-{idx}"))),
-                    if dimmed { 0.38_f32 } else { 1.0_f32 },
+                    if dimmed { DIMMED_BAR_OPACITY } else { 1.0_f32 },
                     Transition::new(motion::FAST).ease(motion::ease_out()),
                     window,
                     cx,
                 )
-                .clamp(0.38, 1.0)
+                .clamp(DIMMED_BAR_OPACITY, 1.0)
             };
             let bar_bg = match self.metric {
                 TrendMetric::Cache => palette.status_success,
@@ -301,7 +465,7 @@ impl Render for DailyTrendChartView {
             let val_top = (139.0 - anim_h - 23.0).max(0.0);
             let is_first_bar = idx == 0;
             let is_last_bar = idx + 1 == n;
-            let e_hov = entity.clone();
+            let ctrs_pp = self.bar_centers_x.clone();
 
             let mut slot = div()
                 .id(SharedString::from(format!("ci-trend-bar-{idx}")))
@@ -311,17 +475,7 @@ impl Render for DailyTrendChartView {
                 .flex_col()
                 .justify_end()
                 .items_center()
-                .opacity(col_op)
-                .on_hover(move |active, _, cx| {
-                    if *active {
-                        e_hov.update(cx, |this, cx| {
-                            if this.hovered_idx != Some(idx) {
-                                this.hovered_idx = Some(idx);
-                                cx.notify();
-                            }
-                        });
-                    }
-                });
+                .opacity(col_op);
             slot = if virtualized {
                 slot.w(px(VIRTUAL_SLOT_PX)).px(px(1.0)).flex_shrink_0()
             } else {
@@ -352,7 +506,13 @@ impl Render for DailyTrendChartView {
                         .h(px(motion::snap_device_px(anim_h, scale_factor)))
                         .rounded_t(px(3.0))
                         .bg(bar_bg),
-                ),
+                )
+                .on_prepaint(move |bounds, _, _| {
+                    ctrs_pp.borrow_mut().insert(
+                        idx,
+                        f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5,
+                    );
+                }),
             );
         }
 
@@ -365,7 +525,31 @@ impl Render for DailyTrendChartView {
             );
         }
 
-        // X 轴日期刻度留在横滚直接子节点内，与柱列等宽对齐；悬停时隐藏静态刻度并由外层视口对齐读数覆盖
+        let bars = bars.on_prepaint(move |bounds, _, _| {
+            st_orig_pp.set(f32::from(bounds.origin.x));
+            st_w_pp.set(f32::from(bounds.size.width).max(1.0));
+        });
+
+        let stage_orig = self.stage_origin_x.get();
+        let stage_w = self.stage_width.get().max(1.0);
+        let hover_cx_opt = self.hovered_idx.map(|idx| {
+            let raw_cx = self
+                .bar_centers_x
+                .borrow()
+                .get(&idx)
+                .map(|&abs_x| abs_x - stage_orig)
+                .unwrap_or_else(|| {
+                    if n > 0 {
+                        ((idx as f32 + 0.5) / n as f32) * stage_w
+                    } else {
+                        stage_w * 0.5
+                    }
+                });
+            raw_cx.clamp(22.0, (stage_w - 22.0).max(22.0))
+        });
+
+        // X 轴日期刻度：仅与悬停浮标碰撞的单个刻度透明避让，其余刻度轻度淡化保持可见
+        let x_orig_pp = self.x_axis_origin_x.clone();
         let mut x_ticks = div()
             .w_full()
             .px(px(8.0))
@@ -373,11 +557,35 @@ impl Render for DailyTrendChartView {
             .flex()
             .items_center()
             .justify_between()
-            .font_features(tabular.clone())
-            .opacity(if has_bar_hover { 0.0 } else { 1.0 });
-        for &i in &self.x_indices {
+            .font_features(tabular.clone());
+        let tick_count = self.x_indices.len();
+        for (t_pos, &i) in self.x_indices.iter().enumerate() {
             if let Some(b) = buckets.get(i) {
                 let is_peak_t = self.peak_idx == Some(i) && n > 1;
+                let tick_cx = self
+                    .tick_centers_x
+                    .borrow()
+                    .get(&i)
+                    .copied()
+                    .unwrap_or_else(|| {
+                        if tick_count <= 1 {
+                            stage_w * 0.5
+                        } else {
+                            8.0 + (t_pos as f32 / (tick_count - 1) as f32)
+                                * (stage_w - 16.0).max(1.0)
+                        }
+                    });
+                let collided =
+                    hover_cx_opt.is_some_and(|hcx| tick_collides_with_hover(tick_cx, hcx, 46.0));
+                let tick_op = if collided {
+                    0.0_f32
+                } else if has_bar_hover {
+                    DIMMED_BAR_OPACITY
+                } else {
+                    1.0_f32
+                };
+                let tk_ctrs = self.tick_centers_x.clone();
+                let x_orig_read = self.x_axis_origin_x.clone();
                 x_ticks = x_ticks.child(
                     apply_scale(
                         div(),
@@ -392,39 +600,77 @@ impl Render for DailyTrendChartView {
                     } else {
                         palette.text_muted
                     })
-                    .child(SharedString::from(fmt_md(&b.date))),
+                    .opacity(tick_op)
+                    .child(SharedString::from(fmt_md(&b.date)))
+                    .on_prepaint(move |bounds, _, _| {
+                        let cx_rel = f32::from(bounds.origin.x)
+                            + f32::from(bounds.size.width) * 0.5
+                            - x_orig_read.get();
+                        tk_ctrs.borrow_mut().insert(i, cx_rel);
+                    }),
                 );
             }
         }
-
-        let hover_x_overlay = self.hovered_idx.and_then(|idx| buckets.get(idx)).map(|b| {
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .px(px(8.0))
-                .h(px(20.0))
-                .flex()
-                .items_center()
-                .justify_between()
-                .font_features(tabular.clone())
-                .child(
-                    apply_scale(div(), scale::UI_MEDIUM)
-                        .text_color(palette.text_primary)
-                        .child(SharedString::from(format!(
-                            "{} · {} 个会话",
-                            b.date.replace('-', "/"),
-                            b.sessions
-                        ))),
-                )
-                .children(self.range_span.clone().map(|span| {
-                    apply_scale(div(), scale::UI)
-                        .text_color(palette.text_muted)
-                        .opacity(0.45)
-                        .child(span)
-                }))
+        let x_ticks = x_ticks.on_prepaint(move |bounds, _, _| {
+            x_orig_pp.set(f32::from(bounds.origin.x));
         });
+
+        let hover_x_indicator = self
+            .hovered_idx
+            .and_then(|idx| buckets.get(idx))
+            .zip(hover_cx_opt)
+            .map(|(b, target_cx)| {
+                let anim_cx = if cx.reduce_motion() {
+                    target_cx
+                } else {
+                    transition(
+                        TransitionId::from(SharedString::from(format!(
+                            "ci-trend-xhov-x-{}",
+                            self.hover_epoch
+                        ))),
+                        target_cx,
+                        Transition::new(Duration::from_millis(SCRUB_GLIDE_MS))
+                            .ease(motion::ease_out()),
+                        window,
+                        cx,
+                    )
+                };
+                let box_w = 84.0_f32;
+                let left_px = motion::snap_device_px(anim_cx - box_w * 0.5, scale_factor);
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(left_px))
+                    .w(px(box_w))
+                    .h(px(20.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .font_features(tabular.clone())
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(-10.0))
+                            .left(px(box_w * 0.5 - 0.5))
+                            .w(px(1.0))
+                            .h(px(4.0))
+                            .bg(palette.text_primary)
+                            .opacity(0.72),
+                    )
+                    .child(
+                        apply_scale(div(), scale::UI_MEDIUM)
+                            .whitespace_nowrap()
+                            .text_color(palette.text_primary)
+                            .child(SharedString::from(fmt_md(&b.date))),
+                    )
+            });
+
+        let x_axis_wrap = div()
+            .relative()
+            .w_full()
+            .h(px(20.0))
+            .child(x_ticks)
+            .children(hover_x_indicator);
 
         let mut scroll_inner = div()
             .w_full()
@@ -432,7 +678,7 @@ impl Render for DailyTrendChartView {
             .flex_col()
             .gap(px(10.0))
             .child(bars)
-            .child(x_ticks);
+            .child(x_axis_wrap);
         if let Some(mw) = trend_min_w {
             scroll_inner = scroll_inner.min_w(mw);
         }
@@ -456,24 +702,19 @@ impl Render for DailyTrendChartView {
             .w_full()
             .flex()
             .items_start()
-            .gap(space::MD)
+            .gap(space::COMPONENT)
             .child(y_col)
             .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .id("ci-trend-scroll")
-                            .test_support()
-                            .w_full()
-                            .overflow_x_scroll()
-                            .restrict_scroll_to_axis()
-                            .track_scroll(&self.scroll_handle)
-                            .child(scroll_inner),
-                    )
-                    .children(hover_x_overlay),
+                div().relative().flex_1().min_w_0().child(
+                    div()
+                        .id("ci-trend-scroll")
+                        .test_support()
+                        .w_full()
+                        .overflow_x_scroll()
+                        .restrict_scroll_to_axis()
+                        .track_scroll(&self.scroll_handle)
+                        .child(scroll_inner),
+                ),
             )
     }
 }
@@ -678,7 +919,7 @@ impl Render for ActivityHeatmapView {
             .a11y_region("ci-heat-grid", "近半年活跃度热力图，方向键移动并按回车选日")
             .relative()
             .w_full()
-            .min_w(px(864.0))
+            .min_w(layout::CENTER_COLUMN_MAX_WIDTH)
             .flex()
             .flex_col()
             .gap(px(6.0))
@@ -845,7 +1086,7 @@ impl Render for ActivityHeatmapView {
         if let Some(tip_idx) = active_tip_idx
             && let Some(cell) = self.cells.get(tip_idx)
         {
-            let grid_w = (38.0 + self.week_cols as f32 * 32.0).max(864.0);
+            let grid_w = (38.0 + self.week_cols as f32 * 32.0).max(816.0);
             let target_x = (38.0 + cell.col as f32 * 32.0 - 52.0).clamp(0.0, grid_w - 170.0);
             let target_y = if cell.row == 0 {
                 32.0
@@ -880,13 +1121,13 @@ impl Render for ActivityHeatmapView {
                     .absolute()
                     .left(px(motion::snap_device_px(tip_x, scale_factor)))
                     .top(px(motion::snap_device_px(tip_y, scale_factor)))
-                    .px(space::SM)
-                    .py(space::XS)
+                    .px(space::INLINE)
+                    .py(space::TIGHT)
                     .rounded(radius::CONTROL)
                     .bg(palette.bg_elevated)
                     .border_1()
                     .border_color(palette.border_subtle)
-                    .shadow(palette.flat_popover_shadows())
+                    .shadow(palette.craft_lift_shadows())
                     .whitespace_nowrap()
                     .font_features(tabular.clone())
                     .child(
@@ -949,7 +1190,7 @@ impl Render for ActivityHeatmapView {
     }
 }
 
-/// 会话上下文演进柱状图独立实体（悬停仅重绘本图表，长会话支持虚拟化与真实横滚）。
+/// 会话上下文演进柱状图独立实体（容器级连续擦洗 + 单刻度避让 + Delta 5 档 Y 轴/4 辅线/3 色堆叠/压缩常驻红标）。
 pub(super) struct EvolutionChartView {
     detail: Option<Arc<ContextInsightsSessionDto>>,
     data_version: u64,
@@ -957,9 +1198,18 @@ pub(super) struct EvolutionChartView {
     max_tot: f64,
     max_pos_delta: u64,
     max_neg_delta: u64,
-    y_ticks: [SharedString; 3],
+    delta_ratios: [f32; 3],
+    y_ticks: Vec<SharedString>,
     tick_idxs: Vec<usize>,
     hovered_idx: Option<usize>,
+    hover_epoch: u64,
+    leave_generation: u64,
+    leave_task: Option<Task<()>>,
+    stage_origin_x: Rc<Cell<f32>>,
+    stage_width: Rc<Cell<f32>>,
+    bar_centers_x: Rc<RefCell<HashMap<usize, f32>>>,
+    x_axis_origin_x: Rc<Cell<f32>>,
+    tick_centers_x: Rc<RefCell<HashMap<usize, f32>>>,
     scroll_handle: ScrollHandle,
 }
 
@@ -972,18 +1222,53 @@ impl EvolutionChartView {
             max_tot: 1.0,
             max_pos_delta: 0,
             max_neg_delta: 0,
-            y_ticks: [
+            delta_ratios: [20.0 / 36.0, 9.0 / 36.0, 7.0 / 36.0],
+            y_ticks: vec![
                 SharedString::from("0"),
                 SharedString::from("0"),
                 SharedString::from("0"),
             ],
             tick_idxs: Vec::new(),
             hovered_idx: None,
+            hover_epoch: 0,
+            leave_generation: 0,
+            leave_task: None,
+            stage_origin_x: Rc::new(Cell::new(0.0)),
+            stage_width: Rc::new(Cell::new(800.0)),
+            bar_centers_x: Rc::new(RefCell::new(HashMap::new())),
+            x_axis_origin_x: Rc::new(Cell::new(0.0)),
+            tick_centers_x: Rc::new(RefCell::new(HashMap::new())),
             scroll_handle: ScrollHandle::new(),
         }
     }
 
+    fn cancel_leave_bridge(&mut self) {
+        self.leave_generation = self.leave_generation.wrapping_add(1);
+        self.leave_task = None;
+    }
+
+    fn schedule_clear_hover(&mut self, cx: &mut Context<Self>) {
+        if self.hovered_idx.is_none() {
+            return;
+        }
+        self.leave_generation = self.leave_generation.wrapping_add(1);
+        let expected_gen = self.leave_generation;
+        self.leave_task = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(HOVER_BRIDGE_MS))
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.leave_generation == expected_gen && this.hovered_idx.is_some() {
+                    this.hovered_idx = None;
+                    this.leave_task = None;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     pub(super) fn clear_hover(&mut self, cx: &mut Context<Self>) {
+        self.cancel_leave_bridge();
         if self.hovered_idx.is_some() {
             self.hovered_idx = None;
             cx.notify();
@@ -1001,7 +1286,10 @@ impl EvolutionChartView {
             return;
         }
         if self.data_version != version {
+            self.cancel_leave_bridge();
             self.hovered_idx = None;
+            self.bar_centers_x.borrow_mut().clear();
+            self.tick_centers_x.borrow_mut().clear();
         }
         self.data_version = version;
         self.mode = mode;
@@ -1018,26 +1306,15 @@ impl EvolutionChartView {
             .filter_map(|e| (e.delta_tokens < 0).then_some(e.delta_tokens.unsigned_abs()))
             .max()
             .unwrap_or(0);
+        self.delta_ratios = delta_stack_ratios(&detail);
         self.y_ticks = if mode == EvoMode::Total {
-            [
+            vec![
                 SharedString::from(fmt_tokens(self.max_tot.round() as u64)),
                 SharedString::from(fmt_tokens((self.max_tot / 2.0).round() as u64)),
                 SharedString::from("0"),
             ]
         } else {
-            [
-                SharedString::from(if self.max_pos_delta > 0 {
-                    format!("+{}", fmt_tokens(self.max_pos_delta))
-                } else {
-                    "0".to_owned()
-                }),
-                SharedString::from("0"),
-                SharedString::from(if self.max_neg_delta > 0 {
-                    format!("-{}", fmt_tokens(self.max_neg_delta))
-                } else {
-                    "0".to_owned()
-                }),
-            ]
+            delta_y_ticks(self.max_pos_delta, self.max_neg_delta)
         };
         let evo_len = evo.len();
         self.tick_idxs = if evo_len <= 6 {
@@ -1111,74 +1388,124 @@ impl Render for EvolutionChartView {
             (0, evo_len)
         };
 
+        let stage_h = if is_delta { 172.0_f32 } else { 145.0_f32 };
+        let slot_h = if is_delta { 172.0_f32 } else { 121.0_f32 };
+        let delta_zero_y = 83.0_f32;
+
         let e_leave = entity.clone();
+        let e_move = entity.clone();
+        let st_orig_move = self.stage_origin_x.clone();
+        let st_w_move = self.stage_width.clone();
+        let bar_ctrs_move = self.bar_centers_x.clone();
+        let st_orig_pp = self.stage_origin_x.clone();
+        let st_w_pp = self.stage_width.clone();
         let mut bars_box = div()
             .id("ci-evo-bars-stage")
             .relative()
             .w_full()
-            .h(px(145.0))
-            .pt(px(24.0))
+            .h(px(stage_h))
+            .pt(if is_delta { px(0.0) } else { px(24.0) })
             .px(px(4.0))
             .border_b_1()
             .border_color(palette.border_subtle)
             .flex()
             .items_end()
             .gap(px(bar_gap_px))
-            .on_hover(move |active, _, cx| {
-                if !*active {
-                    e_leave.update(cx, |this, cx| {
-                        if this.hovered_idx.is_some() {
-                            this.hovered_idx = None;
+            .on_mouse_move(move |ev: &MouseMoveEvent, _, cx| {
+                let ptr_x = f32::from(ev.position.x);
+                if let Some(idx) = nearest_bar_index(
+                    ptr_x,
+                    st_orig_move.get(),
+                    st_w_move.get(),
+                    &bar_ctrs_move.borrow(),
+                    start_idx,
+                    end_idx,
+                    evo_len,
+                ) {
+                    e_move.update(cx, |this, cx| {
+                        this.cancel_leave_bridge();
+                        if this.hovered_idx != Some(idx) {
+                            if this.hovered_idx.is_none() {
+                                this.hover_epoch = this.hover_epoch.wrapping_add(1);
+                            }
+                            this.hovered_idx = Some(idx);
                             cx.notify();
                         }
                     });
                 }
             })
-            .child(
+            .on_hover(move |active, _, cx| {
+                e_leave.update(cx, |this, cx| {
+                    if *active {
+                        this.cancel_leave_bridge();
+                    } else {
+                        this.schedule_clear_hover(cx);
+                    }
+                });
+            });
+
+        // 10 > OegnX: Delta 模式 4 条水平辅助网格线 + 零轴基线
+        if is_delta || zero_line_op > 0.01 {
+            for guide_y in [16.0_f32, 49.5_f32, 116.5_f32, 150.0_f32] {
+                bars_box = bars_box.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(guide_y))
+                        .h(px(1.0))
+                        .bg(palette.border_hairline)
+                        .opacity(zero_line_op),
+                );
+            }
+            bars_box = bars_box.child(
                 div()
                     .absolute()
                     .left_0()
                     .right_0()
-                    .top(px(84.5))
+                    .top(px(delta_zero_y))
                     .h(px(1.0))
                     .bg(palette.border_strong)
                     .opacity(zero_line_op),
             );
+        }
 
         if virtualized && start_idx > 0 {
             bars_box = bars_box.child(
                 div()
                     .w(px(start_idx as f32 * VIRTUAL_SLOT_PX))
-                    .h(px(121.0))
+                    .h(px(slot_h))
                     .flex_shrink_0(),
             );
         }
+
+        let [r0, r1, _r2] = self.delta_ratios;
 
         for (idx, step) in evo.iter().enumerate().take(end_idx).skip(start_idx) {
             let is_last = idx == evo_len - 1;
             let is_hov = self.hovered_idx == Some(idx);
             let dimmed = has_evo_hov && !is_hov;
             let col_op = if virtualized {
-                if dimmed { 0.38_f32 } else { 1.0_f32 }
+                if dimmed { DIMMED_BAR_OPACITY } else { 1.0_f32 }
             } else {
                 transition(
                     TransitionId::from(SharedString::from(format!("ci-evo-op-{idx}"))),
-                    if dimmed { 0.38_f32 } else { 1.0_f32 },
+                    if dimmed { DIMMED_BAR_OPACITY } else { 1.0_f32 },
                     Transition::new(motion::FAST).ease(motion::ease_out()),
                     window,
                     cx,
                 )
-                .clamp(0.38, 1.0)
+                .clamp(DIMMED_BAR_OPACITY, 1.0)
             };
 
-            let (target_top, target_h, bar_col, val_lbl, is_danger) = if !is_delta {
+            let (target_top, target_h, bar_col, val_lbl, is_compaction_tone) = if !is_delta {
                 let h = if step.tokens_after > 0 {
                     ((step.tokens_after as f64 / self.max_tot) * 116.0).max(4.0) as f32
                 } else {
                     0.0
                 };
                 let col = if step.is_compaction {
-                    palette.status_danger
+                    colors.cat_summary
                 } else if is_last || is_hov {
                     palette.accent_solid
                 } else {
@@ -1193,31 +1520,26 @@ impl Render for EvolutionChartView {
                 )
             } else if step.delta_tokens < 0 {
                 let denom = self.max_neg_delta.max(1) as f64;
-                let h = ((step.delta_tokens.unsigned_abs() as f64 / denom) * 56.0).max(4.0) as f32;
+                let h = ((step.delta_tokens.unsigned_abs() as f64 / denom) * 62.0).max(4.0) as f32;
                 (
-                    60.5,
+                    delta_zero_y + 1.0,
                     h,
-                    palette.status_danger,
+                    colors.cat_summary,
                     fmt_delta_tokens(Some(step.delta_tokens)),
                     true,
                 )
             } else if step.delta_tokens > 0 {
                 let denom = self.max_pos_delta.max(1) as f64;
-                let h = ((step.delta_tokens as f64 / denom) * 56.0).max(4.0) as f32;
-                let col = if is_last || is_hov {
-                    palette.accent_solid
-                } else {
-                    colors.bar[2]
-                };
+                let h = ((step.delta_tokens as f64 / denom) * 62.0).max(4.0) as f32;
                 (
-                    60.5 - h,
+                    delta_zero_y - h,
                     h,
-                    col,
+                    colors.cat_tool_result,
                     fmt_delta_tokens(Some(step.delta_tokens)),
                     false,
                 )
             } else {
-                (60.5, 0.0, colors.bar[2], "0".to_owned(), false)
+                (delta_zero_y, 0.0, colors.bar[2], "0".to_owned(), false)
             };
 
             let (anim_top, anim_h) = if virtualized {
@@ -1231,7 +1553,7 @@ impl Render for EvolutionChartView {
                         window,
                         cx,
                     )
-                    .clamp(0.0, 121.0),
+                    .clamp(0.0, slot_h),
                     transition(
                         TransitionId::from(SharedString::from(format!("ci-evo-h-{idx}"))),
                         target_h,
@@ -1239,38 +1561,105 @@ impl Render for EvolutionChartView {
                         window,
                         cx,
                     )
-                    .clamp(0.0, 121.0),
+                    .clamp(0.0, slot_h),
                 )
             };
-            let val_top = (anim_top - 22.0).max(-22.0);
-            let e_hov = entity.clone();
-
-            let mut bar_el = div()
-                .w_full()
-                .max_w(px(44.0))
-                .h(px(motion::snap_device_px(anim_h, scale_factor)))
-                .bg(bar_col);
-            bar_el = if is_delta && step.delta_tokens < 0 {
-                bar_el.rounded_b(px(2.0))
+            let snapped_h = motion::snap_device_px(anim_h, scale_factor);
+            let val_top = if is_delta && step.delta_tokens < 0 {
+                (delta_zero_y - 22.0).max(0.0)
+            } else if is_delta {
+                (anim_top - 20.0).max(0.0)
             } else {
-                bar_el.rounded_t(px(2.0))
+                (anim_top - 22.0).max(-22.0)
+            };
+            let is_first_bar = idx == 0;
+            let is_last_bar = idx + 1 == evo_len;
+
+            let bar_el = if is_delta && step.delta_tokens > 0 && snapped_h >= 3.0 {
+                // 10 > OegnX: 正向增量 3 色分类堆叠柱（工具结果 + 对话消息 + 注入/摘要）
+                let h0 = motion::snap_device_px((snapped_h * r0).max(1.0), scale_factor);
+                let h1 = motion::snap_device_px(
+                    (snapped_h * r1).max(1.0).min((snapped_h - h0).max(0.0)),
+                    scale_factor,
+                );
+                let seg3_color = if step.kind == "branch_summary" || step.kind == "compaction" {
+                    colors.cat_summary
+                } else {
+                    colors.cat_inject
+                };
+                div()
+                    .w_full()
+                    .max_w(px(36.0))
+                    .h(px(snapped_h))
+                    .rounded_t(px(3.0))
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(h0))
+                            .flex_shrink_0()
+                            .bg(colors.cat_tool_result),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(h1))
+                            .flex_shrink_0()
+                            .bg(colors.cat_dialog),
+                    )
+                    .child(div().w_full().flex_1().bg(seg3_color))
+            } else if is_delta && step.delta_tokens < 0 {
+                div()
+                    .w_full()
+                    .max_w(px(36.0))
+                    .h(px(snapped_h))
+                    .rounded_b(px(3.0))
+                    .bg(bar_col)
+                    .opacity(0.85)
+            } else {
+                div()
+                    .w_full()
+                    .max_w(px(44.0))
+                    .h(px(snapped_h))
+                    .rounded_t(px(3.0))
+                    .bg(bar_col)
             };
 
+            let compaction_label =
+                (is_delta && step.delta_tokens < 0 && step.is_compaction).then(|| {
+                    let lbl = format!("压缩回收 {}", fmt_delta_tokens(Some(step.delta_tokens)));
+                    let lbl_top = motion::snap_device_px(
+                        (anim_top + snapped_h + 4.0).min(stage_h - 20.0),
+                        scale_factor,
+                    );
+                    let base = apply_scale(div(), scale::CAPTION_MEDIUM)
+                        .absolute()
+                        .top(px(lbl_top))
+                        .h(px(18.0))
+                        .px(space::TIGHT)
+                        .flex()
+                        .items_center()
+                        .whitespace_nowrap()
+                        .font_features(tabular.clone())
+                        .text_color(colors.cat_summary)
+                        .child(SharedString::from(lbl));
+                    if is_last_bar && !is_first_bar {
+                        base.right_0().justify_end()
+                    } else if is_first_bar && !is_last_bar {
+                        base.left_0().justify_start()
+                    } else {
+                        base.left_0().right_0().justify_center()
+                    }
+                });
+
+            let ctrs_pp = self.bar_centers_x.clone();
             let mut slot = div()
                 .id(SharedString::from(format!("ci-evo-bar-{idx}")))
                 .relative()
-                .h(px(121.0))
-                .opacity(col_op)
-                .on_hover(move |active, _, cx| {
-                    if *active {
-                        e_hov.update(cx, |this, cx| {
-                            if this.hovered_idx != Some(idx) {
-                                this.hovered_idx = Some(idx);
-                                cx.notify();
-                            }
-                        });
-                    }
-                });
+                .h(px(slot_h))
+                .opacity(col_op);
             slot = if virtualized {
                 slot.w(px(VIRTUAL_SLOT_PX)).px(px(1.0)).flex_shrink_0()
             } else {
@@ -1279,21 +1668,24 @@ impl Render for EvolutionChartView {
 
             bars_box = bars_box.child(
                 slot.children(is_hov.then(|| {
-                    apply_scale(div(), scale::UI)
+                    let base = apply_scale(div(), scale::UI)
                         .absolute()
-                        .left_0()
-                        .right_0()
                         .top(px(motion::snap_device_px(val_top, scale_factor)))
-                        .flex()
-                        .justify_center()
                         .whitespace_nowrap()
                         .font_features(tabular.clone())
-                        .text_color(if is_danger {
-                            palette.status_danger
+                        .text_color(if is_compaction_tone {
+                            colors.cat_summary
                         } else {
                             palette.accent_ink
                         })
-                        .child(SharedString::from(val_lbl))
+                        .child(SharedString::from(val_lbl));
+                    if is_last_bar && !is_first_bar {
+                        base.right_0()
+                    } else if is_first_bar && !is_last_bar {
+                        base.left_0()
+                    } else {
+                        base.left_0().right_0().flex().justify_center()
+                    }
                 }))
                 .child(
                     div()
@@ -1304,7 +1696,14 @@ impl Render for EvolutionChartView {
                         .flex()
                         .justify_center()
                         .child(bar_el),
-                ),
+                )
+                .children(compaction_label)
+                .on_prepaint(move |bounds, _, _| {
+                    ctrs_pp.borrow_mut().insert(
+                        idx,
+                        f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5,
+                    );
+                }),
             );
         }
 
@@ -1312,11 +1711,35 @@ impl Render for EvolutionChartView {
             bars_box = bars_box.child(
                 div()
                     .w(px((evo_len - end_idx) as f32 * VIRTUAL_SLOT_PX))
-                    .h(px(121.0))
+                    .h(px(slot_h))
                     .flex_shrink_0(),
             );
         }
 
+        let bars_box = bars_box.on_prepaint(move |bounds, _, _| {
+            st_orig_pp.set(f32::from(bounds.origin.x));
+            st_w_pp.set(f32::from(bounds.size.width).max(1.0));
+        });
+
+        let stage_orig = self.stage_origin_x.get();
+        let stage_w = self.stage_width.get().max(1.0);
+        let hover_cx_opt = self.hovered_idx.map(|idx| {
+            let raw_cx = self
+                .bar_centers_x
+                .borrow()
+                .get(&idx)
+                .map(|&abs_x| abs_x - stage_orig)
+                .unwrap_or_else(|| {
+                    if evo_len > 0 {
+                        ((idx as f32 + 0.5) / evo_len as f32) * stage_w
+                    } else {
+                        stage_w * 0.5
+                    }
+                });
+            raw_cx.clamp(24.0, (stage_w - 24.0).max(24.0))
+        });
+
+        let x_orig_pp = self.x_axis_origin_x.clone();
         let mut evo_x_ticks = div()
             .w_full()
             .px(px(4.0))
@@ -1324,9 +1747,9 @@ impl Render for EvolutionChartView {
             .flex()
             .items_center()
             .justify_between()
-            .font_features(tabular.clone())
-            .opacity(if has_evo_hov { 0.0 } else { 1.0 });
-        for &i in &self.tick_idxs {
+            .font_features(tabular.clone());
+        let tick_count = self.tick_idxs.len();
+        for (t_pos, &i) in self.tick_idxs.iter().enumerate() {
             if let Some(st) = evo.get(i) {
                 let lbl = format!(
                     "第 {} 轮",
@@ -1336,6 +1759,30 @@ impl Render for EvolutionChartView {
                         st.step_index
                     }
                 );
+                let tick_cx = self
+                    .tick_centers_x
+                    .borrow()
+                    .get(&i)
+                    .copied()
+                    .unwrap_or_else(|| {
+                        if tick_count <= 1 {
+                            stage_w * 0.5
+                        } else {
+                            4.0 + (t_pos as f32 / (tick_count - 1) as f32)
+                                * (stage_w - 8.0).max(1.0)
+                        }
+                    });
+                let collided =
+                    hover_cx_opt.is_some_and(|hcx| tick_collides_with_hover(tick_cx, hcx, 52.0));
+                let tick_op = if collided {
+                    0.0_f32
+                } else if has_evo_hov {
+                    DIMMED_BAR_OPACITY
+                } else {
+                    1.0_f32
+                };
+                let tk_ctrs = self.tick_centers_x.clone();
+                let x_orig_read = self.x_axis_origin_x.clone();
                 evo_x_ticks = evo_x_ticks.child(
                     apply_scale(
                         div(),
@@ -1346,69 +1793,102 @@ impl Render for EvolutionChartView {
                         },
                     )
                     .text_color(if st.is_compaction {
-                        palette.status_danger
+                        colors.cat_summary
                     } else {
                         palette.text_muted
                     })
-                    .child(SharedString::from(lbl)),
+                    .opacity(tick_op)
+                    .child(SharedString::from(lbl))
+                    .on_prepaint(move |bounds, _, _| {
+                        let cx_rel = f32::from(bounds.origin.x)
+                            + f32::from(bounds.size.width) * 0.5
+                            - x_orig_read.get();
+                        tk_ctrs.borrow_mut().insert(i, cx_rel);
+                    }),
                 );
             }
         }
-
-        let hover_x_overlay = self.hovered_idx.and_then(|idx| evo.get(idx)).map(|st| {
-            let d_txt = if st.delta_tokens == 0 {
-                "0".to_owned()
-            } else {
-                fmt_delta_tokens(Some(st.delta_tokens))
-            };
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .px(px(4.0))
-                .h(px(20.0))
-                .flex()
-                .items_center()
-                .justify_between()
-                .font_features(tabular.clone())
-                .child(
-                    apply_scale(div(), scale::UI_MEDIUM)
-                        .text_color(if st.is_compaction {
-                            palette.status_danger
-                        } else {
-                            palette.text_primary
-                        })
-                        .child(SharedString::from(format!(
-                            "步 #{} · {} ({})",
-                            st.step_index,
-                            fmt_tokens(st.tokens_after),
-                            d_txt
-                        ))),
-                )
-                .child(
-                    apply_scale(div(), scale::UI)
-                        .text_color(palette.text_muted)
-                        .opacity(0.45)
-                        .child(SharedString::from(format!("共 {evo_len} 步"))),
-                )
+        let evo_x_ticks = evo_x_ticks.on_prepaint(move |bounds, _, _| {
+            x_orig_pp.set(f32::from(bounds.origin.x));
         });
+
+        let hover_x_indicator = self
+            .hovered_idx
+            .and_then(|idx| evo.get(idx))
+            .zip(hover_cx_opt)
+            .map(|(st, target_cx)| {
+                let anim_cx = if cx.reduce_motion() {
+                    target_cx
+                } else {
+                    transition(
+                        TransitionId::from(SharedString::from(format!(
+                            "ci-evo-xhov-x-{}",
+                            self.hover_epoch
+                        ))),
+                        target_cx,
+                        Transition::new(Duration::from_millis(SCRUB_GLIDE_MS))
+                            .ease(motion::ease_out()),
+                        window,
+                        cx,
+                    )
+                };
+                let box_w = 88.0_f32;
+                let left_px = motion::snap_device_px(anim_cx - box_w * 0.5, scale_factor);
+                let fg = if st.is_compaction {
+                    colors.cat_summary
+                } else {
+                    palette.text_primary
+                };
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(left_px))
+                    .w(px(box_w))
+                    .h(px(20.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .font_features(tabular.clone())
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(-8.0))
+                            .left(px(box_w * 0.5 - 0.5))
+                            .w(px(1.0))
+                            .h(px(4.0))
+                            .bg(fg)
+                            .opacity(0.72),
+                    )
+                    .child(
+                        apply_scale(div(), scale::UI_MEDIUM)
+                            .whitespace_nowrap()
+                            .text_color(fg)
+                            .child(SharedString::from(format!("步 #{}", st.step_index))),
+                    )
+            });
+
+        let x_axis_wrap = div()
+            .relative()
+            .w_full()
+            .h(px(20.0))
+            .child(evo_x_ticks)
+            .children(hover_x_indicator);
 
         let mut scroll_inner = div()
             .w_full()
             .flex()
             .flex_col()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .child(bars_box)
-            .child(evo_x_ticks);
+            .child(x_axis_wrap);
         if let Some(mw) = evo_min_w {
             scroll_inner = scroll_inner.min_w(mw);
         }
 
         let y_evo = div()
             .w(px(48.0))
-            .h(px(126.0))
-            .mt(px(24.0))
+            .h(if is_delta { px(150.0) } else { px(126.0) })
+            .mt(if is_delta { px(8.0) } else { px(24.0) })
             .flex_shrink_0()
             .flex()
             .flex_col()
@@ -1428,21 +1908,16 @@ impl Render for EvolutionChartView {
             .gap(px(10.0))
             .child(y_evo)
             .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .id("ci-evo-scroll")
-                            .test_support()
-                            .w_full()
-                            .overflow_x_scroll()
-                            .restrict_scroll_to_axis()
-                            .track_scroll(&self.scroll_handle)
-                            .child(scroll_inner),
-                    )
-                    .children(hover_x_overlay),
+                div().relative().flex_1().min_w_0().child(
+                    div()
+                        .id("ci-evo-scroll")
+                        .test_support()
+                        .w_full()
+                        .overflow_x_scroll()
+                        .restrict_scroll_to_axis()
+                        .track_scroll(&self.scroll_handle)
+                        .child(scroll_inner),
+                ),
             )
     }
 }
@@ -1455,6 +1930,8 @@ pub(super) struct DnaStripView {
     hovered_idx: Option<usize>,
     tip_shown: bool,
     dwell_task: Option<Task<()>>,
+    leave_generation: u64,
+    leave_task: Option<Task<()>>,
     seg_x_centers: Rc<RefCell<HashMap<usize, f32>>>,
     bar_origin_x: Rc<RefCell<f32>>,
     bar_width: Rc<RefCell<f32>>,
@@ -1471,15 +1948,55 @@ impl DnaStripView {
             hovered_idx: None,
             tip_shown: false,
             dwell_task: None,
+            leave_generation: 0,
+            leave_task: None,
             seg_x_centers: Rc::new(RefCell::new(HashMap::new())),
             bar_origin_x: Rc::new(RefCell::new(0.0)),
-            bar_width: Rc::new(RefCell::new(864.0)),
+            bar_width: Rc::new(RefCell::new(816.0)),
             scroll_handle: ScrollHandle::new(),
             on_hover_idx: Rc::new(on_hover_idx),
         }
     }
 
+    pub(super) fn cancel_leave_bridge(&mut self) {
+        self.leave_generation = self.leave_generation.wrapping_add(1);
+        self.leave_task = None;
+    }
+
+    pub(super) fn clear_strip_leave_bridge(&mut self) {
+        self.cancel_leave_bridge();
+        self.hovered_idx = None;
+        self.tip_shown = false;
+        self.dwell_task = None;
+    }
+
+    fn schedule_clear_hover(&mut self, cx: &mut Context<Self>) {
+        if self.hovered_idx.is_none() && !self.tip_shown {
+            return;
+        }
+        self.leave_generation = self.leave_generation.wrapping_add(1);
+        let expected_gen = self.leave_generation;
+        self.leave_task = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(HOVER_BRIDGE_MS))
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.leave_generation == expected_gen {
+                    this.leave_task = None;
+                    this.dwell_task = None;
+                    if this.hovered_idx.is_some() || this.tip_shown {
+                        this.hovered_idx = None;
+                        this.tip_shown = false;
+                        (this.on_hover_idx)(None, cx);
+                        cx.notify();
+                    }
+                }
+            });
+        }));
+    }
+
     pub(super) fn clear_hover(&mut self, cx: &mut Context<Self>) {
+        self.cancel_leave_bridge();
         self.dwell_task = None;
         if self.hovered_idx.is_some() || self.tip_shown {
             self.hovered_idx = None;
@@ -1502,6 +2019,7 @@ impl DnaStripView {
             return;
         }
         if data_changed {
+            self.cancel_leave_bridge();
             self.data_version = version;
             self.hovered_idx = None;
             self.tip_shown = false;
@@ -1514,6 +2032,7 @@ impl DnaStripView {
     }
 
     fn on_enter_seg(&mut self, seg_idx: usize, cx: &mut Context<Self>) {
+        self.cancel_leave_bridge();
         if self.hovered_idx == Some(seg_idx) {
             return;
         }
@@ -1640,8 +2159,7 @@ impl Render for DnaStripView {
                     )
                 };
                 let tip_txt = format!(
-                    "#{} {} · {}{}",
-                    seg.index,
+                    "{} · {}{}",
                     seg.label,
                     if seg.estimated { "≈" } else { "" },
                     fmt_tokens(seg.tokens)
@@ -1651,13 +2169,13 @@ impl Render for DnaStripView {
                     .absolute()
                     .left(px(motion::snap_device_px(anim_x, scale_factor)))
                     .top(px(-30.0))
-                    .px(space::SM)
-                    .py(space::XS)
+                    .px(space::INLINE)
+                    .py(space::TIGHT)
                     .rounded(radius::CONTROL)
                     .bg(palette.bg_elevated)
                     .border_1()
                     .border_color(palette.border_subtle)
-                    .shadow(palette.flat_popover_shadows())
+                    .shadow(palette.craft_lift_shadows())
                     .whitespace_nowrap()
                     .font_features(tabular)
                     .child(
@@ -1681,9 +2199,13 @@ impl Render for DnaStripView {
                     .restrict_scroll_to_axis()
                     .track_scroll(&self.scroll_handle)
                     .on_hover(move |active, _, cx| {
-                        if !*active {
-                            e_leave.update(cx, |this, cx| this.clear_hover(cx));
-                        }
+                        e_leave.update(cx, |this, cx| {
+                            if *active {
+                                this.cancel_leave_bridge();
+                            } else {
+                                this.schedule_clear_hover(cx);
+                            }
+                        });
                     })
                     .on_scroll(move |_, _, cx| {
                         e_scr.update(cx, |this, cx| this.clear_hover(cx));
@@ -1691,5 +2213,47 @@ impl Render for DnaStripView {
                     .child(dna_bar),
             )
             .children(tip_overlay)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn continuous_bar_scrub_snaps_across_gaps_and_collides_only_nearest_tick() {
+        let mut centers = HashMap::new();
+        centers.insert(0, 100.0);
+        centers.insert(1, 160.0);
+        centers.insert(2, 220.0);
+
+        // Pointer in the gap between bar 0 (100) and bar 1 (160) snaps to nearest bar.
+        assert_eq!(
+            nearest_bar_index(125.0, 70.0, 200.0, &centers, 0, 3, 3),
+            Some(0)
+        );
+        assert_eq!(
+            nearest_bar_index(135.0, 70.0, 200.0, &centers, 0, 3, 3),
+            Some(1)
+        );
+
+        // Only the tick within clear_radius fades out; neighboring ticks stay visible.
+        assert!(tick_collides_with_hover(100.0, 118.0, 46.0));
+        assert!(!tick_collides_with_hover(220.0, 118.0, 46.0));
+    }
+
+    #[test]
+    fn delta_mode_builds_five_y_ticks_and_normalized_three_color_ratios() {
+        let ticks = delta_y_ticks(30_000, 150_000);
+        assert_eq!(ticks.len(), 5);
+        assert_eq!(ticks[0].as_ref(), "+30.0k");
+        assert_eq!(ticks[1].as_ref(), "+15.0k");
+        assert_eq!(ticks[2].as_ref(), "0");
+        assert_eq!(ticks[3].as_ref(), "-75.0k");
+        assert_eq!(ticks[4].as_ref(), "-150k");
+
+        let empty_detail = ContextInsightsSessionDto::default();
+        let ratios = delta_stack_ratios(&empty_detail);
+        assert!((ratios.iter().sum::<f32>() - 1.0).abs() < 1e-5);
     }
 }

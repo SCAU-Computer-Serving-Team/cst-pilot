@@ -6,10 +6,15 @@ export type FirstTurnHandoff = {
 	capturedAt: number;
 };
 
+export type FirstTurnExitEvent = {
+	sessionId: string;
+	composerHeight: number;
+};
+
 const HANDOFF_TTL_MS = 1500;
 
 let pendingHandoff: FirstTurnHandoff | null = null;
-const exitListeners = new Set<(composerHeight: number) => void>();
+const exitListeners = new Set<(event: FirstTurnExitEvent) => void>();
 
 function motionAllowed(): boolean {
 	if (typeof window === "undefined" || typeof document === "undefined") return false;
@@ -38,8 +43,9 @@ export function captureFirstTurnHandoff(sessionId: string | undefined): FirstTur
 		capturedAt: performance.now(),
 	};
 	pendingHandoff = handoff;
+	const exitEvent: FirstTurnExitEvent = { sessionId, composerHeight: rect.height };
 	for (const listener of exitListeners) {
-		listener(rect.height);
+		listener(exitEvent);
 	}
 	return handoff;
 }
@@ -56,7 +62,7 @@ export function consumeFirstTurnHandoff(sessionId: string | undefined): FirstTur
 }
 
 /** Subscribes `WorkspaceLayout` to mount the 240ms fading welcome backdrop behind the entering chat. */
-export function subscribeFirstTurnExit(listener: (composerHeight: number) => void): () => void {
+export function subscribeFirstTurnExit(listener: (event: FirstTurnExitEvent) => void): () => void {
 	exitListeners.add(listener);
 	return () => {
 		exitListeners.delete(listener);

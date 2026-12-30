@@ -15,8 +15,8 @@ use cst_client::{
     SessionViewSnapshot,
 };
 use gpui::{
-    EntityInputHandler as _, FontWeight, HighlightStyle, Hsla, Image, ImageSource, KeyDownEvent,
-    ListAlignment, ListOffset, ListState, ObjectFit, Pixels, StyledImage as _, StyledText, TextRun,
+    EntityInputHandler as _, HighlightStyle, Hsla, Image, ImageSource, KeyDownEvent, ListAlignment,
+    ListOffset, ListState, ObjectFit, Pixels, StyledImage as _, StyledText, TextRun,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt as _;
@@ -24,6 +24,7 @@ use gpui_kit::base::motion::{MotionStatus, Transition, transition_with_status};
 use gpui_kit::base::text::TextViewStyle;
 use gpui_kit::component::input::{Enter, Textarea, TextareaState};
 use gpui_kit::component::{Icon, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Focusable as _,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,
@@ -33,6 +34,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::accessibility::A11yElementExt as _;
+use crate::background::{FrostedGlassSpec, render_frosted_surface};
 use crate::theme::kbd_focus::KbdScrollTarget;
 use crate::theme::motion::{DesktopTooltipExt as _, IconPressExt as _};
 use crate::theme::smooth_scroll::{
@@ -40,8 +42,8 @@ use crate::theme::smooth_scroll::{
     smooth_wheel_list,
 };
 use crate::theme::{
-    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, layout, motion,
-    radius, scale, space,
+    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, icon, layout,
+    motion, radius, scale, space,
 };
 use crate::tools::bitlocker_card::{
     PendingBitLockerPrompt, SecretInput, SecretInputEvent, find_pending_bitlocker_request,
@@ -212,6 +214,8 @@ fn render_located_text(
     let Some(matched) = cst_search::match_query(text, query) else {
         return SharedString::from(text.to_owned()).into_any_element();
     };
+    // `palette.accent_subtle` maps to `$accent-tint` (`#EEF2FF` light / `#1D284B` dark);
+    // keep paragraph regular weight (`400`) without forcing bold (`02 > AFwRb`).
     let mut tint = palette.accent_subtle;
     tint.a *= alpha;
     let ink = motion::lerp_hsla(base_color, palette.accent_ink, alpha);
@@ -223,7 +227,6 @@ fn render_located_text(
                 HighlightStyle {
                     color: Some(ink),
                     background_color: Some(tint),
-                    font_weight: Some(FontWeight::MEDIUM),
                     ..Default::default()
                 },
             )
@@ -273,8 +276,8 @@ const USER_BUBBLE_MIN_CONTENT_W: f32 = 40.0;
 const USER_BUBBLE_H_CHROME: f32 = 34.0; // 16px * 2 padding + 1px * 2 border
 const USER_BUBBLE_V_CHROME: f32 = 26.0; // 12px * 2 padding + 1px * 2 border
 const USER_BUBBLE_GAP: f32 = 8.0;
-const USER_BUBBLE_IMG_W: f32 = 120.0;
-const USER_BUBBLE_IMG_H: f32 = 88.0;
+const USER_BUBBLE_IMG_W: f32 = 88.0;
+const USER_BUBBLE_IMG_H: f32 = 68.0;
 const USER_BUBBLE_TEXT_OPTICAL_PB: f32 = 2.0; // space::MICRO (`OHKyz` / `nFDt9`)
 const USER_BUBBLE_CARET_HEADROOM: f32 = 4.0;
 
@@ -707,6 +710,51 @@ enum MessageListRowKind {
     BranchSummarizing,
 }
 
+/// Minimum TTFT window before mounting the `"工作中"` waiting row (`@story:motion-first-turn`).
+/// When the first token or a process block arrives before `300ms`, the waiting row is skipped.
+const WORKING_WAIT_GATE_MS: u64 = 300;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorkingWaitGateState {
+    /// Inside the `< 300ms` TTFT window with no content yet; waiting row stays unmounted.
+    Pending { started_ms: u64 },
+    /// Waited `>= 300ms` with no arrived content; waiting row is mounted and stays mounted.
+    Shown,
+    /// First token or process block arrived `< 300ms`; waiting row permanently skipped for this turn.
+    Skipped,
+}
+
+fn advance_working_wait_gate(
+    current: Option<WorkingWaitGateState>,
+    started_ms: u64,
+    now_ms: u64,
+    has_arrived_content: bool,
+) -> WorkingWaitGateState {
+    match current {
+        Some(WorkingWaitGateState::Shown) => WorkingWaitGateState::Shown,
+        Some(WorkingWaitGateState::Skipped) => WorkingWaitGateState::Skipped,
+        Some(WorkingWaitGateState::Pending { started_ms: prev }) => {
+            let origin = prev.min(started_ms);
+            if has_arrived_content {
+                WorkingWaitGateState::Skipped
+            } else if now_ms.saturating_sub(origin) >= WORKING_WAIT_GATE_MS {
+                WorkingWaitGateState::Shown
+            } else {
+                WorkingWaitGateState::Pending { started_ms: origin }
+            }
+        }
+        None => {
+            if has_arrived_content {
+                WorkingWaitGateState::Skipped
+            } else if now_ms.saturating_sub(started_ms) >= WORKING_WAIT_GATE_MS {
+                WorkingWaitGateState::Shown
+            } else {
+                WorkingWaitGateState::Pending { started_ms }
+            }
+        }
+    }
+}
+
 fn next_live_second_delay_ms(started_ms: Option<u64>, now_ms: u64) -> u64 {
     let Some(start) = started_ms else {
         return 1000;
@@ -1059,6 +1107,7 @@ pub struct MessageListView {
     known_user_keys: BTreeSet<String>,
     animated_outbox_ids: BTreeSet<String>,
     active_working_enter_key: Option<(String, String)>,
+    working_wait_gate: Option<(String, Option<String>, WorkingWaitGateState)>,
     attachment_cache: BTreeMap<String, Arc<Image>>,
     attachment_loading: BTreeSet<String>,
     attachment_generation: u64,
@@ -1124,6 +1173,7 @@ impl MessageListView {
             known_user_keys: BTreeSet::new(),
             animated_outbox_ids: BTreeSet::new(),
             active_working_enter_key: None,
+            working_wait_gate: None,
             attachment_cache: BTreeMap::new(),
             attachment_loading: BTreeSet::new(),
             attachment_generation: 0,
@@ -1306,6 +1356,7 @@ impl MessageListView {
         self.known_user_keys.clear();
         self.animated_outbox_ids.clear();
         self.active_working_enter_key = None;
+        self.working_wait_gate = None;
         self.markdown_store.clear();
         self.turn_started_instants.clear();
         self.live_elapsed_timer_task = None;
@@ -1933,7 +1984,7 @@ impl MessageListView {
                 }
                 let queue_entries: Arc<Vec<LightboxQueueEntry>> =
                     Arc::new(resolved.iter().map(|(_, e)| e.clone()).collect());
-                let mut img_row = div().flex().flex_wrap().gap(space::SM);
+                let mut img_row = div().flex().flex_wrap().gap(space::INLINE);
                 for (q_idx, (idx, entry)) in resolved.into_iter().enumerate() {
                     let ent_open = entity.clone();
                     let img_arc = Arc::clone(&entry.image);
@@ -1959,7 +2010,7 @@ impl MessageListView {
                             .relative()
                             .w(px(USER_BUBBLE_IMG_W))
                             .h(px(USER_BUBBLE_IMG_H))
-                            .rounded(radius::ROW)
+                            .rounded(radius::CONTROL)
                             .border_1()
                             .border_color(if has_env {
                                 palette.accent_ink
@@ -1985,7 +2036,7 @@ impl MessageListView {
                             .child(
                                 img(ImageSource::Image(img_arc))
                                     .size_full()
-                                    .rounded(radius::ROW)
+                                    .rounded(radius::CONTROL)
                                     .object_fit(ObjectFit::Cover),
                             )
                             .children(has_env.then(|| render_env_corner_badge(palette))),
@@ -2177,12 +2228,12 @@ impl MessageListView {
                 .shadow(palette.inline_edit_shadows(edit_focus_t))
                 .bg(palette.bg_surface)
                 .overflow_hidden()
-                .py(space::MD)
+                .py(space::COMPONENT)
                 .flex()
                 .flex_col()
                 .items_end()
                 .justify_start()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .capture_action(move |_: &gpui_kit::component::input::MoveUp, window, cx| {
                     if crate::shell::input_nav::handle_textarea_vertical_boundary(
                         &ta_for_up, false, window, cx,
@@ -2235,7 +2286,7 @@ impl MessageListView {
                     div()
                         .self_start()
                         .flex_shrink_0()
-                        .px(space::LG)
+                        .px(space::SECTION)
                         .max_w(px(inner_box_w))
                         .child(img_row),
                 );
@@ -2305,7 +2356,7 @@ impl MessageListView {
                 .flex()
                 .items_center()
                 .justify_end()
-                .gap(space::XS)
+                .gap(space::TIGHT)
                 .child(icon_action_24(
                     format!("user-inline-edit-cancel-{turn_key}"),
                     "取消编辑",
@@ -2345,7 +2396,7 @@ impl MessageListView {
                 .flex()
                 .flex_col()
                 .items_end()
-                .gap(space::XS)
+                .gap(space::TIGHT)
                 .child(edit_bubble)
                 .child(edit_actions)
                 .into_any_element();
@@ -2369,18 +2420,18 @@ impl MessageListView {
                 .shadow(palette.inline_edit_shadows(edit_focus_t))
                 .bg(palette.bg_surface)
                 .overflow_hidden()
-                .py(space::MD)
+                .py(space::COMPONENT)
                 .flex()
                 .flex_col()
                 .items_end()
                 .justify_start()
-                .gap(space::SM);
+                .gap(space::INLINE);
             if let Some(img_row) = img_row_opt {
                 animating_bubble = animating_bubble.child(
                     div()
                         .self_start()
                         .flex_shrink_0()
-                        .px(space::LG)
+                        .px(space::SECTION)
                         .max_w(px(inner_box_w))
                         .child(img_row),
                 );
@@ -2395,7 +2446,7 @@ impl MessageListView {
                     apply_scale(div(), scale::BODY)
                         .flex_shrink_0()
                         .w(px(inner_box_w))
-                        .px(space::LG)
+                        .px(space::SECTION)
                         .pb(space::MICRO)
                         .text_color(palette.text_primary)
                         .child(text_el),
@@ -2405,11 +2456,11 @@ impl MessageListView {
         } else {
             let mut bubble_inner = div()
                 .max_w(px(metrics.max_bubble_w))
-                .px(space::LG)
-                .py(space::MD)
+                .px(space::SECTION)
+                .py(space::COMPONENT)
                 .flex()
                 .flex_col()
-                .gap(space::SM);
+                .gap(space::INLINE);
 
             if let Some(img_row) = img_row_opt {
                 bubble_inner = bubble_inner.child(img_row);
@@ -2494,7 +2545,7 @@ impl MessageListView {
             .flex()
             .items_center()
             .justify_end()
-            .gap(space::XS)
+            .gap(space::TIGHT)
             .child(icon_action_24_element(
                 copy_icon_id.clone(),
                 "复制消息",
@@ -2607,7 +2658,7 @@ impl MessageListView {
             .flex()
             .flex_col()
             .items_end()
-            .gap(space::XS)
+            .gap(space::TIGHT)
             .child(animated_bubble)
             .child(animated_actions)
             .into_any_element()
@@ -2627,14 +2678,14 @@ impl MessageListView {
 
         let mut bubble = div()
             .max_w(px(USER_BUBBLE_MAX_W))
-            .px(space::LG)
-            .py(space::MD)
+            .px(space::SECTION)
+            .py(space::COMPONENT)
             .rounded(radius::ROW)
             .bg(palette.bg_surface)
             .opacity(if in_flight { 0.76 } else { 1.0 })
             .flex()
             .flex_col()
-            .gap(space::SM);
+            .gap(space::INLINE);
 
         if !item.images.is_empty() {
             let queue_entries: Arc<Vec<LightboxQueueEntry>> = Arc::new(
@@ -2649,7 +2700,7 @@ impl MessageListView {
                     })
                     .collect(),
             );
-            let mut row = div().flex().flex_wrap().gap(space::SM);
+            let mut row = div().flex().flex_wrap().gap(space::INLINE);
             for (idx, entry) in queue_entries.iter().enumerate() {
                 let gpui_img = Arc::clone(&entry.image);
                 let ent_open = entity.clone();
@@ -2669,9 +2720,9 @@ impl MessageListView {
                         .test_support()
                         .a11y_button(ob_img_id, "预览待发消息附图")
                         .relative()
-                        .w(px(80.0))
-                        .h(px(64.0))
-                        .rounded(radius::ROW)
+                        .w(px(USER_BUBBLE_IMG_W))
+                        .h(px(USER_BUBBLE_IMG_H))
+                        .rounded(radius::CONTROL)
                         .border_1()
                         .border_color(if has_env {
                             palette.accent_ink
@@ -2696,7 +2747,7 @@ impl MessageListView {
                         .child(
                             img(ImageSource::Image(gpui_img))
                                 .size_full()
-                                .rounded(radius::ROW)
+                                .rounded(radius::CONTROL)
                                 .object_fit(ObjectFit::Cover),
                         )
                         .children(has_env.then(|| render_env_corner_badge(palette))),
@@ -2764,7 +2815,7 @@ impl MessageListView {
                 .flex()
                 .items_center()
                 .justify_end()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     Icon::new(if is_warning {
                         IconName::TriangleAlert
@@ -2790,7 +2841,7 @@ impl MessageListView {
             .flex()
             .flex_col()
             .items_end()
-            .gap(space::XS)
+            .gap(space::TIGHT)
             .child(bubble_row);
 
         if let Some(note) = status_note {
@@ -2808,6 +2859,12 @@ impl MessageListView {
             );
         }
         if needs_local_intervention {
+            let copy_id = SharedString::from(format!("outbox-copy-{mid}"));
+            let is_copied = self.copy_tracker.is_copied(copy_id.as_ref());
+            let copy_id_click = copy_id.clone();
+            let text_copy = item.text.clone();
+            let ent_copy = entity.clone();
+
             let sid_retry = session_id.to_owned();
             let mid_retry = mid.clone();
             let ent_retry = entity.clone();
@@ -2822,6 +2879,7 @@ impl MessageListView {
             let mid_rm = mid.clone();
             let ent_rm = entity.clone();
 
+            let copy_icon_id = SharedString::from(format!("outbox-copy-btn-{mid}"));
             let mut actions = div()
                 .id(SharedString::from(format!("outbox-actions-{mid}")))
                 .test_support()
@@ -2829,7 +2887,55 @@ impl MessageListView {
                 .flex()
                 .items_center()
                 .justify_end()
-                .gap(space::XS);
+                .gap(space::TIGHT)
+                .child(icon_action_24_element(
+                    copy_icon_id.clone(),
+                    "复制消息",
+                    motion::animated_copy_icon(
+                        copy_icon_id,
+                        is_copied,
+                        icon::SM,
+                        if is_copied {
+                            palette.status_success
+                        } else {
+                            palette.text_secondary
+                        },
+                        window,
+                        cx,
+                    ),
+                    false,
+                    palette,
+                    window,
+                    cx,
+                    move |_, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text_copy.clone()));
+                        ent_copy.update(cx, |this, cx| {
+                            this.record_copied(copy_id_click.clone(), "已复制消息内容", cx);
+                        });
+                    },
+                ));
+            if can_edit {
+                actions = actions.child(icon_action_24(
+                    format!("outbox-edit-{mid}"),
+                    "修改消息",
+                    IconName::Pencil,
+                    palette.text_secondary,
+                    false,
+                    palette,
+                    window,
+                    cx,
+                    move |_, cx| {
+                        let s = sid_edit.clone();
+                        let m = mid_edit.clone();
+                        ent_edit.update(cx, |_, cx| {
+                            cx.emit(MessageListEvent::RequestEditOutboxItem {
+                                session_id: s,
+                                client_message_id: m,
+                            });
+                        });
+                    },
+                ));
+            }
             if can_retry {
                 actions = actions.child(icon_action_24(
                     format!("outbox-retry-{mid}"),
@@ -2878,28 +2984,6 @@ impl MessageListView {
                                 }
                             })
                             .detach();
-                        });
-                    },
-                ));
-            }
-            if can_edit {
-                actions = actions.child(icon_action_24(
-                    format!("outbox-edit-{mid}"),
-                    "修改消息",
-                    IconName::Pencil,
-                    palette.text_secondary,
-                    false,
-                    palette,
-                    window,
-                    cx,
-                    move |_, cx| {
-                        let s = sid_edit.clone();
-                        let m = mid_edit.clone();
-                        ent_edit.update(cx, |_, cx| {
-                            cx.emit(MessageListEvent::RequestEditOutboxItem {
-                                session_id: s,
-                                client_message_id: m,
-                            });
                         });
                     },
                 ));
@@ -3795,7 +3879,10 @@ impl MessageListView {
         if seg_idx > 0 && sub_label.is_none() {
             return None;
         }
-        if seg_idx == 0 && !is_live_turn && segment.parts.is_empty() && split.total_duration_ms == 0
+        if seg_idx == 0
+            && !is_live_turn
+            && segment.parts.is_empty()
+            && (split.total_duration_ms == 0 || split.assistant_error.is_some())
         {
             return None;
         }
@@ -3815,6 +3902,7 @@ impl MessageListView {
         active_locate: Option<&(usize, String, String, f32)>,
         outbox_items: &[OutboxItem],
         optimistic_working_started_ms: Option<u64>,
+        show_waiting_row: bool,
     ) -> Vec<MessageListRow> {
         let tool_results = all_tool_results.by_call_id();
         let mut rows = Vec::with_capacity(turns.len().saturating_sub(window_start) * 4 + 4);
@@ -3926,9 +4014,13 @@ impl MessageListView {
                 let mut pushed_assistant = false;
                 let next_asst_gap = |pushed_user: bool, pushed_assistant: &mut bool| {
                     let gap = if !*pushed_assistant {
-                        if pushed_user { space::LG } else { space::GROUP }
+                        if pushed_user {
+                            space::SECTION
+                        } else {
+                            space::GROUP
+                        }
                     } else {
-                        space::MD
+                        space::COMPONENT
                     };
                     *pushed_assistant = true;
                     gap
@@ -3937,15 +4029,21 @@ impl MessageListView {
                 for (seg_idx, segment) in segments.iter().enumerate() {
                     match segment.kind {
                         TurnSegmentKind::Process => {
-                            if Self::resolve_process_segment_sub_label(
+                            let Some(sub_label) = Self::resolve_process_segment_sub_label(
                                 session,
                                 split,
                                 segment,
                                 seg_idx,
                                 tool_results,
                                 is_live_turn,
-                            )
-                            .is_none()
+                            ) else {
+                                continue;
+                            };
+                            if is_live_turn
+                                && seg_idx == 0
+                                && segment.parts.is_empty()
+                                && sub_label.is_none()
+                                && !show_waiting_row
                             {
                                 continue;
                             }
@@ -4236,13 +4334,14 @@ impl MessageListView {
         }
 
         if !session.running
+            && show_waiting_row
             && let Some(started_ms) = optimistic_working_started_ms
         {
             rows.push(MessageListRow {
                 key: format!("ob-work:{}", session.id),
                 height_sig: 1,
                 kind: MessageListRowKind::OutboxWorking { started_ms },
-                top_gap: space::LG,
+                top_gap: space::SECTION,
                 bottom_pad: px(0.0),
                 turn_idx: None,
                 locate_bar: None,
@@ -4310,7 +4409,7 @@ impl MessageListView {
                             .test_support()
                             .a11y_button("show-earlier-turns-btn", earlier_label.clone())
                             .h(height::CONTROL)
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .rounded(radius::FULL)
                             .border_1()
                             .border_color(palette.border_subtle)
@@ -4559,7 +4658,7 @@ impl MessageListView {
                     .px(px(0.0))
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(motion::animated_spinner(
                         format!("compacting-spin-{}", session.id),
                         px(16.0),
@@ -4598,12 +4697,12 @@ impl MessageListView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .min_w_0()
                             .child(motion::animated_spinner(
                                 format!("branch-summarizing-spin-{}", session.id),
@@ -4716,7 +4815,7 @@ impl MessageListView {
         turn: &Turn,
         turn_key: &str,
         locate_highlight: Option<(&str, &str, f32)>,
-        mono_family: SharedString,
+        _mono_family: SharedString,
         palette: &DesktopPalette,
         entity: &Entity<Self>,
         window: &mut Window,
@@ -4767,7 +4866,7 @@ impl MessageListView {
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .text_color(hdr_fg)
                 .on_hover(move |active, w, cx| {
                     if *active {
@@ -4790,12 +4889,12 @@ impl MessageListView {
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .min_w_0()
                         .child(
                             Icon::new(IconName::CircleCheck)
-                                .size(px(16.0))
-                                .text_color(palette.status_success),
+                                .size(icon::MD)
+                                .text_color(palette.status_warning),
                         )
                         .child(
                             div()
@@ -4808,11 +4907,11 @@ impl MessageListView {
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .flex_shrink_0()
                         .children(ts_label.map(|hhmm| {
                             apply_scale(div(), scale::CAPTION)
-                                .font_family(mono_family.clone())
+                                .font_features(motion::tabular_nums_features())
                                 .text_color(palette.text_muted)
                                 .child(SharedString::from(hhmm))
                         }))
@@ -4928,13 +5027,13 @@ impl MessageListView {
                         .child(
                             div()
                                 .w_full()
-                                .p(space::MD)
+                                .p(space::COMPONENT)
                                 .rounded(radius::CONTROL)
                                 .bg(palette.bg_surface)
                                 .flex()
                                 .items_start()
                                 .justify_between()
-                                .gap(space::MD)
+                                .gap(space::COMPONENT)
                                 .child(
                                     apply_scale(div(), scale::CAPTION)
                                         .flex_1()
@@ -4959,7 +5058,7 @@ impl MessageListView {
                     div()
                         .w_full()
                         .flex()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .child(guide_rail)
                         .child(right_col)
                         .into_any_element()
@@ -4978,7 +5077,7 @@ impl MessageListView {
         turn: &Turn,
         turn_key: &str,
         locate_highlight: Option<(&str, &str, f32)>,
-        mono_family: SharedString,
+        _mono_family: SharedString,
         palette: &DesktopPalette,
         entity: &Entity<Self>,
         window: &mut Window,
@@ -5024,7 +5123,7 @@ impl MessageListView {
             .flex()
             .items_center()
             .justify_between()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .text_color(hdr_fg)
             .on_hover(move |active, w, cx| {
                 if *active {
@@ -5047,7 +5146,7 @@ impl MessageListView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .min_w_0()
                     .child(
                         Icon::new(IconName::GitBranch)
@@ -5065,11 +5164,11 @@ impl MessageListView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .flex_shrink_0()
                     .children(ts_label.map(|hhmm| {
                         apply_scale(div(), scale::CAPTION)
-                            .font_family(mono_family.clone())
+                            .font_features(motion::tabular_nums_features())
                             .text_color(palette.text_muted)
                             .child(SharedString::from(hhmm))
                     }))
@@ -5181,13 +5280,13 @@ impl MessageListView {
                     .child(
                         div()
                             .w_full()
-                            .p(space::MD)
+                            .p(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .bg(palette.bg_surface)
                             .flex()
                             .items_start()
                             .justify_between()
-                            .gap(space::MD)
+                            .gap(space::COMPONENT)
                             .child(
                                 apply_scale(div(), scale::CAPTION)
                                     .flex_1()
@@ -5211,7 +5310,7 @@ impl MessageListView {
                 div()
                     .w_full()
                     .flex()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(guide_rail)
                     .child(right_col)
                     .into_any_element()
@@ -5258,7 +5357,7 @@ impl MessageListView {
             .border_color(palette.bg_surface)
             .flex()
             .items_center()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .text_color(palette.text_secondary)
             .child(motion::animated_status_label(
                 format!("process-hdr-optimistic-base-{session_id}"),
@@ -5305,7 +5404,23 @@ impl MessageListView {
                                 this.client
                                     .with_outbox(|ob| ob.optimistic_turn_started_ms(sid))
                             });
-                        Some(next_live_second_delay_ms(started_ms, now_epoch_ms()))
+                        let now_ms = now_epoch_ms();
+                        let mut delay = next_live_second_delay_ms(started_ms, now_ms);
+                        if let Some((
+                            _,
+                            _,
+                            WorkingWaitGateState::Pending {
+                                started_ms: gate_start,
+                            },
+                        )) = this.working_wait_gate.as_ref()
+                        {
+                            let rem = WORKING_WAIT_GATE_MS
+                                .saturating_sub(now_ms.saturating_sub(*gate_start));
+                            if rem > 0 {
+                                delay = delay.min(rem.clamp(16, WORKING_WAIT_GATE_MS) + 8);
+                            }
+                        }
+                        Some(delay)
                     })
                     .ok()
                     .flatten()
@@ -5470,7 +5585,7 @@ impl MessageListView {
                 .border_color(palette.bg_surface)
                 .flex()
                 .items_center()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .text_color(hdr_fg);
 
             if let Some(click_key) = expansion_key {
@@ -5574,7 +5689,7 @@ impl MessageListView {
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(header);
 
             if has_expandable_parts
@@ -5584,7 +5699,7 @@ impl MessageListView {
                     window,
                     cx,
                     |interactive, window, cx| {
-                        let mut expanded_col = div().w_full().flex().flex_col().gap(space::SM);
+                        let mut expanded_col = div().w_full().flex().flex_col().gap(space::INLINE);
                         if interactive {
                             let part_count = segment.parts.len();
                             for (part_idx, tp) in segment.parts.iter().enumerate() {
@@ -5839,7 +5954,7 @@ impl MessageListView {
                         }
                     }
                     ConversationPart::Tools(calls) => {
-                        let mut visible_tools = div().w_full().flex().flex_col().gap(space::SM);
+                        let mut visible_tools = div().w_full().flex().flex_col().gap(space::INLINE);
                         for call in calls {
                             visible_tools = visible_tools.child(self.render_normal_tool_row(
                                 call,
@@ -5941,11 +6056,27 @@ impl MessageListView {
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
-                    apply_scale(div(), scale::BODY)
-                        .text_color(palette.text_primary)
-                        .child(SharedString::from(err_pres.headline.clone())),
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_start()
+                        .gap(space::INLINE)
+                        .child(
+                            div().pt(px(4.0)).flex_shrink_0().child(
+                                Icon::new(IconName::CircleAlert)
+                                    .size(icon::MD)
+                                    .text_color(palette.status_danger),
+                            ),
+                        )
+                        .child(
+                            apply_scale(div(), scale::BODY)
+                                .flex_1()
+                                .min_w_0()
+                                .text_color(palette.text_primary)
+                                .child(SharedString::from(err_pres.headline.clone())),
+                        ),
                 );
 
             if let Some(ref raw_detail) = err_pres.raw_detail {
@@ -5959,10 +6090,10 @@ impl MessageListView {
                         .id(det_btn_id.clone())
                         .test_support()
                         .a11y_toggle_button(det_btn_id, "错误详情", det_open)
-                        .h(px(22.0))
+                        .h(height::INLINE)
                         .flex()
                         .items_center()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .text_color(palette.text_secondary)
                         .hover(|s| s.text_color(palette.text_primary))
                         .on_click(move |_, _, cx| {
@@ -6033,7 +6164,7 @@ impl MessageListView {
         turn_idx: usize,
         prepared_turn: &PreparedTurn,
         is_live_turn: bool,
-        mono_family: SharedString,
+        _mono_family: SharedString,
         palette: &DesktopPalette,
         entity: &Entity<Self>,
         window: &mut Window,
@@ -6126,14 +6257,14 @@ impl MessageListView {
             let left_btns = div()
                 .flex()
                 .items_center()
-                .gap(space::XS)
+                .gap(space::TIGHT)
                 .child(icon_action_24_element(
                     copy_icon_id.clone(),
                     "复制回答",
                     motion::animated_copy_icon(
                         copy_icon_id,
                         is_copied,
-                        px(14.0),
+                        icon::SM,
                         if is_copied {
                             palette.status_success
                         } else {
@@ -6153,23 +6284,25 @@ impl MessageListView {
                         });
                     },
                 ))
-                .child(icon_action_24(
-                    format!("assistant-fork-btn-{turn_key}"),
-                    "分支会话",
-                    IconName::GitFork,
-                    palette.text_secondary,
-                    fork_disabled,
-                    palette,
-                    window,
-                    cx,
-                    move |_, cx| {
-                        let s = sid_fork.clone();
-                        let e = fork_eid.clone();
-                        ent_fork.update(cx, |this, cx| {
-                            this.fork_from_entry(s, e, cx);
-                        });
-                    },
-                ))
+                .when(effective_error.is_none(), |btns| {
+                    btns.child(icon_action_24(
+                        format!("assistant-fork-btn-{turn_key}"),
+                        "分支会话",
+                        IconName::GitFork,
+                        palette.text_secondary,
+                        fork_disabled,
+                        palette,
+                        window,
+                        cx,
+                        move |_, cx| {
+                            let s = sid_fork.clone();
+                            let e = fork_eid.clone();
+                            ent_fork.update(cx, |this, cx| {
+                                this.fork_from_entry(s, e, cx);
+                            });
+                        },
+                    ))
+                })
                 .child(icon_action_24(
                     format!("assistant-retry-btn-{turn_key}"),
                     "重新生成",
@@ -6198,11 +6331,11 @@ impl MessageListView {
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::MD)
+                .gap(space::COMPONENT)
                 .child(left_btns)
                 .children(ts_label_opt.map(|hhmm| {
                     apply_scale(div(), scale::UI)
-                        .font_family(mono_family.clone())
+                        .font_features(motion::tabular_nums_features())
                         .text_color(palette.text_secondary)
                         .child(cjk_inline_label(hhmm))
                 }));
@@ -6278,7 +6411,7 @@ impl MessageListView {
                     .h(height::INLINE)
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .text_color(think_fg)
                     .on_hover(move |active, w, cx| {
                         if *active {
@@ -6308,7 +6441,12 @@ impl MessageListView {
                         cx,
                     ));
 
-                let mut col = div().w_full().flex().flex_col().gap(space::XS).child(hdr);
+                let mut col = div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(space::TIGHT)
+                    .child(hdr);
                 if let Some(animated_think) = motion::animated_collapse_with_exit(
                     format!("thinking-body-collapse-{think_key}"),
                     open,
@@ -6366,7 +6504,7 @@ impl MessageListView {
             }
             ConversationPart::Tools(calls) => {
                 if calls.len() <= 1 {
-                    let mut group_col = div().w_full().flex().flex_col().gap(space::XS);
+                    let mut group_col = div().w_full().flex().flex_col().gap(space::TIGHT);
                     for call in calls {
                         group_col = group_col.child(self.render_normal_tool_row(
                             call,
@@ -6563,7 +6701,7 @@ impl MessageListView {
             .flex()
             .items_center()
             .justify_between()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .text_color(hdr_fg)
             .on_hover(move |active, w, cx| {
                 if *active {
@@ -6602,7 +6740,7 @@ impl MessageListView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .min_w_0()
                     .child(status_icon_el)
                     .child(title_el),
@@ -6631,7 +6769,7 @@ impl MessageListView {
             window,
             cx,
             |interactive, window, cx| {
-                let mut children_col = div().flex_1().min_w_0().flex().flex_col().gap(space::XS);
+                let mut children_col = div().flex_1().min_w_0().flex().flex_col().gap(space::TIGHT);
                 if interactive {
                     for call in calls {
                         children_col = children_col.child(self.render_normal_tool_row(
@@ -6679,9 +6817,9 @@ impl MessageListView {
 
                 div()
                     .w_full()
-                    .pt(space::XS)
+                    .pt(space::TIGHT)
                     .flex()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(guide_rail)
                     .child(children_col)
                     .into_any_element()
@@ -6781,6 +6919,23 @@ impl Render for MessageListView {
                     .size_full()
                     .into_any_element();
             }
+            let show_optimistic_row = if let Some(started_ms) = optimistic_working_started_ms {
+                let prev = self
+                    .working_wait_gate
+                    .as_ref()
+                    .filter(|(s, _, _)| s == sid)
+                    .map(|(_, _, st)| *st);
+                let gate = advance_working_wait_gate(prev, started_ms, now_epoch_ms(), false);
+                if prev.is_none() && matches!(gate, WorkingWaitGateState::Pending { .. }) {
+                    self.live_elapsed_timer_task = None;
+                }
+                self.working_wait_gate = Some((sid.clone(), None, gate));
+                gate == WorkingWaitGateState::Shown
+            } else {
+                self.working_wait_gate = None;
+                self.active_working_enter_key = None;
+                false
+            };
             self.ensure_live_elapsed_timer(optimistic_working_started_ms.is_some(), window, cx);
             let entity = cx.entity();
             let mut col = div()
@@ -6797,8 +6952,8 @@ impl Render for MessageListView {
                         self.render_outbox_bubble(sid, item, &palette, &entity, window, cx),
                     ));
             }
-            if let Some(started_ms) = optimistic_working_started_ms {
-                col = col.child(div().w_full().pt(space::LG).child(
+            if show_optimistic_row && let Some(started_ms) = optimistic_working_started_ms {
+                col = col.child(div().w_full().pt(space::SECTION).child(
                     self.render_optimistic_working_row(
                         sid,
                         started_ms,
@@ -6877,6 +7032,7 @@ impl Render for MessageListView {
         }
         if !session.running && optimistic_working_started_ms.is_none() {
             self.active_working_enter_key = None;
+            self.working_wait_gate = None;
         }
         if self.entrance_seeded_session_id.as_deref() != Some(sid.as_str()) {
             self.entrance_seeded_session_id = Some(sid.clone());
@@ -7008,6 +7164,68 @@ impl Render for MessageListView {
         }
 
         let live_turn_idx = active_prepared_turn_index(turns, session.running);
+        let live_turn_key = live_turn_idx.map(|idx| turn_stable_key(&turns[idx].turn, idx));
+        let live_has_arrived_content =
+            live_turn_idx
+                .and_then(|idx| turns.get(idx))
+                .is_some_and(|pt| {
+                    let Some(ref split) = pt.split else {
+                        return false;
+                    };
+                    !split.final_text.trim().is_empty()
+                        || pt.segments.iter().any(|seg| !seg.parts.is_empty())
+                        || split.assistant_error.is_some()
+                        || split.was_aborted
+                        || split.was_steered
+                        || session.auto_retry.is_some()
+                });
+        let active_turn_start_ms = if live_turn_idx.is_some() {
+            session
+                .active_turn_started_ms
+                .or(optimistic_working_started_ms)
+                .or_else(|| Some(now_epoch_ms()))
+        } else if !session.running {
+            optimistic_working_started_ms
+        } else {
+            None
+        };
+        let show_waiting_row = if let Some(start_ms) = active_turn_start_ms {
+            let same_turn = self
+                .working_wait_gate
+                .as_ref()
+                .is_some_and(|(s, prev_k, _)| {
+                    s == &session.id
+                        && (prev_k.is_none() || prev_k.as_deref() == live_turn_key.as_deref())
+                });
+            let (prev_k, prev_state) = if same_turn {
+                self.working_wait_gate
+                    .as_ref()
+                    .map(|(_, k, st)| (k.clone(), Some(*st)))
+                    .unwrap_or((None, None))
+            } else {
+                if self.working_wait_gate.is_some() {
+                    self.active_working_enter_key = None;
+                    self.live_elapsed_timer_task = None;
+                }
+                (None, None)
+            };
+            let next_state = advance_working_wait_gate(
+                prev_state,
+                start_ms,
+                now_epoch_ms(),
+                live_has_arrived_content,
+            );
+            if prev_state.is_none() && matches!(next_state, WorkingWaitGateState::Pending { .. }) {
+                self.live_elapsed_timer_task = None;
+            }
+            self.working_wait_gate =
+                Some((session.id.clone(), live_turn_key.or(prev_k), next_state));
+            next_state == WorkingWaitGateState::Shown
+        } else {
+            self.working_wait_gate = None;
+            self.active_working_enter_key = None;
+            false
+        };
         let has_running_runbook = session
             .runbook_executions
             .iter()
@@ -7043,6 +7261,7 @@ impl Render for MessageListView {
             active_locate.as_ref(),
             &outbox_items,
             optimistic_working_started_ms,
+            show_waiting_row,
         );
         let list_session_changed = sync_virtual_list_state(
             &self.list_state,
@@ -7229,46 +7448,54 @@ impl Render for MessageListView {
                 window,
                 cx,
             );
-            let pill_bg = motion::lerp_hsla(
+            let pill_fg = motion::lerp_hsla(
                 palette.text_primary,
-                palette.text_secondary,
-                (hover_t * 0.16 + press_t * 0.12).clamp(0.0, 0.28),
+                palette.text_primary,
+                (hover_t + press_t).clamp(0.0, 1.0),
             );
-            let pill = div()
-                .h(height::FIELD)
-                .px(space::LG)
-                .rounded(radius::ROW)
-                .bg(pill_bg)
-                .shadow(motion::scale_shadows(
-                    palette.craft_lift_shadows(),
-                    scroll_btn_progress.powi(3),
-                ))
-                .opacity(0.01 + 0.99 * scroll_btn_progress)
-                .mb(px(motion::snap_device_px(
-                    -8.0 * (1.0 - scroll_btn_progress),
-                    scale_factor,
-                )))
-                .flex()
-                .items_center()
-                .gap(space::SM)
-                .child(motion::animated_icon_press(
-                    "scroll-to-bottom-btn",
-                    show_scroll_bottom_btn && btn_pressed,
-                    Icon::new(IconName::ArrowDown)
-                        .size(px(16.0))
-                        .text_color(palette.bg_workspace),
-                    window,
-                    cx,
-                ))
-                .child(
-                    apply_scale(div(), scale::UI_MEDIUM)
-                        .text_color(palette.bg_workspace)
-                        .child(cjk_inline_label("回到底部")),
-                );
+            let pill = render_frosted_surface(
+                if show_scroll_bottom_btn {
+                    "scroll-to-bottom-btn"
+                } else {
+                    "scroll-to-bottom-btn-exit"
+                },
+                FrostedGlassSpec::popover(&palette).with_opacity(scroll_btn_progress),
+                palette.bg_glass,
+                transparency_enabled,
+                scale_factor,
+            )
+            .h(height::FIELD)
+            .px(space::SECTION)
+            .rounded(radius::ROW)
+            .border_1()
+            .border_color(palette.border_hairline)
+            .opacity(0.01 + 0.99 * scroll_btn_progress)
+            .mb(px(motion::snap_device_px(
+                -8.0 * (1.0 - scroll_btn_progress),
+                scale_factor,
+            )))
+            .flex()
+            .items_center()
+            .gap(space::INLINE)
+            .child(motion::animated_icon_press(
+                "scroll-to-bottom-btn",
+                show_scroll_bottom_btn && btn_pressed,
+                Icon::new(IconName::ArrowDown)
+                    .size(icon::MD)
+                    .text_color(pill_fg),
+                window,
+                cx,
+            ))
+            .child(
+                apply_scale(div(), scale::UI_MEDIUM)
+                    .text_color(pill_fg)
+                    .child(cjk_inline_label("回到底部")),
+            );
             let pill = if show_scroll_bottom_btn {
-                pill.id("scroll-to-bottom-btn")
-                    .test_support()
+                pill.test_support()
                     .a11y_button("scroll-to-bottom-btn", "回到底部")
+                    .hover(|s| s.bg(palette.bg_item_hover))
+                    .active(|s| s.bg(palette.bg_active_press))
                     .on_hover(move |active, w, cx| {
                         if *active {
                             motion::PointerFlag::enter(&btn_hs, w, cx);
@@ -7291,7 +7518,7 @@ impl Render for MessageListView {
                     .absolute()
                     .left_0()
                     .right_0()
-                    .bottom(space::LG)
+                    .bottom(space::SECTION)
                     .flex()
                     .justify_center()
                     .child(pill),
@@ -7326,7 +7553,7 @@ impl MessageListView {
                     .h(height::INLINE)
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .text_color(palette.text_secondary)
                     .child(cjk_inline_label("已思考"))
                     .child(
@@ -7348,7 +7575,7 @@ impl MessageListView {
                         .w_full()
                         .flex()
                         .flex_col()
-                        .gap(space::XS)
+                        .gap(space::TIGHT)
                         .child(hdr)
                         .child(render_copyable_text_block_inert(
                             content,
@@ -7373,7 +7600,7 @@ impl MessageListView {
             }
             ConversationPart::Tools(calls) => {
                 if calls.len() <= 1 {
-                    let mut group_col = div().w_full().flex().flex_col().gap(space::XS);
+                    let mut group_col = div().w_full().flex().flex_col().gap(space::TIGHT);
                     for call in calls {
                         group_col = group_col.child(self.render_normal_tool_row_inert_item(
                             call,
@@ -7404,13 +7631,13 @@ impl MessageListView {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .text_color(palette.text_secondary)
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(space::SM)
+                                .gap(space::INLINE)
                                 .min_w_0()
                                 .child(
                                     Icon::new(status_icon)
@@ -7437,7 +7664,7 @@ impl MessageListView {
                     let mut shell = div().w_full().flex().flex_col().child(header_row);
                     if is_open {
                         let mut children_col =
-                            div().flex_1().min_w_0().flex().flex_col().gap(space::XS);
+                            div().flex_1().min_w_0().flex().flex_col().gap(space::TIGHT);
                         for call in calls {
                             children_col =
                                 children_col.child(self.render_normal_tool_row_inert_item(
@@ -7466,9 +7693,9 @@ impl MessageListView {
                         shell = shell.child(
                             div()
                                 .w_full()
-                                .pt(space::XS)
+                                .pt(space::TIGHT)
                                 .flex()
-                                .gap(space::SM)
+                                .gap(space::INLINE)
                                 .child(guide_rail)
                                 .child(children_col),
                         );
@@ -8115,6 +8342,41 @@ mod tests {
     }
 
     #[test]
+    fn working_wait_gate_skips_fast_ttft_and_mounts_after_300ms() {
+        // 1. Sub-300ms with no content stays Pending (hidden).
+        let pending = advance_working_wait_gate(None, 10_000, 10_120, false);
+        assert_eq!(
+            pending,
+            WorkingWaitGateState::Pending { started_ms: 10_000 }
+        );
+
+        // 2. First token or process block arriving before 300ms permanently skips waiting state.
+        let skipped = advance_working_wait_gate(Some(pending), 10_050, 10_250, true);
+        assert_eq!(skipped, WorkingWaitGateState::Skipped);
+        assert_eq!(
+            advance_working_wait_gate(Some(skipped), 10_050, 12_000, true),
+            WorkingWaitGateState::Skipped
+        );
+
+        // 3. Passing 300ms with no content mounts the waiting row and keeps it mounted.
+        let shown = advance_working_wait_gate(Some(pending), 10_050, 10_300, false);
+        assert_eq!(shown, WorkingWaitGateState::Shown);
+        assert_eq!(
+            advance_working_wait_gate(Some(shown), 10_050, 10_500, true),
+            WorkingWaitGateState::Shown
+        );
+        // 4. Content arriving before 300ms skips wait row even if next render is past 300ms.
+        assert_eq!(
+            advance_working_wait_gate(Some(pending), 10_050, 10_400, true),
+            WorkingWaitGateState::Skipped
+        );
+        assert_eq!(
+            advance_working_wait_gate(None, 10_050, 10_400, true),
+            WorkingWaitGateState::Skipped
+        );
+    }
+
+    #[test]
     fn user_bubble_metrics_handle_single_multiline_and_attached_images() {
         // 1. Short single-line text in edit mode keeps 40px min content + 34px chrome = 74px,
         //    and exact 24px body + 2px optical pb + 26px chrome = 52px height.
@@ -8129,37 +8391,37 @@ mod tests {
         assert_eq!(long.target_w, 640.0);
         assert_eq!(long.target_h, 3.0 * 24.0 + 2.0 + 26.0);
 
-        // 3. Two attached images + short text expand width to 2*120 + 8 + 34 = 282px,
-        //    and height to 88 + 8 + (24 + 2) + 26 = 148px.
+        // 3. Two attached images (88×68) + short text expand width to 2*88 + 8 + 34 = 218px,
+        //    and height to 68 + 8 + (24 + 2) + 26 = 128px.
         let two_img_edit = compute_user_bubble_metrics(32.0, 1, true, 2, true, 816.0, 24.0, 1.0);
-        assert_eq!(two_img_edit.images_w, 248.0);
-        assert_eq!(two_img_edit.images_h, 88.0);
-        assert_eq!(two_img_edit.target_w, 282.0);
-        assert_eq!(two_img_edit.target_h, 148.0);
+        assert_eq!(two_img_edit.images_w, 184.0);
+        assert_eq!(two_img_edit.images_h, 68.0);
+        assert_eq!(two_img_edit.target_w, 218.0);
+        assert_eq!(two_img_edit.target_h, 128.0);
 
         // 4. Pure-image resting bubble (no text, not editing) omits text row & 8px gap:
-        //    height = 88 + 26 = 114px; entering edit mode smoothly expands 114 -> 148px.
+        //    height = 68 + 26 = 94px; entering edit mode smoothly expands 94 -> 128px.
         let pure_img_view = compute_user_bubble_metrics(0.0, 0, false, 2, false, 816.0, 24.0, 1.0);
-        assert_eq!(pure_img_view.target_w, 282.0);
-        assert_eq!(pure_img_view.target_h, 114.0);
+        assert_eq!(pure_img_view.target_w, 218.0);
+        assert_eq!(pure_img_view.target_h, 94.0);
         let pure_img_edit = compute_user_bubble_metrics(0.0, 1, false, 2, true, 816.0, 24.0, 1.0);
-        assert_eq!(pure_img_edit.target_w, 282.0);
-        assert_eq!(pure_img_edit.target_h, 148.0);
+        assert_eq!(pure_img_edit.target_w, 218.0);
+        assert_eq!(pure_img_edit.target_h, 128.0);
 
-        // 5. Five images wrap across 2 rows (4 + 1 inside 606px content width):
-        //    images_w = 4*120 + 3*8 = 504px, images_h = 2*88 + 8 = 184px.
-        let five_img = compute_user_bubble_metrics(32.0, 1, true, 5, true, 816.0, 24.0, 1.0);
-        assert_eq!(five_img.images_w, 504.0);
-        assert_eq!(five_img.images_h, 184.0);
-        assert_eq!(five_img.target_w, 538.0);
-        assert_eq!(five_img.target_h, 184.0 + 8.0 + 26.0 + 26.0);
+        // 5. Seven images wrap across 2 rows (6 + 1 inside 606px content width):
+        //    images_w = 6*88 + 5*8 = 568px, images_h = 2*68 + 8 = 144px.
+        let seven_img = compute_user_bubble_metrics(32.0, 1, true, 7, true, 816.0, 24.0, 1.0);
+        assert_eq!(seven_img.images_w, 568.0);
+        assert_eq!(seven_img.images_h, 144.0);
+        assert_eq!(seven_img.target_w, 602.0);
+        assert_eq!(seven_img.target_h, 144.0 + 8.0 + 26.0 + 26.0);
 
-        // 6. Narrow viewport clamps bubble width to available row width and wraps 3 images to 2 per row.
-        let narrow = compute_user_bubble_metrics(400.0, 2, true, 3, true, 360.0, 24.0, 1.0);
+        // 6. Narrow viewport clamps bubble width to available row width and wraps 4 images to 3 per row.
+        let narrow = compute_user_bubble_metrics(400.0, 2, true, 4, true, 360.0, 24.0, 1.0);
         assert_eq!(narrow.max_bubble_w, 360.0);
         assert_eq!(narrow.target_w, 360.0);
-        assert_eq!(narrow.images_w, 248.0);
-        assert_eq!(narrow.images_h, 184.0);
+        assert_eq!(narrow.images_w, 280.0);
+        assert_eq!(narrow.images_h, 144.0);
     }
 
     #[gpui::test]

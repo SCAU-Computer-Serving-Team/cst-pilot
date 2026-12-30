@@ -1,7 +1,7 @@
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use gpui::{AnyElement, App, FocusHandle, Window, relative};
+use gpui::{AnyElement, App, FocusHandle, Task, Window, relative};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::motion::{Transition, TransitionId, transition};
 use gpui_kit::component::Icon;
@@ -19,6 +19,57 @@ use crate::theme::{
 
 pub(super) type UiAction = Rc<dyn Fn(&mut Window, &mut App)>;
 pub(super) type HoverKeyAction = Rc<dyn Fn(Option<String>, &mut App)>;
+
+const HOVER_BRIDGE_MS: u64 = 48;
+
+pub(super) struct SegHoverBridge {
+    generation: u64,
+    leave_task: Option<Task<()>>,
+    strip_hot: Option<String>,
+    legend_hot: Option<String>,
+}
+
+pub(super) fn seg_hover_bridge(
+    strip_id: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::Entity<SegHoverBridge> {
+    window.use_keyed_state(
+        SharedString::from(format!("ci-seg-bridge-{strip_id}")),
+        cx,
+        |_, _| SegHoverBridge {
+            generation: 0,
+            leave_task: None,
+            strip_hot: None,
+            legend_hot: None,
+        },
+    )
+}
+
+pub(super) fn handle_seg_legend_hover(
+    bridge: &gpui::Entity<SegHoverBridge>,
+    key: &str,
+    active: bool,
+    cx: &mut App,
+    apply: impl FnOnce(Option<String>, &mut App),
+) {
+    let next = bridge.update(cx, |st, _| {
+        if active {
+            st.generation = st.generation.wrapping_add(1);
+            st.leave_task = None;
+            st.legend_hot = Some(key.to_owned());
+            Some(Some(key.to_owned()))
+        } else if st.legend_hot.as_deref() == Some(key) {
+            st.legend_hot = None;
+            Some(st.strip_hot.clone())
+        } else {
+            None
+        }
+    });
+    if let Some(next_key) = next {
+        apply(next_key, cx);
+    }
+}
 
 /// 轻块分段切换按钮（`FsRN4 / iElXu` · 无双层底槽，`150ms ease_out` 颜色插值 + `120ms` 按压反馈）。
 #[allow(clippy::too_many_arguments)]
@@ -120,7 +171,7 @@ pub(super) fn expand_all_btn(
         .text_color(fg)
         .flex()
         .items_center()
-        .gap(space::XS)
+        .gap(space::TIGHT)
         .on_hover(move |h, w, cx| {
             if *h {
                 PointerFlag::enter(&hover_state, w, cx);
@@ -186,6 +237,9 @@ pub(super) fn segmented_strip(
     if total <= 0.0 {
         return bar;
     }
+    let bridge_state = on_hover_key
+        .is_some()
+        .then(|| seg_hover_bridge(strip_id, window, cx));
     for (idx, part) in parts.iter().enumerate() {
         if part.weight <= 0.0 {
             continue;
@@ -209,9 +263,50 @@ pub(super) fn segmented_strip(
             .bg(part.color)
             .opacity(op);
         let hover_cb: Option<motion::TooltipHoverCallback> =
-            match (part.key.clone(), on_hover_key.clone()) {
-                (Some(k), Some(cb)) => Some(Box::new(move |active, _, cx| {
-                    cb(active.then(|| k.clone()), cx);
+            match (part.key.clone(), on_hover_key.clone(), bridge_state.clone()) {
+                (Some(k), Some(cb), Some(bridge)) => Some(Box::new(move |active, _, cx| {
+                    if active {
+                        let eff = bridge.update(cx, |st, _| {
+                            st.generation = st.generation.wrapping_add(1);
+                            st.leave_task = None;
+                            st.strip_hot = Some(k.clone());
+                            st.legend_hot.clone().or_else(|| st.strip_hot.clone())
+                        });
+                        cb(eff, cx);
+                    } else {
+                        let expected_gen = bridge.update(cx, |st, _| {
+                            st.generation = st.generation.wrapping_add(1);
+                            st.generation
+                        });
+                        let weak_bridge = bridge.downgrade();
+                        let cb_clear = Rc::clone(&cb);
+                        let task = cx.spawn(async move |cx| {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(HOVER_BRIDGE_MS))
+                                .await;
+                            cx.update(|cx| {
+                                if let Some(state) = weak_bridge.upgrade() {
+                                    let next_key = state.update(cx, |st, _| {
+                                        if st.generation == expected_gen {
+                                            st.leave_task = None;
+                                            st.strip_hot = None;
+                                            Some(st.legend_hot.clone())
+                                        } else {
+                                            None
+                                        }
+                                    });
+                                    if let Some(next_key) = next_key {
+                                        cb_clear(next_key, cx);
+                                    }
+                                }
+                            });
+                        });
+                        bridge.update(cx, |st, _| {
+                            if st.generation == expected_gen {
+                                st.leave_task = Some(task);
+                            }
+                        });
+                    }
                 })),
                 _ => None,
             };
@@ -436,9 +531,9 @@ pub(super) fn chapter_head(title: &'static str, palette: &DesktopPalette) -> gpu
         .w_full()
         .flex()
         .flex_col()
-        .gap(space::SM)
+        .gap(space::INLINE)
         .child(
-            apply_scale(div(), scale::TITLE)
+            apply_scale(div(), scale::BODY_SEMIBOLD)
                 .text_color(palette.text_primary)
                 .child(title),
         )
@@ -514,7 +609,7 @@ pub(super) fn fold_toggle_row(
         .flex()
         .items_center()
         .justify_center()
-        .gap(space::XS)
+        .gap(space::TIGHT)
         .on_hover(move |h, w, cx| {
             if *h {
                 PointerFlag::enter(&hover_state, w, cx);
@@ -594,7 +689,7 @@ fn skel_box(
     d
 }
 
-/// 864px 对应几何的切日过渡骨架加载态（对齐 `storybook.html` `.ci-skel-view`）。
+/// 816px 对应几何的切日过渡骨架加载态（对齐 `storybook.html` `.ci-skel-view`）。
 pub(super) fn render_insights_skeleton(
     topic: InsightsTopic,
     started_at: Instant,
@@ -698,7 +793,7 @@ pub(super) fn render_insights_skeleton(
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(space::LG)
+                .gap(space::SECTION)
                 .child(
                     div()
                         .flex()
@@ -739,7 +834,7 @@ pub(super) fn render_insights_skeleton(
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(space::MD)
+                    .gap(space::COMPONENT)
                     .child(skel_box(Some(px(112.0)), px(22.0), false, pulse_t, palette))
                     .child(skel_box(None, px(8.0), true, pulse_t, palette));
                 for _ in 0..5 {
@@ -839,7 +934,7 @@ pub(super) fn render_insights_skeleton(
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(space::MD)
+                    .gap(space::COMPONENT)
                     .child(skel_box(Some(px(120.0)), px(22.0), false, pulse_t, palette))
                     .child(evo),
             );

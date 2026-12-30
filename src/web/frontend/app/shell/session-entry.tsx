@@ -14,6 +14,8 @@ import { useFloatingCaptures } from "../capture/floating-capture-context";
 import { prefetchSessionDetail } from "../data/web-state";
 import type { SessionItem } from "./session-actions";
 import { displaySessionTitle } from "./session-list";
+import { SessionTitleMotion } from "./session-title-motion";
+import { useWorkspaceShell } from "./workspace-shell-context";
 
 const LONG_PRESS_MS = 450;
 const MOVE_TOLERANCE_PX = 10;
@@ -31,6 +33,7 @@ export function SessionEntry({
 	viewTransition,
 	showMoreButton = false,
 	completedUnread = false,
+	renaming = false,
 	menuOpen = false,
 	onToggle,
 	onNavigate,
@@ -47,6 +50,7 @@ export function SessionEntry({
 	viewTransition?: boolean;
 	showMoreButton?: boolean;
 	completedUnread?: boolean;
+	renaming?: boolean;
 	menuOpen?: boolean;
 	onToggle: () => void;
 	onNavigate?: (event: MouseEvent<HTMLAnchorElement>) => void;
@@ -58,6 +62,7 @@ export function SessionEntry({
 	const originRef = useRef<{ x: number; y: number } | null>(null);
 	const suppressClickRef = useRef(false);
 	const floatingCaptures = useFloatingCaptures();
+	const shell = useWorkspaceShell();
 	const canReceiveCaptureDrop = !managing && !preview && !disabled;
 	const canHoverPrefetch = !managing && !preview && !active && !disabled && !inactive;
 	const captureDropActive = canReceiveCaptureDrop && floatingCaptures?.hoveredDropSessionId === session.id;
@@ -152,14 +157,21 @@ export function SessionEntry({
 		}
 	}
 
-	const title = displaySessionTitle(session.title);
-	const showUnreadDot = !managing && !active && !captureDropActive && completedUnread;
+	const optimisticTitle = !preview ? shell?.aiRenameOptimisticTitles.get(session.id) : undefined;
+	const title = displaySessionTitle(optimisticTitle ?? session.title);
+	const showRenaming = !managing && renaming;
+	const reveal = !managing && !preview && !showRenaming ? shell?.aiRenameReveals.get(session.id) : undefined;
+	const handleRevealDone = useCallback(() => {
+		shell?.clearAiRenameReveal(session.id);
+	}, [shell, session.id]);
+	const showUnreadDot = !managing && !active && !captureDropActive && !showRenaming && completedUnread;
 	return (
 		<div
 			ref={rowRef}
 			className="sidebar-session-row"
 			data-menu-open={menuOpen || undefined}
 			data-active={(!managing && active) || undefined}
+			data-ai-renaming={showRenaming || undefined}
 			data-capture-drop-session-id={canReceiveCaptureDrop ? session.id : undefined}
 			data-capture-drop={captureDropActive || undefined}
 			style={{ "--startup-row": Math.min(index + 1, 11) } as CSSProperties}
@@ -174,7 +186,14 @@ export function SessionEntry({
 				<span className="session-check-control">
 					<Check size={12} />
 				</span>
-				<span className="sidebar-selection-text">{title}</span>
+				<span className="sidebar-selection-text">
+					<SessionTitleMotion
+						title={title}
+						renaming={showRenaming}
+						reveal={reveal}
+						onRevealDone={handleRevealDone}
+					/>
+				</span>
 				{captureDropActive && <span className="sidebar-capture-drop-hint">松开插入</span>}
 			</div>
 			{managing ? (
@@ -223,9 +242,10 @@ export function SessionEntry({
 						className={`sidebar-session sidebar-session-hit ${active ? "selected" : ""}`}
 						data-session-id={session.id}
 						aria-current={active ? "page" : undefined}
+						aria-busy={showRenaming || undefined}
 						to={`/s/${session.id}${preview ? "?preview=1" : ""}`}
 						viewTransition={viewTransition}
-						title={title}
+						title={showRenaming ? `${title}（正在生成标题…）` : title}
 						onPointerEnter={(event) => {
 							if (event.pointerType !== "touch") schedulePrefetch();
 						}}
@@ -255,7 +275,9 @@ export function SessionEntry({
 							onNavigate?.(event);
 						}}
 					>
-						<span className="sidebar-session-sr">{showUnreadDot ? `${title}（已完成）` : title}</span>
+						<span className="sidebar-session-sr">
+							{showRenaming ? `${title}（正在生成标题）` : showUnreadDot ? `${title}（已完成）` : title}
+						</span>
 					</Link>
 					{showUnreadDot && <span className="sidebar-session-unread-dot" aria-hidden="true" />}
 					{showMoreButton && !preview && (

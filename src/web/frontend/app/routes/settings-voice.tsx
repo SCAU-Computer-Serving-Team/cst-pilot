@@ -1,19 +1,20 @@
-import { Check, ChevronDown, TriangleAlert } from "lucide-react";
-import {
-	type FocusEvent as ReactFocusEvent,
-	type MouseEvent as ReactMouseEvent,
-	useCallback,
-	useEffect,
-	useLayoutEffect,
-	useRef,
-	useState,
-} from "react";
+import { Check, ChevronDown, Download, TriangleAlert } from "lucide-react";
+import { type FocusEvent as ReactFocusEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { apiJson } from "../data/api";
 import { cachedSetting, patchSetting, updateVoicePackage, voicePackageRevision } from "../data/settings-resource-cache";
-import { focusSettingsStop, SettingsLoadState, SettingsSection, useSettingsFeedback } from "../settings/settings-frame";
+import {
+	focusSettingsStop,
+	SettingsLoadState,
+	SettingsSection,
+	SettingsSwitch,
+	useSettingsFeedback,
+} from "../settings/settings-frame";
 import { SettingsSegment } from "../settings/settings-segment";
 import { useSettingsResource } from "../settings/use-settings-resource";
 import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
+import { scrollRowIntoView } from "../shell/keyboard-navigation";
+import { ModelOptionSelect, type ModelSelectOption } from "../shell/model-option-select";
+import { useSmoothWheel } from "../shell/smooth-wheel";
 import { usePresenceExit } from "../shell/use-presence-exit";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
 import {
@@ -39,54 +40,13 @@ const TRIGGER_MODE_ITEMS = [
 ] as const;
 
 const METER_BARS = [
-	{ id: "m0", height: 5 },
+	{ id: "m0", height: 4 },
 	{ id: "m1", height: 8 },
-	{ id: "m2", height: 11 },
-	{ id: "m3", height: 14 },
-	{ id: "m4", height: 11 },
-	{ id: "m5", height: 8 },
+	{ id: "m2", height: 12 },
+	{ id: "m3", height: 9 },
+	{ id: "m4", height: 6 },
+	{ id: "m5", height: 4 },
 ] as const;
-
-function VoiceSwitch({
-	label,
-	checked,
-	disabled,
-	busy,
-	buttonRef,
-	onFocus,
-	onBlur,
-	onChange,
-}: {
-	label: string;
-	checked: boolean;
-	disabled?: boolean;
-	busy?: boolean;
-	buttonRef?: (node: HTMLButtonElement | null) => void;
-	onFocus?: (event: ReactFocusEvent<HTMLButtonElement>) => void;
-	onBlur?: (event: ReactFocusEvent<HTMLButtonElement>) => void;
-	onChange: (next: boolean, event: ReactMouseEvent<HTMLButtonElement>) => void;
-}) {
-	return (
-		<button
-			ref={buttonRef}
-			type="button"
-			role="switch"
-			aria-label={label}
-			aria-checked={checked}
-			aria-disabled={disabled || busy || undefined}
-			disabled={disabled}
-			className="settings-switch"
-			onFocus={onFocus}
-			onBlur={onBlur}
-			onClick={(event) => {
-				if (disabled || busy) return;
-				onChange(!checked, event);
-			}}
-		>
-			<span className="settings-switch-thumb" aria-hidden="true" />
-		</button>
-	);
-}
 
 export default function VoiceSettings() {
 	const voiceState = useSettingsResource<VoiceSettingsPayload>("/api/settings/voice");
@@ -98,7 +58,6 @@ export default function VoiceSettings() {
 	const [recordingHotkey, setRecordingHotkey] = useState(false);
 	const [devices, setDevices] = useState<BrowserAudioInputDevice[]>([]);
 	const [micMenuOpen, setMicMenuOpen] = useState(false);
-	const [polishMenuOpen, setPolishMenuOpen] = useState(false);
 	const [polishTesting, setPolishTesting] = useState(false);
 	const [polishTestError, setPolishTestError] = useState("");
 	const polishTestRef = useRef<AbortController | null>(null);
@@ -113,7 +72,6 @@ export default function VoiceSettings() {
 		return () => document.removeEventListener("visibilitychange", onVisibility);
 	}, []);
 	const micMenuPresence = usePresenceExit(micMenuOpen ? true : null, 150);
-	const polishMenuPresence = usePresenceExit(polishMenuOpen ? true : null, 150);
 
 	const stackRef = useRef<HTMLDivElement>(null);
 	const controlRefs = useRef<Map<string, HTMLElement>>(new Map());
@@ -124,9 +82,16 @@ export default function VoiceSettings() {
 
 	const hotkeyTriggerRef = useRef<HTMLButtonElement | null>(null);
 	const micMenuRef = useRef<HTMLDivElement>(null);
+	const micListRef = useRef<HTMLDivElement | null>(null);
+	const micOptionRefs = useRef<Map<string, HTMLElement>>(new Map());
 	const micTriggerRef = useRef<HTMLButtonElement | null>(null);
-	const polishMenuRef = useRef<HTMLDivElement>(null);
-	const polishTriggerRef = useRef<HTMLButtonElement | null>(null);
+	const micOpenedFromKbdRef = useRef(false);
+	const [micMenuKbdActive, setMicMenuKbdActive] = useState(false);
+	const [micFocusedKey, setMicFocusedKey] = useState<string | null>(null);
+	const clearMicMenuKbd = useCallback(() => setMicMenuKbdActive(false), []);
+	usePointerMutex(micMenuKbdActive, clearMicMenuKbd);
+	useSmoothWheel(micListRef);
+
 	const monitorRef = useRef<BrowserVoiceCaptureHandle | null>(null);
 	const lastMeterPaintRef = useRef(0);
 
@@ -191,7 +156,6 @@ export default function VoiceSettings() {
 	useEffect(() => {
 		if (controlsDisabled) {
 			setMicMenuOpen(false);
-			setPolishMenuOpen(false);
 			setRecordingHotkey(false);
 		}
 	}, [controlsDisabled]);
@@ -206,7 +170,7 @@ export default function VoiceSettings() {
 			? JSON.stringify(voiceState.data?.settings.polishModel ?? "auto")
 			: null;
 	useLayoutEffect(() => {
-		if (!testScope) setPolishMenuOpen(false);
+		void testScope;
 		resetPolishTest();
 		return () => polishTestRef.current?.abort();
 	}, [testScope, resetPolishTest]);
@@ -356,14 +320,28 @@ export default function VoiceSettings() {
 	}, [controlsDisabled, recordingHotkey, patchVoice]);
 
 	useEffect(() => {
-		if (!micMenuOpen) return;
+		if (!micMenuOpen) {
+			micOpenedFromKbdRef.current = false;
+			setMicMenuKbdActive(false);
+			setMicFocusedKey(null);
+			return;
+		}
+		const openedFromKbd = micOpenedFromKbdRef.current;
 		const focusSelectedOption = () => {
-			const menu = micMenuRef.current?.querySelector<HTMLElement>('[role="listbox"]');
+			const menu = micListRef.current;
 			if (!menu) return;
 			const selected =
 				menu.querySelector<HTMLButtonElement>('button[role="option"][aria-selected="true"]') ??
 				menu.querySelector<HTMLButtonElement>('button[role="option"]');
-			selected?.focus();
+			const key = selected?.dataset.optionKey ?? null;
+			setMicFocusedKey(key);
+			if (openedFromKbd) {
+				setMicMenuKbdActive(true);
+				if (selected) {
+					scrollRowIntoView(menu, selected);
+					selected.focus({ preventScroll: true });
+				}
+			}
 		};
 		const frame = window.requestAnimationFrame(focusSelectedOption);
 		const onPointerDown = (event: PointerEvent) => {
@@ -372,7 +350,8 @@ export default function VoiceSettings() {
 			}
 		};
 		const onKeyDown = (event: KeyboardEvent) => {
-			const menu = micMenuRef.current?.querySelector<HTMLElement>('[role="listbox"]');
+			if (event.isComposing || event.keyCode === 229) return;
+			const menu = micListRef.current;
 			const options = menu ? [...menu.querySelectorAll<HTMLButtonElement>('button[role="option"]')] : [];
 			if (event.key === "Escape") {
 				event.preventDefault();
@@ -380,6 +359,10 @@ export default function VoiceSettings() {
 				setMicMenuOpen(false);
 				setKbdActive(true);
 				focusSettingsStop(micTriggerRef.current);
+				return;
+			}
+			if (event.key === "Tab") {
+				setMicMenuOpen(false);
 				return;
 			}
 			if (!options.length) return;
@@ -392,7 +375,13 @@ export default function VoiceSettings() {
 				else if (event.key === "End") next = options.length - 1;
 				else if (event.key === "ArrowDown") next = curIdx < 0 ? 0 : (curIdx + 1) % options.length;
 				else if (event.key === "ArrowUp") next = curIdx <= 0 ? options.length - 1 : curIdx - 1;
-				options[next]?.focus();
+				const target = options[next];
+				if (target && menu) {
+					setMicMenuKbdActive(true);
+					setMicFocusedKey(target.dataset.optionKey ?? null);
+					scrollRowIntoView(menu, target);
+					target.focus({ preventScroll: true });
+				}
 			}
 		};
 		window.addEventListener("pointerdown", onPointerDown, true);
@@ -404,59 +393,9 @@ export default function VoiceSettings() {
 		};
 	}, [micMenuOpen]);
 
-	useEffect(() => {
-		if (!polishMenuOpen) return;
-		const focusSelectedOption = () => {
-			const menu = polishMenuRef.current?.querySelector<HTMLElement>('[role="listbox"]');
-			if (!menu) return;
-			const selected =
-				menu.querySelector<HTMLButtonElement>('button[role="option"][aria-selected="true"]') ??
-				menu.querySelector<HTMLButtonElement>('button[role="option"]');
-			selected?.focus();
-		};
-		const frame = window.requestAnimationFrame(focusSelectedOption);
-		const onPointerDown = (event: PointerEvent) => {
-			if (polishMenuRef.current && !polishMenuRef.current.contains(event.target as Node)) {
-				setPolishMenuOpen(false);
-			}
-		};
-		const onKeyDown = (event: KeyboardEvent) => {
-			const menu = polishMenuRef.current?.querySelector<HTMLElement>('[role="listbox"]');
-			const options = menu ? [...menu.querySelectorAll<HTMLButtonElement>('button[role="option"]')] : [];
-			if (event.key === "Escape") {
-				event.preventDefault();
-				event.stopPropagation();
-				setPolishMenuOpen(false);
-				setKbdActive(true);
-				focusSettingsStop(polishTriggerRef.current);
-				return;
-			}
-			if (!options.length) return;
-			const curIdx = options.indexOf(document.activeElement as HTMLButtonElement);
-			if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Home" || event.key === "End") {
-				event.preventDefault();
-				event.stopPropagation();
-				let next = curIdx;
-				if (event.key === "Home") next = 0;
-				else if (event.key === "End") next = options.length - 1;
-				else if (event.key === "ArrowDown") next = curIdx < 0 ? 0 : (curIdx + 1) % options.length;
-				else if (event.key === "ArrowUp") next = curIdx <= 0 ? options.length - 1 : curIdx - 1;
-				options[next]?.focus();
-			}
-		};
-		window.addEventListener("pointerdown", onPointerDown, true);
-		window.addEventListener("keydown", onKeyDown, true);
-		return () => {
-			window.cancelAnimationFrame(frame);
-			window.removeEventListener("pointerdown", onPointerDown, true);
-			window.removeEventListener("keydown", onKeyDown, true);
-		};
-	}, [polishMenuOpen]);
-
 	const runPolishTest = useCallback(
 		async (modelPref: VoicePolishModel) => {
 			if (polishTestRef.current || controlsDisabled || !aiPolishEnabled) return;
-			setPolishMenuOpen(false);
 			setMicMenuOpen(false);
 			setPolishTesting(true);
 			setPolishTestError("");
@@ -524,7 +463,7 @@ export default function VoiceSettings() {
 	const pkgState = pkg.state;
 	const isCustomHotkey = settings.hotkey.trim().toLowerCase() !== "ralt";
 
-	let statusDesc = "未安装 · 约 140 MB";
+	let statusDesc = "约 140 MB";
 	let isErrorState = false;
 	let progressRatio: number | null = null;
 	if (pkgState === "checking") {
@@ -546,14 +485,15 @@ export default function VoiceSettings() {
 			isErrorState = true;
 			statusDesc = pkg.message.trim();
 		} else {
-			const ver = pkg.installedVersion || "已安装";
-			const sizePart = pkg.installedBytes ? ` · ${Math.round(pkg.installedBytes / 1_048_576)} MB` : "";
+			const ver = pkg.installedVersion || "";
+			const sizePart = pkg.installedBytes ? `${Math.round(pkg.installedBytes / 1_048_576)} MB` : "";
+			const metaParts = [ver, sizePart].filter(Boolean).join(" · ");
 			const updPart = pkg.updateAvailable
 				? pkg.availableVersion
-					? ` · 发现新版本 ${pkg.availableVersion}`
-					: " · 发现新版本"
+					? `发现新版本 ${pkg.availableVersion}`
+					: "发现新版本"
 				: "";
-			statusDesc = `已安装 ${ver}${sizePart}${updPart}`;
+			statusDesc = [metaParts, updPart].filter(Boolean).join(" · ");
 		}
 	} else if (pkgState === "error") {
 		isErrorState = true;
@@ -622,11 +562,19 @@ export default function VoiceSettings() {
 						<div className="settings-row-copy">
 							<span className="settings-voice-pkg-title">
 								<span className="settings-voice-dot" data-state={pkgState} aria-hidden="true" />
-								<span>离线语音输入包</span>
+								<span>
+									{pkgState === "ready"
+										? "已安装并就绪"
+										: pkgState === "uninstalled" || pkgState === "error"
+											? "尚未安装语音输入包"
+											: "离线语音输入包"}
+								</span>
 							</span>
-							<span className={`settings-description${isErrorState ? " settings-description--warn" : ""}`}>
-								{statusDesc}
-							</span>
+							{statusDesc && (
+								<span className={`settings-description${isErrorState ? " settings-description--warn" : ""}`}>
+									{statusDesc}
+								</span>
+							)}
 							{progressRatio !== null && (
 								<div className="settings-voice-progress" aria-hidden="true">
 									<div
@@ -649,7 +597,8 @@ export default function VoiceSettings() {
 										void runPackageAction("/api/voice/package/install", "POST");
 									}}
 								>
-									{pkgState === "error" ? "重试下载" : "下载语音包"}
+									<Download size={16} aria-hidden="true" />
+									{pkgState === "error" ? "重试下载" : "下载并安装"}
 								</button>
 							)}
 							{(pkgState === "checking" || pkgState === "verifying") && (
@@ -689,7 +638,7 @@ export default function VoiceSettings() {
 										className={
 											pkg.updateAvailable
 												? "tier-1-btn-primary settings-voice-primary-btn"
-												: "settings-btn-subtle"
+												: "tier-1-btn-outline"
 										}
 										disabled={pkgBusy}
 										{...controlFocusProps("voice-pkg-primary")}
@@ -715,7 +664,7 @@ export default function VoiceSettings() {
 									<button
 										ref={registerControl("voice-pkg-remove")}
 										type="button"
-										className={`settings-btn-subtle${removeArmed ? " settings-voice-remove-armed" : ""}`}
+										className={`settings-inline-action settings-inline-action--danger settings-voice-remove-btn${removeArmed ? " is-armed" : ""}`}
 										disabled={pkgBusy}
 										{...controlFocusProps("voice-pkg-remove")}
 										onClick={(event) => {
@@ -739,16 +688,13 @@ export default function VoiceSettings() {
 				</div>
 			</SettingsSection>
 
-			<SettingsSection title="使用方式">
-				{!installed && (
-					<p className="settings-description settings-voice-hint">安装离线语音输入包后即可配置以下选项</p>
-				)}
+			<SettingsSection title="使用方式" summary={!installed ? "安装语音包后可启用" : undefined}>
 				<div className="settings-flat-list" data-disabled-section={!installed || undefined}>
 					<div className="settings-flat-row">
 						<div className="settings-row-copy">
 							<span>启用语音输入</span>
 						</div>
-						<VoiceSwitch
+						<SettingsSwitch
 							label="启用语音输入"
 							checked={settings.enabled}
 							disabled={!installed || Boolean(configError)}
@@ -767,7 +713,7 @@ export default function VoiceSettings() {
 							<span>麦克风</span>
 							{monitorError && (
 								<span className="settings-description settings-description--warn">
-									<TriangleAlert size={12} aria-hidden="true" />
+									<TriangleAlert size={14} aria-hidden="true" />
 									<span>{monitorError}</span>
 									{currentMicId && (
 										<button
@@ -785,17 +731,23 @@ export default function VoiceSettings() {
 							)}
 						</div>
 						<div className="settings-voice-mic-control">
-							<div className="settings-voice-meter" aria-hidden="true">
-								{METER_BARS.map((bar, idx) => (
-									<span
-										key={bar.id}
-										className="settings-voice-meter-bar"
-										data-active={idx < activeBars || undefined}
-										style={{ height: `${bar.height}px` }}
-									/>
-								))}
-							</div>
-							<div className="settings-format-dropdown" ref={micMenuRef}>
+							{installed && (
+								<div className="settings-voice-meter" aria-hidden="true">
+									{METER_BARS.map((bar, idx) => (
+										<span
+											key={bar.id}
+											className="settings-voice-meter-bar"
+											data-active={idx < activeBars || undefined}
+											style={{ height: `${bar.height}px` }}
+										/>
+									))}
+								</div>
+							)}
+							<div
+								className="settings-format-dropdown"
+								ref={micMenuRef}
+								data-open={micMenuOpen || micMenuPresence.mounted ? "true" : undefined}
+							>
 								<button
 									ref={registerControl("voice-mic", (node) => {
 										micTriggerRef.current = node;
@@ -810,6 +762,9 @@ export default function VoiceSettings() {
 									onKeyDown={(event) => {
 										if (event.altKey && event.key === "ArrowDown" && installed && !micMenuOpen) {
 											event.preventDefault();
+											micOpenedFromKbdRef.current = true;
+											setMicMenuKbdActive(true);
+											setMicFocusedKey(currentMicId || "__default__");
 											void refreshDevices();
 											setMicMenuOpen(true);
 										}
@@ -817,28 +772,44 @@ export default function VoiceSettings() {
 									onClick={(event) => {
 										syncClickPointerState(event.detail);
 										if (!installed) return;
-										setPolishMenuOpen(false);
-										if (!micMenuOpen) void refreshDevices();
-										setMicMenuOpen(!micMenuOpen);
+										const opening = !micMenuOpen;
+										if (opening) {
+											const fromKbd = event.detail === 0;
+											micOpenedFromKbdRef.current = fromKbd;
+											setMicMenuKbdActive(fromKbd);
+											setMicFocusedKey(fromKbd ? currentMicId || "__default__" : null);
+											void refreshDevices();
+										}
+										setMicMenuOpen(opening);
 									}}
 								>
 									<span className="settings-voice-mic-label">{currentMicLabel}</span>
-									<ChevronDown size={12} aria-hidden="true" />
+									<ChevronDown size={14} aria-hidden="true" />
 								</button>
 								{micMenuPresence.mounted && (
 									<div
-										className="settings-format-menu settings-voice-mic-menu"
+										className="tier-2-glass settings-format-menu settings-voice-mic-menu"
 										role="listbox"
 										aria-label="选择麦克风"
 										data-state={micMenuPresence.state}
-										ref={micMenuPresence.surfaceRef}
+										data-kbd-active={micMenuKbdActive && micFocusedKey !== null ? "true" : undefined}
+										ref={(node) => {
+											micMenuPresence.surfaceRef(node);
+											micListRef.current = node;
+										}}
 									>
 										<button
+											ref={(node) => {
+												if (node) micOptionRefs.current.set("__default__", node);
+												else micOptionRefs.current.delete("__default__");
+											}}
 											type="button"
 											role="option"
+											data-option-key="__default__"
 											disabled={controlsDisabled || !micMenuOpen}
 											className="settings-format-option"
 											aria-selected={!currentMicId}
+											onFocus={() => setMicFocusedKey("__default__")}
 											onClick={() => {
 												setMicMenuOpen(false);
 												focusSettingsStop(micTriggerRef.current);
@@ -849,7 +820,7 @@ export default function VoiceSettings() {
 										>
 											<span>系统默认麦克风</span>
 											<span className="settings-voice-check-slot" aria-hidden="true">
-												{!currentMicId && <Check size={13} />}
+												{!currentMicId && <Check size={14} />}
 											</span>
 										</button>
 										{devices.map((dev) => {
@@ -857,11 +828,17 @@ export default function VoiceSettings() {
 											return (
 												<button
 													key={dev.id}
+													ref={(node) => {
+														if (node) micOptionRefs.current.set(dev.id, node);
+														else micOptionRefs.current.delete(dev.id);
+													}}
 													type="button"
 													role="option"
+													data-option-key={dev.id}
 													disabled={controlsDisabled || !micMenuOpen}
 													className="settings-format-option"
 													aria-selected={selected}
+													onFocus={() => setMicFocusedKey(dev.id)}
 													onClick={() => {
 														setMicMenuOpen(false);
 														focusSettingsStop(micTriggerRef.current);
@@ -872,11 +849,43 @@ export default function VoiceSettings() {
 												>
 													<span className="settings-voice-mic-label">{dev.name}</span>
 													<span className="settings-voice-check-slot" aria-hidden="true">
-														{selected && <Check size={13} />}
+														{selected && <Check size={14} />}
 													</span>
 												</button>
 											);
 										})}
+										<div className="settings-voice-menu-divider" aria-hidden="true" />
+										<button
+											ref={(node) => {
+												if (node) micOptionRefs.current.set("__refresh__", node);
+												else micOptionRefs.current.delete("__refresh__");
+											}}
+											type="button"
+											role="option"
+											aria-selected={false}
+											data-option-key="__refresh__"
+											disabled={controlsDisabled || !micMenuOpen}
+											className="settings-format-option"
+											onFocus={() => setMicFocusedKey("__refresh__")}
+											onClick={() => {
+												setMicMenuOpen(false);
+												focusSettingsStop(micTriggerRef.current);
+												void refreshDevices();
+												feedback("已刷新麦克风列表");
+											}}
+										>
+											<span>刷新设备列表</span>
+											<span className="settings-voice-check-slot" aria-hidden="true" />
+										</button>
+										<KbdFocusOverlay
+											containerRef={micListRef}
+											itemRefs={micOptionRefs}
+											targetId={micMenuOpen && micMenuKbdActive ? micFocusedKey : null}
+											style={kbdStyle}
+											railPlacement="inside"
+											insetX={2}
+											bracketOutset={0}
+										/>
 									</div>
 								)}
 							</div>
@@ -906,7 +915,21 @@ export default function VoiceSettings() {
 							>
 								{recordingHotkey ? "按下快捷键…（Esc 取消）" : formatVoiceHotkeyLabel(settings.hotkey)}
 							</button>
-							{isCustomHotkey && (
+							<button
+								ref={registerControl("voice-hotkey-change")}
+								type="button"
+								className={`settings-link-btn${recordingHotkey ? " settings-inline-action--accent" : ""}`}
+								disabled={controlsDisabled}
+								{...controlFocusProps("voice-hotkey-change")}
+								onClick={(event) => {
+									syncClickPointerState(event.detail);
+									if (!installed) return;
+									setRecordingHotkey((prev) => !prev);
+								}}
+							>
+								{recordingHotkey ? "取消" : "更改"}
+							</button>
+							{isCustomHotkey && !recordingHotkey && (
 								<button
 									ref={registerControl("voice-hotkey-reset")}
 									type="button"
@@ -948,7 +971,7 @@ export default function VoiceSettings() {
 						<div className="settings-row-copy">
 							<span>AI 智能整理</span>
 						</div>
-						<VoiceSwitch
+						<SettingsSwitch
 							label="AI 智能整理"
 							checked={aiPolish}
 							disabled={!installed || Boolean(configError)}
@@ -958,7 +981,6 @@ export default function VoiceSettings() {
 							onChange={(next, event) => {
 								syncClickPointerState(event.detail);
 								if (!next) {
-									setPolishMenuOpen(false);
 									resetPolishTest();
 								}
 								void patchVoice({ aiPolish: next }, "已自动保存");
@@ -975,136 +997,53 @@ export default function VoiceSettings() {
 								<span>整理模型</span>
 							</div>
 							<div className="settings-voice-polish-control">
-								<div className="settings-format-dropdown" ref={polishMenuRef}>
-									<button
-										ref={registerControl("voice-polish-model", (node) => {
-											polishTriggerRef.current = node;
-										})}
-										type="button"
-										className="settings-format-trigger settings-voice-polish-trigger"
-										aria-haspopup="listbox"
-										aria-expanded={polishMenuOpen}
-										aria-label={`整理模型：${currentPolishAria}`}
-										disabled={polishModelDisabled}
-										{...controlFocusProps("voice-polish-model")}
-										onKeyDown={(event) => {
-											if (
-												event.altKey &&
-												event.key === "ArrowDown" &&
-												!polishModelDisabled &&
-												!polishMenuOpen
-											) {
-												event.preventDefault();
-												setMicMenuOpen(false);
-												setPolishMenuOpen(true);
-											}
-										}}
-										onClick={(event) => {
-											syncClickPointerState(event.detail);
-											if (polishModelDisabled) return;
-											setMicMenuOpen(false);
-											setPolishMenuOpen((prev) => !prev);
-										}}
-									>
-										<span className="settings-voice-polish-name">{currentPolishParts.name}</span>
-										<span className="settings-voice-polish-meta">
-											{currentPolishParts.provider && (
-												<span className="settings-voice-polish-provider">
-													{currentPolishParts.provider}
-												</span>
-											)}
-											<span className="settings-voice-check-slot" aria-hidden="true">
-												<ChevronDown size={12} />
-											</span>
-										</span>
-									</button>
-									{polishMenuPresence.mounted && (
-										<div
-											className="settings-format-menu settings-voice-polish-menu"
-											role="listbox"
-											aria-label="选择整理模型"
-											data-state={polishMenuPresence.state}
-											ref={polishMenuPresence.surfaceRef}
-										>
-											<button
-												type="button"
-												role="option"
-												disabled={polishModelDisabled || !polishMenuOpen}
-												className="settings-format-option settings-voice-polish-option"
-												aria-selected={polishSetting === "auto"}
-												onClick={() => {
-													setPolishMenuOpen(false);
-													focusSettingsStop(polishTriggerRef.current);
-													if (polishSetting !== "auto") {
-														resetPolishTest();
-														void patchVoice({ polishModel: "auto" }, "已自动保存");
-													}
-												}}
-											>
-												<span className="settings-voice-polish-name">{autoPolishName}</span>
-												<span className="settings-voice-polish-meta">
-													{autoPolishProvider && (
-														<span className="settings-voice-polish-provider">{autoPolishProvider}</span>
-													)}
-													<span className="settings-voice-check-slot" aria-hidden="true">
-														{polishSetting === "auto" && <Check size={13} />}
-													</span>
-												</span>
-											</button>
-											{polishModels.length === 0 ? (
-												<div className="settings-description" style={{ padding: "6px 7px" }}>
-													暂未配置可用模型提供商
-												</div>
-											) : (
-												<>
-													<div className="settings-voice-menu-divider" aria-hidden="true" />
-													{polishModels.map((opt) => {
-														const selected =
-															polishSetting !== "auto" &&
-															polishSetting.provider === opt.provider &&
-															polishSetting.modelId === opt.modelId;
-														return (
-															<button
-																key={`${opt.provider}/${opt.modelId}`}
-																type="button"
-																role="option"
-																disabled={polishModelDisabled || !polishMenuOpen}
-																className="settings-format-option settings-voice-polish-option"
-																aria-selected={selected}
-																onClick={() => {
-																	setPolishMenuOpen(false);
-																	focusSettingsStop(polishTriggerRef.current);
-																	if (!selected) {
-																		resetPolishTest();
-																		void patchVoice(
-																			{
-																				polishModel: {
-																					provider: opt.provider,
-																					modelId: opt.modelId,
-																				},
-																			},
-																			"已自动保存",
-																		);
-																	}
-																}}
-															>
-																<span className="settings-voice-polish-name">{opt.name}</span>
-																<span className="settings-voice-polish-meta">
-																	<span className="settings-voice-polish-provider">
-																		{opt.providerName}
-																	</span>
-																	<span className="settings-voice-check-slot" aria-hidden="true">
-																		{selected && <Check size={13} />}
-																	</span>
-																</span>
-															</button>
-														);
-													})}
-												</>
-											)}
-										</div>
+								<ModelOptionSelect
+									selectedKey={
+										polishSetting === "auto" ? "auto" : `${polishSetting.provider}/${polishSetting.modelId}`
+									}
+									topOption={{
+										key: "auto",
+										name: autoPolishName,
+										meta: autoPolishProvider || undefined,
+									}}
+									options={polishModels.map(
+										(opt): ModelSelectOption => ({
+											key: `${opt.provider}/${opt.modelId}`,
+											name: opt.name,
+											meta: opt.providerName,
+										}),
 									)}
-								</div>
+									triggerPrimary={currentPolishParts.name}
+									triggerMeta={currentPolishParts.provider || undefined}
+									ariaLabel={`整理模型：${currentPolishAria}`}
+									menuAriaLabel="选择整理模型"
+									disabled={polishModelDisabled}
+									emptyLabel="暂未配置可用模型提供商"
+									menuWidth={320}
+									triggerClassName="settings-voice-polish-trigger"
+									triggerRef={registerControl("voice-polish-model")}
+									triggerProps={controlFocusProps("voice-polish-model")}
+									onMenuOpenChange={(opening) => {
+										if (opening) setMicMenuOpen(false);
+									}}
+									onSelect={(key) => {
+										if (key === "auto") {
+											if (polishSetting !== "auto") {
+												resetPolishTest();
+												void patchVoice({ polishModel: "auto" }, "已自动保存");
+											}
+											return;
+										}
+										const opt = polishModels.find((m) => `${m.provider}/${m.modelId}` === key);
+										if (opt) {
+											resetPolishTest();
+											void patchVoice(
+												{ polishModel: { provider: opt.provider, modelId: opt.modelId } },
+												"已自动保存",
+											);
+										}
+									}}
+								/>
 								<button
 									ref={registerControl("voice-polish-test")}
 									type="button"
@@ -1128,7 +1067,7 @@ export default function VoiceSettings() {
 			<KbdFocusOverlay
 				containerRef={stackRef}
 				itemRefs={controlRefs}
-				targetId={kbdActive && !micMenuOpen && !polishMenuOpen ? focusedControlId : null}
+				targetId={kbdActive && !micMenuOpen ? focusedControlId : null}
 				style={kbdStyle}
 				railPlacement="outside"
 			/>

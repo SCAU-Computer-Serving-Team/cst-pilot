@@ -1,5 +1,6 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
+use std::time::Instant;
 
 use cst_client::{ContentSearchMatchDto, SessionSummary, TitleSearchMatchDto};
 use cst_search::{MatchSpan, match_query};
@@ -20,7 +21,8 @@ use crate::shell::search_state::SidebarSearchState;
 use crate::theme::motion::{DesktopTooltipExt as _, IconPressExt as _};
 use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
 use crate::theme::{
-    DesktopPalette, apply_scale, cjk_inline_label, height, layout, motion, radius, scale, space,
+    DesktopPalette, apply_scale, cjk_inline_label, height, icon, layout, motion, radius, scale,
+    space,
 };
 
 #[doc(hidden)]
@@ -164,6 +166,8 @@ pub fn render_sidebar(
     active_session_id: Option<&str>,
     sessions: &[SessionSummary],
     unread_completed_ids: &BTreeSet<String>,
+    ai_rename_in_flight: &HashMap<String, Instant>,
+    ai_rename_reveals: &HashMap<String, (String, Instant)>,
     context_menu_session_id: Option<&str>,
     window: &mut Window,
     cx: &mut App,
@@ -204,13 +208,13 @@ pub fn render_sidebar(
         .track_scroll(&recent_scroll_handle)
         .flex()
         .flex_col()
-        .gap(space::TIGHT);
+        .gap(space::DETAIL);
 
     if recent.is_empty() {
         recent_list = recent_list.child(
             apply_scale(div(), scale::BODY)
-                .px(space::MD)
-                .py(space::MD)
+                .px(space::COMPONENT)
+                .py(space::COMPONENT)
                 .text_color(palette.text_muted)
                 .child(if has_search_query {
                     "无匹配会话"
@@ -286,7 +290,7 @@ pub fn render_sidebar(
                     "sidebar-recent",
                     &sid,
                     &flip_scope,
-                    (row_height + space::TIGHT) * index as f32,
+                    (row_height + space::DETAIL) * index as f32,
                     window,
                     cx,
                 )),
@@ -317,7 +321,7 @@ pub fn render_sidebar(
                 .top(flip_y)
                 .group(row_group.clone())
                 .h(row_height)
-                .px(space::MD)
+                .px(space::COMPONENT)
                 .rounded(radius::CONTROL)
                 .bg(if is_drop_target {
                     palette.accent_subtle
@@ -458,34 +462,64 @@ pub fn render_sidebar(
             } else {
                 row_hover_t
             };
-            row = row
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(cjk_inline_label(title_text)),
+            let title_slot = if let Some(&started_at) = ai_rename_in_flight.get(&sid) {
+                div().flex_1().min_w_0().child(
+                    crate::workbench::turn_segments::render_running_light_label_with_scale(
+                        title_text.as_ref(),
+                        !reduce_motion,
+                        started_at,
+                        palette.text_secondary,
+                        palette.text_primary,
+                        row_scale,
+                        window,
+                        cx,
+                    ),
                 )
+            } else if let Some((reveal_title, started_at)) = ai_rename_reveals.get(&sid) {
+                div().flex_1().min_w_0().child(
+                    crate::workbench::turn_segments::render_streaming_title_label(
+                        reveal_title,
+                        !reduce_motion,
+                        *started_at,
+                        animated_row_fg,
+                        row_scale,
+                        window,
+                        cx,
+                    ),
+                )
+            } else {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(cjk_inline_label(title_text))
+            };
+            row = row
+                .child(title_slot)
                 .children(is_drop_target.then(|| {
-                    div()
+                    apply_scale(div(), scale::CAPTION_MEDIUM)
                         .flex_shrink_0()
-                        .pl(px(6.0))
-                        .text_size(px(11.0))
-                        .line_height(px(14.0))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .ml(space::DETAIL)
+                        .h(height::INLINE)
+                        .px(space::DETAIL)
+                        .rounded(radius::CONTROL)
+                        .bg(palette.accent_subtle)
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .text_color(palette.accent_ink)
                         .child("松开插入")
                 }))
-                .child(
+                .children((!batch_mode).then(|| {
                     div()
                         .id(menu_btn_id.clone())
                         .test_support()
                         .a11y_button(menu_btn_id, menu_btn_label)
                         .track_focus(focus.read(cx))
                         .relative()
-                        .ml(space::SM)
-                        .w(px(20.0))
-                        .h(px(20.0))
+                        .ml(space::INLINE)
+                        .w(height::INLINE)
+                        .h(height::INLINE)
                         .rounded(radius::CONTROL)
                         .flex()
                         .items_center()
@@ -520,11 +554,11 @@ pub fn render_sidebar(
                                 .opacity(trailing_reveal_t)
                                 .child(
                                     Icon::new(IconName::Ellipsis)
-                                        .size(px(14.0))
+                                        .size(icon::SM)
                                         .text_color(palette.text_muted),
                                 ),
-                        ),
-                );
+                        )
+                }));
 
             recent_list = recent_list.child(row);
         }
@@ -545,8 +579,8 @@ pub fn render_sidebar(
             .id("sidebar-search-clear-btn")
             .test_support()
             .a11y_button("sidebar-search-clear-btn", "清空搜索")
-            .w(px(20.0))
-            .h(px(20.0))
+            .w(height::INLINE)
+            .h(height::INLINE)
             .rounded(radius::CONTROL)
             .flex()
             .items_center()
@@ -559,7 +593,7 @@ pub fn render_sidebar(
             })
             .child(
                 Icon::new(IconName::X)
-                    .size(px(13.0))
+                    .size(icon::SM)
                     .text_color(palette.text_muted),
             )
     });
@@ -570,7 +604,8 @@ pub fn render_sidebar(
         .id("sidebar-search-box")
         .test_support()
         .h(row_height)
-        .px(space::MD)
+        .pl(space::COMPONENT)
+        .pr(space::TIGHT)
         .rounded(radius::CONTROL)
         .border_1()
         .border_color(if has_search_query {
@@ -586,7 +621,7 @@ pub fn render_sidebar(
         .flex_shrink_0()
         .flex()
         .items_center()
-        .gap(space::SM)
+        .gap(space::INLINE)
         .capture_action(move |_: &gpui_kit::component::input::MoveUp, window, cx| {
             if crate::shell::input_nav::handle_input_vertical_boundary(
                 &search_up_ent,
@@ -664,8 +699,8 @@ pub fn render_sidebar(
         .w(layout::SIDEBAR_WIDTH)
         .h_full()
         .flex_shrink_0()
-        .px(space::LG)
-        .pb(space::MD)
+        .px(space::SECTION)
+        .pb(space::COMPONENT)
         .bg(palette.bg_shell)
         .flex()
         .flex_col()
@@ -678,12 +713,12 @@ pub fn render_sidebar(
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 // 1. Header `b50Q7Y` (`40px`, draggable title + collapse & new-session buttons)
                 .child(
                     div()
                         .h(layout::TOPBAR_HEIGHT)
-                        .pl(space::SM)
+                        .pl(space::INLINE)
                         .flex_shrink_0()
                         .flex()
                         .items_center()
@@ -706,7 +741,7 @@ pub fn render_sidebar(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(space::TIGHT)
+                                .gap(space::DETAIL)
                                 .child({
                                     let (pressed, press_state) = motion::icon_press_state(
                                         "sidebar-collapse-btn",
@@ -751,8 +786,8 @@ pub fn render_sidebar(
                                         )
                                         .track_focus(collapse_btn_focus)
                                         .tab_index(0)
-                                        .w(height::CONTROL)
-                                        .h(height::CONTROL)
+                                        .w(height::COMPACT)
+                                        .h(height::COMPACT)
                                         .rounded(radius::CONTROL)
                                         .bg(bg)
                                         .flex()
@@ -773,7 +808,7 @@ pub fn render_sidebar(
                                             "sidebar-collapse-btn",
                                             pressed,
                                             Icon::new(IconName::PanelLeft)
-                                                .size(px(18.0))
+                                                .size(px(16.0))
                                                 .text_color(motion::lerp_hsla(
                                                     palette.text_secondary,
                                                     palette.text_primary,
@@ -827,8 +862,8 @@ pub fn render_sidebar(
                                         )
                                         .track_focus(new_btn_focus)
                                         .tab_index(0)
-                                        .w(height::CONTROL)
-                                        .h(height::CONTROL)
+                                        .w(height::COMPACT)
+                                        .h(height::COMPACT)
                                         .rounded(radius::CONTROL)
                                         .bg(bg)
                                         .flex()
@@ -849,7 +884,7 @@ pub fn render_sidebar(
                                             "sidebar-new-session-btn",
                                             pressed,
                                             Icon::new(IconName::SquarePen)
-                                                .size(px(18.0))
+                                                .size(px(16.0))
                                                 .text_color(motion::lerp_hsla(
                                                     palette.text_secondary,
                                                     palette.text_primary,
@@ -869,7 +904,7 @@ pub fn render_sidebar(
                         .w_full()
                         .flex()
                         .flex_col()
-                        .gap(space::LG)
+                        .gap(space::SECTION)
                         // 2a. Search box `oq4G4` (`36px`)
                         .child(search_box);
                     if let Some(search_body) = search_results_body {
@@ -882,7 +917,7 @@ pub fn render_sidebar(
                                     .flex_shrink_0()
                                     .flex()
                                     .flex_col()
-                                    .gap(space::TIGHT)
+                                    .gap(space::DETAIL)
                                     .child(sidebar_nav_item(
                                         "sidebar-dashboard-btn",
                                         IconName::LayoutDashboard,
@@ -910,11 +945,11 @@ pub fn render_sidebar(
                                     .min_w_0()
                                     .flex()
                                     .flex_col()
-                                    .gap(space::SM)
+                                    .gap(space::INLINE)
                                     .child(
                                         div()
                                             .h(height::COMPACT)
-                                            .px(space::MD)
+                                            .px(space::COMPONENT)
                                             .flex_shrink_0()
                                             .flex()
                                             .items_center()
@@ -934,7 +969,7 @@ pub fn render_sidebar(
                                                     div()
                                                         .flex()
                                                         .items_center()
-                                                        .gap(space::SM)
+                                                        .gap(space::INLINE)
                                                         .child(
                                                             apply_scale(div(), scale::BODY)
                                                                 .id("sidebar-batch-select-all-btn")
@@ -972,7 +1007,7 @@ pub fn render_sidebar(
         )
         // 3. Bottom account + settings menu trigger bar `fMdf9`
         .child(
-            div().pt(space::SM).flex_shrink_0().child(
+            div().pt(space::INLINE).flex_shrink_0().child(
                 div()
                     .h(row_height)
                     .pr(space::MICRO)
@@ -980,7 +1015,7 @@ pub fn render_sidebar(
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(space::XS)
+                    .gap(space::TIGHT)
                     .child(
                         apply_scale(div(), scale::BODY_MEDIUM)
                             .id("sidebar-account-btn")
@@ -991,11 +1026,11 @@ pub fn render_sidebar(
                             .flex_1()
                             .min_w_0()
                             .h(row_height)
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .flex()
                             .items_center()
-                            .gap(space::MD)
+                            .gap(space::COMPONENT)
                             .hover(|s| s.bg(palette.bg_item_hover))
                             .on_click(move |_, w, cx| (on_acc)(w, cx))
                             .child(
@@ -1110,13 +1145,13 @@ pub fn render_sidebar_exiting(
         .overflow_hidden()
         .flex()
         .flex_col()
-        .gap(space::TIGHT);
+        .gap(space::DETAIL);
 
     if recent.is_empty() {
         recent_list = recent_list.child(
             apply_scale(div(), scale::BODY)
-                .px(space::MD)
-                .py(space::MD)
+                .px(space::COMPONENT)
+                .py(space::COMPONENT)
                 .text_color(palette.text_muted)
                 .child(if has_search_query {
                     "无匹配会话"
@@ -1153,13 +1188,17 @@ pub fn render_sidebar_exiting(
 
             let mut row = apply_scale(div(), row_scale)
                 .h(row_height)
-                .px(space::MD)
+                .px(space::COMPONENT)
                 .rounded(radius::CONTROL)
                 .bg(row_bg)
                 .text_color(row_text_color)
                 .flex()
                 .items_center()
-                .gap(if batch_mode { space::MD } else { space::SM });
+                .gap(if batch_mode {
+                    space::COMPONENT
+                } else {
+                    space::INLINE
+                });
             if batch_mode {
                 row = row.child(
                     div()
@@ -1183,7 +1222,7 @@ pub fn render_sidebar_exiting(
                         .flex_shrink_0()
                         .children(is_checked.then(|| {
                             Icon::new(IconName::Check)
-                                .size(px(11.0))
+                                .size(icon::XS)
                                 .text_color(palette.text_on_accent)
                         })),
                 );
@@ -1199,8 +1238,8 @@ pub fn render_sidebar_exiting(
                 )
                 .children(is_unread.then(|| {
                     div()
-                        .w(px(20.0))
-                        .h(px(20.0))
+                        .w(height::INLINE)
+                        .h(height::INLINE)
                         .flex()
                         .items_center()
                         .justify_center()
@@ -1227,7 +1266,7 @@ pub fn render_sidebar_exiting(
             },
         )
         .h(row_height)
-        .px(space::MD)
+        .px(space::COMPONENT)
         .rounded(radius::CONTROL)
         .bg(if active {
             palette.bg_item_active
@@ -1237,7 +1276,7 @@ pub fn render_sidebar_exiting(
         .text_color(palette.text_primary)
         .flex()
         .items_center()
-        .gap(space::MD)
+        .gap(space::COMPONENT)
         .child(
             Icon::new(icon)
                 .size(px(18.0))
@@ -1250,8 +1289,8 @@ pub fn render_sidebar_exiting(
         .w(layout::SIDEBAR_WIDTH)
         .h_full()
         .flex_shrink_0()
-        .px(space::LG)
-        .pb(space::MD)
+        .px(space::SECTION)
+        .pb(space::COMPONENT)
         .bg(palette.bg_shell)
         .flex()
         .flex_col()
@@ -1263,11 +1302,11 @@ pub fn render_sidebar_exiting(
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     div()
                         .h(layout::TOPBAR_HEIGHT)
-                        .pl(space::SM)
+                        .pl(space::INLINE)
                         .flex_shrink_0()
                         .flex()
                         .items_center()
@@ -1281,30 +1320,30 @@ pub fn render_sidebar_exiting(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(space::TIGHT)
+                                .gap(space::DETAIL)
                                 .child(
                                     div()
-                                        .w(height::CONTROL)
-                                        .h(height::CONTROL)
+                                        .w(height::COMPACT)
+                                        .h(height::COMPACT)
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .child(
                                             Icon::new(IconName::PanelLeft)
-                                                .size(px(18.0))
+                                                .size(px(16.0))
                                                 .text_color(palette.text_secondary),
                                         ),
                                 )
                                 .child(
                                     div()
-                                        .w(height::CONTROL)
-                                        .h(height::CONTROL)
+                                        .w(height::COMPACT)
+                                        .h(height::COMPACT)
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .child(
                                             Icon::new(IconName::SquarePen)
-                                                .size(px(18.0))
+                                                .size(px(16.0))
                                                 .text_color(palette.text_secondary),
                                         ),
                                 ),
@@ -1317,18 +1356,18 @@ pub fn render_sidebar_exiting(
                         .w_full()
                         .flex()
                         .flex_col()
-                        .gap(space::LG)
+                        .gap(space::SECTION)
                         .child(
                             div()
                                 .h(row_height)
-                                .px(space::MD)
+                                .px(space::COMPONENT)
                                 .rounded(radius::CONTROL)
                                 .border_1()
                                 .border_color(palette.border_hairline)
                                 .flex_shrink_0()
                                 .flex()
                                 .items_center()
-                                .gap(space::SM)
+                                .gap(space::INLINE)
                                 .child(
                                     Icon::new(IconName::Search)
                                         .size(px(18.0))
@@ -1356,7 +1395,7 @@ pub fn render_sidebar_exiting(
                                 .flex_shrink_0()
                                 .flex()
                                 .flex_col()
-                                .gap(space::TIGHT)
+                                .gap(space::DETAIL)
                                 .child(nav_row(
                                     IconName::LayoutDashboard,
                                     "上下文洞察",
@@ -1375,11 +1414,11 @@ pub fn render_sidebar_exiting(
                                 .min_w_0()
                                 .flex()
                                 .flex_col()
-                                .gap(space::SM)
+                                .gap(space::INLINE)
                                 .child(
                                     div()
                                         .h(height::COMPACT)
-                                        .px(space::MD)
+                                        .px(space::COMPONENT)
                                         .flex_shrink_0()
                                         .flex()
                                         .items_center()
@@ -1394,7 +1433,7 @@ pub fn render_sidebar_exiting(
                 ),
         )
         .child(
-            div().pt(space::SM).flex_shrink_0().child(
+            div().pt(space::INLINE).flex_shrink_0().child(
                 div()
                     .h(row_height)
                     .pr(space::MICRO)
@@ -1402,16 +1441,16 @@ pub fn render_sidebar_exiting(
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(space::XS)
+                    .gap(space::TIGHT)
                     .child(
                         apply_scale(div(), scale::BODY_MEDIUM)
                             .flex_1()
                             .min_w_0()
                             .h(row_height)
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .flex()
                             .items_center()
-                            .gap(space::MD)
+                            .gap(space::COMPONENT)
                             .child(
                                 apply_scale(div(), scale::CAPTION_MEDIUM)
                                     .font_weight(FontWeight::SEMIBOLD)
@@ -1484,21 +1523,17 @@ fn sidebar_nav_item(
     .track_focus(focus_handle)
     .tab_index(0)
     .h(px(36.0))
-    .px(space::MD)
+    .px(space::COMPONENT)
     .rounded(radius::CONTROL)
     .bg(if active {
         palette.bg_item_active
     } else {
         gpui_kit::transparent_black()
     })
-    .text_color(if active {
-        palette.text_primary
-    } else {
-        palette.text_secondary
-    })
+    .text_color(palette.text_primary)
     .flex()
     .items_center()
-    .gap(space::MD)
+    .gap(space::COMPONENT)
     .hover(|s| {
         s.bg(if active {
             palette.bg_item_active
@@ -1585,13 +1620,13 @@ fn render_sidebar_search_body(
             .flex_1()
             .min_h_0()
             .w_full()
-            .px(space::MD)
+            .px(space::COMPONENT)
             .pb(px(72.0))
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(space::LG)
+            .gap(space::SECTION)
             .child(
                 div()
                     .w(px(36.0))
@@ -1615,7 +1650,7 @@ fn render_sidebar_search_body(
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(space::XS)
+                    .gap(space::TIGHT)
                     .child(
                         apply_scale(div(), scale::UI_MEDIUM)
                             .text_color(palette.text_primary)
@@ -1633,7 +1668,7 @@ fn render_sidebar_search_body(
                     .test_support()
                     .a11y_button("sidebar-search-empty-clear-btn", "清空搜索")
                     .h(height::CONTROL)
-                    .px(space::MD)
+                    .px(space::COMPONENT)
                     .rounded(radius::CONTROL)
                     .border_1()
                     .border_color(palette.border_strong)
@@ -1642,12 +1677,12 @@ fn render_sidebar_search_body(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .gap(space::SM)
-                    .hover(|s| s.bg(palette.bg_item_hover))
+                    .gap(space::INLINE)
+                    .hover(|s| s.bg(palette.bg_surface))
                     .on_click(move |_, w, cx| (on_clear)(w, cx))
                     .child(
                         Icon::new(IconName::Close)
-                            .size(px(14.0))
+                            .size(px(16.0))
                             .text_color(palette.text_secondary),
                     )
                     .child(cjk_inline_label("清空搜索")),
@@ -1673,7 +1708,7 @@ fn render_sidebar_search_body(
         .track_scroll(&search_scroll_handle)
         .flex()
         .flex_col()
-        .gap(space::MD);
+        .gap(space::COMPONENT);
 
     let has_titles = !search_state.title_matches.is_empty();
     let has_contents = !search_state.content_matches.is_empty();
@@ -1683,7 +1718,7 @@ fn render_sidebar_search_body(
         group = group.child(
             div()
                 .h(height::COMPACT)
-                .px(space::MD)
+                .px(space::COMPONENT)
                 .flex()
                 .items_center()
                 .justify_between()
@@ -1737,7 +1772,7 @@ fn render_sidebar_search_body(
         group = group.child(
             div()
                 .h(height::COMPACT)
-                .px(space::MD)
+                .px(space::COMPONENT)
                 .flex()
                 .items_center()
                 .justify_between()
@@ -1839,7 +1874,7 @@ fn render_title_search_row(
     .a11y_listitem(row_id, SharedString::from(item.title.clone()), is_active)
     .w_full()
     .h(px(36.0))
-    .px(space::MD)
+    .px(space::COMPONENT)
     .rounded(radius::CONTROL)
     .bg(if is_active {
         palette.bg_item_active
@@ -1850,7 +1885,7 @@ fn render_title_search_row(
     .flex()
     .items_center()
     .justify_between()
-    .gap(space::SM)
+    .gap(space::INLINE)
     .hover(move |s| {
         s.bg(if is_active {
             palette.bg_item_active
@@ -1869,6 +1904,7 @@ fn render_title_search_row(
     .when_some(date_label, |el, label| {
         el.child(
             apply_scale(div(), scale::CAPTION)
+                .font_features(motion::tabular_nums_features())
                 .flex_shrink_0()
                 .text_color(palette.text_muted)
                 .child(label),
@@ -1895,8 +1931,8 @@ fn render_content_search_row(
         .test_support()
         .a11y_listitem(row_id, SharedString::from(item.title.clone()), is_active)
         .w_full()
-        .px(space::MD)
-        .py(space::SM)
+        .px(space::COMPONENT)
+        .py(space::INLINE)
         .rounded(radius::CONTROL)
         .bg(if is_active {
             palette.bg_item_active
@@ -1920,7 +1956,7 @@ fn render_content_search_row(
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     apply_scale(div(), scale::UI_MEDIUM)
                         .flex_1()
@@ -1931,6 +1967,7 @@ fn render_content_search_row(
                 )
                 .child(
                     apply_scale(div(), scale::CAPTION)
+                        .font_features(motion::tabular_nums_features())
                         .flex_shrink_0()
                         .text_color(palette.text_muted)
                         .child(count_label),
@@ -1963,12 +2000,12 @@ fn render_search_expand_btn(
         .a11y_button(id, aria_label)
         .w_full()
         .h(height::CONTROL)
-        .px(space::MD)
+        .px(space::COMPONENT)
         .rounded(radius::CONTROL)
         .text_color(palette.text_secondary)
         .flex()
         .items_center()
-        .gap(space::SM)
+        .gap(space::INLINE)
         .hover(|s| s.bg(palette.bg_item_hover).text_color(palette.text_primary))
         .on_click(move |_, w, cx| (on_click)(w, cx))
         .child(cjk_inline_label("展开"))

@@ -24,19 +24,19 @@ impl ProvidersTabView {
                 cx,
             )
         };
-        let mut btn = apply_scale(div(), scale::UI_MEDIUM)
+        let mut btn = apply_scale(div(), scale::UI)
             .id("providers-back-to-list-btn")
             .test_support()
             .a11y_button("providers-back-to-list-btn", "返回提供商列表")
             .track_focus(&self.back_btn_focus)
-            .ml(px(-8.0))
-            .h(height::CONTROL)
-            .px(space::SM)
+            .ml(px(-4.0))
+            .h(height::INLINE)
+            .px(space::TIGHT)
             .rounded(radius::CONTROL)
             .text_color(fg)
             .flex()
             .items_center()
-            .gap(space::XS)
+            .gap(space::DETAIL)
             .hover(move |s| {
                 if kbd_active {
                     s
@@ -133,7 +133,7 @@ impl ProvidersTabView {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(space::MD)
+                    .gap(space::COMPONENT)
                     .child(self.render_back_bar(
                         Some(self.editor_tracker.clone()),
                         editor_kbd,
@@ -188,7 +188,7 @@ impl ProvidersTabView {
                 .relative()
                 .flex()
                 .items_center()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .flex_shrink_0()
                 .on_key_down(cx.listener(|this, ev: &KeyDownEvent, w, cx| {
                     let cur = usize::from(this.remove_confirm_focus.is_focused(w));
@@ -241,7 +241,7 @@ impl ProvidersTabView {
                         .track_focus(&self.remove_cancel_focus)
                         .tab_index(0)
                         .h(height::COMPACT)
-                        .px(space::SM)
+                        .px(space::INLINE)
                         .rounded(radius::CONTROL)
                         .text_color(palette.text_secondary)
                         .flex()
@@ -269,7 +269,7 @@ impl ProvidersTabView {
                         .tab_index(0)
                         .mr(px(-8.0))
                         .h(height::COMPACT)
-                        .px(space::SM)
+                        .px(space::INLINE)
                         .rounded(radius::CONTROL)
                         .text_color(palette.status_danger)
                         .flex()
@@ -310,12 +310,12 @@ impl ProvidersTabView {
                 .track_focus(&self.remove_trigger_focus)
                 .mr(px(-8.0))
                 .h(height::COMPACT)
-                .px(space::SM)
+                .px(space::INLINE)
                 .rounded(radius::CONTROL)
                 .text_color(palette.status_danger)
                 .flex()
                 .items_center()
-                .gap(space::TIGHT)
+                .gap(space::DETAIL)
                 .flex_shrink_0()
                 .hover(move |s| {
                     if parent_kbd_active {
@@ -330,7 +330,7 @@ impl ProvidersTabView {
                 }))
                 .child(
                     Icon::new(IconName::Trash)
-                        .size(px(14.0))
+                        .size(icon::SM)
                         .text_color(palette.status_danger),
                 )
                 .child(cjk_inline_label("移除"));
@@ -350,13 +350,13 @@ impl ProvidersTabView {
             .flex()
             .items_center()
             .justify_between()
-            .gap(space::LG)
+            .gap(space::SECTION)
             .child(
                 apply_scale(div(), scale::CAPTION)
                     .min_w_0()
                     .truncate()
                     .text_color(palette.text_muted)
-                    .child("移除后将隐藏该服务下的关联模型"),
+                    .child("移除后将隐藏该提供商下的关联模型"),
             )
             .child(right_el)
     }

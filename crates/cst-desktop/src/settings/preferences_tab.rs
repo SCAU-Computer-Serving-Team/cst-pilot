@@ -19,6 +19,7 @@ use gpui_kit::{
 };
 
 use crate::accessibility::A11yElementExt as _;
+use crate::background::{FrostedGlassSpec, render_frosted_surface};
 use crate::theme::kbd_focus::{
     KbdDynamicBoundsTracker, KbdDynamicSpec, KbdMenuStep, KbdRailPlacement,
     pointer_moved_past_threshold, render_gliding_dynamic_indicator, resolve_menu_nav_key,
@@ -26,7 +27,8 @@ use crate::theme::kbd_focus::{
 };
 use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
 use crate::theme::{
-    DesktopThemeGlobal, apply_scale, cjk_inline_label, height, motion, radius, scale, space,
+    DesktopThemeGlobal, apply_scale, cjk_inline_label, height, icon, layout, motion, radius, scale,
+    space,
 };
 
 use self::scope::ModelScope;
@@ -55,7 +57,7 @@ enum PrefRowItem {
 
 const PREF_LIST_ROW_HEIGHT_PX: f32 = 48.0;
 const PREF_LIST_MAX_VISIBLE_ROWS: usize = 8;
-const PREF_COLLAPSED_MODEL_LIMIT: usize = 5;
+const PREF_COLLAPSED_MODEL_LIMIT: usize = 7;
 
 pub struct PreferencesTabView {
     client: ClientHandle,
@@ -1002,6 +1004,7 @@ impl Render for PreferencesTabView {
         let tr_expand = self.controls_tracker.clone();
         let theme_global = DesktopThemeGlobal::current(cx);
         let palette = theme_global.palette;
+        let transparency_enabled = theme_global.transparency_enabled;
         let snap = self.client.snapshot();
         let kbd_style = snap.desktop_settings.keyboard_focus_style;
         let models_snap = snap.models.as_ref();
@@ -1063,10 +1066,17 @@ impl Render for PreferencesTabView {
             })
             .unwrap_or_else(|| "未选择默认模型".to_owned());
         let default_provider = effective_default
-            .map(|m| m.provider.clone())
+            .map(|m| {
+                m.provider_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(m.provider.as_str())
+                    .to_owned()
+            })
             .unwrap_or_default();
 
-        // 1. Frameless 48px hairline row for 默认模型 (`lTWwV` / `p9DO9t`)
+        // 1. Frameless 52px hairline row for 默认模型 (`lTWwV` / `p9DO9t`)
         let choices: Vec<_> = enabled_ready_models
             .iter()
             .map(|m| (m.provider.clone(), m.id.clone()))
@@ -1102,7 +1112,7 @@ impl Render for PreferencesTabView {
                     .w_full()
                     .child(
                         apply_scale(div(), scale::CAPTION)
-                            .p(space::SM)
+                            .p(space::INLINE)
                             .text_color(palette.text_muted)
                             .child(if ready_models.is_empty() {
                                 "暂无已登录服务的可用模型"
@@ -1112,7 +1122,7 @@ impl Render for PreferencesTabView {
                     )
                     .into_any_element()
             } else {
-                let default_rows: Arc<Vec<(String, String, String)>> = Arc::new(
+                let default_rows: Arc<Vec<(String, String, String, String)>> = Arc::new(
                     enabled_ready_models
                         .iter()
                         .map(|m| {
@@ -1121,12 +1131,19 @@ impl Render for PreferencesTabView {
                             } else {
                                 m.name.clone()
                             };
-                            (m.provider.clone(), m.id.clone(), label)
+                            let prov_label = m
+                                .provider_name
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(m.provider.as_str())
+                                .to_owned();
+                            (m.provider.clone(), m.id.clone(), label, prov_label)
                         })
                         .collect(),
                 );
                 let row_count = default_rows.len();
-                let list_h = px((row_count as f32 * 34.0).min(280.0));
+                let list_h = px((row_count as f32 * 36.0).min(280.0));
                 let current_def_pair =
                     effective_default.map(|d| (d.provider.clone(), d.id.clone()));
                 let list = uniform_list(
@@ -1139,7 +1156,7 @@ impl Render for PreferencesTabView {
                     cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
                         range
                             .map(|idx| {
-                                let (prov, mid, mname) = &default_rows[idx];
+                                let (prov, mid, mname, prov_display) = &default_rows[idx];
                                 let is_selected = current_def_pair
                                     .as_ref()
                                     .is_some_and(|(p, m)| p == prov && m == mid);
@@ -1154,8 +1171,9 @@ impl Render for PreferencesTabView {
                                     format!("pref-default-model-{prov}-{mid}-exit")
                                 });
                                 let mname_label = SharedString::from(mname.clone());
-                                let prov_label = SharedString::from(prov.clone());
-                                let opt_aria = SharedString::from(format!("{prov} · {mname}"));
+                                let prov_label = SharedString::from(prov_display.clone());
+                                let opt_aria =
+                                    SharedString::from(format!("{prov_display} · {mname}"));
                                 let row = apply_scale(div(), scale::UI)
                                     .id(opt_id.clone())
                                     .flex_shrink_0()
@@ -1163,17 +1181,22 @@ impl Render for PreferencesTabView {
                                     .h(height::CONTROL)
                                     .px(px(10.0))
                                     .rounded(radius::CONTROL)
+                                    .bg(if is_selected {
+                                        palette.bg_item_active
+                                    } else {
+                                        gpui_kit::transparent_black()
+                                    })
                                     .text_color(palette.text_primary)
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .gap(space::SM)
+                                    .gap(space::INLINE)
                                     .child(div().flex_1().min_w_0().truncate().child(mname_label))
                                     .child(
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap(space::TIGHT)
+                                            .gap(space::DETAIL)
                                             .flex_shrink_0()
                                             .child(
                                                 apply_scale(div(), scale::CAPTION)
@@ -1182,14 +1205,14 @@ impl Render for PreferencesTabView {
                                             )
                                             .children(is_selected.then(|| {
                                                 Icon::new(IconName::Check)
-                                                    .size(px(13.0))
+                                                    .size(icon::SM)
                                                     .text_color(palette.accent_ink)
                                             })),
                                     );
                                 div()
                                     .w_full()
-                                    .h(px(34.0))
-                                    .py(px(1.0))
+                                    .h(px(36.0))
+                                    .py(px(2.0))
                                     .child(if default_open {
                                         row.test_support()
                                             .a11y_listitem(opt_id, opt_aria, is_selected)
@@ -1236,19 +1259,22 @@ impl Render for PreferencesTabView {
                     list.overflow_hidden().into_any_element()
                 }
             };
-            let mut pop_card = div()
-                .id(if default_open {
+            let mut pop_card = render_frosted_surface(
+                if default_open {
                     "pref-default-model-popover"
                 } else {
                     "pref-default-model-popover-exit"
-                })
-                .relative()
-                .w(px(320.0))
-                .p(space::XS)
-                .rounded(radius::ROW)
-                .bg(palette.bg_glass)
-                .border_1()
-                .border_color(palette.border_subtle);
+                },
+                FrostedGlassSpec::popover(&palette).with_opacity(default_p),
+                palette.bg_glass,
+                transparency_enabled,
+                window.scale_factor(),
+            )
+            .w(px(320.0))
+            .p(space::TIGHT)
+            .rounded(radius::ROW)
+            .border_1()
+            .border_color(palette.border_hairline);
             if default_open {
                 pop_card = pop_card
                     .a11y_dialog("pref-default-model-popover", "选择默认模型")
@@ -1345,7 +1371,7 @@ impl Render for PreferencesTabView {
                 default_p,
                 -6.0,
                 window.scale_factor(),
-                palette.flat_popover_shadows(),
+                Vec::new(),
             );
             let menu_el = if default_open {
                 menu.test_support().into_any_element()
@@ -1366,13 +1392,13 @@ impl Render for PreferencesTabView {
 
         let default_row = div()
             .w_full()
-            .h(px(48.0))
+            .h(layout::SETTINGS_ROW_SINGLE)
             .border_b_1()
             .border_color(palette.border_subtle)
             .flex()
             .items_center()
             .justify_between()
-            .gap(space::LG)
+            .gap(space::SECTION)
             .child(
                 apply_scale(div(), scale::BODY)
                     .text_color(palette.text_primary)
@@ -1431,7 +1457,7 @@ impl Render for PreferencesTabView {
                     })
                     .flex()
                     .items_center()
-                    .gap(space::TIGHT)
+                    .gap(space::DETAIL)
                     .hover(move |s| {
                         if controls_kbd {
                             s
@@ -1462,8 +1488,7 @@ impl Render for PreferencesTabView {
                             .child(SharedString::from(default_label)),
                     )
                     .children((!default_provider.is_empty()).then(|| {
-                        apply_scale(div(), scale::CAPTION)
-                            .pt(px(2.0))
+                        apply_scale(div(), scale::UI)
                             .text_color(palette.text_muted)
                             .child(SharedString::from(default_provider))
                     }))
@@ -1471,8 +1496,8 @@ impl Render for PreferencesTabView {
                         "pref-default-model",
                         self.default_dropdown_open,
                         true,
-                        px(13.0),
-                        palette.text_secondary,
+                        px(14.0),
+                        palette.text_muted,
                         window,
                         cx,
                     ))),
@@ -1521,15 +1546,20 @@ impl Render for PreferencesTabView {
                 .h(height::CONTROL)
                 .px(px(10.0))
                 .rounded(radius::CONTROL)
+                .bg(if active_provider_filter.is_none() {
+                    palette.bg_item_active
+                } else {
+                    gpui_kit::transparent_black()
+                })
                 .text_color(palette.text_primary)
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(cjk_inline_label("全部提供商"))
                 .children(active_provider_filter.is_none().then(|| {
                     Icon::new(IconName::Check)
-                        .size(px(13.0))
+                        .size(icon::SM)
                         .text_color(palette.accent_ink)
                 }));
             let mut items = div()
@@ -1591,11 +1621,16 @@ impl Render for PreferencesTabView {
                     .h(height::CONTROL)
                     .px(px(10.0))
                     .rounded(radius::CONTROL)
+                    .bg(if is_selected {
+                        palette.bg_item_active
+                    } else {
+                        gpui_kit::transparent_black()
+                    })
                     .text_color(palette.text_primary)
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         div()
                             .flex_1()
@@ -1605,7 +1640,7 @@ impl Render for PreferencesTabView {
                     )
                     .children(is_selected.then(|| {
                         Icon::new(IconName::Check)
-                            .size(px(13.0))
+                            .size(icon::SM)
                             .text_color(palette.accent_ink)
                     }));
                 items = items.child(if filter_open {
@@ -1641,19 +1676,22 @@ impl Render for PreferencesTabView {
             } else {
                 items.into_any_element()
             };
-            let mut pop_card = div()
-                .id(if filter_open {
+            let mut pop_card = render_frosted_surface(
+                if filter_open {
                     "pref-filter-popover"
                 } else {
                     "pref-filter-popover-exit"
-                })
-                .relative()
-                .w(px(220.0))
-                .p(space::XS)
-                .rounded(radius::ROW)
-                .bg(palette.bg_glass)
-                .border_1()
-                .border_color(palette.border_subtle);
+                },
+                FrostedGlassSpec::popover(&palette).with_opacity(filter_p),
+                palette.bg_glass,
+                transparency_enabled,
+                window.scale_factor(),
+            )
+            .w(px(220.0))
+            .p(space::TIGHT)
+            .rounded(radius::ROW)
+            .border_1()
+            .border_color(palette.border_subtle);
             if filter_open {
                 pop_card = pop_card
                     .a11y_dialog("pref-filter-popover", "按提供商筛选")
@@ -1719,7 +1757,7 @@ impl Render for PreferencesTabView {
                 filter_p,
                 -6.0,
                 window.scale_factor(),
-                palette.flat_popover_shadows(),
+                Vec::new(),
             );
             let pop_el = if filter_open {
                 animated_pop.test_support().into_any_element()
@@ -1875,14 +1913,14 @@ impl Render for PreferencesTabView {
             .h(px(40.0))
             .border_b_1()
             .border_color(if search_focused {
-                palette.accent_solid
+                palette.border_focus
             } else {
                 palette.border_subtle
             })
             .flex()
             .items_center()
             .justify_between()
-            .gap(space::MD)
+            .gap(space::COMPONENT)
             .child(
                 div()
                     .id("preferences-search-box")
@@ -1892,7 +1930,7 @@ impl Render for PreferencesTabView {
                     .h_full()
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .on_prepaint(move |bounds, _, _| tr_search_row.set("pref-search-row", bounds))
                     .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                         if !this.search_row_focus.is_focused(window)
@@ -1996,8 +2034,8 @@ impl Render for PreferencesTabView {
                     .children(search_has_text.then(|| {
                         div()
                             .id("preferences-search-clear-btn")
-                            .w(px(20.0))
-                            .h(px(20.0))
+                            .w(height::INLINE)
+                            .h(height::INLINE)
                             .rounded(radius::CONTROL)
                             .flex()
                             .items_center()
@@ -2014,10 +2052,17 @@ impl Render for PreferencesTabView {
                             }))
                             .child(
                                 Icon::new(IconName::X)
-                                    .size(px(13.0))
+                                    .size(icon::SM)
                                     .text_color(palette.text_muted),
                             )
                     })),
+            )
+            .child(
+                div()
+                    .w(px(1.0))
+                    .h(px(16.0))
+                    .flex_shrink_0()
+                    .bg(palette.border_subtle),
             )
             .child(
                 apply_scale(div(), scale::UI)
@@ -2082,7 +2127,7 @@ impl Render for PreferencesTabView {
                     })
                     .flex()
                     .items_center()
-                    .gap(space::XS)
+                    .gap(space::TIGHT)
                     .hover(move |s| {
                         if controls_kbd {
                             s
@@ -2115,8 +2160,8 @@ impl Render for PreferencesTabView {
                         "pref-filter",
                         self.filter_dropdown_open,
                         true,
-                        px(13.0),
-                        palette.text_secondary,
+                        px(14.0),
+                        palette.text_muted,
                         window,
                         cx,
                     )),
@@ -2125,22 +2170,23 @@ impl Render for PreferencesTabView {
 
         let section_header = div()
             .w_full()
+            .h(px(28.0))
             .flex()
             .items_center()
             .justify_between()
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap(space::SM)
+                    .items_end()
+                    .gap(space::INLINE)
                     .child(
                         apply_scale(div(), scale::BODY_SEMIBOLD)
                             .text_color(palette.text_primary)
                             .child("启用模型"),
                     )
                     .child(
-                        apply_scale(div(), scale::CAPTION)
-                            .pt(px(2.0))
+                        apply_scale(div(), scale::UI)
+                            .pb(px(1.0))
                             .text_color(palette.text_muted)
                             .child(SharedString::from(format!(
                                 "{enabled_ready_count} / {}",
@@ -2153,7 +2199,7 @@ impl Render for PreferencesTabView {
                     .mr(px(-10.0))
                     .flex()
                     .items_center()
-                    .gap(space::XS)
+                    .gap(space::TIGHT)
                     .child(
                         apply_scale(div(), scale::UI)
                             .id(if all_visible_enabled {
@@ -2311,7 +2357,7 @@ impl Render for PreferencesTabView {
                     ),
             );
 
-        // 3. Frameless 48px hairline model rows (collapsed to 5 rows by default per `lTWwV`)
+        // 3. Frameless 48px hairline model rows (collapsed to 7 rows by default per `lTWwV`)
         let list_focused = self.focus_handle.is_focused(window);
         let active_list_spec = (list_focused && self.list_kbd_active)
             .then(|| {
@@ -2341,7 +2387,7 @@ impl Render for PreferencesTabView {
         if display_row_count == 0 {
             list_body = list_body.child(
                 apply_scale(div(), scale::UI)
-                    .py(space::LG)
+                    .py(space::SECTION)
                     .text_color(palette.text_muted)
                     .child(if ready_models.is_empty() {
                         "暂无已登录提供商的可用模型，请先在「提供商」中登录"
@@ -2434,7 +2480,7 @@ impl Render for PreferencesTabView {
                                             .border_color(hairline_color)
                                             .flex()
                                             .items_center()
-                                            .gap(space::MD)
+                                            .gap(space::COMPONENT)
                                             .active(|s| s.border_color(palette.accent_hover))
                                             .on_hover(move |&is_hovered, _, cx| {
                                                 motion::PointerFlag::set(
@@ -2503,10 +2549,10 @@ impl Render for PreferencesTabView {
                                                     .flex_1()
                                                     .min_w_0()
                                                     .flex()
-                                                    .items_center()
-                                                    .gap(space::MD)
+                                                    .items_end()
+                                                    .gap(space::COMPONENT)
                                                     .child(
-                                                        apply_scale(div(), scale::BODY)
+                                                        apply_scale(div(), scale::BODY_MEDIUM)
                                                             .truncate()
                                                             .text_color(palette.text_primary)
                                                             .child(SharedString::from(
@@ -2514,8 +2560,8 @@ impl Render for PreferencesTabView {
                                                             )),
                                                     )
                                                     .child(
-                                                        apply_scale(div(), scale::CAPTION)
-                                                            .pt(px(2.0))
+                                                        apply_scale(div(), scale::UI)
+                                                            .pb(px(1.0))
                                                             .flex_shrink_0()
                                                             .text_color(palette.text_muted)
                                                             .child(SharedString::from(
@@ -2575,7 +2621,7 @@ impl Render for PreferencesTabView {
                                                             ))
                                                             .child(
                                                                 Icon::new(IconName::ArrowUp)
-                                                                    .size(px(13.0))
+                                                                    .size(icon::SM)
                                                                     .text_color(
                                                                         palette.text_secondary,
                                                                     ),
@@ -2627,7 +2673,7 @@ impl Render for PreferencesTabView {
                                                             ))
                                                             .child(
                                                                 Icon::new(IconName::ArrowDown)
-                                                                    .size(px(13.0))
+                                                                    .size(icon::SM)
                                                                     .text_color(
                                                                         palette.text_secondary,
                                                                     ),
@@ -2675,7 +2721,7 @@ impl Render for PreferencesTabView {
                                             .border_color(hairline_color)
                                             .flex()
                                             .items_center()
-                                            .gap(space::MD)
+                                            .gap(space::COMPONENT)
                                             .active(|s| s.border_color(palette.accent_hover))
                                             .on_hover(move |&is_hovered, _, cx| {
                                                 motion::PointerFlag::set(
@@ -2727,8 +2773,8 @@ impl Render for PreferencesTabView {
                                                     .flex_1()
                                                     .min_w_0()
                                                     .flex()
-                                                    .items_center()
-                                                    .gap(space::MD)
+                                                    .items_end()
+                                                    .gap(space::COMPONENT)
                                                     .child(
                                                         apply_scale(div(), scale::BODY)
                                                             .truncate()
@@ -2738,8 +2784,8 @@ impl Render for PreferencesTabView {
                                                             )),
                                                     )
                                                     .child(
-                                                        apply_scale(div(), scale::CAPTION)
-                                                            .pt(px(2.0))
+                                                        apply_scale(div(), scale::UI)
+                                                            .pb(px(1.0))
                                                             .flex_shrink_0()
                                                             .text_color(palette.text_muted)
                                                             .child(SharedString::from(
@@ -2775,11 +2821,6 @@ impl Render for PreferencesTabView {
                     cx,
                 );
                 let any_kbd = controls_kbd || self.list_kbd_active;
-                let expand_border = if any_kbd {
-                    palette.border_subtle
-                } else {
-                    motion::lerp_hsla(palette.border_subtle, palette.accent_solid, expand_t)
-                };
                 let expand_fg = if expand_kbd_focused {
                     palette.text_primary
                 } else if any_kbd {
@@ -2795,16 +2836,11 @@ impl Render for PreferencesTabView {
                         .track_focus(&self.expand_btn_focus)
                         .w_full()
                         .h(height::HEADER)
-                        .border_b_1()
-                        .border_color(expand_border)
                         .text_color(expand_fg)
                         .flex()
                         .items_center()
-                        .gap(space::SM)
-                        .active(|s| {
-                            s.border_color(palette.accent_hover)
-                                .text_color(palette.text_primary)
-                        })
+                        .gap(space::INLINE)
+                        .active(|s| s.text_color(palette.text_primary))
                         .on_hover(move |&is_hovered, _, cx| {
                             motion::PointerFlag::set(&expand_hover_state, is_hovered, cx);
                         })
@@ -2899,11 +2935,11 @@ impl Render for PreferencesTabView {
             )
             .child(
                 div()
-                    .mt(px(32.0))
+                    .mt(layout::SETTINGS_GROUP_GAP)
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(space::MD)
+                    .gap(space::COMPONENT)
                     .child(section_header)
                     .child(
                         div()

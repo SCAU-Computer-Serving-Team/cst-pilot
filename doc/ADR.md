@@ -227,3 +227,10 @@
 - **结论**：内置裁剪版 PowerShell 7.6 LTS（`app/tools/pwsh/`，独立 Ed25519 验签），单宿主 `cst-pwsh.exe` 提供三层隔离 `--sandbox`（16 工具之一并入 `codemode`）、`--runbook` 与 `/shell` 内置终端，暂缓 TUI 单步执行。
 - **依据**：统一诊断与修复引擎，消除宿主差异与 WinPSCompat 阻塞，体积增量约 22 MB。
 - **放弃**：依赖宿主 PowerShell 5.1；带入未裁剪完整包。
+
+## ADR-062：设计令牌单一真值源、全栈秩序规范与 CI 门禁
+
+- **日期 / 状态**：`2026-12-30` · 生效
+- **结论**：确立 `design/tokens.json` 为唯一静态令牌源（58 项静态基础令牌、布局宪法、7 档偶数字阶加 `28px` KPI、4 档盒高/图标、26 项洞察色板），经 `scripts/design/sync-tokens.mjs` 同步生成 Web CSS、Desktop `generated_tokens.rs` 并校验 `storybook.html` 与双端 `.pen`，CI 新增全量视觉秩序门禁。
+- **依据**：根治五处手工同步造成的字阶、盒高、色阶与控件语义漂移。
+- **放弃**：继续在 `.pen` 与双端源码手工抄写令牌；仅靠人工视觉巡检兜底。

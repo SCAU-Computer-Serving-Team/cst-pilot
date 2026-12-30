@@ -280,10 +280,14 @@ pub fn render_sky_background_rounded(
     ))
 }
 
-/// Renders the 9-stop nonlinear horizontal fade mask on the right side of Login's `864×800` shader canvas
-/// (`V8hpnD` `524px` in light mode / `rTIhI` `504px` in dark mode), smoothly blending into `$bg-workspace`.
-pub fn render_login_9_stop_fade(palette: &DesktopPalette) -> Div {
-    let total_w: f32 = if palette.mode.is_dark() { 504.0 } else { 524.0 };
+/// Renders the 9-stop nonlinear horizontal fade mask on the right side of Login's shader canvas
+/// (`V8hpnD` `524px` in light mode / `rTIhI` `504px` in dark mode at `864px` canvas width),
+/// scaling proportionally with `canvas_w` so narrow `1024×640` windows preserve ~40% unfeathered sky
+/// while smoothly blending into `$bg-workspace`.
+pub fn render_login_9_stop_fade(palette: &DesktopPalette, canvas_w: f32) -> Div {
+    let base_w: f32 = if palette.mode.is_dark() { 504.0 } else { 524.0 };
+    let ratio = (canvas_w / f32::from(crate::theme::layout::LOGIN_SHADER_WIDTH)).clamp(0.0, 1.0);
+    let total_w: f32 = (base_w * ratio).max(1.0);
     let stops: &[(f32, f32)] = if palette.mode.is_dark() {
         &[
             (0.00, 0.00),

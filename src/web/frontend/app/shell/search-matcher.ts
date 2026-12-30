@@ -1,7 +1,8 @@
 import PinyinMatch from "pinyin-match";
+import { stripMarkdownSummary } from "../data/markdown-plain.ts";
 import { type MatchSpan, scalarOffsets, scalarSpansToUtf16 } from "../data/text-spans.ts";
 
-export { type MatchSpan, scalarSpansToUtf16 };
+export { type MatchSpan, scalarSpansToUtf16, stripMarkdownSummary };
 
 const SCORE_EXACT = 1050;
 const SCORE_PREFIX = 1000;
@@ -350,8 +351,16 @@ export function matchQuery(text: string, query: string): QueryMatch | null {
 	return { score: Math.floor(total / terms.length), spans: mergeSpans(spans) };
 }
 
-export function collapseWhitespace(text: string): string {
-	return text.replace(/\s+/g, " ").trim();
+/** 清理搜索摘要中的 Markdown 标记并在文本变化时重算匹配高亮区间，保持纯文本单行展示。 */
+export function cleanSearchSnippet(
+	snippet: string,
+	spans: readonly MatchSpan[],
+	query: string,
+): { text: string; spans: MatchSpan[] } {
+	const cleaned = stripMarkdownSummary(snippet);
+	if (cleaned === snippet) return { text: snippet, spans: [...spans] };
+	const recomputed = matchQuery(cleaned, query)?.spans ?? [];
+	return { text: cleaned, spans: recomputed };
 }
 
 export function buildSnippet(
@@ -360,7 +369,7 @@ export function buildSnippet(
 	prefix = "",
 	maxBodyChars = 36,
 ): { snippet: string; spans: MatchSpan[] } {
-	const clean = collapseWhitespace(rawText);
+	const clean = stripMarkdownSummary(rawText);
 	if (!clean) return { snippet: prefix, spans: [] };
 	const maxBody = Math.max(12, maxBodyChars);
 	const matched = matchQuery(clean, query);

@@ -18,6 +18,7 @@ use gpui_kit::{
 };
 
 use crate::accessibility::A11yElementExt as _;
+use crate::background::{FrostedGlassSpec, render_frosted_surface};
 use crate::settings::update_dialog::{compute_update_progress_ratio, format_megabytes};
 use crate::theme::kbd_focus::{
     KbdDynamicBoundsTracker, KbdDynamicSpec, KbdRailPlacement, render_gliding_dynamic_indicator,
@@ -25,7 +26,8 @@ use crate::theme::kbd_focus::{
 };
 use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
 use crate::theme::{
-    DesktopPalette, apply_scale, cjk_inline_label, height, motion, radius, scale, space,
+    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, icon, layout,
+    motion, radius, scale, space,
 };
 
 pub type SelectThemeFn = Rc<dyn Fn(ThemeModeDto, &mut Window, &mut App)>;
@@ -341,6 +343,10 @@ pub fn render_general_tab(
                         format!("v{v}")
                     }
                 });
+            let title = match target_ver.as_deref() {
+                Some(v) => format!("正在下载 {v}"),
+                None => "正在下载".to_owned(),
+            };
             let dl = update_state.and_then(|u| u.status.downloaded_bytes);
             let tot = update_state.and_then(|u| u.status.archive_bytes);
             let detail = match (dl, tot, progress_ratio) {
@@ -354,9 +360,9 @@ pub fn render_general_tab(
                     format!("{} / {}", format_megabytes(d), format_megabytes(t))
                 }
                 (_, Some(t), _) => format!("总计 {}", format_megabytes(t)),
-                _ => target_ver.unwrap_or_else(|| "正在验签".to_owned()),
+                _ => "正在验签".to_owned(),
             };
-            ("正在下载".into(), detail.into())
+            (title.into(), detail.into())
         }
         UpdatePhaseDto::Ready => ("更新包已就绪".into(), "重启完成升级".into()),
         UpdatePhaseDto::Launching | UpdatePhaseDto::ExitRequired => {
@@ -376,7 +382,11 @@ pub fn render_general_tab(
     let tr_update_btn = kbd.tracker.clone();
     let kbd_active_for_update = kbd.kbd_active;
     let right_update_controls = if in_flight {
-        let mut group = div().flex().items_center().gap(space::LG).flex_shrink_0();
+        let mut group = div()
+            .flex()
+            .items_center()
+            .gap(space::SECTION)
+            .flex_shrink_0();
         if let Some(ratio) = progress_ratio {
             let anim_ratio =
                 motion::animated_progress_ratio("settings-update-bar", ratio, window, cx);
@@ -493,22 +503,22 @@ pub fn render_general_tab(
         .flex()
         .items_center()
         .justify_between()
-        .gap(space::LG)
+        .gap(space::SECTION)
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
-                .items_center()
-                .gap(space::MD)
+                .items_end()
+                .gap(space::COMPONENT)
                 .child(
                     apply_scale(div(), scale::BODY)
                         .text_color(palette.text_primary)
                         .child(status_title),
                 )
                 .children((!status_detail.is_empty()).then(|| {
-                    apply_scale(div(), scale::CAPTION)
-                        .pt(px(2.0))
+                    apply_scale(div(), scale::UI)
+                        .pb(px(1.0))
                         .min_w_0()
                         .truncate()
                         .text_color(if phase == UpdatePhaseDto::Failed {
@@ -616,13 +626,13 @@ pub fn render_general_tab(
             .id("settings-logs-fallback-path")
             .test_support()
             .w_full()
-            .py(space::SM)
+            .py(space::INLINE)
             .border_b_1()
             .border_color(palette.border_subtle)
             .flex()
             .items_center()
             .justify_between()
-            .gap(space::MD)
+            .gap(space::COMPONENT)
             .child(
                 apply_scale(div(), scale::CAPTION)
                     .font_family(mono_family)
@@ -744,7 +754,7 @@ pub fn render_general_tab(
         .child(
             div()
                 .w_full()
-                .h(px(52.0))
+                .h(layout::SETTINGS_ROW_SINGLE)
                 .border_b_1()
                 .border_color(palette.border_subtle)
                 .flex()
@@ -820,7 +830,7 @@ pub fn render_general_tab(
         .child(
             div()
                 .w_full()
-                .h(px(52.0))
+                .h(layout::SETTINGS_ROW_SINGLE)
                 .border_b_1()
                 .border_color(palette.border_subtle)
                 .flex()
@@ -903,7 +913,7 @@ pub fn render_general_tab(
         .child(
             div()
                 .w_full()
-                .h(px(52.0))
+                .h(layout::SETTINGS_ROW_SINGLE)
                 .border_b_1()
                 .border_color(palette.border_subtle)
                 .flex()
@@ -960,26 +970,26 @@ pub fn render_general_tab(
         .child(auto_naming_row)
         .child(logs_row)
         .children(fallback_path_row)
-        // 40px gap -> 软件更新 当前 vX.Y.Z
         .child(
             div()
-                .mt(px(40.0))
+                .mt(layout::SETTINGS_GROUP_GAP)
                 .flex()
                 .flex_col()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     div()
+                        .h(px(28.0))
                         .flex()
-                        .items_center()
-                        .gap(space::MD)
+                        .items_end()
+                        .gap(space::INLINE)
                         .child(
                             apply_scale(div(), scale::BODY_SEMIBOLD)
                                 .text_color(palette.text_primary)
                                 .child("软件更新"),
                         )
                         .child(
-                            apply_scale(div(), scale::CAPTION)
-                                .pt(px(2.0))
+                            apply_scale(div(), scale::UI)
+                                .pb(px(1.0))
                                 .text_color(palette.text_muted)
                                 .child(SharedString::from(ver_badge)),
                         ),
@@ -1059,7 +1069,7 @@ fn render_gliding_chip_group(
         .relative()
         .flex()
         .items_center()
-        .gap(space::XS);
+        .gap(space::TIGHT);
 
     if measured {
         let thumb_x = motion::snap_device_px(
@@ -1154,7 +1164,7 @@ fn light_chip_custom(
 ) -> impl IntoElement {
     let active_t = motion::animated_state_progress(format!("{id}-fg"), active, window, cx);
     let fg = motion::lerp_hsla(palette.text_secondary, palette.text_primary, active_t);
-    let mut base = apply_scale(div(), scale::UI_MEDIUM)
+    let mut base = apply_scale(div(), if active { scale::UI_MEDIUM } else { scale::UI })
         .relative()
         .border_1()
         .border_color(gpui_kit::transparent_black())
@@ -1174,7 +1184,7 @@ fn light_chip_custom(
         .rounded(radius::CONTROL)
         .flex()
         .items_center()
-        .gap(space::TIGHT)
+        .gap(space::DETAIL)
         .hover(move |s| {
             if active || kbd_active {
                 s
@@ -1216,7 +1226,7 @@ fn light_chip_text(
     } else {
         motion::lerp_hsla(palette.text_secondary, palette.text_primary, active_t)
     };
-    let mut base = apply_scale(div(), scale::UI_MEDIUM)
+    let mut base = apply_scale(div(), if active { scale::UI_MEDIUM } else { scale::UI })
         .relative()
         .border_1()
         .border_color(gpui_kit::transparent_black())
@@ -1348,7 +1358,7 @@ fn render_auto_naming_row(
         })
         .flex()
         .items_center()
-        .gap(space::SM)
+        .gap(space::INLINE)
         .hover(move |s| {
             if kbd_active {
                 s
@@ -1369,7 +1379,7 @@ fn render_auto_naming_row(
             div()
                 .flex()
                 .items_center()
-                .gap(space::TIGHT)
+                .gap(space::DETAIL)
                 .child(
                     apply_scale(div(), scale::UI_MEDIUM)
                         .text_color(if has_load_error {
@@ -1453,13 +1463,13 @@ fn render_auto_naming_row(
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(cjk_inline_label("跟随默认"))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::TIGHT)
+                        .gap(space::DETAIL)
                         .flex_shrink_0()
                         .child(
                             apply_scale(div(), scale::CAPTION)
@@ -1470,7 +1480,7 @@ fn render_auto_naming_row(
                         )
                         .children(follow_selected.then(|| {
                             Icon::new(IconName::Check)
-                                .size(px(13.0))
+                                .size(icon::SM)
                                 .text_color(palette.accent_ink)
                         })),
                 );
@@ -1505,7 +1515,7 @@ fn render_auto_naming_row(
             div()
                 .w_full()
                 .flex_shrink_0()
-                .px(space::XS)
+                .px(space::TIGHT)
                 .py(space::MICRO)
                 .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
         );
@@ -1514,7 +1524,7 @@ fn render_auto_naming_row(
             list = list.child(
                 apply_scale(div(), scale::CAPTION)
                     .px(px(10.0))
-                    .py(space::SM)
+                    .py(space::INLINE)
                     .text_color(palette.text_muted)
                     .child(cjk_inline_label(
                         "暂无已配置可用模型，请先在「提供商」中配置",
@@ -1566,7 +1576,7 @@ fn render_auto_naming_row(
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         div()
                             .flex_1()
@@ -1578,7 +1588,7 @@ fn render_auto_naming_row(
                         div()
                             .flex()
                             .items_center()
-                            .gap(space::TIGHT)
+                            .gap(space::DETAIL)
                             .flex_shrink_0()
                             .child(
                                 apply_scale(div(), scale::CAPTION)
@@ -1587,7 +1597,7 @@ fn render_auto_naming_row(
                             )
                             .children(is_selected.then(|| {
                                 Icon::new(IconName::Check)
-                                    .size(px(13.0))
+                                    .size(icon::SM)
                                     .text_color(palette.accent_ink)
                             })),
                     );
@@ -1628,19 +1638,23 @@ fn render_auto_naming_row(
         };
 
         let on_menu_move = Rc::clone(&props.on_menu_mouse_move);
-        let mut pop_card = div()
-            .id(if dropdown_open {
+        let transparency_enabled = DesktopThemeGlobal::current(cx).transparency_enabled;
+        let mut pop_card = render_frosted_surface(
+            if dropdown_open {
                 "settings-auto-naming-popover"
             } else {
                 "settings-auto-naming-popover-exit"
-            })
-            .relative()
-            .w(px(320.0))
-            .p(space::XS)
-            .rounded(radius::ROW)
-            .bg(palette.bg_glass)
-            .border_1()
-            .border_color(palette.border_subtle);
+            },
+            FrostedGlassSpec::popover(palette).with_opacity(pop_p),
+            palette.bg_glass,
+            transparency_enabled,
+            window.scale_factor(),
+        )
+        .w(px(320.0))
+        .p(space::TIGHT)
+        .rounded(radius::ROW)
+        .border_1()
+        .border_color(palette.border_hairline);
 
         if dropdown_open {
             pop_card = pop_card
@@ -1663,13 +1677,8 @@ fn render_auto_naming_row(
             pop_card = pop_card.child(scroll_body);
         }
 
-        let animated = motion::apply_popover_motion(
-            pop_card,
-            pop_p,
-            -6.0,
-            window.scale_factor(),
-            palette.flat_popover_shadows(),
-        );
+        let animated =
+            motion::apply_popover_motion(pop_card, pop_p, -6.0, window.scale_factor(), Vec::new());
         let pop_el = if dropdown_open {
             animated.test_support().into_any_element()
         } else {
@@ -1698,7 +1707,7 @@ fn render_auto_naming_row(
         .flex()
         .items_center()
         .justify_between()
-        .gap(space::LG)
+        .gap(space::SECTION)
         .child(
             apply_scale(div(), scale::BODY)
                 .text_color(palette.text_primary)

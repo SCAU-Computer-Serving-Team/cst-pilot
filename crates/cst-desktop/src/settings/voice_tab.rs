@@ -1,6 +1,4 @@
-use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,12 +7,11 @@ use cst_client::{
     VoicePolishModelDto, VoicePolishModelOptionDto, VoiceSettingsDto, VoiceTriggerModeDto,
 };
 use gpui::{
-    Bounds, FocusHandle, KeyDownEvent, ModifiersChangedEvent, MouseMoveEvent, Pixels, Point,
-    ScrollHandle, Task,
+    FocusHandle, KeyDownEvent, ModifiersChangedEvent, MouseMoveEvent, Pixels, Point, ScrollHandle,
+    Task,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt as _;
-use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -25,13 +22,17 @@ use gpui_kit::{
 use serde_json::{Value, json};
 
 use crate::accessibility::A11yElementExt as _;
+use crate::background::{FrostedGlassSpec, render_frosted_surface};
+use crate::settings::{render_light_chip_group, render_switch};
 use crate::theme::kbd_focus::{
     KbdDynamicBoundsTracker, KbdDynamicSpec, KbdMenuStep, KbdRailPlacement,
     pointer_moved_past_threshold, render_gliding_dynamic_indicator, resolve_menu_nav_key,
     scroll_dynamic_target_into_view,
 };
+use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
 use crate::theme::{
-    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, motion, radius, scale, space,
+    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, icon, layout,
+    motion, radius, scale, space,
 };
 use crate::voice::audio::{AudioInputDevice, LiveAudioMeter, VoiceCaptureHandle};
 use crate::voice::hotkey::{detect_recorded_modifier_hotkey, format_voice_hotkey_label};
@@ -94,12 +95,6 @@ impl VoiceSettingsRequests {
     }
 }
 
-#[derive(Clone, Default)]
-struct SegBoundsCache {
-    container_left: f32,
-    items: Vec<(f32, f32)>,
-}
-
 pub struct VoiceTabView {
     client: ClientHandle,
     body_scroll: ScrollHandle,
@@ -118,6 +113,8 @@ pub struct VoiceTabView {
     mic_menu_idx: usize,
     mic_menu_kbd_active: bool,
     mic_menu_tracker: KbdDynamicBoundsTracker,
+    mic_menu_scroll: ScrollHandle,
+    mic_menu_smooth_scroll: SmoothWheelController,
     polish_models: Vec<VoicePolishModelOptionDto>,
     resolved_auto_polish_model: Option<VoicePolishModelOptionDto>,
     polish_dropdown_open: bool,
@@ -125,6 +122,7 @@ pub struct VoiceTabView {
     polish_menu_kbd_active: bool,
     polish_menu_tracker: KbdDynamicBoundsTracker,
     polish_menu_scroll: ScrollHandle,
+    polish_menu_smooth_scroll: SmoothWheelController,
     polish_test_task: Option<Task<()>>,
     polish_test_error: Option<SharedString>,
     last_models_ptr: usize,
@@ -232,6 +230,8 @@ impl VoiceTabView {
             mic_menu_idx: 0,
             mic_menu_kbd_active: false,
             mic_menu_tracker: KbdDynamicBoundsTracker::new(),
+            mic_menu_scroll: ScrollHandle::new(),
+            mic_menu_smooth_scroll: SmoothWheelController::new(),
             polish_models: Vec::new(),
             resolved_auto_polish_model: None,
             polish_dropdown_open: false,
@@ -239,6 +239,7 @@ impl VoiceTabView {
             polish_menu_kbd_active: false,
             polish_menu_tracker: KbdDynamicBoundsTracker::new(),
             polish_menu_scroll: ScrollHandle::new(),
+            polish_menu_smooth_scroll: SmoothWheelController::new(),
             polish_test_task: None,
             polish_test_error: None,
             last_models_ptr,
@@ -986,6 +987,13 @@ impl VoiceTabView {
                 KbdMenuStep::Move(next) => {
                     self.mic_menu_idx = next;
                     self.mic_menu_kbd_active = true;
+                    scroll_dynamic_target_into_view(
+                        &self.mic_menu_scroll,
+                        &self.mic_menu_tracker,
+                        SharedString::from(format!("voice-mic-opt-{next}")),
+                        6.0,
+                        window,
+                    );
                     cx.stop_propagation();
                     cx.notify();
                 }
@@ -1461,6 +1469,7 @@ impl Render for VoiceTabView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = DesktopThemeGlobal::current(cx);
         let palette = theme.palette;
+        let transparency_enabled = theme.transparency_enabled;
         let kbd_style = self.client.snapshot().desktop_settings.keyboard_focus_style;
         let entity = cx.entity();
 
@@ -1472,11 +1481,8 @@ impl Render for VoiceTabView {
         let installed = self.package_status.installed;
 
         // ─── Group 1: 离线语音包 ─────────────────────────────────────────
-        let mut g1 = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(section_heading("离线语音包", &palette));
+        let (pkg_sub_text, pkg_sub_color) = self.package_header_subtitle(&palette);
+        let mut g1_rows = div().w_full().flex().flex_col();
 
         if let Some(ref err_msg) = self.load_error {
             let e_retry = entity.clone();
@@ -1503,10 +1509,11 @@ impl Render for VoiceTabView {
             if !kbd_active {
                 retry_btn = retry_btn.hover(|s| s.bg(palette.bg_item_hover));
             }
-            g1 = g1.child(render_setting_row(
+            g1_rows = g1_rows.child(render_setting_row(
                 "voice-row-load-error",
                 "无法读取语音输入配置",
                 Some((err_msg.as_ref(), true)),
+                false,
                 &palette,
                 retry_btn,
             ));
@@ -1543,40 +1550,49 @@ impl Render for VoiceTabView {
             if !kbd_active {
                 btn = btn.hover(|s| s.bg(palette.bg_item_hover));
             }
-            g1 = g1.child(render_setting_row(
+            g1_rows = g1_rows.child(render_setting_row(
                 "voice-row-config-corrupt",
                 "配置文件已损坏",
                 Some((err_msg.as_str(), true)),
+                false,
                 &palette,
                 btn,
             ));
         }
 
-        g1 = g1.child(self.render_package_status_row(&palette, kbd_active, &entity));
+        g1_rows = g1_rows
+            .child(self.render_package_status_row(&palette, kbd_active, &entity, window, cx));
+        let g1 = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(space::INLINE)
+            .child(section_heading(
+                "离线语音包",
+                pkg_sub_text.as_deref().map(|s| (s, pkg_sub_color)),
+                &palette,
+            ))
+            .child(g1_rows);
 
         // ─── Group 2: 使用方式 ───────────────────────────────────────────
         let mut g2 = div()
             .w_full()
-            .pt(px(40.0))
+            .pt(layout::SETTINGS_GROUP_GAP)
             .flex()
             .flex_col()
-            .child(section_heading("使用方式", &palette));
-
-        if !installed {
-            g2 = g2.child(
-                apply_scale(div(), scale::CAPTION)
-                    .pb(px(6.0))
-                    .text_color(palette.text_muted)
-                    .child(cjk_inline_label("安装离线语音输入包后即可配置以下选项")),
-            );
-        }
+            .gap(space::INLINE)
+            .child(section_heading(
+                "使用方式",
+                (!installed).then_some(("安装语音包后可启用", palette.text_muted)),
+                &palette,
+            ));
 
         // Row 1: 启用语音输入
         let e_en = entity.clone();
         let enabled_ctrl = render_switch(
             "voice-enabled",
             "启用语音输入",
-            self.settings.enabled,
+            installed && self.settings.enabled,
             installed,
             self.tracker.clone(),
             &palette,
@@ -1596,19 +1612,26 @@ impl Render for VoiceTabView {
 
         // Row 2: 麦克风 + 6-bar 实时音量条
         let mic_ctrl = self.render_mic_control(
-            installed, kbd_active, kbd_style, &palette, &entity, window, cx,
+            installed,
+            kbd_active,
+            kbd_style,
+            &palette,
+            transparency_enabled,
+            &entity,
+            window,
+            cx,
         );
 
         // Row 3: 触发快捷键
         let hk_ctrl = self.render_hotkey_control(installed, kbd_active, &palette, &entity);
 
-        // Row 4: 触发方式
+        // Row 4: 触发方式（轻块选项组）
         let e_mode = entity.clone();
         let mode_str = match self.settings.trigger_mode {
             VoiceTriggerModeDto::Hold => "hold",
             VoiceTriggerModeDto::Toggle => "toggle",
         };
-        let mode_ctrl = render_segmented_control(
+        let mode_ctrl = render_light_chip_group(
             "voice-trigger-mode",
             &[("toggle", "点击切换"), ("hold", "按住说话")],
             mode_str,
@@ -1635,11 +1658,11 @@ impl Render for VoiceTabView {
             .w_full()
             .flex()
             .flex_col()
-            .when(!installed, |el| el.opacity(0.48))
             .child(render_setting_row(
                 "voice-row-enabled",
                 "启用语音输入",
                 None,
+                !installed,
                 &palette,
                 enabled_ctrl,
             ))
@@ -1647,6 +1670,7 @@ impl Render for VoiceTabView {
                 "voice-row-mic",
                 "麦克风",
                 None,
+                !installed,
                 &palette,
                 mic_ctrl,
             ))
@@ -1654,6 +1678,7 @@ impl Render for VoiceTabView {
                 "voice-row-hotkey",
                 "触发快捷键",
                 None,
+                !installed,
                 &palette,
                 hk_ctrl,
             ))
@@ -1661,6 +1686,7 @@ impl Render for VoiceTabView {
                 "voice-row-trigger-mode",
                 "触发方式",
                 None,
+                !installed,
                 &palette,
                 mode_ctrl,
             ));
@@ -1672,7 +1698,7 @@ impl Render for VoiceTabView {
         let ai_polish_ctrl = render_switch(
             "voice-ai-polish",
             "AI 智能整理",
-            self.settings.ai_polish,
+            installed && self.settings.ai_polish,
             installed,
             self.tracker.clone(),
             &palette,
@@ -1697,29 +1723,36 @@ impl Render for VoiceTabView {
         );
         let polish_model_interactive = installed && self.settings.ai_polish;
         let polish_model_ctrl = self.render_polish_model_control(
+            installed,
             polish_model_interactive,
             kbd_active,
             kbd_style,
             &palette,
+            transparency_enabled,
             &entity,
             window,
             cx,
         );
         let mut g3 = div()
             .w_full()
-            .pt(px(40.0))
+            .pt(layout::SETTINGS_GROUP_GAP)
             .flex()
             .flex_col()
-            .child(section_heading("AI 文本整理", &palette));
+            .gap(space::INLINE)
+            .child(section_heading(
+                "AI 文本整理",
+                (!installed).then_some(("安装语音包后可启用", palette.text_muted)),
+                &palette,
+            ));
         let g3_rows = div()
             .w_full()
             .flex()
             .flex_col()
-            .when(!installed, |el| el.opacity(0.48))
             .child(render_setting_row(
                 "voice-row-ai-polish",
                 "AI 智能整理",
                 None,
+                !installed,
                 &palette,
                 ai_polish_ctrl,
             ))
@@ -1728,16 +1761,16 @@ impl Render for VoiceTabView {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .when(installed && !self.settings.ai_polish, |el| el.opacity(0.48))
                     .child(render_setting_row(
                         "voice-row-polish-model",
                         "整理模型",
                         None,
+                        !polish_model_interactive,
                         &palette,
                         polish_model_ctrl,
                     ))
                     .children(self.polish_test_error.clone().map(|err| {
-                        apply_scale(div(), scale::CAPTION)
+                        apply_scale(div(), scale::UI)
                             .id("voice-polish-test-error")
                             .test_support()
                             .a11y_status("voice-polish-test-error", err.clone())
@@ -1791,182 +1824,100 @@ impl Render for VoiceTabView {
 }
 
 impl VoiceTabView {
+    fn package_header_subtitle(&self, palette: &DesktopPalette) -> (Option<String>, gpui::Hsla) {
+        let pkg = &self.package_status;
+        match pkg.state {
+            VoicePackageStateDto::Uninstalled | VoicePackageStateDto::Error => {
+                (Some("约 140 MB".to_owned()), palette.text_muted)
+            }
+            VoicePackageStateDto::Checking => (Some("检查中…".to_owned()), palette.text_muted),
+            VoicePackageStateDto::Downloading | VoicePackageStateDto::Verifying => {
+                let ver = pkg
+                    .available_version
+                    .as_deref()
+                    .or(pkg.installed_version.as_deref())
+                    .and_then(format_pkg_version)
+                    .unwrap_or_else(|| "约 140 MB".to_owned());
+                (Some(ver), palette.text_muted)
+            }
+            VoicePackageStateDto::Ready => {
+                let ver = pkg
+                    .installed_version
+                    .as_deref()
+                    .and_then(format_pkg_version);
+                let size = pkg
+                    .installed_bytes
+                    .filter(|&b| b > 0)
+                    .map(|b| format!("{:.1} MB", b as f64 / 1_048_576.0));
+                let sub = match (ver, size) {
+                    (Some(v), Some(s)) => Some(format!("{v} · {s}")),
+                    (Some(v), None) => Some(v),
+                    (None, Some(s)) => Some(s),
+                    (None, None) => None,
+                };
+                (sub, palette.text_secondary)
+            }
+        }
+    }
+
     fn render_package_status_row(
         &self,
         palette: &DesktopPalette,
         kbd_active: bool,
         entity: &gpui::Entity<Self>,
+        window: &mut Window,
+        cx: &mut App,
     ) -> impl IntoElement {
         let pkg = &self.package_status;
         let state = pkg.state;
         let tr_pri = self.tracker.clone();
         let tr_sec = self.tracker.clone();
 
-        let (title_badge_color, status_title, status_desc, is_err) = match state {
-            VoicePackageStateDto::Uninstalled => (
-                palette.text_muted,
-                "离线语音输入包".to_owned(),
-                "未安装 · 约 140 MB".to_owned(),
-                false,
-            ),
-            VoicePackageStateDto::Checking => (
-                palette.accent_ink,
-                "离线语音输入包".to_owned(),
-                "正在从官方发布源检查语音输入包…".to_owned(),
-                false,
-            ),
-            VoicePackageStateDto::Downloading => {
-                let desc = match (pkg.downloaded_bytes, pkg.archive_bytes) {
-                    (Some(done), Some(total)) if total > 0 => {
-                        let pct = ((done as f64 / total as f64) * 100.0).clamp(0.0, 100.0);
-                        format!(
-                            "正在下载语音输入包… {:.0}%（{:.1} / {:.1} MB）",
-                            pct,
-                            done as f64 / 1_048_576.0,
-                            total as f64 / 1_048_576.0
-                        )
-                    }
-                    (Some(done), _) if done > 0 => {
-                        format!("正在下载语音输入包… {:.1} MB", done as f64 / 1_048_576.0)
-                    }
-                    _ => "正在下载语音输入包…".to_owned(),
+        match state {
+            VoicePackageStateDto::Uninstalled | VoicePackageStateDto::Error => {
+                let is_err = state == VoicePackageStateDto::Error;
+                let e_inst = entity.clone();
+                let label = if is_err {
+                    "重试下载"
+                } else {
+                    "下载并安装"
                 };
-                (palette.accent_ink, "离线语音输入包".to_owned(), desc, false)
-            }
-            VoicePackageStateDto::Verifying => (
-                palette.accent_ink,
-                "离线语音输入包".to_owned(),
-                "正在校验签名与文件完整性…".to_owned(),
-                false,
-            ),
-            VoicePackageStateDto::Ready => {
-                if pkg.error_kind.is_some() && !pkg.message.trim().is_empty() {
-                    (
-                        palette.status_warning,
-                        "离线语音输入包".to_owned(),
-                        pkg.message.clone(),
-                        true,
-                    )
-                } else {
-                    let ver = pkg.installed_version.as_deref().unwrap_or("已安装");
-                    let size_part = pkg
-                        .installed_bytes
-                        .filter(|&b| b > 0)
-                        .map(|b| format!(" · {:.0} MB", b as f64 / 1_048_576.0))
-                        .unwrap_or_default();
-                    let upd_part = if pkg.update_available {
-                        pkg.available_version
-                            .as_deref()
-                            .map(|v| format!(" · 发现新版本 {v}"))
-                            .unwrap_or_else(|| " · 发现新版本".to_owned())
-                    } else {
-                        String::new()
-                    };
-                    (
-                        palette.status_success,
-                        "离线语音输入包".to_owned(),
-                        format!("已安装 {ver}{size_part}{upd_part}"),
-                        false,
-                    )
-                }
-            }
-            VoicePackageStateDto::Error => (
-                palette.status_danger,
-                "离线语音输入包".to_owned(),
-                if pkg.message.trim().is_empty() {
-                    "语音输入包操作失败，请稍后重试。".to_owned()
-                } else {
-                    pkg.message.clone()
-                },
-                true,
-            ),
-        };
-
-        let progress_ratio: Option<f32> = match state {
-            VoicePackageStateDto::Downloading => match (pkg.downloaded_bytes, pkg.archive_bytes) {
-                (Some(done), Some(total)) if total > 0 => {
-                    Some((done as f32 / total as f32).clamp(0.02, 1.0))
-                }
-                _ => Some(0.18),
-            },
-            VoicePackageStateDto::Verifying => Some(1.0),
-            _ => None,
-        };
-
-        let mut left = div()
-            .min_w_0()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .child(
-                div()
+                let mut left = div()
+                    .min_w_0()
+                    .flex_1()
                     .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .w(px(7.0))
-                            .h(px(7.0))
-                            .rounded(radius::FULL)
-                            .bg(title_badge_color),
-                    )
+                    .flex_col()
+                    .gap(space::TIGHT)
                     .child(
                         apply_scale(div(), scale::BODY)
                             .text_color(palette.text_primary)
-                            .child(cjk_inline_label(status_title)),
-                    ),
-            )
-            .child(
-                apply_scale(div(), scale::CAPTION)
-                    .text_color(if is_err {
-                        palette.status_danger
+                            .child(cjk_inline_label("尚未安装语音输入包")),
+                    );
+                if is_err {
+                    let err_desc = if pkg.message.trim().is_empty() {
+                        "语音输入包操作失败，请稍后重试。".to_owned()
                     } else {
-                        palette.text_muted
-                    })
-                    .child(SharedString::from(status_desc)),
-            );
+                        pkg.message.clone()
+                    };
+                    left = left.child(
+                        apply_scale(div(), scale::UI)
+                            .text_color(palette.status_danger)
+                            .child(SharedString::from(err_desc)),
+                    );
+                }
 
-        if let Some(ratio) = progress_ratio {
-            left = left.child(
-                div()
-                    .mt(px(4.0))
-                    .w(px(320.0))
-                    .h(px(4.0))
-                    .rounded(radius::FULL)
-                    .bg(palette.bg_track_recess)
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .h_full()
-                            .w(gpui::relative(ratio))
-                            .rounded(radius::FULL)
-                            .bg(palette.accent_solid),
-                    ),
-            );
-        }
-
-        let mut actions = div().flex_shrink_0().flex().items_center().gap(px(8.0));
-
-        match state {
-            VoicePackageStateDto::Uninstalled | VoicePackageStateDto::Error => {
-                let e_inst = entity.clone();
-                let label = if state == VoicePackageStateDto::Error {
-                    "重试下载"
-                } else {
-                    "下载语音包"
-                };
                 let mut btn = apply_scale(div(), scale::UI_MEDIUM)
                     .id("voice-pkg-primary-btn")
                     .test_support()
                     .a11y_button("voice-pkg-primary-btn", label)
-                    .h(px(28.0))
-                    .px(px(12.0))
+                    .h(height::CONTROL)
+                    .px(space::SECTION)
                     .rounded(radius::CONTROL)
                     .bg(palette.accent_solid)
                     .text_color(palette.text_on_accent)
                     .flex()
                     .items_center()
+                    .gap(space::INLINE)
                     .when(self.package_action_busy, |el| el.opacity(0.6))
                     .on_prepaint(move |bounds, _, _| tr_pri.set("voice-pkg-primary-btn", bounds))
                     .on_click(move |_, _, cx| {
@@ -1975,66 +1926,227 @@ impl VoiceTabView {
                             this.trigger_install_package(cx);
                         });
                     })
+                    .child(
+                        Icon::new(IconName::Download)
+                            .size(px(16.0))
+                            .text_color(palette.text_on_accent),
+                    )
                     .child(cjk_inline_label(label));
                 if !kbd_active && !self.package_action_busy {
                     btn = btn.hover(|s| s.bg(palette.accent_hover));
                 }
-                actions = actions.child(btn);
+
+                div()
+                    .id("voice-row-package")
+                    .w_full()
+                    .min_h(px(52.0))
+                    .py(px(8.0))
+                    .border_b_1()
+                    .border_color(palette.border_subtle)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(space::SECTION)
+                    .child(left)
+                    .child(div().flex_shrink_0().child(btn))
             }
-            VoicePackageStateDto::Checking | VoicePackageStateDto::Verifying => {
-                let label = if state == VoicePackageStateDto::Checking {
-                    "检查中…"
-                } else {
-                    "校验中…"
-                };
-                actions = actions.child(
-                    apply_scale(div(), scale::UI_MEDIUM)
+            VoicePackageStateDto::Checking => div()
+                .id("voice-row-package")
+                .w_full()
+                .min_h(px(52.0))
+                .py(px(8.0))
+                .border_b_1()
+                .border_color(palette.border_subtle)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(space::SECTION)
+                .child(
+                    apply_scale(div(), scale::BODY)
+                        .min_w_0()
+                        .flex_1()
+                        .text_color(palette.text_primary)
+                        .child(cjk_inline_label("正在检查语音输入包…")),
+                )
+                .child(
+                    apply_scale(div(), scale::UI)
                         .id("voice-pkg-primary-btn")
-                        .h(px(28.0))
-                        .px(px(12.0))
-                        .rounded(radius::CONTROL)
-                        .border_1()
-                        .border_color(palette.border_subtle)
-                        .bg(palette.bg_surface)
+                        .flex_shrink_0()
                         .text_color(palette.text_muted)
+                        .on_prepaint(move |bounds, _, _| {
+                            tr_pri.set("voice-pkg-primary-btn", bounds)
+                        })
+                        .child(cjk_inline_label("检查中…")),
+                ),
+            VoicePackageStateDto::Downloading | VoicePackageStateDto::Verifying => {
+                let is_verifying = state == VoicePackageStateDto::Verifying;
+                let ver = pkg
+                    .available_version
+                    .as_deref()
+                    .or(pkg.installed_version.as_deref())
+                    .and_then(format_pkg_version);
+                let title = if is_verifying {
+                    match ver {
+                        Some(v) => format!("正在校验语音输入包 {v}"),
+                        None => "正在校验语音输入包".to_owned(),
+                    }
+                } else {
+                    match ver {
+                        Some(v) => format!("正在下载语音输入包 {v}"),
+                        None => "正在下载语音输入包".to_owned(),
+                    }
+                };
+                let detail = if is_verifying {
+                    "正在校验签名与完整性…".to_owned()
+                } else {
+                    match (pkg.downloaded_bytes, pkg.archive_bytes) {
+                        (Some(done), Some(total)) if total > 0 => {
+                            let pct = ((done as f64 / total as f64) * 100.0).clamp(0.0, 100.0);
+                            format!(
+                                "{:.0}% · {:.1} / {:.1} MB",
+                                pct,
+                                done as f64 / 1_048_576.0,
+                                total as f64 / 1_048_576.0
+                            )
+                        }
+                        (Some(done), _) if done > 0 => {
+                            format!("{:.1} MB", done as f64 / 1_048_576.0)
+                        }
+                        _ => "准备下载…".to_owned(),
+                    }
+                };
+                let raw_ratio = if is_verifying {
+                    1.0_f32
+                } else {
+                    match (pkg.downloaded_bytes, pkg.archive_bytes) {
+                        (Some(done), Some(total)) if total > 0 => {
+                            (done as f32 / total as f32).clamp(0.02, 1.0)
+                        }
+                        _ => 0.18,
+                    }
+                };
+                let anim_ratio = motion::animated_progress_ratio(
+                    "voice-pkg-download-bar",
+                    raw_ratio,
+                    window,
+                    cx,
+                );
+                let bar = div()
+                    .w(px(120.0))
+                    .h(px(4.0))
+                    .rounded(radius::FULL)
+                    .bg(palette.bg_track_recess)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .h_full()
+                            .w(gpui::relative(anim_ratio))
+                            .rounded(radius::FULL)
+                            .bg(palette.accent_solid),
+                    );
+                let right_action = if is_verifying {
+                    apply_scale(div(), scale::UI)
+                        .id("voice-pkg-primary-btn")
+                        .text_color(palette.text_muted)
+                        .on_prepaint(move |bounds, _, _| {
+                            tr_pri.set("voice-pkg-primary-btn", bounds)
+                        })
+                        .child(cjk_inline_label("校验中…"))
+                        .into_any_element()
+                } else {
+                    let e_cancel = entity.clone();
+                    let mut cancel_btn = apply_scale(div(), scale::UI)
+                        .id("voice-pkg-primary-btn")
+                        .test_support()
+                        .a11y_button("voice-pkg-primary-btn", "取消下载")
+                        .h(height::COMPACT)
+                        .px(px(10.0))
+                        .mr(px(-10.0))
+                        .rounded(radius::CONTROL)
+                        .text_color(palette.text_secondary)
                         .flex()
                         .items_center()
                         .on_prepaint(move |bounds, _, _| {
                             tr_pri.set("voice-pkg-primary-btn", bounds)
                         })
-                        .child(cjk_inline_label(label)),
-                );
-            }
-            VoicePackageStateDto::Downloading => {
-                let e_cancel = entity.clone();
-                let mut cancel_btn = apply_scale(div(), scale::UI_MEDIUM)
-                    .id("voice-pkg-primary-btn")
-                    .test_support()
-                    .a11y_button("voice-pkg-primary-btn", "取消下载")
-                    .h(px(28.0))
-                    .px(px(12.0))
-                    .rounded(radius::CONTROL)
-                    .border_1()
-                    .border_color(palette.border_strong)
-                    .bg(palette.bg_surface)
-                    .text_color(palette.text_primary)
+                        .active(|s| s.bg(palette.bg_active_press))
+                        .on_click(move |_, _, cx| {
+                            e_cancel.update(cx, |this, cx| {
+                                this.kbd_active = false;
+                                this.trigger_cancel_package(cx);
+                            });
+                        })
+                        .child(cjk_inline_label("取消"));
+                    if !kbd_active {
+                        cancel_btn = cancel_btn.hover(|s| {
+                            s.bg(palette.bg_item_hover).text_color(palette.text_primary)
+                        });
+                    }
+                    cancel_btn.into_any_element()
+                };
+
+                div()
+                    .id("voice-row-package")
+                    .w_full()
+                    .min_h(px(52.0))
+                    .py(space::INLINE)
+                    .border_b_1()
+                    .border_color(palette.border_subtle)
                     .flex()
                     .items_center()
-                    .on_prepaint(move |bounds, _, _| tr_pri.set("voice-pkg-primary-btn", bounds))
-                    .active(|s| s.bg(palette.bg_active_press))
-                    .on_click(move |_, _, cx| {
-                        e_cancel.update(cx, |this, cx| {
-                            this.kbd_active = false;
-                            this.trigger_cancel_package(cx);
-                        });
-                    })
-                    .child(cjk_inline_label("取消"));
-                if !kbd_active {
-                    cancel_btn = cancel_btn.hover(|s| s.bg(palette.bg_item_hover));
-                }
-                actions = actions.child(cancel_btn);
+                    .justify_between()
+                    .gap(space::SECTION)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .items_end()
+                            .gap(space::COMPONENT)
+                            .child(
+                                apply_scale(div(), scale::BODY)
+                                    .text_color(palette.text_primary)
+                                    .child(SharedString::from(title)),
+                            )
+                            .child(
+                                apply_scale(div(), scale::UI)
+                                    .pb(px(1.0))
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(palette.text_muted)
+                                    .child(SharedString::from(detail)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(space::SECTION)
+                            .child(bar)
+                            .child(right_action),
+                    )
             }
             VoicePackageStateDto::Ready => {
+                let has_warn = pkg.error_kind.is_some() && !pkg.message.trim().is_empty();
+                let dot_color = if has_warn {
+                    palette.status_warning
+                } else {
+                    palette.status_success
+                };
+                let status_label = if has_warn {
+                    pkg.message.clone()
+                } else {
+                    "已安装并就绪".to_owned()
+                };
+                let upd_note = (!has_warn && pkg.update_available).then(|| {
+                    pkg.available_version
+                        .as_deref()
+                        .and_then(format_pkg_version)
+                        .map(|v| format!("发现新版本 {v}"))
+                        .unwrap_or_else(|| "发现新版本".to_owned())
+                });
+
                 let e_pri = entity.clone();
                 let e_rm = entity.clone();
                 let update_avail = pkg.update_available;
@@ -2043,27 +2155,39 @@ impl VoiceTabView {
                 } else {
                     "检查更新"
                 };
-                let mut pri_btn = apply_scale(div(), scale::UI_MEDIUM)
-                    .id("voice-pkg-primary-btn")
-                    .test_support()
-                    .a11y_button("voice-pkg-primary-btn", pri_label)
-                    .h(px(28.0))
-                    .px(px(12.0))
-                    .rounded(radius::CONTROL)
-                    .flex()
-                    .items_center()
-                    .on_prepaint(move |bounds, _, _| tr_pri.set("voice-pkg-primary-btn", bounds))
-                    .on_click(move |_, _, cx| {
-                        e_pri.update(cx, |this, cx| {
-                            this.kbd_active = false;
-                            if update_avail {
-                                this.trigger_install_package(cx);
-                            } else {
-                                this.trigger_check_package(cx);
-                            }
-                        });
-                    })
-                    .child(cjk_inline_label(pri_label));
+                let mut pri_btn = apply_scale(
+                    div(),
+                    if update_avail {
+                        scale::UI_MEDIUM
+                    } else {
+                        scale::UI
+                    },
+                )
+                .id("voice-pkg-primary-btn")
+                .test_support()
+                .a11y_button("voice-pkg-primary-btn", pri_label)
+                .h(height::CONTROL)
+                .px(if update_avail {
+                    space::SECTION
+                } else {
+                    space::COMPONENT
+                })
+                .rounded(radius::CONTROL)
+                .flex()
+                .items_center()
+                .when(self.package_action_busy, |el| el.opacity(0.6))
+                .on_prepaint(move |bounds, _, _| tr_pri.set("voice-pkg-primary-btn", bounds))
+                .on_click(move |_, _, cx| {
+                    e_pri.update(cx, |this, cx| {
+                        this.kbd_active = false;
+                        if update_avail {
+                            this.trigger_install_package(cx);
+                        } else {
+                            this.trigger_check_package(cx);
+                        }
+                    });
+                })
+                .child(cjk_inline_label(pri_label));
                 if update_avail {
                     pri_btn = pri_btn
                         .bg(palette.accent_solid)
@@ -2075,11 +2199,11 @@ impl VoiceTabView {
                     pri_btn = pri_btn
                         .border_1()
                         .border_color(palette.border_strong)
-                        .bg(palette.bg_surface)
+                        .bg(palette.bg_workspace)
                         .text_color(palette.text_primary)
                         .active(|s| s.bg(palette.bg_active_press));
                     if !kbd_active {
-                        pri_btn = pri_btn.hover(|s| s.bg(palette.bg_item_hover));
+                        pri_btn = pri_btn.hover(|s| s.bg(palette.bg_surface));
                     }
                 }
 
@@ -2088,65 +2212,103 @@ impl VoiceTabView {
                 } else {
                     "移除"
                 };
-                let mut rm_btn = apply_scale(div(), scale::UI_MEDIUM)
-                    .id("voice-pkg-secondary-btn")
-                    .test_support()
-                    .a11y_button("voice-pkg-secondary-btn", rm_label)
-                    .h(px(28.0))
-                    .px(px(10.0))
-                    .rounded(radius::CONTROL)
-                    .border_1()
-                    .border_color(if self.remove_confirm_armed {
-                        palette.status_danger
+                let mut rm_btn = apply_scale(
+                    div(),
+                    if self.remove_confirm_armed {
+                        scale::UI_MEDIUM
                     } else {
-                        palette.border_subtle
-                    })
-                    .bg(if self.remove_confirm_armed {
-                        palette.status_danger
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .text_color(if self.remove_confirm_armed {
-                        palette.text_on_accent
-                    } else {
-                        palette.text_secondary
-                    })
-                    .flex()
-                    .items_center()
-                    .on_prepaint(move |bounds, _, _| tr_sec.set("voice-pkg-secondary-btn", bounds))
-                    .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
-                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_, _, cx| {
-                        e_rm.update(cx, |this, cx| {
-                            this.kbd_active = false;
-                            this.trigger_remove_package(cx);
-                        });
-                    })
-                    .child(cjk_inline_label(rm_label));
-                if !kbd_active && !self.remove_confirm_armed {
-                    rm_btn = rm_btn.hover(|s| {
-                        s.bg(palette.bg_item_hover)
-                            .text_color(palette.status_danger)
+                        scale::UI
+                    },
+                )
+                .id("voice-pkg-secondary-btn")
+                .test_support()
+                .a11y_button("voice-pkg-secondary-btn", rm_label)
+                .h(height::COMPACT)
+                .px(if self.remove_confirm_armed {
+                    px(10.0)
+                } else {
+                    space::INLINE
+                })
+                .when(!self.remove_confirm_armed, |el| el.mr(px(-8.0)))
+                .rounded(radius::CONTROL)
+                .bg(if self.remove_confirm_armed {
+                    palette.status_danger
+                } else {
+                    gpui::transparent_black()
+                })
+                .text_color(if self.remove_confirm_armed {
+                    palette.text_on_accent
+                } else {
+                    palette.status_danger
+                })
+                .flex()
+                .items_center()
+                .on_prepaint(move |bounds, _, _| tr_sec.set("voice-pkg-secondary-btn", bounds))
+                .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, _, cx| {
+                    e_rm.update(cx, |this, cx| {
+                        this.kbd_active = false;
+                        this.trigger_remove_package(cx);
                     });
+                })
+                .child(cjk_inline_label(rm_label));
+                if !kbd_active && !self.remove_confirm_armed {
+                    rm_btn = rm_btn.hover(|s| s.bg(palette.status_danger_subtle));
                 }
 
-                actions = actions.child(pri_btn).child(rm_btn);
+                div()
+                    .id("voice-row-package")
+                    .w_full()
+                    .min_h(px(52.0))
+                    .py(px(8.0))
+                    .border_b_1()
+                    .border_color(palette.border_subtle)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(space::SECTION)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .gap(space::INLINE)
+                            .child(
+                                div()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .rounded(radius::FULL)
+                                    .flex_shrink_0()
+                                    .bg(dot_color),
+                            )
+                            .child(
+                                apply_scale(div(), scale::BODY)
+                                    .text_color(if has_warn {
+                                        palette.status_warning
+                                    } else {
+                                        palette.text_primary
+                                    })
+                                    .child(cjk_inline_label(status_label)),
+                            )
+                            .children(upd_note.map(|note| {
+                                apply_scale(div(), scale::UI)
+                                    .text_color(palette.text_muted)
+                                    .child(cjk_inline_label(note))
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(space::COMPONENT)
+                            .child(pri_btn)
+                            .child(rm_btn),
+                    )
             }
         }
-
-        div()
-            .id("voice-row-package")
-            .w_full()
-            .min_h(px(64.0))
-            .py(px(12.0))
-            .border_b_1()
-            .border_color(palette.border_subtle)
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(space::LG)
-            .child(left)
-            .child(actions)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2156,34 +2318,38 @@ impl VoiceTabView {
         kbd_active: bool,
         kbd_style: KeyboardFocusStyleDto,
         palette: &DesktopPalette,
+        transparency_enabled: bool,
         entity: &gpui::Entity<Self>,
         window: &mut Window,
         cx: &mut App,
     ) -> gpui::AnyElement {
-        // 6-bar real-time WASAPI level meter
-        const BAR_HEIGHTS: [f32; 6] = [5.0, 8.0, 11.0, 14.0, 11.0, 8.0];
-        let active_bars = if enabled && self.settings.enabled {
-            (self.monitor_level * 6.5).round().clamp(0.0, 6.0) as usize
-        } else {
-            0
-        };
-        let mut meter_row = div()
-            .id("voice-mic-meter")
-            .h(px(18.0))
-            .px(px(6.0))
-            .flex()
-            .items_center()
-            .gap(px(2.5));
-        for (i, bar_h) in BAR_HEIGHTS.iter().enumerate() {
-            let lit = i < active_bars;
-            meter_row = meter_row.child(div().w(px(2.5)).h(px(*bar_h)).rounded(radius::FULL).bg(
-                if lit {
-                    palette.accent_solid
-                } else {
-                    palette.border_strong
-                },
-            ));
-        }
+        // 6-bar real-time WASAPI level meter (hidden in uninstalled state `BccRG`, green `$status-success` when active)
+        let meter_opt = enabled.then(|| {
+            const BAR_HEIGHTS: [f32; 6] = [4.0, 8.0, 12.0, 9.0, 6.0, 4.0];
+            let active_bars = if self.settings.enabled {
+                (self.monitor_level * 6.5).round().clamp(0.0, 6.0) as usize
+            } else {
+                0
+            };
+            let mut meter_row = div()
+                .id("voice-mic-meter")
+                .h(px(16.0))
+                .flex()
+                .items_center()
+                .gap(px(2.0));
+            for (i, bar_h) in BAR_HEIGHTS.iter().enumerate() {
+                let lit = i < active_bars;
+                meter_row =
+                    meter_row.child(div().w(px(3.0)).h(px(*bar_h)).rounded(radius::FULL).bg(
+                        if lit {
+                            palette.status_success
+                        } else {
+                            palette.bg_track_recess
+                        },
+                    ));
+            }
+            meter_row
+        });
 
         let is_open = self.mic_dropdown_open && enabled;
         let pop_p = motion::surface_presence(
@@ -2197,35 +2363,52 @@ impl VoiceTabView {
             "voice-mic-chev",
             is_open,
             true,
-            px(12.0),
-            palette.text_secondary,
+            px(14.0),
+            if enabled {
+                palette.text_secondary
+            } else {
+                palette.text_muted
+            },
             window,
             cx,
         );
-        let label = self.current_mic_label();
+        let label = if enabled {
+            self.current_mic_label()
+        } else {
+            "系统默认".to_owned()
+        };
         let tr = self.tracker.clone();
         let e_toggle = entity.clone();
 
-        let mut trigger = apply_scale(div(), scale::CAPTION_MEDIUM)
+        let mut trigger = apply_scale(div(), scale::UI)
             .id("voice-mic-trigger")
             .test_support()
             .a11y_button("voice-mic-trigger", format!("麦克风：{label}"))
-            .h(px(28.0))
-            .w(px(250.0))
-            .px(px(11.0))
+            .h(height::COMPACT)
+            .w(px(224.0))
+            .px(px(10.0))
             .rounded(radius::CONTROL)
-            .border_1()
-            .border_color(if is_open {
-                palette.border_focus
+            .bg(if is_open {
+                palette.bg_item_active
             } else {
-                palette.border_subtle
+                gpui::transparent_black()
             })
-            .bg(palette.bg_workspace)
-            .text_color(palette.text_primary)
+            .text_color(if enabled {
+                palette.text_primary
+            } else {
+                palette.text_muted
+            })
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(8.0))
+            .gap(space::INLINE)
+            .active(move |s| {
+                if enabled {
+                    s.bg(palette.bg_active_press)
+                } else {
+                    s
+                }
+            })
             .on_prepaint(move |bounds, _, _| tr.set("voice-mic-trigger", bounds))
             .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2262,28 +2445,21 @@ impl VoiceTabView {
         let mut dropdown_wrap = div().relative().child(trigger);
 
         if pop_p > 0.01 {
-            let mut menu = div()
-                .id("voice-mic-menu")
+            let mut scroll_list = div()
+                .id("voice-mic-menu-scroll")
                 .relative()
-                .occlude()
-                .w(px(250.0))
+                .w_full()
                 .max_h(px(254.0))
                 .overflow_y_scroll()
-                .p(px(4.0))
-                .rounded(radius::ROW)
-                .border_1()
-                .border_color(palette.border_subtle)
-                .bg(palette.bg_elevated)
+                .track_scroll(&self.mic_menu_scroll)
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
-                .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                .gap(px(2.0));
 
             // Item 0: 系统默认麦克风
             let cur_mic = self.settings.effective_desktop_microphone_id();
             let default_selected = cur_mic.is_empty();
-            menu = menu.child(self.render_mic_menu_item(
+            scroll_list = scroll_list.child(self.render_mic_menu_item(
                 0,
                 "系统默认麦克风".to_owned(),
                 default_selected,
@@ -2294,7 +2470,7 @@ impl VoiceTabView {
             for (i, dev) in self.devices.iter().enumerate() {
                 let selected = cur_mic == dev.id;
                 let suffix = if dev.is_default { "（默认）" } else { "" };
-                menu = menu.child(self.render_mic_menu_item(
+                scroll_list = scroll_list.child(self.render_mic_menu_item(
                     i + 1,
                     format!("{}{}", dev.name, suffix),
                     selected,
@@ -2304,12 +2480,13 @@ impl VoiceTabView {
             }
 
             let refresh_idx = self.devices.len() + 1;
-            menu = menu
+            scroll_list = scroll_list
                 .child(
                     div()
                         .my(px(2.0))
                         .h(px(1.0))
                         .w_full()
+                        .flex_shrink_0()
                         .bg(palette.border_subtle),
                 )
                 .child(self.render_mic_menu_item(
@@ -2330,7 +2507,29 @@ impl VoiceTabView {
                 )
                 .with_radius(6.0)
             });
-            menu = menu.child(render_gliding_dynamic_indicator(
+
+            let pop_card = render_frosted_surface(
+                "voice-mic-menu",
+                FrostedGlassSpec::popover(palette).with_opacity(pop_p),
+                palette.bg_glass,
+                transparency_enabled,
+                window.scale_factor(),
+            )
+            .occlude()
+            .w(px(250.0))
+            .p(space::TIGHT)
+            .rounded(radius::ROW)
+            .border_1()
+            .border_color(palette.border_hairline)
+            .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(smooth_wheel_scroll(
+                &self.mic_menu_scroll,
+                &self.mic_menu_smooth_scroll,
+                cx.reduce_motion(),
+                scroll_list,
+            ))
+            .child(render_gliding_dynamic_indicator(
                 "voice-mic-menu-kbd",
                 kbd_style,
                 menu_spec,
@@ -2341,14 +2540,14 @@ impl VoiceTabView {
             ));
 
             let pop_el = motion::apply_popover_motion(
-                menu,
+                pop_card,
                 pop_p,
                 -6.0,
                 window.scale_factor(),
-                palette.craft_lift_shadows(),
+                Vec::new(),
             );
             dropdown_wrap = dropdown_wrap.child(
-                gpui::deferred(div().absolute().top(px(32.0)).left_0().child(pop_el))
+                gpui::deferred(div().absolute().top(px(32.0)).right_0().child(pop_el))
                     .with_priority(20),
             );
         }
@@ -2356,8 +2555,8 @@ impl VoiceTabView {
         div()
             .flex()
             .items_center()
-            .gap(px(8.0))
-            .child(meter_row)
+            .gap(space::COMPONENT)
+            .children(meter_opt)
             .child(dropdown_wrap)
             .into_any_element()
     }
@@ -2375,12 +2574,13 @@ impl VoiceTabView {
         let tr = self.mic_menu_tracker.clone();
         let key = item_id.clone();
         let e = entity.clone();
-        let mut row = apply_scale(div(), scale::CAPTION)
+        let mut row = apply_scale(div(), scale::UI)
             .id(item_id.clone())
             .test_support()
             .a11y_button(item_id, label.clone())
-            .h(px(30.0))
-            .px(px(7.0))
+            .h(height::CONTROL)
+            .flex_shrink_0()
+            .px(px(10.0))
             .rounded(radius::CONTROL)
             .flex()
             .items_center()
@@ -2415,7 +2615,7 @@ impl VoiceTabView {
                     .justify_center()
                     .children(selected.then(|| {
                         Icon::new(IconName::Check)
-                            .size(px(13.0))
+                            .size(icon::SM)
                             .text_color(palette.accent_ink)
                     })),
             );
@@ -2439,8 +2639,10 @@ impl VoiceTabView {
             format_voice_hotkey_label(&self.settings.hotkey)
         };
         let is_custom = !self.settings.hotkey.trim().eq_ignore_ascii_case("RAlt");
+        let show_reset = enabled && is_custom && !recording;
         let tr_rec = self.tracker.clone();
         let e_rec = entity.clone();
+        let e_change = entity.clone();
 
         let mut rec_btn = apply_scale(div(), scale::CAPTION_MEDIUM)
             .id("voice-hk-record")
@@ -2453,8 +2655,8 @@ impl VoiceTabView {
                     "设置语音输入快捷键"
                 },
             )
-            .h(px(28.0))
-            .px(px(10.0))
+            .h(height::COMPACT)
+            .px(space::INLINE)
             .rounded(radius::CONTROL)
             .border_1()
             .border_color(if recording {
@@ -2469,8 +2671,10 @@ impl VoiceTabView {
             })
             .text_color(if recording {
                 palette.accent_ink
-            } else {
+            } else if enabled {
                 palette.text_primary
+            } else {
+                palette.text_muted
             })
             .flex()
             .items_center()
@@ -2498,16 +2702,67 @@ impl VoiceTabView {
             });
         }
 
-        let mut row = div().flex().items_center().gap(px(8.0)).child(rec_btn);
-        if is_custom {
+        let change_label = if recording { "取消" } else { "更改" };
+        let mut change_btn = apply_scale(div(), scale::UI)
+            .id("voice-hk-change-btn")
+            .test_support()
+            .a11y_button("voice-hk-change-btn", change_label)
+            .h(height::COMPACT)
+            .px(space::INLINE)
+            .when(!show_reset, |el| el.mr(px(-8.0)))
+            .rounded(radius::CONTROL)
+            .text_color(if recording {
+                palette.accent_ink
+            } else if enabled {
+                palette.text_secondary
+            } else {
+                palette.text_muted
+            })
+            .flex()
+            .items_center()
+            .active(move |s| {
+                if enabled {
+                    s.bg(palette.bg_active_press)
+                } else {
+                    s
+                }
+            })
+            .on_click(move |_, w, cx| {
+                if !enabled {
+                    return;
+                }
+                e_change.update(cx, |this, cx| {
+                    this.kbd_active = false;
+                    this.recording_hotkey = !this.recording_hotkey;
+                    if this.recording_hotkey {
+                        this.suppress_next_focus_kbd = true;
+                        this.focus_handle.focus(w, cx);
+                    }
+                    cx.notify();
+                });
+            })
+            .child(cjk_inline_label(change_label));
+        if enabled && !kbd_active {
+            change_btn =
+                change_btn.hover(|s| s.bg(palette.bg_item_hover).text_color(palette.text_primary));
+        }
+
+        let mut row = div()
+            .flex()
+            .items_center()
+            .gap(space::COMPONENT)
+            .child(rec_btn)
+            .child(change_btn);
+        if show_reset {
             let tr_rst = self.tracker.clone();
             let e_rst = entity.clone();
-            let mut reset_btn = apply_scale(div(), scale::CAPTION)
+            let mut reset_btn = apply_scale(div(), scale::UI)
                 .id("voice-hk-reset")
                 .test_support()
                 .a11y_button("voice-hk-reset", "恢复默认语音快捷键")
-                .h(px(28.0))
-                .px(px(6.0))
+                .h(height::COMPACT)
+                .px(space::INLINE)
+                .mr(px(-8.0))
                 .rounded(radius::CONTROL)
                 .text_color(palette.text_secondary)
                 .flex()
@@ -2515,9 +2770,6 @@ impl VoiceTabView {
                 .on_prepaint(move |bounds, _, _| tr_rst.set("voice-hk-reset", bounds))
                 .active(|s| s.bg(palette.bg_active_press))
                 .on_click(move |_, _, cx| {
-                    if !enabled {
-                        return;
-                    }
                     e_rst.update(cx, |this, cx| {
                         this.kbd_active = false;
                         this.recording_hotkey = false;
@@ -2529,7 +2781,7 @@ impl VoiceTabView {
                     });
                 })
                 .child(cjk_inline_label("恢复默认"));
-            if enabled && !kbd_active {
+            if !kbd_active {
                 reset_btn = reset_btn
                     .hover(|s| s.bg(palette.bg_item_hover).text_color(palette.text_primary));
             }
@@ -2541,10 +2793,12 @@ impl VoiceTabView {
     #[allow(clippy::too_many_arguments)]
     fn render_polish_model_control(
         &self,
+        installed: bool,
         enabled: bool,
         kbd_active: bool,
         kbd_style: KeyboardFocusStyleDto,
         palette: &DesktopPalette,
+        transparency_enabled: bool,
         entity: &gpui::Entity<Self>,
         window: &mut Window,
         cx: &mut App,
@@ -2561,41 +2815,56 @@ impl VoiceTabView {
             "voice-polish-chev",
             is_open,
             true,
-            px(12.0),
-            palette.text_secondary,
+            px(14.0),
+            if enabled {
+                palette.text_secondary
+            } else {
+                palette.text_muted
+            },
             window,
             cx,
         );
-        let (trigger_name, trigger_provider) = self.current_polish_model_parts();
+        let (trigger_name, _) = self.current_polish_model_parts();
         let trigger_aria = self.current_polish_model_aria();
         let tr = self.tracker.clone();
         let tr_test = self.tracker.clone();
         let e_toggle = entity.clone();
         let e_test = entity.clone();
 
-        let mut trigger = apply_scale(div(), scale::CAPTION_MEDIUM)
+        let _ = installed;
+        let trigger_width = px(320.0);
+        let mut trigger = apply_scale(div(), scale::UI)
             .id("voice-polish-model-trigger")
             .test_support()
             .a11y_button(
                 "voice-polish-model-trigger",
                 format!("整理模型：{trigger_aria}"),
             )
-            .h(px(28.0))
-            .w(px(320.0))
-            .px(px(11.0))
+            .h(height::COMPACT)
+            .w(trigger_width)
+            .px(px(10.0))
             .rounded(radius::CONTROL)
-            .border_1()
-            .border_color(if is_open {
-                palette.border_focus
+            .bg(if is_open {
+                palette.bg_item_active
             } else {
-                palette.border_subtle
+                gpui::transparent_black()
             })
-            .bg(palette.bg_workspace)
-            .text_color(palette.text_primary)
+            .text_color(if enabled {
+                palette.text_primary
+            } else {
+                palette.text_muted
+            })
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(8.0))
+            .gap(space::INLINE)
+            .active(move |s| {
+                if enabled {
+                    s.bg(palette.bg_active_press)
+                } else {
+                    s
+                }
+            })
             .on_prepaint(move |bounds, _, _| tr.set("voice-polish-model-trigger", bounds))
             .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2623,24 +2892,12 @@ impl VoiceTabView {
             )
             .child(
                 div()
+                    .w(px(14.0))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
-                    .children(trigger_provider.map(|prov| {
-                        apply_scale(div(), scale::CAPTION)
-                            .text_color(palette.text_muted)
-                            .child(inline_label_aligned(prov))
-                    }))
-                    .child(
-                        div()
-                            .w(px(14.0))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(chev),
-                    ),
+                    .justify_center()
+                    .child(chev),
             );
         if enabled && !kbd_active {
             trigger = trigger.hover(|s| s.bg(palette.bg_item_hover));
@@ -2649,28 +2906,21 @@ impl VoiceTabView {
         let mut dropdown_wrap = div().relative().child(trigger);
 
         if pop_p > 0.01 {
-            let mut menu = div()
-                .id("voice-polish-model-menu")
+            let mut scroll_list = div()
+                .id("voice-polish-model-menu-scroll")
                 .relative()
-                .occlude()
-                .w(px(320.0))
-                .max_h(px(269.0))
+                .w_full()
+                .max_h(px(280.0))
+                .pb(space::TIGHT)
                 .overflow_y_scroll()
                 .track_scroll(&self.polish_menu_scroll)
-                .p(px(4.0))
-                .rounded(radius::ROW)
-                .border_1()
-                .border_color(palette.border_subtle)
-                .bg(palette.bg_elevated)
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
-                .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                .gap(space::MICRO);
 
             let auto_selected = self.settings.polish_model == VoicePolishModelDto::Auto;
             let (auto_name, auto_prov) = self.auto_polish_parts();
-            menu = menu.child(self.render_polish_menu_item(
+            scroll_list = scroll_list.child(self.render_polish_menu_item(
                 0,
                 VoicePolishModelDto::Auto,
                 auto_name,
@@ -2681,7 +2931,7 @@ impl VoiceTabView {
             ));
 
             if self.polish_models.is_empty() {
-                menu = menu.child(
+                scroll_list = scroll_list.child(
                     apply_scale(div(), scale::CAPTION)
                         .px(px(7.0))
                         .py(px(6.0))
@@ -2689,7 +2939,7 @@ impl VoiceTabView {
                         .child(cjk_inline_label("暂未配置可用模型提供商")),
                 );
             } else {
-                menu = menu.child(
+                scroll_list = scroll_list.child(
                     div()
                         .my(px(2.0))
                         .h(px(1.0))
@@ -2703,7 +2953,7 @@ impl VoiceTabView {
                         model_id: opt.model_id.clone(),
                     };
                     let selected = self.settings.polish_model == target;
-                    menu = menu.child(self.render_polish_menu_item(
+                    scroll_list = scroll_list.child(self.render_polish_menu_item(
                         i + 1,
                         target,
                         opt.name.clone(),
@@ -2725,7 +2975,29 @@ impl VoiceTabView {
                 )
                 .with_radius(6.0)
             });
-            menu = menu.child(render_gliding_dynamic_indicator(
+
+            let pop_card = render_frosted_surface(
+                "voice-polish-model-menu",
+                FrostedGlassSpec::popover(palette).with_opacity(pop_p),
+                palette.bg_glass,
+                transparency_enabled,
+                window.scale_factor(),
+            )
+            .occlude()
+            .w(px(320.0))
+            .p(space::TIGHT)
+            .rounded(radius::ROW)
+            .border_1()
+            .border_color(palette.border_hairline)
+            .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(smooth_wheel_scroll(
+                &self.polish_menu_scroll,
+                &self.polish_menu_smooth_scroll,
+                cx.reduce_motion(),
+                scroll_list,
+            ))
+            .child(render_gliding_dynamic_indicator(
                 "voice-polish-menu-kbd",
                 kbd_style,
                 menu_spec,
@@ -2736,11 +3008,11 @@ impl VoiceTabView {
             ));
 
             let pop_el = motion::apply_popover_motion(
-                menu,
+                pop_card,
                 pop_p,
                 -6.0,
                 window.scale_factor(),
-                palette.craft_lift_shadows(),
+                Vec::new(),
             );
             dropdown_wrap = dropdown_wrap.child(
                 gpui::deferred(div().absolute().top(px(32.0)).left_0().child(pop_el))
@@ -2748,55 +3020,58 @@ impl VoiceTabView {
             );
         }
 
-        let testing = self.polish_test_task.is_some();
-        let test_label = if testing {
-            "测试中…"
-        } else {
-            "测试连接"
-        };
-        let test_interactive = enabled && !testing && !self.requests.in_flight;
-        let mut test_btn = apply_scale(div(), scale::CAPTION_MEDIUM)
-            .id("voice-polish-test-btn")
-            .test_support()
-            .a11y_button("voice-polish-test-btn", test_label)
-            .h(px(28.0))
-            .px(px(10.0))
-            .rounded(radius::CONTROL)
-            .border_1()
-            .border_color(palette.border_strong)
-            .bg(palette.bg_surface)
-            .text_color(if testing {
-                palette.text_muted
+        let test_btn_opt = enabled.then(|| {
+            let testing = self.polish_test_task.is_some();
+            let test_label = if testing {
+                "测试中…"
             } else {
-                palette.text_primary
-            })
-            .flex()
-            .items_center()
-            .flex_shrink_0()
-            .when(testing, |el| el.opacity(0.65))
-            .on_prepaint(move |bounds, _, _| tr_test.set("voice-polish-test-btn", bounds))
-            .active(|s| s.bg(palette.bg_active_press))
-            .on_click(move |_, _, cx| {
-                if !test_interactive {
-                    return;
-                }
-                cx.stop_propagation();
-                e_test.update(cx, |this, cx| {
-                    this.kbd_active = false;
-                    this.trigger_test_polish_connection(cx);
-                });
-            })
-            .child(cjk_inline_label(test_label));
-        if test_interactive && !kbd_active {
-            test_btn = test_btn.hover(|s| s.bg(palette.bg_item_hover));
-        }
+                "测试连接"
+            };
+            let test_interactive = !testing && !self.requests.in_flight;
+            let mut test_btn = apply_scale(div(), scale::UI)
+                .id("voice-polish-test-btn")
+                .test_support()
+                .a11y_button("voice-polish-test-btn", test_label)
+                .h(height::CONTROL)
+                .px(space::COMPONENT)
+                .rounded(radius::CONTROL)
+                .border_1()
+                .border_color(palette.border_strong)
+                .bg(palette.bg_workspace)
+                .text_color(if testing {
+                    palette.text_muted
+                } else {
+                    palette.text_primary
+                })
+                .flex()
+                .items_center()
+                .flex_shrink_0()
+                .when(testing, |el| el.opacity(0.65))
+                .on_prepaint(move |bounds, _, _| tr_test.set("voice-polish-test-btn", bounds))
+                .active(|s| s.bg(palette.bg_active_press))
+                .on_click(move |_, _, cx| {
+                    if !test_interactive {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    e_test.update(cx, |this, cx| {
+                        this.kbd_active = false;
+                        this.trigger_test_polish_connection(cx);
+                    });
+                })
+                .child(cjk_inline_label(test_label));
+            if test_interactive && !kbd_active {
+                test_btn = test_btn.hover(|s| s.bg(palette.bg_surface));
+            }
+            test_btn
+        });
 
         div()
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(space::INLINE)
             .child(dropdown_wrap)
-            .child(test_btn)
+            .children(test_btn_opt)
             .into_any_element()
     }
 
@@ -2819,13 +3094,13 @@ impl VoiceTabView {
         let tr = self.polish_menu_tracker.clone();
         let key = item_id.clone();
         let e = entity.clone();
-        let mut row = apply_scale(div(), scale::CAPTION)
+        let mut row = apply_scale(div(), scale::UI)
             .id(item_id.clone())
             .test_support()
             .a11y_button(item_id, aria_label)
-            .h(px(30.0))
+            .h(height::CONTROL)
             .flex_shrink_0()
-            .px(px(7.0))
+            .px(px(10.0))
             .rounded(radius::CONTROL)
             .flex()
             .items_center()
@@ -2872,7 +3147,7 @@ impl VoiceTabView {
                             .justify_center()
                             .children(selected.then(|| {
                                 Icon::new(IconName::Check)
-                                    .size(px(13.0))
+                                    .size(icon::SM)
                                     .text_color(palette.accent_ink)
                             })),
                     ),
@@ -2881,6 +3156,18 @@ impl VoiceTabView {
             row = row.hover(|s| s.bg(palette.bg_item_hover));
         }
         row
+    }
+}
+
+fn format_pkg_version(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with('v') || trimmed.starts_with('V') {
+        Some(trimmed.to_owned())
+    } else {
+        Some(format!("v{trimmed}"))
     }
 }
 
@@ -2897,20 +3184,35 @@ fn inline_label_aligned(text: String) -> gpui::AnyElement {
     }
 }
 
-fn section_heading(title: &'static str, palette: &DesktopPalette) -> impl IntoElement {
-    apply_scale(div(), scale::BODY_SEMIBOLD)
+fn section_heading(
+    title: &'static str,
+    subtitle: Option<(&str, gpui::Hsla)>,
+    palette: &DesktopPalette,
+) -> impl IntoElement {
+    div()
         .w_full()
-        .pb(px(12.0))
-        .border_b_1()
-        .border_color(palette.border_subtle)
-        .text_color(palette.text_primary)
-        .child(cjk_inline_label(title))
+        .h(px(28.0))
+        .flex()
+        .items_end()
+        .gap(space::INLINE)
+        .child(
+            apply_scale(div(), scale::BODY_SEMIBOLD)
+                .text_color(palette.text_primary)
+                .child(cjk_inline_label(title)),
+        )
+        .children(subtitle.map(|(sub, color)| {
+            apply_scale(div(), scale::UI)
+                .pb(px(1.0))
+                .text_color(color)
+                .child(cjk_inline_label(sub.to_owned()))
+        }))
 }
 
 fn render_setting_row(
     id: &'static str,
     label: &'static str,
     subtitle: Option<(&str, bool)>,
+    muted: bool,
     palette: &DesktopPalette,
     control: impl IntoElement,
 ) -> impl IntoElement {
@@ -2919,15 +3221,19 @@ fn render_setting_row(
         .flex_1()
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(space::TIGHT)
         .child(
             apply_scale(div(), scale::BODY)
-                .text_color(palette.text_primary)
+                .text_color(if muted {
+                    palette.text_muted
+                } else {
+                    palette.text_primary
+                })
                 .child(cjk_inline_label(label)),
         );
     if let Some((sub, is_err)) = subtitle {
         left = left.child(
-            apply_scale(div(), scale::CAPTION)
+            apply_scale(div(), scale::UI)
                 .text_color(if is_err {
                     palette.status_danger
                 } else {
@@ -2941,230 +3247,15 @@ fn render_setting_row(
         .id(id)
         .w_full()
         .min_h(px(52.0))
-        .py(px(10.0))
+        .py(space::INLINE)
         .border_b_1()
         .border_color(palette.border_subtle)
         .flex()
         .items_center()
         .justify_between()
-        .gap(space::LG)
+        .gap(space::SECTION)
         .child(left)
         .child(div().flex_shrink_0().child(control))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_switch(
-    id: &'static str,
-    a11y_label: &'static str,
-    checked: bool,
-    interactive: bool,
-    tracker: KbdDynamicBoundsTracker,
-    palette: &DesktopPalette,
-    on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
-    window: &mut Window,
-    cx: &mut App,
-) -> gpui::AnyElement {
-    let t = motion::animated_state_progress(format!("switch-{id}"), checked, window, cx);
-    let knob_x = motion::snap_device_px(t * 16.0, window.scale_factor());
-    let track_bg = motion::lerp_hsla(palette.bg_track_recess, palette.accent_solid, t);
-    let track_border = motion::lerp_hsla(palette.border_subtle, palette.accent_solid, t);
-
-    div()
-        .id(id)
-        .test_support()
-        .a11y_toggle_button(id, a11y_label, checked)
-        .w(px(36.0))
-        .h(px(20.0))
-        .p(px(1.0))
-        .rounded(radius::FULL)
-        .bg(track_bg)
-        .border_1()
-        .border_color(track_border)
-        .flex()
-        .items_center()
-        .on_prepaint(move |bounds, _, _| {
-            tracker.set(id, bounds);
-        })
-        .on_click(move |_, w, cx| {
-            if interactive {
-                on_toggle(!checked, w, cx);
-            }
-        })
-        .child(
-            div()
-                .relative()
-                .left(px(knob_x))
-                .w(px(16.0))
-                .h(px(16.0))
-                .rounded(radius::FULL)
-                .bg(palette.text_on_accent)
-                .shadow(palette.craft_lift_shadows()),
-        )
-        .into_any_element()
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_segmented_control(
-    prefix: &'static str,
-    options: &[(&str, &str)],
-    current: &str,
-    interactive: bool,
-    kbd_active: bool,
-    tracker: KbdDynamicBoundsTracker,
-    palette: &DesktopPalette,
-    on_select: impl Fn(&str, &mut Window, &mut App) + 'static,
-    window: &mut Window,
-    cx: &mut App,
-) -> gpui::AnyElement {
-    let on_select = Rc::new(on_select);
-    let selected_idx = options.iter().position(|(v, _)| *v == current).unwrap_or(0);
-    let cache = window.use_keyed_state(
-        SharedString::from(format!("seg-bounds-{prefix}")),
-        cx,
-        |_, _| {
-            Rc::new(RefCell::new(SegBoundsCache {
-                container_left: 0.0,
-                items: vec![(0.0, 0.0); options.len()],
-            }))
-        },
-    );
-    let cache_rc = cache.read(cx).clone();
-    let snap = cache_rc.borrow().clone();
-    let (raw_left, raw_w) = snap.items.get(selected_idx).copied().unwrap_or((0.0, 0.0));
-    let has_measured = raw_w > 1.0;
-
-    let pill_x = if has_measured {
-        motion::snap_device_px(
-            transition(
-                SharedString::from(format!("seg-pill-x-{prefix}")),
-                (raw_left - snap.container_left).max(0.0),
-                Transition::new(motion::NORMAL).ease(motion::ease_in_out()),
-                window,
-                cx,
-            ),
-            window.scale_factor(),
-        )
-    } else {
-        0.0
-    };
-    let pill_w = if has_measured {
-        motion::snap_device_px(
-            transition(
-                SharedString::from(format!("seg-pill-w-{prefix}")),
-                raw_w,
-                Transition::new(motion::NORMAL).ease(motion::ease_in_out()),
-                window,
-                cx,
-            ),
-            window.scale_factor(),
-        )
-    } else {
-        0.0
-    };
-
-    let cache_container = Rc::clone(&cache_rc);
-    let mut track = div()
-        .id(SharedString::from(format!("seg-track-{prefix}")))
-        .relative()
-        .p(px(2.0))
-        .rounded(px(6.0))
-        .bg(palette.bg_track_recess)
-        .border_1()
-        .border_color(palette.border_subtle)
-        .flex()
-        .items_center()
-        .gap(px(2.0))
-        .on_prepaint(move |bounds: Bounds<Pixels>, window, _| {
-            let left = f32::from(bounds.origin.x);
-            let mut c = cache_container.borrow_mut();
-            if (c.container_left - left).abs() > 0.5 {
-                c.container_left = left;
-                window.refresh();
-            }
-        });
-
-    if has_measured && pill_w > 1.0 {
-        track = track.child(
-            div()
-                .absolute()
-                .top(px(2.0))
-                .left(px(pill_x))
-                .w(px(pill_w))
-                .h(px(24.0))
-                .rounded(radius::CONTROL)
-                .bg(palette.bg_elevated)
-                .border_1()
-                .border_color(palette.border_subtle)
-                .shadow(palette.craft_lift_shadows()),
-        );
-    }
-
-    for (idx, &(val, label)) in options.iter().enumerate() {
-        let selected = idx == selected_idx;
-        let cb = Rc::clone(&on_select);
-        let val_owned = val.to_owned();
-        let btn_id = SharedString::from(format!("{prefix}-{val}"));
-        let label_owned = label.to_owned();
-        let cache_item = Rc::clone(&cache_rc);
-        let tr_item = tracker.clone();
-        let key_item = btn_id.clone();
-        let mut btn = apply_scale(
-            div(),
-            if selected {
-                scale::CAPTION_MEDIUM
-            } else {
-                scale::CAPTION
-            },
-        )
-        .id(btn_id.clone())
-        .test_support()
-        .a11y_button(btn_id, label_owned)
-        .relative()
-        .h(px(24.0))
-        .px(px(10.0))
-        .rounded(radius::CONTROL)
-        .bg(if selected && !has_measured {
-            palette.bg_elevated
-        } else {
-            gpui::transparent_black()
-        })
-        .text_color(if selected {
-            palette.text_primary
-        } else {
-            palette.text_secondary
-        })
-        .flex()
-        .items_center()
-        .on_prepaint(move |bounds: Bounds<Pixels>, window, _| {
-            tr_item.set(key_item.clone(), bounds);
-            let left = f32::from(bounds.origin.x);
-            let width = f32::from(bounds.size.width);
-            let mut c = cache_item.borrow_mut();
-            let changed = c
-                .items
-                .get(idx)
-                .is_none_or(|&(l, w)| (l - left).abs() > 0.5 || (w - width).abs() > 0.5);
-            if changed {
-                if idx >= c.items.len() {
-                    c.items.resize(idx + 1, (0.0, 0.0));
-                }
-                c.items[idx] = (left, width);
-                window.refresh();
-            }
-        })
-        .on_click(move |_, w, cx| {
-            if interactive && !selected {
-                cb(&val_owned, w, cx);
-            }
-        })
-        .child(cjk_inline_label(label));
-        if interactive && !kbd_active && !selected {
-            let hover_fg = palette.text_primary;
-            btn = btn.hover(move |s| s.text_color(hover_fg));
-        }
-        track = track.child(btn);
-    }
-    track.into_any_element()
 }
 
 #[cfg(test)]

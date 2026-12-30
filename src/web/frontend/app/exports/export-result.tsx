@@ -56,7 +56,7 @@ export function ExportResult({
 						openButtonRef?.(node);
 					}}
 					type="button"
-					className="tier-1-btn-outline export-open-directory"
+					className="tier-1-btn-outline export-open-directory cjk"
 					aria-label={`在文件管理器中打开保存目录：${result.directory}`}
 					title={result.directory}
 					aria-busy={opening || undefined}

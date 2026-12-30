@@ -1,6 +1,15 @@
 import { Calendar, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { fmtRangeTriggerLabel, fmtRangeTriggerParts, normalizeYmd, shiftLocalYmd, todayLocalYmd } from "./format";
+import { CustomCheckbox } from "../shell/custom-checkbox";
+import { parseSlashOrIsoDate } from "./evolution-helpers";
+import {
+	fmtDateSlash,
+	fmtRangeTriggerLabel,
+	fmtRangeTriggerParts,
+	normalizeYmd,
+	shiftLocalYmd,
+	todayLocalYmd,
+} from "./format";
 
 export interface DateRangeSelection {
 	from: string | null;
@@ -26,15 +35,15 @@ const PRESETS: readonly PresetDef[] = [
 	{ key: "today", label: "今天", resolve: (today) => ({ from: today, to: today }) },
 	{
 		key: "yesterday",
-		label: "1 天",
+		label: "昨天",
 		resolve: (today) => {
 			const y = shiftLocalYmd(today, -1);
 			return { from: y, to: y };
 		},
 	},
-	{ key: "7d", label: "7 天", resolve: (today) => ({ from: shiftLocalYmd(today, -6), to: today }) },
-	{ key: "14d", label: "14 天", resolve: (today) => ({ from: shiftLocalYmd(today, -13), to: today }) },
-	{ key: "30d", label: "30 天", resolve: (today) => ({ from: shiftLocalYmd(today, -29), to: today }) },
+	{ key: "7d", label: "近 7 天", resolve: (today) => ({ from: shiftLocalYmd(today, -6), to: today }) },
+	{ key: "14d", label: "近 14 天", resolve: (today) => ({ from: shiftLocalYmd(today, -13), to: today }) },
+	{ key: "30d", label: "近 30 天", resolve: (today) => ({ from: shiftLocalYmd(today, -29), to: today }) },
 	{ key: "all", label: "全部", resolve: () => ({ from: null, to: null }) },
 ];
 
@@ -59,6 +68,12 @@ export function DateRangePicker({ value, onChange, loading = false }: DateRangeP
 	const [viewMonth, setViewMonth] = useState<number>(initialMonth.month);
 	const [draftFrom, setDraftFrom] = useState<string>(value.date ?? value.from ?? "");
 	const [draftTo, setDraftTo] = useState<string>(value.date ?? value.to ?? "");
+	const [fromText, setFromText] = useState<string>(() =>
+		(value.date ?? value.from) ? fmtDateSlash(value.date ?? value.from ?? "") : "",
+	);
+	const [toText, setToText] = useState<string>(() =>
+		(value.date ?? value.to) ? fmtDateSlash(value.date ?? value.to ?? "") : "",
+	);
 	const [untilNow, setUntilNow] = useState<boolean>(!value.to && !value.date);
 
 	const syncDraftFromValue = useCallback(() => {
@@ -67,6 +82,8 @@ export function DateRangePicker({ value, onChange, loading = false }: DateRangeP
 		const t = value.date ?? value.to ?? "";
 		setDraftFrom(f);
 		setDraftTo(t);
+		setFromText(f ? fmtDateSlash(f) : "");
+		setToText(t ? fmtDateSlash(t) : "");
 		setUntilNow(!t);
 		const m = parseYmd(t || f || curToday);
 		setViewYear(m.year);
@@ -179,11 +196,16 @@ export function DateRangePicker({ value, onChange, loading = false }: DateRangeP
 		if (!draftFrom || (draftFrom && draftTo)) {
 			setDraftFrom(ymd);
 			setDraftTo("");
+			setFromText(fmtDateSlash(ymd));
+			setToText("");
 		} else if (ymd < draftFrom) {
 			setDraftTo(draftFrom);
 			setDraftFrom(ymd);
+			setFromText(fmtDateSlash(ymd));
+			setToText(fmtDateSlash(draftFrom));
 		} else {
 			setDraftTo(ymd);
+			setToText(fmtDateSlash(ymd));
 		}
 	};
 
@@ -210,6 +232,8 @@ export function DateRangePicker({ value, onChange, loading = false }: DateRangeP
 		const resolved = preset.resolve(today);
 		setDraftFrom(resolved.from ?? "");
 		setDraftTo(resolved.to ?? "");
+		setFromText(resolved.from ? fmtDateSlash(resolved.from) : "");
+		setToText(resolved.to ? fmtDateSlash(resolved.to) : "");
 		setUntilNow(resolved.to === null);
 		const m = parseYmd(resolved.to ?? resolved.from ?? today);
 		setViewYear(m.year);
@@ -219,8 +243,24 @@ export function DateRangePicker({ value, onChange, loading = false }: DateRangeP
 	};
 
 	const handleApply = () => {
-		let f = normalizeYmd(draftFrom);
-		let t = untilNow ? null : (normalizeYmd(draftTo) ?? f);
+		const trimmedFrom = fromText.trim();
+		const trimmedTo = toText.trim();
+		let f: string | null = null;
+		if (trimmedFrom) {
+			const parsedFrom = parseSlashOrIsoDate(trimmedFrom);
+			if (!parsedFrom) return;
+			f = parsedFrom;
+		}
+		let t: string | null = null;
+		if (!untilNow) {
+			if (trimmedTo) {
+				const parsedTo = parseSlashOrIsoDate(trimmedTo);
+				if (!parsedTo) return;
+				t = parsedTo;
+			} else {
+				t = f;
+			}
+		}
 		if (f && t && f > t) {
 			[f, t] = [t, f];
 		}
@@ -229,11 +269,8 @@ export function DateRangePicker({ value, onChange, loading = false }: DateRangeP
 	};
 
 	const handleReset = () => {
-		setDraftFrom("");
-		setDraftTo("");
-		setUntilNow(true);
-		onChange({ from: null, to: null, date: null });
-		closePopover();
+		const defaultPreset = PRESETS.find((p) => p.key === "30d") ?? PRESETS[0];
+		applyPreset(defaultPreset);
 	};
 
 	const triggerParts = fmtRangeTriggerParts(value.from, value.to, value.date);
@@ -304,15 +341,16 @@ export function DateRangePicker({ value, onChange, loading = false }: DateRangeP
 							</button>
 						))}
 					</div>
+					<div className="ci-date-div" aria-hidden="true" />
 					<div className="ci-cal-head">
 						<button type="button" className="ci-cal-nav" aria-label="上一月" onClick={() => shiftMonth(-1)}>
-							<ChevronLeft size={12} aria-hidden="true" />
+							<ChevronLeft size={14} aria-hidden="true" />
 						</button>
 						<span className="ci-cal-month">
 							{viewYear} 年 {viewMonth + 1} 月
 						</span>
 						<button type="button" className="ci-cal-nav" aria-label="下一月" onClick={() => shiftMonth(1)}>
-							<ChevronRight size={12} aria-hidden="true" />
+							<ChevronRight size={14} aria-hidden="true" />
 						</button>
 					</div>
 					<div ref={calGridRef} className="ci-cal-grid">
@@ -322,7 +360,7 @@ export function DateRangePicker({ value, onChange, loading = false }: DateRangeP
 							</span>
 						))}
 						{cells.map((c) => {
-							const effectiveTo = untilNow ? today : draftTo || draftFrom;
+							const effectiveTo = draftFrom ? (untilNow ? today : draftTo || draftFrom) : draftTo;
 							const isEdge =
 								(draftFrom !== "" && c.ymd === draftFrom) || (effectiveTo !== "" && c.ymd === effectiveTo);
 							const inRange =
@@ -342,35 +380,91 @@ export function DateRangePicker({ value, onChange, loading = false }: DateRangeP
 							);
 						})}
 					</div>
+					<div className="ci-date-div" aria-hidden="true" />
 					<div className="ci-date-inputs">
 						<input
-							type="date"
+							type="text"
+							inputMode="numeric"
 							className="ci-date-input"
 							aria-label="开始日期"
-							value={draftFrom}
-							onChange={(ev) => setDraftFrom(ev.target.value)}
+							placeholder="YYYY/MM/DD"
+							value={fromText}
+							onChange={(ev) => {
+								const raw = ev.target.value;
+								setFromText(raw);
+								if (!raw.trim()) {
+									setDraftFrom("");
+									return;
+								}
+								const parsed = parseSlashOrIsoDate(raw);
+								if (parsed) {
+									setDraftFrom(parsed);
+									const m = parseYmd(parsed);
+									setViewYear(m.year);
+									setViewMonth(m.month);
+								}
+							}}
+							onBlur={() => {
+								const parsed = parseSlashOrIsoDate(fromText);
+								if (parsed) setFromText(fmtDateSlash(parsed));
+							}}
+							onKeyDown={(ev) => {
+								if (ev.key === "Enter") handleApply();
+							}}
 						/>
+						<span className="ci-date-sep" aria-hidden="true">
+							–
+						</span>
 						<input
-							type="date"
+							type="text"
+							inputMode="numeric"
 							className="ci-date-input"
 							aria-label="结束日期"
-							value={untilNow ? "" : draftTo}
+							placeholder="YYYY/MM/DD"
+							value={untilNow ? fmtDateSlash(today) : toText}
 							disabled={untilNow}
-							onChange={(ev) => setDraftTo(ev.target.value)}
+							onChange={(ev) => {
+								const raw = ev.target.value;
+								setToText(raw);
+								if (!raw.trim()) {
+									setDraftTo("");
+									return;
+								}
+								const parsed = parseSlashOrIsoDate(raw);
+								if (parsed) {
+									setDraftTo(parsed);
+									const m = parseYmd(parsed);
+									setViewYear(m.year);
+									setViewMonth(m.month);
+								}
+							}}
+							onBlur={() => {
+								const parsed = parseSlashOrIsoDate(toText);
+								if (parsed) setToText(fmtDateSlash(parsed));
+							}}
+							onKeyDown={(ev) => {
+								if (ev.key === "Enter") handleApply();
+							}}
 						/>
 					</div>
 					<div className="ci-date-foot">
-						<label className="ci-check-label">
-							<input
-								type="checkbox"
+						<div className="ci-check-label">
+							<CustomCheckbox
+								id="ci-date-until-now"
 								checked={untilNow}
-								onChange={(ev) => {
-									setUntilNow(ev.target.checked);
-									if (ev.target.checked) setDraftTo("");
+								label="截至当前"
+								onChange={(checked) => {
+									setUntilNow(checked);
+									if (checked) {
+										setDraftTo("");
+										setToText("");
+									}
 								}}
 							/>
-							<span>截至当前</span>
-						</label>
+							<label htmlFor="ci-date-until-now" className="cjk">
+								截至当前
+							</label>
+						</div>
 						<div className="ci-btn-row">
 							<button type="button" className="ci-btn-ghost" onClick={handleReset}>
 								重置

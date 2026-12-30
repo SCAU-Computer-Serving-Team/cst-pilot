@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { buildSnippet, matchQuery, scalarSpansToUtf16 } from "./search-matcher.ts";
+import { buildSnippet, cleanSearchSnippet, matchQuery, scalarSpansToUtf16 } from "./search-matcher.ts";
 
 type GoldenCase = {
 	name: string;
@@ -92,4 +92,24 @@ test("buildSnippet centers around matched span and keeps prefix", () => {
 	assert.ok(snippet.startsWith("工具 · "));
 	assert.ok(snippet.includes("缓存"));
 	assert.ok(spans.length > 0);
+});
+
+test("buildSnippet 与 cleanSearchSnippet 剥离 Markdown 标记并保持命中高亮准确", () => {
+	const md = "## 诊断结论\n\n- **本地缓存** 位于 `C:\\Temp\\cache_dir`，详见 [说明](https://example.com)";
+	const { snippet, spans } = buildSnippet(md, "缓存", "", 40);
+	assert.ok(!snippet.includes("##"), `不应保留标题符号: ${snippet}`);
+	assert.ok(!snippet.includes("**"), `不应保留粗体符号: ${snippet}`);
+	assert.ok(!snippet.includes("`"), `不应保留反引号: ${snippet}`);
+	assert.ok(!snippet.includes("https://example.com"), `不应暴露链接 URL: ${snippet}`);
+	assert.deepEqual(
+		spans.map(({ start, end }) => snippet.slice(start, end)),
+		["缓存"],
+	);
+
+	const cleaned = cleanSearchSnippet("## **磁盘缓存** 排查", [{ start: 5, end: 9 }], "缓存");
+	assert.equal(cleaned.text, "磁盘缓存 排查");
+	assert.deepEqual(
+		cleaned.spans.map(({ start, end }) => cleaned.text.slice(start, end)),
+		["缓存"],
+	);
 });

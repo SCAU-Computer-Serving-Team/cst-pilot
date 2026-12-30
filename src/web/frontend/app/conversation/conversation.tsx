@@ -8,7 +8,7 @@ import { formatAutoRetryBadge } from "../data/error-presenter";
 import type { OutgoingMessage } from "../data/message-outbox";
 import type { AutoRetryState, Message, RunbookExecution } from "../data/web-state";
 import { IconSwap } from "../shell/icon-swap";
-import { setHardwareSamplingActive } from "../shell/shader-gate";
+import { setSessionHardwareSampling } from "../shell/shader-gate";
 import { useSmoothWheel } from "../shell/smooth-wheel";
 import { ActionTooltip } from "../shell/tooltip-group";
 import { useCopyFeedback } from "../shell/use-copy-feedback";
@@ -18,10 +18,12 @@ import { AssistantContent } from "./assistant-content";
 import {
 	activeShownTurnIndex,
 	activeTurnIndex,
-	formatDuration,
+	assistantErrors,
+	formatDurationDecimal,
+	formatLiveSeconds,
 	groupTurns,
 	isConversationMessage,
-	liveElapsedDurationMs,
+	splitTurn,
 	type Turn,
 	textOf,
 } from "./conversation-parts";
@@ -110,9 +112,7 @@ function AssistantTurnImpl({
 			document.removeEventListener("visibilitychange", onVisibility);
 		};
 	}, [live, startedAt]);
-	const elapsed = formatDuration(
-		live ? liveElapsedDurationMs(now - startedAt) : Math.max((endedAt ?? startedAt) - startedAt, 0),
-	);
+	const durationMs = live ? Math.max(0, now - startedAt) : Math.max((endedAt ?? startedAt) - startedAt, 0);
 	const userEntryId = turn.user?.id;
 	const userText = turn.user ? textOf(turn.user.message) : "";
 	const userImages: UserImagePart[] =
@@ -121,9 +121,15 @@ function AssistantTurnImpl({
 			: [];
 	const canRetry =
 		!actionsDisabled && !!userEntryId && !!onRetryTurn && (Boolean(userText.trim()) || userImages.length > 0);
-	const baseProcessLabel = !live && endedAt === undefined ? "已完成" : `${live ? "工作中" : "已工作"} ${elapsed}`;
+	const turnErrors = assistantErrors(turn, false);
+	const { finalText } = splitTurn(turn.assistants);
+	const isErrorTurn = !live && (last?.message.stopReason === "error" || (turnErrors.length > 0 && !finalText.trim()));
+	const baseProcessLabel = live
+		? `工作中 ${formatLiveSeconds(durationMs)}`
+		: `已工作 ${formatDurationDecimal(durationMs)}`;
 	const firstProcessLabel =
 		live && autoRetry ? `${baseProcessLabel} · ${formatAutoRetryBadge(autoRetry)}` : baseProcessLabel;
+	const settled = Boolean(last?.id && last.message.stopReason != null && last.message.stopReason !== "toolUse");
 	return (
 		<AssistantContent
 			id={id}
@@ -139,57 +145,68 @@ function AssistantTurnImpl({
 			locateEntryId={locateEntryId}
 			locateToolCallId={locateToolCallId}
 			firstProcessLabel={firstProcessLabel}
+			durationMs={durationMs}
 		>
-			{last?.id && last.message.stopReason != null && last.message.stopReason !== "toolUse" && (
-				<div className="answer-actions">
-					<ActionTooltip label={copied ? "已复制" : "复制"} isDisabled={tooltipsDisabled}>
+			{(live || settled) && (
+				<div className="answer-actions" data-live-disabled={live ? "true" : undefined}>
+					<ActionTooltip label={copied && !live ? "已复制" : "复制"} isDisabled={tooltipsDisabled || live}>
 						<Button
 							variant="ghost"
 							isIconOnly
 							className="btn-icon xs-24"
-							data-copied={copied || undefined}
-							aria-label={copied ? "已复制回答" : "复制回答"}
-							onPress={() => void copy(textOf(last.message))}
+							isDisabled={live || !last?.id}
+							data-copied={copied && !live ? true : undefined}
+							aria-label={copied && !live ? "已复制回答" : "复制回答"}
+							onPress={() => {
+								if (!live && last) void copy(textOf(last.message));
+							}}
 						>
 							<IconSwap
-								active={copied}
+								active={copied && !live}
 								size={14}
 								idle={<Copy size={14} aria-hidden="true" />}
 								swapped={<Check size={14} aria-hidden="true" />}
 							/>
 						</Button>
 					</ActionTooltip>
-					<ActionTooltip label="从此处分支新会话" isDisabled={tooltipsDisabled}>
+					{!isErrorTurn && (
+						<ActionTooltip label="从此处分支新会话" isDisabled={tooltipsDisabled || live}>
+							<Button
+								variant="ghost"
+								isIconOnly
+								className="btn-icon xs-24"
+								isDisabled={live || actionsDisabled || !last?.id}
+								aria-label="从此处分支新会话"
+								onPress={() => {
+									if (!live && last?.id) onFork(last.id);
+								}}
+							>
+								<GitFork size={14} aria-hidden="true" />
+							</Button>
+						</ActionTooltip>
+					)}
+					<ActionTooltip label="重新生成" isDisabled={tooltipsDisabled || live}>
 						<Button
 							variant="ghost"
 							isIconOnly
 							className="btn-icon xs-24"
-							isDisabled={actionsDisabled}
-							aria-label="从此处分支新会话"
-							onPress={() => {
-								if (last.id) onFork(last.id);
-							}}
-						>
-							<GitFork size={14} aria-hidden="true" />
-						</Button>
-					</ActionTooltip>
-					<ActionTooltip label="重新生成" isDisabled={tooltipsDisabled}>
-						<Button
-							variant="ghost"
-							isIconOnly
-							className="btn-icon xs-24"
-							isDisabled={!canRetry}
+							isDisabled={live || !canRetry}
 							aria-label="重新生成"
 							onPress={() => {
-								if (userEntryId && onRetryTurn) void onRetryTurn(userEntryId, userText, userImages);
+								if (!live && userEntryId && onRetryTurn) void onRetryTurn(userEntryId, userText, userImages);
 							}}
 						>
 							<RotateCcw size={14} aria-hidden="true" />
 						</Button>
 					</ActionTooltip>
-					<span className="answer-timestamp">
-						{new Date(last.message.timestamp).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}
-					</span>
+					{!live && last && (
+						<span className="answer-timestamp">
+							{new Date(last.message.timestamp).toLocaleTimeString("zh-CN", {
+								hour: "2-digit",
+								minute: "2-digit",
+							})}
+						</span>
+					)}
 				</div>
 			)}
 		</AssistantContent>
@@ -237,6 +254,7 @@ export function Conversation({
 	autoRetry = null,
 	actionBusy = false,
 	summarizing,
+	compacting = false,
 	locate = null,
 	refresh,
 	onCancelSummary,
@@ -257,6 +275,7 @@ export function Conversation({
 	autoRetry?: AutoRetryState | null;
 	actionBusy?: boolean;
 	summarizing: boolean;
+	compacting?: boolean;
 	locate?: LocateRequest | null;
 	refresh: () => Promise<void>;
 	onCancelSummary: () => Promise<void>;
@@ -403,9 +422,9 @@ export function Conversation({
 		return false;
 	}, [running, active, turns, resultsByTurn]);
 	useEffect(() => {
-		setHardwareSamplingActive(hardwareSamplingActive);
-		return () => setHardwareSamplingActive(false);
-	}, [hardwareSamplingActive]);
+		if (!id) return;
+		setSessionHardwareSampling(id, hardwareSamplingActive);
+	}, [id, hardwareSamplingActive]);
 	const pendingTurns = useMemo(
 		() => outgoing.filter((item) => !history.some(({ message }) => message.clientMessageId === item.id)),
 		[history, outgoing],
@@ -737,6 +756,18 @@ export function Conversation({
 						);
 					})}
 				</div>
+				{compacting && (
+					<output className="summary-pending">
+						<LoaderCircle
+							size={16}
+							className="tool-status-icon tool-status-icon--running summary-pending-spin"
+							aria-hidden="true"
+						/>
+						<span className="t-shimmer" data-text="正在压缩上下文…">
+							正在压缩上下文…
+						</span>
+					</output>
+				)}
 				{summarizing && (
 					<output className="summary-pending">
 						<LoaderCircle

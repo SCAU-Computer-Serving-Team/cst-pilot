@@ -4,6 +4,7 @@ use std::time::Instant;
 use cst_client::tool_presenter::{FieldRow, SpecialStatus};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
     Styled, TestSupportExt, Window, div, px,
@@ -57,7 +58,7 @@ pub fn render_web_search_bar(
     let count_text = if !props.queries.is_empty() {
         format!("{} 个关键词", props.queries.len())
     } else if is_running {
-        "正在检索…".to_owned()
+        "正在检索".to_owned()
     } else if has_summary_count {
         props.summary.replace(['\r', '\n'], " ")
     } else if let Some(ok_cnt) = props.successful {
@@ -97,17 +98,36 @@ pub fn render_web_search_bar(
         cx,
     );
 
+    let globe_color = if is_error {
+        palette.status_danger
+    } else if has_hover_issue {
+        palette.status_warning
+    } else {
+        palette.text_primary
+    };
     let mut left_row = div()
         .flex()
         .items_center()
-        .gap(space::SM)
+        .gap(space::INLINE)
         .min_w_0()
         .child(
             Icon::new(IconName::Globe)
                 .size(px(14.0))
-                .text_color(palette.accent_ink),
+                .text_color(globe_color),
         )
         .child(title_el);
+
+    if has_details {
+        left_row = left_row.child(motion::animated_chevron(
+            format!("web-search-{}", props.call_id),
+            expanded,
+            false,
+            px(12.0),
+            palette.text_secondary,
+            window,
+            cx,
+        ));
+    }
 
     let warn_reason_text = if has_hover_issue {
         Some(if props.errors.is_empty() {
@@ -124,11 +144,31 @@ pub fn render_web_search_bar(
     };
     let has_shared_tooltip_overlay = motion::window_tooltip_overlay(window, cx).is_some();
 
+    let hdr_id = SharedString::from(format!("web-search-bar-hdr-{}", props.call_id));
+    let hdr_label = SharedString::from(format!("{display_title}（{count_text}）"));
+    let count_label = apply_scale(div(), scale::CAPTION)
+        .min_w_0()
+        .truncate()
+        .text_color(palette.text_secondary)
+        .child(SharedString::from(count_text));
+    let count_label = if has_summary_count {
+        count_label
+    } else {
+        count_label.flex_shrink_0()
+    };
+
+    let mut right_row = div()
+        .flex()
+        .items_center()
+        .gap(space::TIGHT)
+        .when(!has_summary_count, |el| el.flex_shrink_0())
+        .when(has_summary_count, |el| el.min_w_0());
+
     if is_running {
-        left_row = left_row.child(motion::animated_spinner(
+        right_row = right_row.child(motion::animated_spinner(
             format!("web-search-spin-{}", props.call_id),
             px(14.0),
-            palette.accent_ink,
+            palette.text_secondary,
             props.running_light_allowed,
             window,
             cx,
@@ -137,7 +177,7 @@ pub fn render_web_search_bar(
         let wk_hover = warn_key;
         let hover_cb = Rc::clone(&on_hover_warning);
         let (badge_icon, badge_color) = if is_error {
-            (IconName::CircleAlert, palette.status_danger)
+            (IconName::CircleX, palette.status_danger)
         } else {
             (IconName::TriangleAlert, palette.status_warning)
         };
@@ -156,7 +196,7 @@ pub fn render_web_search_bar(
             .flex()
             .items_center()
             .justify_center()
-            .child(Icon::new(badge_icon).size(px(15.0)).text_color(badge_color));
+            .child(Icon::new(badge_icon).size(px(14.0)).text_color(badge_color));
         let warn_icon = if has_shared_tooltip_overlay {
             warn_icon.desktop_tooltip_with_hover(tooltip_elem_id, tooltip_text, true, None)
         } else {
@@ -164,39 +204,16 @@ pub fn render_web_search_bar(
                 (hover_cb)(wk_hover.clone(), *hovered, w, cx);
             })
         };
-        left_row = left_row.child(warn_icon);
+        right_row = right_row.child(warn_icon);
     } else if props.status == SpecialStatus::Success {
-        left_row = left_row.child(
+        right_row = right_row.child(
             Icon::new(IconName::CircleCheck)
-                .size(px(16.0))
+                .size(px(14.0))
                 .text_color(palette.status_success),
         );
     }
+    right_row = right_row.child(count_label);
 
-    if has_details {
-        left_row = left_row.child(motion::animated_chevron(
-            format!("web-search-{}", props.call_id),
-            expanded,
-            false,
-            px(12.0),
-            palette.text_secondary,
-            window,
-            cx,
-        ));
-    }
-
-    let hdr_id = SharedString::from(format!("web-search-bar-hdr-{}", props.call_id));
-    let hdr_label = SharedString::from(format!("{display_title}（{count_text}）"));
-    let count_label = apply_scale(div(), scale::CAPTION)
-        .min_w_0()
-        .truncate()
-        .text_color(palette.text_secondary)
-        .child(SharedString::from(count_text));
-    let count_label = if has_summary_count {
-        count_label
-    } else {
-        count_label.flex_shrink_0()
-    };
     let header_bar = div()
         .id(hdr_id.clone())
         .test_support()
@@ -205,9 +222,9 @@ pub fn render_web_search_bar(
         .flex()
         .items_center()
         .justify_between()
-        .gap(space::MD)
+        .gap(space::COMPONENT)
         .child(left_row)
-        .child(count_label);
+        .child(right_row);
     let header_bar = if has_details {
         header_bar
             .a11y_toggle_button(hdr_id, hdr_label, expanded)
@@ -228,16 +245,15 @@ pub fn render_web_search_bar(
         )
         .relative()
         .w_full()
-        .px(space::LG)
-        .py(space::MD)
+        .px(space::SECTION)
+        .py(space::COMPONENT)
         .rounded(radius::SPECIAL)
         .border_1()
         .border_color(palette.border_subtle)
         .bg(palette.bg_special)
-        .shadow(palette.craft_stack_shadows())
         .flex()
         .flex_col()
-        .gap(space::MD)
+        .gap(space::COMPONENT)
         .child(header_bar);
 
     if has_details
@@ -249,10 +265,10 @@ pub fn render_web_search_bar(
             |interactive, _, _| {
                 let mut details = div()
                     .w_full()
-                    .pt(space::XS)
+                    .pt(space::TIGHT)
                     .flex()
                     .flex_col()
-                    .gap(space::SM);
+                    .gap(space::INLINE);
 
                 for (q_idx, q) in props.queries.iter().enumerate() {
                     let q_div = apply_scale(div(), scale::CAPTION)
@@ -281,7 +297,7 @@ pub fn render_web_search_bar(
                             .flex()
                             .items_start()
                             .justify_between()
-                            .gap(space::MD)
+                            .gap(space::COMPONENT)
                             .child(if interactive {
                                 k_div.cursor_text().child(super::selectable_tool_text(
                                     format!("web-search-fk-{}-{f_idx}", props.call_id),
@@ -328,14 +344,14 @@ pub fn render_web_search_bar(
                 format!("web-search-warn-tooltip-{}-exit", props.call_id)
             }))
             .max_w(px(320.0))
-            .px(space::SM)
-            .py(space::XS)
+            .px(space::INLINE)
+            .py(space::TIGHT)
             .rounded(radius::CONTROL)
             .bg(palette.bg_elevated)
             .border_1()
             .border_color(palette.border_subtle)
             .shadow(motion::scale_shadows(
-                palette.flat_popover_shadows(),
+                palette.craft_lift_shadows(),
                 tooltip_p * tooltip_p,
             ))
             .opacity(0.01 + 0.99 * tooltip_p)
@@ -352,9 +368,9 @@ pub fn render_web_search_bar(
         card = card.child(
             div()
                 .absolute()
-                .left(space::LG)
+                .left(space::SECTION)
                 .bottom_full()
-                .pb(space::XS)
+                .pb(space::TIGHT)
                 .child(if show_fallback_tooltip {
                     tooltip_box.test_support().into_any_element()
                 } else {

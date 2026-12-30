@@ -23,6 +23,7 @@ import type { CapturedEnvContext } from "../data/types";
 import { useGlobalEvents } from "../data/web-state";
 import { type PreviewQueueItem, QueueImageLightbox } from "../images/image-preview";
 import { activeChatSessionIdFromPath } from "../shell/session-list";
+import { ActionTooltip } from "../shell/tooltip-group";
 import { usePresenceExit } from "../shell/use-presence-exit";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
 
@@ -913,39 +914,43 @@ export function FloatingCaptureProvider({
 							<GripVertical size={12} />
 						</span>
 						<div className="floating-capture-actions">
-							<button
-								type="button"
-								className="floating-capture-icon-btn"
-								aria-label="预览暂存截图"
-								title="预览"
-								onClick={(event) => openDockLightbox(event.currentTarget)}
-							>
-								<Eye size={13} aria-hidden="true" />
-							</button>
-							<button
-								type="button"
-								className="floating-capture-icon-btn floating-capture-icon-btn--add"
-								aria-label="添加到会话"
-								title={isComposerRoute(location.pathname) ? "添加到当前会话" : "添加到新会话"}
-								onClick={() => {
-									resetDockDragVisual();
-									insertFloatingIntoSession();
-								}}
-							>
-								<Plus size={13} aria-hidden="true" />
-							</button>
-							<button
-								type="button"
-								className="floating-capture-icon-btn floating-capture-icon-btn--close"
-								aria-label="关闭并删除暂存截图"
-								title="关闭并删除"
-								onClick={() => {
-									resetDockDragVisual();
-									clearFloatingQueue();
-								}}
-							>
-								<X size={13} aria-hidden="true" />
-							</button>
+							<ActionTooltip label="预览">
+								<button
+									type="button"
+									className="floating-capture-icon-btn"
+									aria-label="预览暂存截图"
+									onClick={(event) => openDockLightbox(event.currentTarget)}
+								>
+									<Eye size={14} aria-hidden="true" />
+								</button>
+							</ActionTooltip>
+							<ActionTooltip label={isComposerRoute(location.pathname) ? "添加到当前会话" : "添加到新会话"}>
+								<button
+									type="button"
+									className="floating-capture-icon-btn floating-capture-icon-btn--add"
+									aria-label="添加到会话"
+									onClick={() => {
+										resetDockDragVisual();
+										insertFloatingIntoSession();
+									}}
+								>
+									<Plus size={14} aria-hidden="true" />
+								</button>
+							</ActionTooltip>
+							<span className="floating-capture-actions-sep" aria-hidden="true" />
+							<ActionTooltip label="关闭并删除">
+								<button
+									type="button"
+									className="floating-capture-icon-btn floating-capture-icon-btn--close"
+									aria-label="关闭并删除暂存截图"
+									onClick={() => {
+										resetDockDragVisual();
+										clearFloatingQueue();
+									}}
+								>
+									<X size={14} aria-hidden="true" />
+								</button>
+							</ActionTooltip>
 						</div>
 					</div>
 					<div className="floating-capture-body">
@@ -964,7 +969,7 @@ export function FloatingCaptureProvider({
 							<img key={renderedDock.url} src={renderedDock.url} alt="暂存截图缩略图" draggable={false} />
 							{renderedDock.hasEnv && (
 								<span className="image-env-badge" aria-hidden="true">
-									<Layers size={10} strokeWidth={2.1} aria-hidden="true" />
+									<Layers size={12} strokeWidth={2.1} aria-hidden="true" />
 									<span>环境</span>
 								</span>
 							)}

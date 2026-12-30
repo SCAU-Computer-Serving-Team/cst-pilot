@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { CodemodeGroupCard } from "../cards/codemode-card";
 import { SpecialTool } from "../cards/special-tool";
 import type { PendingBitLocker } from "../data/bitlocker-state";
@@ -11,6 +11,7 @@ import { MessageImage, SUPPORTED_MESSAGE_IMAGE_MIME } from "./message-image";
 import { ProcessSegment } from "./process-segment";
 import type { TranscriptFormat } from "./transcript-disclosure";
 import { groupVisibleParts, processSegmentLabel, turnSegments } from "./turn-segments";
+import { initialWorkingGate, resolveWorkingGate, WORKING_ROW_DELAY_MS, type WorkingWaitGate } from "./working-delay";
 
 /** 聊天和导出共用整轮结构，间距、过程层级和引导线始终由同一组组件负责。 */
 export function AssistantContent({
@@ -23,6 +24,7 @@ export function AssistantContent({
 	deprecatedRunbooks,
 	onRunbookExecution,
 	firstProcessLabel = "已完成",
+	durationMs = 0,
 	autoRetry = null,
 	nowMs,
 	format,
@@ -39,6 +41,7 @@ export function AssistantContent({
 	deprecatedRunbooks?: Record<string, string | undefined>;
 	onRunbookExecution?: (execution: RunbookExecution) => void;
 	firstProcessLabel?: string;
+	durationMs?: number;
 	autoRetry?: AutoRetryState | null;
 	nowMs?: number;
 	format?: TranscriptFormat;
@@ -50,9 +53,29 @@ export function AssistantContent({
 	const last = turn.assistants.at(-1);
 	const errors = assistantErrors(turn, Boolean(format));
 	const activeRetry = live && !format && !finalText.trim() ? autoRetry : null;
+	const hasContent = process.length > 0 || finalText.trim().length > 0 || errors.length > 0 || Boolean(activeRetry);
+	const [waitGate, setWaitGate] = useState<WorkingWaitGate>(() =>
+		initialWorkingGate({ live, hasContent, exportFormat: Boolean(format) }),
+	);
+	const [enteredWorking, setEnteredWorking] = useState(false);
+	const effectiveWaitGate = resolveWorkingGate(waitGate, { live, hasContent });
+	if (effectiveWaitGate !== waitGate) setWaitGate(effectiveWaitGate);
+
+	useEffect(() => {
+		if (effectiveWaitGate !== "delaying") return;
+		const timer = window.setTimeout(() => {
+			setEnteredWorking(true);
+			setWaitGate("shown");
+		}, WORKING_ROW_DELAY_MS);
+		return () => window.clearTimeout(timer);
+	}, [effectiveWaitGate]);
+
+	const segments = turnSegments(process);
+	// 仅在首字尚未到达的 300ms 延迟窗口内暂缓展示等待行；一旦有输出、报错、重试或轮次结束，始终保留「工作中 / 已完成」状态行。
+	const hideWaitingRow = !format && live && !hasContent && effectiveWaitGate === "delaying";
 	return (
 		<article className="assistant-block assistant-turn" data-live={live || undefined}>
-			{turnSegments(process).map((segment, index) => {
+			{segments.map((segment, index) => {
 				if (segment.kind === "visible") {
 					const groupedVisible = groupVisibleParts(segment.parts);
 					const segmentImages: PreviewQueueItem[] = [];
@@ -129,6 +152,16 @@ export function AssistantContent({
 						</div>
 					);
 				}
+				if (index === 0 && hideWaitingRow) return null;
+				if (
+					index === 0 &&
+					!format &&
+					!live &&
+					segment.parts.length === 0 &&
+					(durationMs === 0 || errors.length > 0)
+				) {
+					return null;
+				}
 				const label = index === 0 ? firstProcessLabel : processSegmentLabel(segment.parts, resultsByTurn, live);
 				const segmentHasLocate = Boolean(
 					(locateToolCallId &&
@@ -144,7 +177,8 @@ export function AssistantContent({
 						parts={segment.parts}
 						live={live}
 						label={label}
-						waiting={live && !process.length && !finalText}
+						waiting={live && !process.length && !finalText && !errors.length && !activeRetry}
+						workingEnter={index === 0 && enteredWorking}
 						results={resultsByTurn}
 						format={format}
 						forceOpen={segmentHasLocate}
@@ -158,19 +192,21 @@ export function AssistantContent({
 						<ErrorNotice
 							key={entryId ?? message.timestamp}
 							model
+							provider={message.provider}
 							autoRetry={idx + 1 === errors.length ? activeRetry : null}
 							nowMs={nowMs}
 							format={format}
-							message={message.errorMessage || "模型调用失败，请检查登录状态和模型设置。"}
+							message={message.errorMessage ?? ""}
 						/>
 					))
 				: activeRetry && (
 						<ErrorNotice
 							key={`auto-retry-${activeRetry.attempt}`}
 							model
+							provider={activeRetry.provider}
 							autoRetry={activeRetry}
 							nowMs={nowMs}
-							message={activeRetry.errorMessage || "模型调用失败，正在自动重试。"}
+							message={activeRetry.errorMessage}
 						/>
 					)}
 			{last?.message.stopReason === "aborted" && <p className="message-warning">已停止生成</p>}

@@ -54,7 +54,7 @@ export function fmtCostParts(cost: InsightsCurrencyCost): { primary: string; sec
 
 export function fmtCostInline(cost: InsightsCurrencyCost): string {
 	const { primary, secondary } = fmtCostParts(cost);
-	return secondary ? `${primary} · ${secondary}` : primary;
+	return secondary ? `${primary} + ${secondary}` : primary;
 }
 
 export function fmtDateSlash(ymd: string): string {

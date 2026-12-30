@@ -6,7 +6,7 @@ import { isNavigationKeyEvent, scrollRowIntoView } from "../shell/keyboard-navig
 import { sampleSessions } from "../shell/sample-sessions";
 import { SessionActionsOverlay, useSessionActions } from "../shell/session-actions";
 import { SessionEntry } from "../shell/session-entry";
-import { groupSessions } from "../shell/session-list";
+import { displaySessionTitle, formatSessionRowTime, groupSessions } from "../shell/session-list";
 import { useWorkspaceSessions } from "../shell/sessions-context";
 import { useSmoothWheel } from "../shell/smooth-wheel";
 import { SidebarHeaderToggle, useWorkspaceShell } from "../shell/workspace-shell-context";
@@ -117,36 +117,29 @@ export default function Sessions() {
 
 	return (
 		<main className="chat-main session-list-main" ref={root} data-managing={management.managing || undefined}>
-			<header className="chat-header settings-header">
-				<SidebarHeaderToggle />
-				<MessagesSquare size={16} aria-hidden="true" />
-				<h1>全部会话</h1>
-			</header>
-			<section
-				className="session-list-content kbd-focus-scope"
-				aria-label="会话列表"
-				ref={contentRef}
-				tabIndex={-1}
-				data-kbd-active={targetId !== null || undefined}
-				onBlur={(event) => {
-					if (event.target === event.currentTarget && !overlayBlocked) clearKeyboard();
-				}}
-			>
-				{sessions.length > 0 && (
-					<div className="session-list-toolbar" data-managing={management.managing || undefined}>
-						{management.managing ? (
-							<>
-								<span className="session-list-count" aria-live="polite">
-									已选择 {management.count} 个
-								</span>
-								<div className="session-list-toolbar-actions">
+			<header className="chat-header settings-header subpage-header">
+				<div className="subpage-header-left">
+					<SidebarHeaderToggle />
+				</div>
+				<div className="subpage-header-center">
+					<div className="subpage-header-title">
+						<MessagesSquare size={16} aria-hidden="true" />
+						<h1 className="cjk">全部会话</h1>
+					</div>
+					{sessions.length > 0 && (
+						<div className="session-list-header-actions" data-managing={management.managing || undefined}>
+							{management.managing ? (
+								<>
+									<span className="session-list-count" aria-live="polite">
+										已选择 {management.count} 个
+									</span>
 									<button
 										type="button"
 										className="btn-ghost session-list-toolbar-action"
 										disabled={management.busy}
 										onClick={management.toggleAll}
 									>
-										{management.allSelected ? "取消全选" : "全选"}
+										<span className="cjk">{management.allSelected ? "取消全选" : "全选"}</span>
 									</button>
 									<button
 										type="button"
@@ -155,7 +148,7 @@ export default function Sessions() {
 										onClick={() => management.requestDelete()}
 									>
 										<Trash2 size={16} aria-hidden="true" />
-										删除
+										<span className="cjk">删除</span>
 									</button>
 									<button
 										type="button"
@@ -167,23 +160,35 @@ export default function Sessions() {
 											focusSession();
 										}}
 									>
-										完成
+										<span className="cjk">完成</span>
 									</button>
-								</div>
-							</>
-						) : (
-							<button
-								type="button"
-								className="btn-ghost session-list-manage"
-								disabled={management.busy || preview}
-								onClick={() => management.start()}
-							>
-								<ListChecks size={16} aria-hidden="true" />
-								管理
-							</button>
-						)}
-					</div>
-				)}
+								</>
+							) : (
+								<button
+									type="button"
+									className="btn-ghost session-list-manage"
+									disabled={management.busy || preview}
+									onClick={() => management.start()}
+								>
+									<ListChecks size={16} aria-hidden="true" />
+									<span className="cjk">管理</span>
+								</button>
+							)}
+						</div>
+					)}
+				</div>
+				<div className="subpage-header-right" aria-hidden="true" />
+			</header>
+			<section
+				className="session-list-content kbd-focus-scope"
+				aria-label="会话列表"
+				ref={contentRef}
+				tabIndex={-1}
+				data-kbd-active={targetId !== null || undefined}
+				onBlur={(event) => {
+					if (event.target === event.currentTarget && !overlayBlocked) clearKeyboard();
+				}}
+			>
 				{state.error && !preview && (
 					<div className="session-list-error" role="alert">
 						<p>{state.error}</p>
@@ -233,6 +238,7 @@ export default function Sessions() {
 										selected={management.selection?.has(session.id) ?? false}
 										disabled={management.busy}
 										preview={preview}
+										renaming={shell?.aiRenamingIds.has(session.id) ?? false}
 										menuOpen={actions.menu?.id === session.id}
 										onToggle={() => {
 											setMenu(null);
@@ -240,12 +246,17 @@ export default function Sessions() {
 										}}
 										onOpenMenu={(x, y) => openSessionMenu(session, x, y)}
 									/>
+									{!management.managing && session.updatedAt && (
+										<span className="session-list-time" aria-hidden="true">
+											{formatSessionRowTime(session.updatedAt, today)}
+										</span>
+									)}
 									{!management.managing && !preview && (
 										<button
 											type="button"
-											className="btn-icon sm-28 session-list-more"
+											className="btn-icon session-list-more"
 											data-menu-trigger-id={session.id}
-											aria-label={`会话操作：${session.title}`}
+											aria-label={`会话操作：${displaySessionTitle(shell?.aiRenameOptimisticTitles.get(session.id) ?? session.title)}`}
 											aria-haspopup="menu"
 											aria-expanded={actions.menu?.id === session.id}
 											onClick={(event) => {

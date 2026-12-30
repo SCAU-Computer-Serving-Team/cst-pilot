@@ -53,7 +53,6 @@ const protocols = [
 	["openai-responses", "OpenAI Responses"],
 	["anthropic-messages", "Anthropic Messages"],
 	["google-generative-ai", "Google Gemini"],
-	["google-vertex", "Google Vertex AI"],
 ] as const;
 
 export default function CustomModelService() {
@@ -357,7 +356,7 @@ function CustomServiceForm({ editing }: { editing: string | null }) {
 								<span className="settings-custom-field-control">
 									<input
 										required
-										pattern="[a-z][a-z0-9_-]{1,63}"
+										pattern="[a-z][a-z0-9_\-]{1,63}"
 										title="以小写字母开头，使用小写字母、数字、连字符或下划线"
 										maxLength={64}
 										disabled={!!editing}
@@ -465,7 +464,13 @@ function CustomServiceForm({ editing }: { editing: string | null }) {
 								<span className="settings-custom-field-label">API Key</span>
 								<div className="settings-custom-field-control">
 									{!editingKey && keyPresent ? (
-										<span className="settings-description">{keyMasked ?? "已配置（••••••••••••••••）"}</span>
+										<span className="settings-description">
+											{keyMasked ?? (
+												<>
+													已配置（<span className="settings-key-mask">••••••••</span>）
+												</>
+											)}
+										</span>
 									) : (
 										<span className="settings-custom-key">
 											<input
@@ -485,9 +490,9 @@ function CustomServiceForm({ editing }: { editing: string | null }) {
 											>
 												<IconSwap
 													active={showKey}
-													size={15}
-													idle={<Eye size={15} aria-hidden="true" />}
-													swapped={<EyeOff size={15} aria-hidden="true" />}
+													size={16}
+													idle={<Eye size={16} aria-hidden="true" />}
+													swapped={<EyeOff size={16} aria-hidden="true" />}
 												/>
 											</button>
 										</span>
@@ -530,7 +535,7 @@ function CustomServiceForm({ editing }: { editing: string | null }) {
 						</div>
 					</SettingsSection>
 					<SettingsSection
-						title="模型列表"
+						title="模型"
 						action={
 							<div className="settings-section-actions">
 								<button
@@ -575,7 +580,7 @@ function CustomServiceForm({ editing }: { editing: string | null }) {
 										}))
 									}
 								>
-									<Plus size={15} aria-hidden="true" />
+									<Plus size={16} aria-hidden="true" />
 								</button>
 							</div>
 						}
@@ -587,7 +592,7 @@ function CustomServiceForm({ editing }: { editing: string | null }) {
 							<div className="settings-custom-table-head" aria-hidden="true">
 								<span>模型 ID</span>
 								<span>显示名称</span>
-								<span>上下文</span>
+								<span>上下文窗口</span>
 								<span>最大输出</span>
 								<span>思考</span>
 								<span>图片</span>
@@ -686,7 +691,7 @@ function CustomServiceForm({ editing }: { editing: string | null }) {
 										{form.models.length > 1 && (
 											<button
 												type="button"
-												className="btn-icon sm-28"
+												className="btn-icon sm-28 btn-icon--danger"
 												aria-label={`移除模型 ${index + 1}`}
 												onClick={() =>
 													setForm((current) => ({
@@ -717,12 +722,12 @@ function CustomServiceForm({ editing }: { editing: string | null }) {
 							取消
 						</button>
 						<button type="submit" className="tier-1-btn-primary" aria-disabled={working || undefined}>
-							{working ? "正在保存…" : editing ? "保存修改" : "添加提供商"}
+							{working ? "正在保存…" : editing ? "保存" : "添加提供商"}
 						</button>
 					</div>
 					{editing && (
 						<div className="settings-custom-remove">
-							<span>移除后将隐藏该服务下的关联模型</span>
+							<span>移除后将隐藏此提供商下的关联模型</span>
 							{confirming ? (
 								<div className="settings-custom-confirm">
 									<button

@@ -1,6 +1,56 @@
 import { apiJson, sessionPath } from "../data/api.ts";
+import { sanitizeErrorDetail } from "../data/error-presenter.ts";
 
 export const MAX_AI_RENAME_CONCURRENCY = 3;
+
+type TitleGenerationFailureItem = {
+	sessionId?: string;
+	title: string;
+	reason: string;
+};
+
+type TitleFailureKind = "automatic" | "manual_single" | "manual_batch";
+
+export type TitleFailureNoticeState = {
+	kind: TitleFailureKind;
+	succeededCount: number;
+	items: readonly TitleGenerationFailureItem[];
+};
+
+/** 清洗命名失败文案：先脱敏硬凭据与票据参数，再将中文感叹号替换为句号，空串回退至兜底句。 */
+export function sanitizeTitleFailureReason(raw: string | null | undefined, fallback: string): string {
+	const cleaned = sanitizeErrorDetail((raw ?? "").trim())
+		.replaceAll("！", "。")
+		.trim();
+	return cleaned || fallback;
+}
+
+/** 生成与桌面端及 DESIGN.md 对齐的顶部气泡失败提示文案（无中文感叹号）。 */
+export function formatTitleFailureNotice(state: TitleFailureNoticeState): string {
+	const items = state.items;
+	if (!items.length) return "";
+	const succeeded = Math.max(0, state.succeededCount);
+	const failed = items.length;
+	const first = items[0]!;
+	const title = first.title.trim() || "新对话";
+	const fallback =
+		state.kind === "automatic" ? "自动生成会话标题失败，请稍后重试。" : "生成会话标题失败，请稍后重试。";
+	const reason = sanitizeTitleFailureReason(first.reason, fallback);
+
+	if (state.kind === "automatic") {
+		return failed === 1 ? `自动命名失败（${title}）：${reason}` : `${failed} 个会话自动命名失败：${reason}`;
+	}
+	if (failed === 1 && succeeded === 0) {
+		return `AI 重命名失败（${title}）：${reason}`;
+	}
+	if (succeeded > 0 && failed === 1) {
+		return `已完成 ${succeeded} 个会话，1 个失败（${title}）：${reason}`;
+	}
+	if (succeeded > 0 && failed > 1) {
+		return `已完成 ${succeeded} 个会话，${failed} 个 AI 重命名失败：${reason}`;
+	}
+	return `${failed} 个会话 AI 重命名失败：${reason}`;
+}
 
 export type AiRenameTarget = {
 	id: string;
@@ -144,6 +194,7 @@ export async function aiRenameSessions(
 		scheduler?: AiRenameScheduler;
 		rename?: (id: string, signal?: AbortSignal) => Promise<ResetTitleResponse>;
 		onItemSuccess?: (item: AiRenameSuccess) => void | Promise<void>;
+		onItemSettled?: (id: string) => void;
 	} = {},
 ): Promise<AiRenameBatchResult> {
 	const unique: AiRenameTarget[] = [];
@@ -196,8 +247,9 @@ export async function aiRenameSessions(
 					slots[index] = { aborted: true };
 					return;
 				}
-				const reason =
+				const rawReason =
 					cause instanceof Error && cause.message.trim() ? cause.message.trim() : "生成会话标题失败，请稍后重试。";
+				const reason = sanitizeTitleFailureReason(rawReason, "生成会话标题失败，请稍后重试。");
 				slots[index] = {
 					ok: false,
 					item: {
@@ -206,6 +258,8 @@ export async function aiRenameSessions(
 						reason,
 					},
 				};
+			} finally {
+				options.onItemSettled?.(target.id);
 			}
 		}
 	}

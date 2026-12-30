@@ -1,6 +1,6 @@
 /* ============================================================================
    CST Pilot Web 设计令牌与表面材质底座
-   - A 段：50 项静态基础令牌，严格逐项对齐 design/cst-pilot-web.pen 变量表
+   - A 段：58 项静态基础令牌，严格逐项对齐 design/cst-pilot-web.pen 变量表
    - B 段：交互侧瞬态色、材质参数与动效曲线，严格对齐 design/storybook.html
    - C 段：过渡期语义映射，阶段 2–5 逐模块清理后移除
    ============================================================================ */
@@ -19,9 +19,7 @@
 @property --duration-medium { syntax: "<time>"; inherits: true; initial-value: 340ms; }
 @property --duration-micro { syntax: "<time>"; inherits: true; initial-value: 80ms; }
 @property --duration-stagger { syntax: "<time>"; inherits: true; initial-value: 40ms; }
-@property --duration-slow { syntax: "<time>"; inherits: true; initial-value: 400ms; }
 @property --duration-very-slow { syntax: "<time>"; inherits: true; initial-value: 500ms; }
-@property --tabs-dur { syntax: "<time>"; inherits: true; initial-value: 240ms; }
 @property --acc-expand { syntax: "<time>"; inherits: true; initial-value: 240ms; }
 @property --acc-collapse { syntax: "<time>"; inherits: true; initial-value: 150ms; }
 @property --acc-chevron { syntax: "<time>"; inherits: true; initial-value: 240ms; }
@@ -30,11 +28,11 @@
 @property --check-uncheck { syntax: "<time>"; inherits: true; initial-value: 150ms; }
 
 /* ============================================================================
-   主题无关令牌（A 段 21 项静态几何/字号 + B 段字体栈/动效 + C 段非色值过渡映射）
+   主题无关令牌（A 段 28 项静态几何/字号 + B 段字体栈/动效 + C 段非色值过渡映射）
    单独留在 :root（特异性 0,1,0），确保媒体查询可无冲突覆盖 --motion-scale
    ============================================================================ */
 :root {
-  /* --- A. 静态圆角、间距、固定盒高与字号（21 项 · 1:1 对应 cst-pilot-web.pen） --- */
+  /* --- A. 静态圆角、间距、固定盒高、图标与字号（28 项 · 1:1 对应 design/tokens.json） --- */
   --radius-control: 4px;
   --radius-row: 8px;
   --radius-special: 12px;
@@ -54,15 +52,23 @@
   --h-field: 40px;
   --h-header: 44px;
 
+  --icon-xs: 12px;
+  --icon-sm: 14px;
+  --icon-md: 16px;
+  --icon-lg: 18px;
+
   --font-caption: 12px;
   --font-ui: 14px;
   --font-body: 16px;
+  --font-heading: 18px;
   --font-title: 20px;
+  --font-display: 24px;
+  --font-kpi: 28px;
   --font-hero: 40px;
 
   /* --- B. 字体栈与动效时长/曲线/微缩放（严格对齐 design/storybook.html） --- */
-  --font-sans: "Source Han Sans CN", -apple-system, BlinkMacSystemFont, "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
-  --font-mono: "JetBrainsMonoNL Nerd Font Mono", "JetBrains Mono", "Cascadia Mono", Consolas, "Source Han Sans CN", "Noto Sans SC", "Microsoft YaHei", monospace;
+  --font-sans: "Source Han Sans CN", -apple-system, BlinkMacSystemFont, "Noto Sans SC", system-ui, sans-serif;
+  --font-mono: "JetBrainsMonoNL Nerd Font Mono", "JetBrains Mono", "Cascadia Mono", Consolas, "Source Han Sans CN", "Noto Sans SC", monospace;
 
   --motion-scale: 1;
   --instant: 0ms;
@@ -84,111 +90,30 @@
   --scale-press: 0.97;
   --scale-modal: 0.96;
 
-  /* --- C. 过渡期非色值与语义别名（阶段 2–5 逐模块清理后移除） --- */
+  /* --- C. 仍被引用的派生排版/动效令牌（已清理全部零引用旧兼容别名） --- */
   --line-caption: 16px;
   --line-ui: 20px;
   --line-body: 24px;
   --line-title: 28px;
-  --line-display: 32px;
 
-  --icon-inline: 14px;
   --icon-body: 16px;
-  --icon-menu: 18px;
-  --icon-header: 22px;
 
   --duration-micro: calc(80ms * var(--motion-scale));
   --duration-stagger: calc(40ms * var(--motion-scale));
-  --duration-slow: calc(400ms * var(--motion-scale));
   --duration-very-slow: calc(500ms * var(--motion-scale));
   --ease-linear: linear;
-  --ease-bounce: var(--ease-spring);
-  --ease-bounce-strong: cubic-bezier(0.34, 1.36, 0.64, 1);
 
-  --login-unit: min(0.9px, calc(90vh / 1080), calc((100vw - 48px) / 1080));
   --page-transition-time-scale: 1;
   --distance-micro: 4px;
-  --distance-small: 6px;
   --distance-base: 8px;
   --distance-medium: 12px;
   --distance-large: 30px;
-  --scale-large: var(--scale-modal);
-  --scale-medium: var(--scale-press);
   --scale-small: 0.98;
   --scale-tiny: 0.99;
 
-  --control-inline: var(--h-inline);
-  --control: var(--h-compact);
-  --control-lg: var(--h-control);
-  --control-field: var(--h-field);
-  --control-menu: var(--h-field);
-
-  --radius-menu: var(--radius-row);
-  --radius-composer: var(--radius-special);
-  --radius-card: var(--radius-special);
-  --radius-panel: var(--radius-special);
-
-  --app-ink: var(--text-primary);
-  --app-muted: var(--text-secondary);
-  --app-sidebar: var(--bg-shell);
-  --app-sidebar-border: var(--border-subtle);
-  --app-hover: var(--bg-hover);
-  --app-selected: var(--bg-item-active);
-  --app-pressed: var(--bg-active-press);
-  --app-composer: var(--bg-workspace);
-  --app-control: var(--bg-workspace);
-  --app-send: var(--accent-solid);
-  --app-send-icon: var(--text-on-accent);
-  --app-send-hover: var(--accent-solid-hover);
-  --app-send-pressed: var(--accent-solid-hover);
-  --app-focus: var(--accent-ink);
-  --app-device: var(--bg-surface);
-  --app-track: var(--bg-surface);
-
-  --chat-bg: var(--bg-workspace);
-  --chat-sidebar: var(--bg-shell);
-  --chat-header: color-mix(in srgb, var(--bg-workspace) 95%, transparent);
-  --chat-ink: var(--text-primary);
-  --chat-muted: var(--text-secondary);
-  --chat-border: var(--border-subtle);
-  --chat-input-border: var(--border-strong);
-  --chat-bubble: var(--bg-surface);
-  --chat-row: var(--bg-glass);
-  --chat-tool: var(--accent-ink);
-  --chat-success: var(--status-success);
-
-  --notice-bg: var(--bg-glass);
-  --notice-danger: var(--status-danger);
-  --notice-warning: var(--status-warning);
-
-  --login-card: var(--bg-glass);
-  --login-switch: var(--bg-surface);
-  --login-selected: var(--craft-bg-thumb);
-  --login-input-bg: var(--bg-workspace);
-  --air-fallback: var(--sky-fallback);
-
-  --settings-surface: var(--bg-workspace);
-  --settings-segment-on: var(--craft-bg-thumb);
-  --settings-ok-bg: var(--status-success-tint);
-  --settings-ok-tx: var(--status-success);
-  --settings-warn-bg: var(--status-warning-tint);
-  --settings-warn-tx: var(--status-warning);
-  --settings-danger-tx: var(--status-danger);
-
-  --tool-danger: var(--status-danger);
-  --tool-raw: var(--bg-surface);
-  --tree-line: var(--border-strong);
-  --tree-summary: var(--status-warning);
+  --radius-composer: var(--radius-row);
   --primary: var(--accent-solid);
 
-  --shadow-menu: var(--craft-lift);
-  --shadow-dialog: var(--craft-stack);
-
-  --tabs-dur: var(--normal);
-  --tabs-ease: var(--ease-in-out);
-  --tabs-text-muted: var(--text-secondary);
-  --tabs-text-active: var(--text-primary);
-  --tabs-bar-bg: var(--craft-bg-recess);
-  --tabs-pill-bg: var(--craft-bg-thumb);
   --acc-expand: var(--normal);
   --acc-collapse: var(--fast);
   --acc-chevron: var(--normal);
@@ -207,27 +132,27 @@
 }
 
 /* ============================================================================
-   浅色模式颜色与表面材质（A 段 29 项色值 + B 段交互瞬态色与材质）
+   浅色模式颜色与表面材质（A 段 30 项色值 + B 段交互瞬态色与材质）
    ============================================================================ */
 :root,
 :root[data-theme="light"] {
   color-scheme: light;
 
-  /* --- A. 静态颜色令牌（29 项 · 1:1 对应 cst-pilot-web.pen） --- */
+  /* --- A. 静态颜色令牌（30 项 · 1:1 对应 design/tokens.json） --- */
   --bg-shell: #F4F4F4;
   --bg-workspace: #FFFFFF;
   --bg-surface: #F4F4F5;
   --bg-elevated: #FFFFFF;
   --bg-item-active: #EAEAEB;
   --bg-special: #FCFCFC;
-  --bg-glass: #FFFFFF;
+  --bg-glass: #FFFFFFEB;
   --bg-modal: #FFFFFFF2;
   --bg-scrim: #111114;
   --bg-track-recess: #1111110D;
 
   --text-primary: #111111;
   --text-secondary: #6B6B6B;
-  --text-muted: #8A8A8E;
+  --text-muted: #6E6E73;
   --text-welcome: #FFFFFF;
   --text-on-accent: #FFFFFF;
 
@@ -239,9 +164,10 @@
   --accent-ink: #1A4BE0;
   --accent-tint: #EEF2FF;
 
-  --status-success: #16A34A;
+  --status-success: #15803D;
   --status-warning: #8C5A00;
   --status-danger: #DC2626;
+  --status-danger-solid: #DC2626;
 
   --shadow-panel-sm: #1111110F;
   --shadow-panel-lg: #11111117;
@@ -254,17 +180,18 @@
   --bg-active-press: rgba(17, 17, 17, 0.08);
   --border-focus: #C2C2C8;
   --accent-solid-hover: #1640C2;
-  --status-success-tint: rgba(22, 163, 74, 0.12);
+  --status-success-tint: rgba(21, 128, 61, 0.08);
   --status-warning-tint: rgba(140, 90, 0, 0.12);
   --status-danger-hover: #B91C1C;
   --status-danger-active: #991B1B;
-  --solid-danger-bg: var(--status-danger);
+  --solid-danger-bg: var(--status-danger-solid);
   --solid-danger-hover: var(--status-danger-hover);
   --solid-danger-active: var(--status-danger-active);
   --status-danger-tint: rgba(220, 38, 38, 0.14);
   --status-danger-border: rgba(220, 38, 38, 0.36);
 
   --craft-glass-rgb: 255, 255, 255;
+  --craft-modal-rgb: 255, 255, 255;
   --craft-bg-recess: rgba(17, 17, 17, 0.055);
   --craft-bg-thumb: #FFFFFF;
   --craft-scrim: rgba(17, 17, 20, 0.18);
@@ -275,15 +202,25 @@
 
   /* 玻璃与遮罩衍生变量：统一由 @supports 与 prefers-reduced-transparency 降级，避免后续选择器覆盖 */
   --glass-bg-2: rgba(var(--craft-glass-rgb), 0.92);
-  --glass-bg-3: rgba(var(--craft-glass-rgb), 0.95);
+  --glass-bg-3: rgba(var(--craft-modal-rgb), 0.95);
   --glass-blur-2: blur(14px) saturate(1.10);
   --glass-blur-3: blur(14px) saturate(1.05);
   --glass-shadow: inset 0 1px 0 0 var(--highlight-top), inset 0 0 0 1px var(--border-hairline), var(--craft-stack);
   --scrim-bg: var(--craft-scrim);
-  --scrim-blur: blur(18px) saturate(1.08);
+  --scrim-blur: blur(14px) saturate(1.05);
 
   --focus-shadow: 0 0 0 1px rgba(17, 17, 20, 0.03), 0 2px 8px 1px rgba(17, 17, 20, 0.055);
   --running-glyph-target: #FFFFFF;
+  --home-footnote-webgl: #4A4A52;
+  --context-cat-sys: #5F676C;
+  --context-cat-tool-def: #7F888C;
+  --context-cat-skill: #20A655;
+  --context-cat-inject: #9776E5;
+  --context-cat-summary: #DF9520;
+  --context-cat-dialog: #688FF8;
+  --context-cat-thinking: #7785DE;
+  --context-cat-tool-call: #3493FB;
+  --context-cat-tool-result: #1A4BE0;
 
   /* 静态着色回退渐变（无 WebGL / 上下文丢失时保持 ≥4.5:1 对比度） */
   --home-fallback: linear-gradient(180deg, #1E2A6C 0%, #3B4EA8 35%, #6072AB 100%);
@@ -295,21 +232,20 @@
    ============================================================================ */
 :root[data-theme="dark"] {
   color-scheme: dark;
-
   --bg-shell: #101016;
   --bg-workspace: #16161D;
   --bg-surface: #21212C;
-  --bg-elevated: #292936;
+  --bg-elevated: #313140;
   --bg-item-active: #292936;
   --bg-special: #1B1B24;
-  --bg-glass: #1E1E28;
-  --bg-modal: #1E1E28F2;
+  --bg-glass: #262634EB;
+  --bg-modal: #282836F2;
   --bg-scrim: #09090D;
   --bg-track-recess: #00000066;
 
   --text-primary: #F2F2F6;
   --text-secondary: #9898A6;
-  --text-muted: #727280;
+  --text-muted: #8B8B9C;
   --text-welcome: #FFFFFF;
   --text-on-accent: #FFFFFF;
 
@@ -321,9 +257,10 @@
   --accent-ink: #688FF8;
   --accent-tint: #1D284B;
 
-  --status-success: #4CC38A;
+  --status-success: #22C55E;
   --status-warning: #E4A247;
   --status-danger: #E5484D;
+  --status-danger-solid: #C93237;
 
   --shadow-panel-sm: #00000066;
   --shadow-panel-lg: #00000080;
@@ -331,23 +268,22 @@
   --shadow-thumb: #00000066;
   --highlight-top: #FFFFFF1F;
 
-  --bg-hover: rgba(242, 242, 246, 0.055);
-  --bg-active-press: rgba(242, 242, 246, 0.095);
-  --border-focus: #4B4B5D;
-  --accent-solid-hover: #2E5CE6;
-  --status-success-tint: rgba(76, 195, 138, 0.16);
+  --bg-hover: rgba(242, 242, 246, 0.06);
+  --bg-active-press: rgba(242, 242, 246, 0.10);
+  --border-focus: #505064;
+  --accent-solid-hover: #4E7AF7;
+  --status-success-tint: rgba(34, 197, 94, 0.16);
   --status-warning-tint: rgba(228, 162, 71, 0.16);
   --status-danger-hover: #CF363B;
   --status-danger-active: #B52B30;
-  --solid-danger-bg: var(--status-danger-hover);
+  --solid-danger-bg: var(--status-danger-solid);
   --solid-danger-hover: var(--status-danger-active);
   --solid-danger-active: #9E2328;
   --status-danger-tint: rgba(229, 72, 77, 0.22);
   --status-danger-border: rgba(229, 72, 77, 0.44);
 
-  --craft-glass-rgb: 30, 30, 40;
-  --glass-blur-2: blur(14px) saturate(1.10) brightness(0.25);
-  --glass-blur-3: blur(14px) saturate(1.05) brightness(0.35);
+  --craft-glass-rgb: 38, 38, 52;
+  --craft-modal-rgb: 40, 40, 54;
   --craft-bg-recess: rgba(0, 0, 0, 0.46);
   --craft-bg-thumb: #313140;
   --craft-scrim: rgba(9, 9, 13, 0.42);
@@ -356,8 +292,18 @@
   --craft-recess-shadow: inset 0 1.5px 3px rgba(0, 0, 0, 0.72), 0 1px 0 rgba(255, 255, 255, 0.07);
   --craft-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.10);
 
-  --focus-shadow: 0 0 0 1px rgba(242, 242, 246, 0.045), 0 2px 10px 1px rgba(242, 242, 246, 0.055);
-  --running-glyph-target: #060B0E;
+  --focus-shadow: 0 0 0 1px rgba(242, 242, 246, 0.05), 0 2px 10px 1px rgba(242, 242, 246, 0.06);
+  --running-glyph-target: #0D0D14;
+  --home-footnote-webgl: var(--text-secondary);
+  --context-cat-sys: #AAB3B7;
+  --context-cat-tool-def: #7F888C;
+  --context-cat-skill: #3CB264;
+  --context-cat-inject: #9776E5;
+  --context-cat-summary: #E4A247;
+  --context-cat-dialog: #77B4FF;
+  --context-cat-thinking: #7785DE;
+  --context-cat-tool-call: #3493FB;
+  --context-cat-tool-result: #3B6BF5;
 
   --home-fallback: linear-gradient(180deg, #1B223D 0%, #16161D 100%);
   --sky-fallback: linear-gradient(180deg, #4A5AA0 0%, #2D3664 55%, #16161D 100%);
@@ -370,21 +316,20 @@
 @media (prefers-color-scheme: dark) {
   :root[data-theme="system"] {
     color-scheme: dark;
-
     --bg-shell: #101016;
     --bg-workspace: #16161D;
     --bg-surface: #21212C;
-    --bg-elevated: #292936;
+    --bg-elevated: #313140;
     --bg-item-active: #292936;
     --bg-special: #1B1B24;
-    --bg-glass: #1E1E28;
-    --bg-modal: #1E1E28F2;
+    --bg-glass: #262634EB;
+    --bg-modal: #282836F2;
     --bg-scrim: #09090D;
     --bg-track-recess: #00000066;
 
     --text-primary: #F2F2F6;
     --text-secondary: #9898A6;
-    --text-muted: #727280;
+    --text-muted: #8B8B9C;
     --text-welcome: #FFFFFF;
     --text-on-accent: #FFFFFF;
 
@@ -396,9 +341,10 @@
     --accent-ink: #688FF8;
     --accent-tint: #1D284B;
 
-    --status-success: #4CC38A;
+    --status-success: #22C55E;
     --status-warning: #E4A247;
     --status-danger: #E5484D;
+    --status-danger-solid: #C93237;
 
     --shadow-panel-sm: #00000066;
     --shadow-panel-lg: #00000080;
@@ -406,23 +352,22 @@
     --shadow-thumb: #00000066;
     --highlight-top: #FFFFFF1F;
 
-    --bg-hover: rgba(242, 242, 246, 0.055);
-    --bg-active-press: rgba(242, 242, 246, 0.095);
-    --border-focus: #4B4B5D;
-    --accent-solid-hover: #2E5CE6;
-    --status-success-tint: rgba(76, 195, 138, 0.16);
+    --bg-hover: rgba(242, 242, 246, 0.06);
+    --bg-active-press: rgba(242, 242, 246, 0.10);
+    --border-focus: #505064;
+    --accent-solid-hover: #4E7AF7;
+    --status-success-tint: rgba(34, 197, 94, 0.16);
     --status-warning-tint: rgba(228, 162, 71, 0.16);
     --status-danger-hover: #CF363B;
     --status-danger-active: #B52B30;
-    --solid-danger-bg: var(--status-danger-hover);
+    --solid-danger-bg: var(--status-danger-solid);
     --solid-danger-hover: var(--status-danger-active);
     --solid-danger-active: #9E2328;
     --status-danger-tint: rgba(229, 72, 77, 0.22);
     --status-danger-border: rgba(229, 72, 77, 0.44);
 
-    --craft-glass-rgb: 30, 30, 40;
-    --glass-blur-2: blur(14px) saturate(1.10) brightness(0.25);
-    --glass-blur-3: blur(14px) saturate(1.05) brightness(0.35);
+    --craft-glass-rgb: 38, 38, 52;
+    --craft-modal-rgb: 40, 40, 54;
     --craft-bg-recess: rgba(0, 0, 0, 0.46);
     --craft-bg-thumb: #313140;
     --craft-scrim: rgba(9, 9, 13, 0.42);
@@ -431,8 +376,18 @@
     --craft-recess-shadow: inset 0 1.5px 3px rgba(0, 0, 0, 0.72), 0 1px 0 rgba(255, 255, 255, 0.07);
     --craft-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.10);
 
-    --focus-shadow: 0 0 0 1px rgba(242, 242, 246, 0.045), 0 2px 10px 1px rgba(242, 242, 246, 0.055);
-    --running-glyph-target: #060B0E;
+    --focus-shadow: 0 0 0 1px rgba(242, 242, 246, 0.05), 0 2px 10px 1px rgba(242, 242, 246, 0.06);
+    --running-glyph-target: #0D0D14;
+    --home-footnote-webgl: var(--text-secondary);
+    --context-cat-sys: #AAB3B7;
+    --context-cat-tool-def: #7F888C;
+    --context-cat-skill: #3CB264;
+    --context-cat-inject: #9776E5;
+    --context-cat-summary: #E4A247;
+    --context-cat-dialog: #77B4FF;
+    --context-cat-thinking: #7785DE;
+    --context-cat-tool-call: #3493FB;
+    --context-cat-tool-result: #3B6BF5;
 
     --home-fallback: linear-gradient(180deg, #1B223D 0%, #16161D 100%);
     --sky-fallback: linear-gradient(180deg, #4A5AA0 0%, #2D3664 55%, #16161D 100%);

@@ -8,6 +8,8 @@ import {
 	assistantErrors,
 	conversationDelivery,
 	formatDuration,
+	formatDurationDecimal,
+	formatLiveSeconds,
 	formatSkillUserText,
 	groupTurns,
 	isConversationMessage,
@@ -364,6 +366,12 @@ test("liveElapsedDurationMs ticks on whole-second boundaries starting at 1s", ()
 	assert.equal(liveElapsedDurationMs(2999), 3000);
 	assert.equal(formatDuration(liveElapsedDurationMs(0)), "1 秒");
 	assert.equal(formatDuration(liveElapsedDurationMs(1000)), "2 秒");
+	assert.equal(formatDurationDecimal(0), "0.0s");
+	assert.equal(formatDurationDecimal(3440), "3.4s");
+	assert.equal(formatDurationDecimal(3450), "3.5s");
+	assert.equal(formatLiveSeconds(0), "1s");
+	assert.equal(formatLiveSeconds(999), "1s");
+	assert.equal(formatLiveSeconds(1000), "2s");
 });
 
 test("activeShownTurnIndex keeps new turn active across agent_start race without hijacking settled or in-progress turns", () => {

@@ -1,17 +1,20 @@
 use std::ops::Range;
 
 use gpui::{
-    Bounds, ClipboardItem, ElementInputHandler, EntityInputHandler, KeyDownEvent, Pixels, Point,
-    Role, TextInputConfiguration, UTF16Selection, canvas,
+    Bounds, ClipboardItem, ElementInputHandler, EntityInputHandler, KeyDownEvent, Modifiers,
+    Pixels, Point, Role, TextInputConfiguration, UTF16Selection, canvas,
 };
+use gpui_kit::assets::IconName;
 use gpui_kit::base::input::InputAccessibility;
+use gpui_kit::component::Icon;
 use gpui_kit::{
     App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, TestSupportExt,
-    Window, div,
+    Window, div, px,
 };
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::accessibility::A11yElementExt as _;
 use crate::theme::{DesktopThemeGlobal, apply_scale, height, motion, radius, scale, space};
 
 pub use cst_client::bitlocker::RECOVERY_PASSWORD_BYTES as MAX_RECOVERY_PASSWORD_BYTES;
@@ -43,6 +46,7 @@ pub struct SecretInput {
     focus_handle: FocusHandle,
     accessibility: InputAccessibility,
     disabled: bool,
+    revealed: bool,
     error_message: Option<SharedString>,
 }
 
@@ -82,6 +86,7 @@ impl SecretInput {
             focus_handle: cx.focus_handle(),
             accessibility,
             disabled: false,
+            revealed: false,
             error_message: None,
         }
     }
@@ -108,6 +113,21 @@ impl SecretInput {
 
     pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
         self.disabled = disabled;
+        if disabled {
+            self.revealed = false;
+        }
+        cx.notify();
+    }
+
+    pub fn is_revealed(&self) -> bool {
+        self.revealed && !self.disabled
+    }
+
+    pub fn toggle_revealed(&mut self, cx: &mut Context<Self>) {
+        if self.disabled {
+            return;
+        }
+        self.revealed = !self.revealed;
         cx.notify();
     }
 
@@ -125,6 +145,7 @@ impl SecretInput {
         self.buf.zeroize();
         self.is_hyphen.zeroize();
         self.len = 0;
+        self.revealed = false;
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
@@ -256,6 +277,23 @@ impl SecretInput {
         SharedString::from(out)
     }
 
+    fn static_secret_char(byte: u8) -> &'static str {
+        match byte {
+            b'0' => "0",
+            b'1' => "1",
+            b'2' => "2",
+            b'3' => "3",
+            b'4' => "4",
+            b'5' => "5",
+            b'6' => "6",
+            b'7' => "7",
+            b'8' => "8",
+            b'9' => "9",
+            b'-' => "-",
+            _ => "•",
+        }
+    }
+
     fn handle_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -296,6 +334,7 @@ impl SecretInput {
                 cx.stop_propagation();
             }
             "enter" => {
+                self.revealed = false;
                 cx.emit(SecretInputEvent::SubmitRequested);
                 cx.stop_propagation();
             }
@@ -437,7 +476,12 @@ impl Render for SecretInput {
 
         let is_focused = self.focus_handle.is_focused(window);
         let has_error = self.error_message.is_some();
-        let masked = self.masked_display_string();
+        let is_revealed = self.is_revealed();
+        let masked = if is_revealed {
+            SharedString::default()
+        } else {
+            self.masked_display_string()
+        };
 
         let focus_t =
             motion::animated_state_progress("bitlocker-secret-focus", is_focused, window, cx);
@@ -472,7 +516,7 @@ impl Render for SecretInput {
             .relative()
             .w_full()
             .h(height::FIELD)
-            .px(space::MD)
+            .px(space::COMPONENT)
             .rounded(radius::CONTROL)
             .border_1()
             .border_color(border_col)
@@ -482,8 +526,11 @@ impl Render for SecretInput {
             .flex()
             .items_center()
             .justify_between()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .on_click(cx.listener(|this, _, window, cx| {
+                if this.disabled {
+                    return;
+                }
                 this.focus_handle.focus(window, cx);
                 cx.notify();
             }))
@@ -505,42 +552,119 @@ impl Render for SecretInput {
         // `self.accessibility.value_exposed()` is strictly `false` -> NEVER call `.aria_value(...)`!
         debug_assert!(!self.accessibility.value_exposed());
 
-        let text_display = if masked.is_empty() {
+        let text_display = if self.len == 0 {
             apply_scale(div(), scale::CAPTION)
-                .font_family(mono_family.clone())
+                .flex_1()
+                .min_w_0()
+                .font_family(mono_family)
                 .text_color(palette.text_muted)
                 .truncate()
                 .child("输入 48 位数字恢复密码（自动添加连字符）")
+                .into_any_element()
+        } else if is_revealed {
+            let mut row = apply_scale(div(), scale::UI)
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .flex()
+                .items_center()
+                .font_family(mono_family)
+                .text_color(palette.text_primary);
+            for i in 0..self.len {
+                row = row.child(Self::static_secret_char(self.buf[i]));
+            }
+            row.into_any_element()
         } else {
-            apply_scale(div(), scale::UI_MEDIUM)
-                .font_family(mono_family.clone())
+            apply_scale(div(), scale::UI)
+                .flex_1()
+                .min_w_0()
+                .font_family(mono_family)
                 .text_color(palette.text_primary)
                 .truncate()
                 .child(masked)
+                .into_any_element()
         };
 
-        let counter = apply_scale(div(), scale::CAPTION)
-            .font_family(mono_family)
-            .text_color(palette.text_muted)
+        let eye_icon = if self.disabled {
+            Icon::new(IconName::EyeOff)
+                .size(px(16.0))
+                .text_color(palette.text_secondary)
+                .into_any_element()
+        } else {
+            motion::animated_icon_swap(
+                "bitlocker-secret-eye-swap",
+                is_revealed,
+                IconName::EyeOff,
+                IconName::Eye,
+                px(16.0),
+                palette.text_secondary,
+                palette.text_secondary,
+                window,
+                cx,
+            )
+        };
+        let mut eye_btn = div()
+            .id("bitlocker-secret-visibility-btn")
+            .test_support()
+            .a11y_toggle_button(
+                "bitlocker-secret-visibility-btn",
+                if is_revealed {
+                    "隐藏恢复密码"
+                } else {
+                    "显示恢复密码"
+                },
+                is_revealed,
+            )
+            .w(height::INLINE)
+            .h(height::INLINE)
             .flex_shrink_0()
-            .child(SharedString::from(format!(
-                "{}/{MAX_RECOVERY_PASSWORD_BYTES}",
-                self.len
-            )));
+            .rounded(radius::CONTROL)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(eye_icon);
+        if !self.disabled {
+            eye_btn = eye_btn
+                .tab_index(0)
+                .hover(|s| s.bg(palette.bg_item_hover))
+                .active(|s| s.bg(palette.bg_active_press))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_revealed(cx);
+                }))
+                .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                    if ev.keystroke.modifiers == Modifiers::default()
+                        && !ev.is_held
+                        && matches!(ev.keystroke.key.as_str(), "enter" | "space")
+                    {
+                        cx.stop_propagation();
+                        this.toggle_revealed(cx);
+                    }
+                }));
+        }
 
-        field = field.child(text_display).child(counter);
+        field = field.child(text_display).child(eye_btn);
 
-        let mut wrapper = div()
+        let input_group = div()
             .w_full()
             .flex()
             .flex_col()
-            .gap(space::SM)
+            .gap(space::INLINE)
+            .opacity(if self.disabled { 0.45 } else { 1.0 })
             .child(
                 apply_scale(div(), scale::CAPTION_MEDIUM)
                     .text_color(palette.text_secondary)
                     .child("恢复密码（48 位）"),
             )
             .child(field);
+
+        let mut wrapper = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(space::INLINE)
+            .child(input_group);
         if let Some(ref err) = self.error_message {
             wrapper = wrapper.child(
                 apply_scale(div(), scale::CAPTION)

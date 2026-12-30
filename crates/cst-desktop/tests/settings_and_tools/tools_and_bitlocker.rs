@@ -832,12 +832,12 @@ async fn tool_cards_support_mouse_drag_text_selection(cx: &mut gpui_kit::TestApp
     // 2. Drag-select across the ls card body (fields + listing table) inside normal_card.
     let normal_bounds = vcx.update(|window, _| window.find("drag-normal-card-box").bounds());
     let n_start = point(
-        normal_bounds.left() + px(28.0),
-        normal_bounds.top() + px(36.0),
+        normal_bounds.left() + px(36.0),
+        normal_bounds.top() + px(38.0),
     );
     let n_end = point(
         normal_bounds.right() - px(16.0),
-        normal_bounds.bottom() - px(4.0),
+        normal_bounds.bottom() - px(12.0),
     );
     vcx.simulate_mouse_down(n_start, MouseButton::Left, Modifiers::default());
     vcx.simulate_mouse_move(n_end, Some(MouseButton::Left), Modifiers::default());

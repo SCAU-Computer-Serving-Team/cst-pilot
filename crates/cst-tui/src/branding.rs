@@ -4,12 +4,24 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::theme::{Rgb, TuiPalette};
+use crate::theme::{BrandingBannerPalette, Rgb, TuiPalette};
 
 const BRAND: &str = "cst-pilot";
-const TAGLINE: &str = "用心服务，真诚为您";
-const ASK_LINE: &str = "CST-pilot on your side";
-const TIP_COMMANDS: [&str; 5] = ["/login", "/scoped-models", "/model", "/resume", "/tree"];
+const TAGLINE: &str = "本地系统诊断与排障终端";
+const TIP_COMMANDS_WIDE: [&str; 5] = [
+    "/help     命令速查",
+    "Ctrl+P    命令面板",
+    "/tree     分支树",
+    "/context  上下文",
+    "/model    切换模型",
+];
+const TIP_COMMANDS_COMPACT: [&str; 5] = [
+    "/help 命令速查",
+    "Ctrl+P 命令面板",
+    "/tree 分支树",
+    "/context 上下文",
+    "/model 切换模型",
+];
 
 pub const BRANDING_FREEZE_AT_SECS: f32 = 21.0;
 const LOOP_SECS: f32 = 12.0;
@@ -126,22 +138,8 @@ fn cell_hash(x: usize, y: usize, salt: u32) -> f32 {
     (u as f32) / 4_294_967_296.0
 }
 
-fn grad_solid(t: f32, dark: bool) -> Rgb {
-    let stops: [(f32, Rgb); 4] = if dark {
-        [
-            (0.0, Rgb::from_hex(0x0D47A1)),
-            (0.2, Rgb::from_hex(0x1976D2)),
-            (0.6, Rgb::from_hex(0x38BDF8)),
-            (1.0, Rgb::from_hex(0xF8FBFF)),
-        ]
-    } else {
-        [
-            (0.0, Rgb::from_hex(0x0C3378)),
-            (0.25, Rgb::from_hex(0x1E40AF)),
-            (0.65, Rgb::from_hex(0x1E40AF)),
-            (1.0, Rgb::from_hex(0x2563EB)),
-        ]
-    };
+fn grad_solid(t: f32, banner: BrandingBannerPalette) -> Rgb {
+    let stops = banner.solid_stops;
     let t = t.clamp(0.0, 1.0);
     for pair in stops.windows(2) {
         let (t0, c0) = pair[0];
@@ -158,12 +156,8 @@ fn grad_solid(t: f32, dark: bool) -> Rgb {
     stops[3].1
 }
 
-fn grad_shadow(t: f32, dark: bool) -> Rgb {
-    if dark {
-        Rgb::from_hex(0x0D47A1).mix(Rgb::from_hex(0xBAE6FD), t)
-    } else {
-        Rgb::from_hex(0x1E3A8A).mix(Rgb::from_hex(0x2563EB), t)
-    }
+fn grad_shadow(t: f32, banner: BrandingBannerPalette) -> Rgb {
+    banner.shadow_start.mix(banner.shadow_end, t)
 }
 
 fn wave_val(x: usize, y: usize, phase: f32) -> f32 {
@@ -175,47 +169,43 @@ fn wave_val(x: usize, y: usize, phase: f32) -> f32 {
     w1 * 0.5 + w2 * 0.3 + w3 * 0.2
 }
 
-fn wave_overlay(color: Rgb, x: usize, y: usize, phase: f32, dark: bool) -> Rgb {
+fn wave_overlay(color: Rgb, x: usize, y: usize, phase: f32, banner: BrandingBannerPalette) -> Rgb {
     if phase == 0.0 {
         return color;
     }
     let v = wave_val(x, y, phase);
     if v > 0.75 {
-        color.mix(Rgb::from_hex(if dark { 0x93C5FA } else { 0x2563EB }), 0.4)
+        color.mix(banner.wave_peak, 0.4)
     } else if v > 0.35 {
-        color.mix(Rgb::from_hex(if dark { 0x60A5FA } else { 0x1E40AF }), 0.22)
+        color.mix(banner.wave_crest, 0.22)
     } else if v > -0.35 {
         color
     } else if v > -0.7 {
-        color.mix(Rgb::from_hex(0x1565C0), 0.25)
+        color.mix(banner.wave_trough, 0.25)
     } else {
-        color.mix(Rgb::from_hex(0x0C2F63), 0.3)
+        color.mix(banner.wave_abyss, 0.3)
     }
 }
 
-fn speckled_solid(base: Rgb, x: usize, y: usize, dark: bool) -> Rgb {
+fn speckled_solid(base: Rgb, x: usize, y: usize, banner: BrandingBannerPalette) -> Rgb {
     if cell_hash(x, y, 7777) < 0.06 {
-        return if dark {
-            Rgb::from_hex(0xBAE6FD)
-        } else {
-            Rgb::from_hex(0x2563EB)
-        };
+        return banner.speckle_glint;
     }
     let r = cell_hash(x, y, 1337);
     if r < 0.07 {
-        base.mix(Rgb::from_hex(0x0C2F63), 0.5)
+        base.mix(banner.speckle_deep, 0.5)
     } else if r < 0.12 {
-        base.mix(Rgb::from_hex(if dark { 0x0D9488 } else { 0x1E40AF }), 0.35)
+        base.mix(banner.speckle_teal, 0.35)
     } else if r < 0.16 {
-        base.mix(Rgb::from_hex(if dark { 0x93C5FA } else { 0x2563EB }), 0.35)
+        base.mix(banner.speckle_bright, 0.35)
     } else {
         base
     }
 }
 
-fn speckled_shadow(base: Rgb, x: usize, y: usize) -> Rgb {
+fn speckled_shadow(base: Rgb, x: usize, y: usize, banner: BrandingBannerPalette) -> Rgb {
     if cell_hash(x, y, 4242) < 0.06 {
-        base.mix(Rgb::from_hex(0x0C4A6E), 0.35)
+        base.mix(banner.shadow_speckle, 0.35)
     } else {
         base
     }
@@ -271,10 +261,11 @@ fn art_row_runs(
     palette: TuiPalette,
 ) -> Vec<StyledRun> {
     let dark = palette.mode.is_dark();
+    let banner = palette.branding_banner();
     let grad_n = grad_count.max(2) as f32;
     let grad_t = (grad_row.clamp(0, (grad_count.saturating_sub(1)) as i32) as f32) / (grad_n - 1.0);
-    let solid_base = grad_solid(grad_t, dark);
-    let shadow_base = grad_shadow(grad_t, dark);
+    let solid_base = grad_solid(grad_t, banner);
+    let shadow_base = grad_shadow(grad_t, banner);
     let chars: Vec<char> = row.chars().collect();
     let padded_w = chars.len() as f32;
     let y_mid = (grad_count as f32 + 2.0) * 0.5;
@@ -299,7 +290,9 @@ fn art_row_runs(
                         push_run(
                             &mut runs,
                             '█',
-                            Some(palette.over_bg(Rgb::from_hex(0x93C5FA), 0.55 + 0.35 * closeness)),
+                            Some(
+                                palette.over_bg(banner.sweep_spark_bright, 0.55 + 0.35 * closeness),
+                            ),
                             false,
                         );
                         continue;
@@ -308,7 +301,7 @@ fn art_row_runs(
                         push_run(
                             &mut runs,
                             '*',
-                            Some(palette.over_bg(Rgb::from_hex(0x93C5FA), 0.5 + 0.4 * closeness)),
+                            Some(palette.over_bg(banner.sweep_spark_bright, 0.5 + 0.4 * closeness)),
                             false,
                         );
                         continue;
@@ -317,7 +310,7 @@ fn art_row_runs(
                         push_run(
                             &mut runs,
                             '·',
-                            Some(palette.over_bg(Rgb::from_hex(0x7DD3FC), 0.5 + 0.35 * closeness)),
+                            Some(palette.over_bg(banner.sweep_spark_mid, 0.5 + 0.35 * closeness)),
                             false,
                         );
                         continue;
@@ -326,7 +319,7 @@ fn art_row_runs(
                         push_run(
                             &mut runs,
                             '▒',
-                            Some(palette.over_bg(Rgb::from_hex(0x60A5FA), 0.35 + 0.35 * closeness)),
+                            Some(palette.over_bg(banner.sweep_spark_soft, 0.35 + 0.35 * closeness)),
                             false,
                         );
                         continue;
@@ -343,21 +336,17 @@ fn art_row_runs(
                         + 0.42 * (-(((u - 26.0) / 6.5).powi(2))).exp())
                         * (0.8 + 0.45 * cell_hash(x, row_index, 7303));
                     let c = if amp > 0.9 {
-                        Some(if dark {
-                            Rgb::from_hex(0xF8FBFF)
-                        } else {
-                            Rgb::from_hex(0x38BDF8)
-                        })
+                        Some(banner.sweep_ramp[0])
                     } else if amp > 0.68 {
-                        Some(Rgb::from_hex(0xBAE6FD))
+                        Some(banner.sweep_ramp[1])
                     } else if amp > 0.46 {
-                        Some(Rgb::from_hex(0x7DD3FC))
+                        Some(banner.sweep_ramp[2])
                     } else if amp > 0.3 {
-                        Some(Rgb::from_hex(0x0EA5E9))
+                        Some(banner.sweep_ramp[3])
                     } else if amp > 0.15 {
-                        Some(Rgb::from_hex(0x1976D2))
+                        Some(banner.sweep_ramp[4])
                     } else if amp > 0.07 {
-                        Some(Rgb::from_hex(0x0D47A1))
+                        Some(banner.sweep_ramp[5])
                     } else {
                         None
                     };
@@ -386,7 +375,7 @@ fn art_row_runs(
                     push_run(
                         &mut runs,
                         sym,
-                        Some(palette.over_bg(Rgb::from_hex(0x60A5FA), a)),
+                        Some(palette.over_bg(banner.twinkle_block, a)),
                         false,
                     );
                     continue;
@@ -395,7 +384,7 @@ fn art_row_runs(
                     push_run(
                         &mut runs,
                         '·',
-                        Some(palette.over_bg(Rgb::from_hex(0x7DD3FC), 0.45)),
+                        Some(palette.over_bg(banner.twinkle_dot, 0.45)),
                         false,
                     );
                     continue;
@@ -404,18 +393,18 @@ fn art_row_runs(
             let bg = cell_hash(x, row_index, 9001);
             if bg < 0.008 {
                 let star = if dark {
-                    Rgb::from_hex(0x22D3EE)
+                    banner.art_star
                 } else {
-                    palette.over_bg(Rgb::from_hex(0x0284C7), 0.45)
+                    palette.over_bg(banner.art_star, 0.45)
                 };
                 push_run(&mut runs, '*', Some(star), false);
                 continue;
             }
             if bg < 0.05 {
                 let dot = if dark {
-                    Rgb::from_hex(0x0EA5E9).mix(Rgb::from_hex(0x0F172A), 0.75)
+                    banner.art_dot.mix(banner.night_tint, 0.75)
                 } else {
-                    palette.over_bg(Rgb::from_hex(0x0284C7), 0.2)
+                    palette.over_bg(banner.art_dot, 0.2)
                 };
                 push_run(&mut runs, '·', Some(dot), false);
                 continue;
@@ -425,14 +414,14 @@ fn art_row_runs(
         }
 
         let mut color = if is_solid_char(ch) {
-            speckled_solid(solid_base, x, row_index, dark)
+            speckled_solid(solid_base, x, row_index, banner)
         } else if is_shadow_char(ch) {
-            speckled_shadow(shadow_base, x, row_index)
+            speckled_shadow(shadow_base, x, row_index, banner)
         } else {
-            speckled_solid(solid_base, x, row_index, dark)
+            speckled_solid(solid_base, x, row_index, banner)
         };
         if phase != 0.0 {
-            color = wave_overlay(color, x, grad_row.max(0) as usize, phase, dark);
+            color = wave_overlay(color, x, grad_row.max(0) as usize, phase, banner);
         }
         push_run(&mut runs, ch, Some(color), false);
     }
@@ -462,19 +451,16 @@ fn starfield_runs(
         return vec![StyledRun::plain(" ".repeat(width))];
     }
     let dark = palette.mode.is_dark();
+    let banner = palette.branding_banner();
     let star_c = palette.over_bg(
-        if dark {
-            Rgb::from_hex(0x155E75)
-        } else {
-            Rgb::from_hex(0x0284C7)
-        },
+        banner.starfield_star,
         if dark { alpha } else { alpha * 0.4 },
     );
     let dot_c = palette.over_bg(
         if dark {
-            Rgb::from_hex(0x155E75).mix(Rgb::from_hex(0x0F172A), 0.5)
+            banner.starfield_dot.mix(banner.night_tint, 0.5)
         } else {
-            Rgb::from_hex(0x0284C7)
+            banner.starfield_dot
         },
         if dark { alpha } else { alpha * 0.2 },
     );
@@ -914,17 +900,27 @@ pub fn render_branding_header(
     ));
 
     let tip_div = "─".repeat(right_width.clamp(8, 22));
+    let guide_lead = if right_width >= 21 {
+        "输入问题或 / 调用命令"
+    } else {
+        "输入问题或 / 命令"
+    };
+    let tip_cmds = if right_width >= 19 {
+        &TIP_COMMANDS_WIDE
+    } else {
+        &TIP_COMMANDS_COMPACT
+    };
     let tip_specs: Vec<(&str, Rgb, bool)> = vec![
         ("", palette.text_muted, false),
-        ("Welcome", palette.accent_ink, true),
-        (ASK_LINE, palette.text_secondary, false),
+        ("快捷引导", palette.accent_ink, true),
+        (guide_lead, palette.text_secondary, false),
         (&tip_div, border_c, false),
-        ("Commands", palette.accent_ink, true),
-        (TIP_COMMANDS[0], palette.text_secondary, false),
-        (TIP_COMMANDS[1], palette.text_secondary, false),
-        (TIP_COMMANDS[2], palette.text_secondary, false),
-        (TIP_COMMANDS[3], palette.text_secondary, false),
-        (TIP_COMMANDS[4], palette.text_secondary, false),
+        ("常用引导", palette.accent_ink, true),
+        (tip_cmds[0], palette.text_secondary, false),
+        (tip_cmds[1], palette.text_secondary, false),
+        (tip_cmds[2], palette.text_secondary, false),
+        (tip_cmds[3], palette.text_secondary, false),
+        (tip_cmds[4], palette.text_secondary, false),
         ("", palette.text_muted, false),
     ];
     let tip_lines: Vec<Vec<StyledRun>> = tip_specs

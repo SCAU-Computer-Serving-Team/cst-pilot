@@ -24,6 +24,15 @@ const methods = [
 const fullId = (model: Model) => `${model.provider}/${model.id}`;
 const trimSlash = (url: string) => url.trim().replace(/\/+$/, "");
 
+type DetailModel = Model & { contextWindow?: number };
+
+function formatTokenWindow(n: number): string {
+	if (n >= 1_000_000 && n % 1_000_000 === 0) return `${n / 1_000_000}M`;
+	if (n >= 16_384 && n % 1_024 === 0) return `${n / 1_024}K`;
+	if (n >= 1_000) return `${Math.floor(n / 1_000)}K`;
+	return String(n);
+}
+
 function inferEndpointMode(provider: ProviderStatus): ProviderEndpointMode {
 	if (provider.endpointMode) return provider.endpointMode;
 	if (provider.custom) return "custom";
@@ -519,11 +528,15 @@ export function ProviderConfigurationForm({
 						<div className="settings-row-inline">
 							<span className="settings-custom-field-label">API 密钥</span>
 							<span className="settings-description">
-								{provider.apiKeyMasked
-									? provider.apiKeyMasked
-									: provider.credentialSource === "env" && !provider.type
-										? "环境变量"
-										: "已配置（••••••••••••••••）"}
+								{provider.apiKeyMasked ? (
+									provider.apiKeyMasked
+								) : provider.credentialSource === "env" && !provider.type ? (
+									"已通过环境变量配置"
+								) : (
+									<>
+										已配置（<span className="settings-key-mask">••••••••</span>）
+									</>
+								)}
 							</span>
 						</div>
 						<div className="settings-section-actions">
@@ -594,9 +607,9 @@ export function ProviderConfigurationForm({
 									>
 										<IconSwap
 											active={showKey}
-											size={15}
-											idle={<Eye size={15} aria-hidden="true" />}
-											swapped={<EyeOff size={15} aria-hidden="true" />}
+											size={16}
+											idle={<Eye size={16} aria-hidden="true" />}
+											swapped={<EyeOff size={16} aria-hidden="true" />}
 										/>
 									</button>
 									{hasApiKey && (
@@ -732,19 +745,20 @@ export function ProviderConfigurationForm({
 					)}
 					<div
 						ref={modelListRef}
-						className="settings-flat-list settings-models"
+						className="settings-flat-list settings-models settings-provider-models"
 						role="listbox"
 						aria-label="可用模型列表"
 					>
 						{providerModels.map((item) => {
 							const itemKey = fullId(item);
 							const enabled = selection === null || selection.includes(itemKey);
+							const contextWindow = (item as DetailModel).contextWindow ?? 262_144;
 							return (
 								<div
 									role="option"
 									aria-selected={enabled}
 									tabIndex={0}
-									className="settings-model"
+									className="settings-model settings-provider-model"
 									key={itemKey}
 									data-enabled={enabled ? "true" : "false"}
 									onClick={(event) => {
@@ -799,6 +813,7 @@ export function ProviderConfigurationForm({
 											{item.id}
 										</span>
 									</div>
+									<span className="settings-model-context">{formatTokenWindow(contextWindow)} 上下文</span>
 								</div>
 							);
 						})}
@@ -810,7 +825,7 @@ export function ProviderConfigurationForm({
 			)}
 			{canRemove && (
 				<section className="settings-danger-zone">
-					<p>移除后将隐藏该服务下的关联模型</p>
+					<p>移除后将隐藏此提供商下的关联模型</p>
 					<button
 						type="button"
 						className="settings-inline-action settings-inline-action--danger"

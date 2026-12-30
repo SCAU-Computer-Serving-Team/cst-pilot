@@ -9,10 +9,17 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         match event {
-            WorkbenchEvent::ActivatedSession(sid) => {
+            WorkbenchEvent::ActivatedSession {
+                session_id,
+                from_home_submit,
+            } => {
                 let route_changed = self.route != ShellRoute::Session
                     || self.session_subview != SessionSubView::Chat;
-                self.activate_session_by_id(sid.clone(), cx);
+                if *from_home_submit && self.route == ShellRoute::Home {
+                    self.activate_first_turn_session_by_id(session_id.clone(), cx);
+                } else {
+                    self.activate_session_by_id(session_id.clone(), cx);
+                }
                 if route_changed {
                     self.root_focus.focus(window, cx);
                 }
@@ -61,7 +68,7 @@ impl AppShell {
                                 };
                                 let _ = weak.update(cx, |this, cx| {
                                     this.show_top_notice(
-                                        format!("已打开内置Pwsh7 终端（{priv_label}）。"),
+                                        format!("已打开内置 Pwsh 7 终端（{priv_label}）。"),
                                         cx,
                                     );
                                 });
@@ -133,6 +140,9 @@ impl AppShell {
             AllSessionsEvent::NavigateBack => {
                 self.navigate_back(window, cx);
             }
+            AllSessionsEvent::NewSession => {
+                self.handle_new_session_shortcut(window, cx);
+            }
             AllSessionsEvent::OpenSession(sid) => {
                 self.activate_session_by_id(sid.clone(), cx);
                 self.focus_active_workspace(window, cx);
@@ -156,6 +166,10 @@ impl AppShell {
                     })
                     .detach();
                 }
+            }
+            AllSessionsEvent::SessionRenamed(sid) => {
+                self.clear_ai_rename_optimistic_override(sid);
+                cx.notify();
             }
             AllSessionsEvent::AiRenameSessions(ids) => {
                 self.trigger_ai_rename_sessions(ids.clone(), window, cx);

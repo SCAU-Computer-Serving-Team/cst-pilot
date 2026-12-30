@@ -224,3 +224,16 @@ export function formatDuration(ms: number): string {
 	const rest = seconds % 60;
 	return rest ? `${minutes} 分 ${rest} 秒` : `${minutes} 分钟`;
 }
+
+/** 完成后耗时：保留 1 位小数秒（如 `3.4s`、`0.0s`），对齐桌面端 `format_duration_zh`。 */
+export function formatDurationDecimal(ms: number): string {
+	const safe = Math.max(0, ms);
+	const tenths = Math.floor(safe / 100) + (safe % 100 >= 50 ? 1 : 0);
+	return `${Math.floor(tenths / 10)}.${tenths % 10}s`;
+}
+
+/** 运行中耗时：按整秒递增（`1s`、`2s`），对齐桌面端 `format_live_duration_zh`。 */
+export function formatLiveSeconds(ms: number): string {
+	const secs = Math.floor(Math.max(0, ms) / 1000) + 1;
+	return `${secs}s`;
+}

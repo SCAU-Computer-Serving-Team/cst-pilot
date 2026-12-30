@@ -1,6 +1,7 @@
 import { Check, Copy } from "lucide-react";
 import { Children, isValidElement, type ReactNode, useRef } from "react";
 import { IconSwap } from "./icon-swap";
+import { ActionTooltip } from "./tooltip-group";
 import { useCopyFeedback } from "./use-copy-feedback";
 
 function detectLanguage(children: ReactNode): string {
@@ -9,7 +10,7 @@ function detectLanguage(children: ReactNode): string {
 		const match = /(?:^|\s)language-([\w#+-]+)(?:\s|$)/i.exec(child.props.className ?? "");
 		if (match?.[1]) return match[1].toLowerCase();
 	}
-	return "code";
+	return "";
 }
 
 /** 只复制正文节点，保留缩进与换行；点击时读取当前流式内容。 */
@@ -30,21 +31,22 @@ export function CodeBlock({
 	const feedback = status === "copied" ? "已复制" : status === "error" ? "复制失败，请手动选择复制或重试。" : "";
 	const langLabel = language || (header ? detectLanguage(children) : "");
 	const copyButton = (
-		<button
-			type="button"
-			className={`btn-icon sm-28 code-copy-button${header ? " code-copy-button--inline" : ""}`}
-			aria-label={status === "copied" ? "已复制代码" : "复制代码"}
-			title={status === "copied" ? "已复制" : "复制代码"}
-			data-copied={status === "copied" || undefined}
-			onClick={() => void copy(content.current?.textContent ?? "")}
-		>
-			<IconSwap
-				active={status === "copied"}
-				size={14}
-				idle={<Copy size={14} aria-hidden="true" />}
-				swapped={<Check size={14} aria-hidden="true" />}
-			/>
-		</button>
+		<ActionTooltip label={status === "copied" ? "已复制" : "复制代码"}>
+			<button
+				type="button"
+				className={`btn-icon sm-28 code-copy-button${header ? " code-copy-button--inline" : ""}`}
+				aria-label={status === "copied" ? "已复制代码" : "复制代码"}
+				data-copied={status === "copied" || undefined}
+				onClick={() => void copy(content.current?.textContent ?? "")}
+			>
+				<IconSwap
+					active={status === "copied"}
+					size={14}
+					idle={<Copy size={14} aria-hidden="true" />}
+					swapped={<Check size={14} aria-hidden="true" />}
+				/>
+			</button>
+		</ActionTooltip>
 	);
 	return (
 		<div className={`code-block${header ? " code-block--header" : ""}`}>

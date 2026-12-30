@@ -21,69 +21,98 @@ pub struct TypographyScale {
     pub weight: FontWeight,
 }
 
-/// Five-tier typography hierarchy matching `cst-pilot-desktop.pen` (`Y5ga8O`) and `DESIGN.md`.
+/// Seven-step even typography hierarchy (+ 28px KPI) generated from `design/tokens.json` (`ADR-062`).
 pub mod scale {
+    use super::super::generated_tokens::numbers;
     use super::{FontWeight, TypographyScale, px};
 
     /// `$font-hero`: `40/48`, weight `600` (Home welcome hero).
     pub const HERO: TypographyScale = TypographyScale {
-        font_size: px(40.0),
+        font_size: numbers::FONT_HERO,
         line_height: px(48.0),
         weight: FontWeight::SEMIBOLD,
     };
 
-    /// `$font-title`: `20/28`, weight `600` (Settings section page title).
+    /// `$font-kpi`: `28/36`, weight `600` (Insights KPI metric values).
+    pub const KPI: TypographyScale = TypographyScale {
+        font_size: numbers::FONT_KPI,
+        line_height: px(36.0),
+        weight: FontWeight::SEMIBOLD,
+    };
+
+    /// `$font-display`: `24/32`, weight `600` (Markdown H1 and emphasis display headings).
+    pub const DISPLAY: TypographyScale = TypographyScale {
+        font_size: numbers::FONT_DISPLAY,
+        line_height: px(32.0),
+        weight: FontWeight::SEMIBOLD,
+    };
+
+    /// `$font-title`: `20/28`, weight `600` (Page title and Markdown H2).
     pub const TITLE: TypographyScale = TypographyScale {
-        font_size: px(20.0),
+        font_size: numbers::FONT_TITLE,
         line_height: px(28.0),
+        weight: FontWeight::SEMIBOLD,
+    };
+
+    /// `$font-heading`: `18/26`, weight `600` (Markdown H3 and subsection heading).
+    pub const HEADING: TypographyScale = TypographyScale {
+        font_size: numbers::FONT_HEADING,
+        line_height: px(26.0),
         weight: FontWeight::SEMIBOLD,
     };
 
     /// `$font-body`: `16/24`, weight `400` (Conversation prose).
     pub const BODY: TypographyScale = TypographyScale {
-        font_size: px(16.0),
+        font_size: numbers::FONT_BODY,
         line_height: px(24.0),
         weight: FontWeight::NORMAL,
     };
 
     /// `$font-body` medium: `16/24`, weight `500` (Chat header `HUkqs`).
     pub const BODY_MEDIUM: TypographyScale = TypographyScale {
-        font_size: px(16.0),
+        font_size: numbers::FONT_BODY,
         line_height: px(24.0),
         weight: FontWeight::MEDIUM,
     };
 
     /// `$font-body` semibold: `16/24`, weight `600` (Subpage header `xWJOf`, section headers, modal titles).
     pub const BODY_SEMIBOLD: TypographyScale = TypographyScale {
-        font_size: px(16.0),
+        font_size: numbers::FONT_BODY,
         line_height: px(24.0),
         weight: FontWeight::SEMIBOLD,
     };
 
     /// `$font-ui`: `14/20`, weight `400` (Sidebar rows, tables, menus, tool status rows).
     pub const UI: TypographyScale = TypographyScale {
-        font_size: px(14.0),
+        font_size: numbers::FONT_UI,
         line_height: px(20.0),
         weight: FontWeight::NORMAL,
     };
 
     /// `$font-ui` medium: `14/20`, weight `500` (Buttons, active tabs, emphasized UI labels).
     pub const UI_MEDIUM: TypographyScale = TypographyScale {
-        font_size: px(14.0),
+        font_size: numbers::FONT_UI,
         line_height: px(20.0),
         weight: FontWeight::MEDIUM,
     };
 
+    /// `$font-ui` semibold: `14/20`, weight `600` (Markdown H4, compact table headers).
+    pub const UI_SEMIBOLD: TypographyScale = TypographyScale {
+        font_size: numbers::FONT_UI,
+        line_height: px(20.0),
+        weight: FontWeight::SEMIBOLD,
+    };
+
     /// `$font-caption`: `12/16`, weight `400` (Shortcut badges, elapsed timers, raw tool output).
     pub const CAPTION: TypographyScale = TypographyScale {
-        font_size: px(12.0),
+        font_size: numbers::FONT_CAPTION,
         line_height: px(16.0),
         weight: FontWeight::NORMAL,
     };
 
     /// `$font-caption` medium: `12/16`, weight `500`.
     pub const CAPTION_MEDIUM: TypographyScale = TypographyScale {
-        font_size: px(12.0),
+        font_size: numbers::FONT_CAPTION,
         line_height: px(16.0),
         weight: FontWeight::MEDIUM,
     };

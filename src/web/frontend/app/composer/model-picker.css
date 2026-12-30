@@ -71,14 +71,41 @@
 }
 .composer-actions .model-name {
   min-width: 0;
+  max-width: 148px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-primary);
 }
 .composer-actions .model-current-strength {
+  display: inline-block;
   flex-shrink: 0;
+  max-width: 72px;
+  white-space: nowrap;
+  overflow: hidden;
   color: var(--text-secondary);
+  opacity: 1;
+  transform: translateX(0);
+  transition:
+    opacity calc(180ms * var(--motion-scale)) var(--ease-out),
+    max-width calc(200ms * var(--motion-scale)) var(--ease-out),
+    margin-left calc(200ms * var(--motion-scale)) var(--ease-out),
+    transform calc(180ms * var(--motion-scale)) var(--ease-out);
+}
+.composer-actions[data-narrow="true"] .model-current-strength {
+  opacity: 0;
+  max-width: 0;
+  margin-left: calc(var(--space-tight) * -1);
+  transform: translateX(-4px);
+  pointer-events: none;
+}
+.composer-actions[data-voice-state="recording"][data-voice-compact="true"] .composer-model-controls {
+  display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .composer-actions .model-current-strength {
+    transition: none;
+  }
 }
 .composer-actions .context-meter-wrap { flex-shrink: 0; }
 
@@ -124,7 +151,9 @@
 .model-picker-main > .menu-row {
   justify-content: space-between;
   gap: var(--space-component);
-  font-size: var(--font-ui);
+  font-size: var(--font-caption);
+  font-weight: 500;
+  line-height: var(--line-caption);
 }
 .model-picker-row-label {
   flex-shrink: 0;
@@ -156,7 +185,14 @@
   flex-shrink: 0;
   color: var(--text-secondary);
   font-size: var(--font-caption);
+  font-weight: 500;
+  line-height: var(--line-caption);
   gap: var(--space-tight);
+}
+.model-picker-sep {
+  height: 1px;
+  background: var(--border-subtle);
+  flex-shrink: 0;
 }
 .model-picker-back > svg {
   width: 14px;
@@ -186,9 +222,9 @@
   padding: 0 var(--space-inline);
   border-radius: var(--radius-control);
   color: var(--text-primary);
-  font-size: 13px;
-  line-height: 18px;
-  font-weight: 400;
+  font-size: var(--font-caption);
+  line-height: var(--line-caption);
+  font-weight: 500;
   cursor: default;
   transform: none;
   transition: background-color var(--fast) var(--ease-out), color var(--fast) var(--ease-out);
@@ -212,8 +248,8 @@
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--text-muted);
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--font-caption);
+  line-height: var(--line-caption);
   font-weight: 400;
 }
 .model-picker-option-check {

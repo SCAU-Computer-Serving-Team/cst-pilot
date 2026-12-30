@@ -5,7 +5,7 @@ pub mod export_view;
 use std::collections::BTreeSet;
 
 use gpui::EntityInputHandler;
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::{App, Entity, Focusable, Window};
 
 /// Resolves the target session IDs for a batch-mode context menu action:
@@ -52,6 +52,30 @@ pub(crate) fn consume_composing_escape(
     // Capture before Input's Escape action unmarks the text and propagates to the shell.
     if input_is_composing(input, window, cx) {
         input.update(cx, |state, cx| {
+            EntityInputHandler::unmark_text(state, window, cx)
+        });
+        cx.stop_propagation();
+    }
+}
+
+pub(crate) fn textarea_is_composing(
+    textarea: &Entity<TextareaState>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    textarea.read(cx).focus_handle(cx).is_focused(window)
+        && textarea.update(cx, |state, cx| {
+            EntityInputHandler::marked_text_range(state, window, cx).is_some()
+        })
+}
+
+pub(crate) fn consume_textarea_composing_escape(
+    textarea: &Entity<TextareaState>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if textarea_is_composing(textarea, window, cx) {
+        textarea.update(cx, |state, cx| {
             EntityInputHandler::unmark_text(state, window, cx)
         });
         cx.stop_propagation();

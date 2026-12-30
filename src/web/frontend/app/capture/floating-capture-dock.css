@@ -102,7 +102,7 @@
 	border-radius: var(--radius-control);
 	background: transparent;
 	color: var(--text-secondary);
-	cursor: pointer;
+	cursor: default;
 	transition: background-color var(--fast) var(--ease-out), color var(--fast) var(--ease-out), transform var(--duration-press) var(--ease-out);
 }
 .floating-capture-icon-btn svg {
@@ -111,13 +111,19 @@
 }
 .floating-capture-icon-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
 .floating-capture-icon-btn:active { transform: scale(var(--scale-press)); }
+.floating-capture-actions-sep {
+	width: 1px;
+	height: 12px;
+	background: var(--border-subtle);
+	flex: none;
+}
 .floating-capture-icon-btn--add {
 	background: var(--accent-tint);
 	color: var(--accent-ink);
 }
 .floating-capture-icon-btn--add:hover {
-	background: var(--accent-solid);
-	color: var(--text-on-accent);
+	background: color-mix(in srgb, var(--accent-solid) 20%, transparent);
+	color: var(--accent-ink);
 }
 .floating-capture-icon-btn--close:hover {
 	background: var(--status-danger-tint);
@@ -135,14 +141,14 @@
 	width: var(--dock-thumb-w);
 	height: calc(var(--dock-u) * 68);
 	padding: 0;
-	border: 1px solid var(--border-subtle);
+	border: 0;
 	border-radius: var(--radius-control);
 	background: var(--bg-surface);
 	overflow: hidden;
-	cursor: pointer;
+	cursor: default;
 	transition: border-color var(--fast) var(--ease-out), transform var(--duration-press) var(--ease-out);
 }
-.floating-capture-thumb--has-env { border-color: var(--accent-ink); }
+.floating-capture-thumb--has-env { border: 1px solid var(--accent-ink); }
 .floating-capture-thumb:active { transform: scale(0.985); }
 .floating-capture-thumb img {
 	width: 100%;
@@ -153,9 +159,9 @@
 .floating-capture-thumb .image-env-badge {
 	left: calc(var(--dock-u) * 4);
 	bottom: calc(var(--dock-u) * 4);
-	height: clamp(14px, calc(var(--dock-u) * 18), 24px);
-	padding: 0 clamp(4px, calc(var(--dock-u) * 5), 7px);
-	font-size: clamp(9px, calc(var(--dock-u) * 10), 13px);
+	height: clamp(18px, calc(var(--dock-u) * 20), 24px);
+	padding: 0 clamp(5px, calc(var(--dock-u) * 6), 8px);
+	font-size: clamp(12px, calc(var(--dock-u) * 12), 14px);
 }
 
 /* 多张暂存截图等高计数槽（随窗口等比缩放） */
@@ -166,18 +172,18 @@
 	min-width: calc(var(--dock-u) * 36);
 	height: calc(var(--dock-u) * 68);
 	padding: 0 calc(var(--dock-u) * 6);
+	border: 0;
 	border-radius: var(--radius-control);
 	background: var(--bg-surface);
-	border: 1px solid var(--border-subtle);
-	color: var(--text-primary);
-	font-family: var(--font-mono);
-	font-size: clamp(10px, calc(var(--dock-u) * 12), 16px);
+	color: var(--text-secondary);
+	font-family: var(--font-sans);
+	font-size: clamp(12px, calc(var(--dock-u) * 12), 16px);
 	font-weight: 600;
 	font-variant-numeric: tabular-nums;
-	cursor: pointer;
-	transition: background-color var(--fast) var(--ease-out), border-color var(--fast) var(--ease-out), transform var(--duration-press) var(--ease-out);
+	cursor: default;
+	transition: background-color var(--fast) var(--ease-out), transform var(--duration-press) var(--ease-out);
 }
-.floating-capture-more:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+.floating-capture-more:hover { background: var(--bg-hover); }
 .floating-capture-more:active { transform: scale(var(--scale-press)); }
 
 /* 拖拽悬浮窗到左侧会话栏或输入框目标高亮（对齐 rWDPV / EzOKx） */
@@ -198,7 +204,7 @@
 	flex: none;
 	margin-left: auto;
 	padding-left: 6px;
-	font-size: 11px;
+	font-size: var(--font-caption);
 	font-weight: 600;
 	color: var(--accent-ink);
 	white-space: nowrap;

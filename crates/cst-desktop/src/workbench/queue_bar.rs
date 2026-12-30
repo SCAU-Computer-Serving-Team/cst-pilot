@@ -22,7 +22,7 @@ use crate::theme::kbd_focus::{
 };
 use crate::theme::motion::DesktopTooltipExt as _;
 use crate::theme::{
-    DesktopPalette, apply_scale, cjk_inline_label, height, motion, radius, scale, space,
+    DesktopPalette, apply_scale, cjk_inline_label, height, icon, motion, radius, scale, space,
 };
 use crate::workbench::turn_segments::render_running_light_label_with_scale;
 
@@ -151,17 +151,16 @@ pub struct QueueBarMotionProps<'a> {
     pub newly_added_ids: &'a BTreeSet<String>,
 }
 
-/// Exact outer height (px) of the queue container + its `space::MD` bottom spacer
-/// inside the composer reveal slot (`24px` header + `32px * n` rows + `4px` pb + `1px` border + `12px` spacer).
+/// Exact outer height (px) of the queue container + its `space::COMPONENT` bottom spacer
+/// inside the composer reveal slot (`24px` header + `32px * n` rows + `1px` border + `12px` spacer).
 pub fn expected_queue_slot_height(item_count: usize) -> f32 {
     if item_count == 0 {
         0.0
     } else {
         f32::from(height::INLINE)
             + f32::from(height::CONTROL) * item_count as f32
-            + f32::from(space::XS)
             + 1.0
-            + f32::from(space::MD)
+            + f32::from(space::COMPONENT)
     }
 }
 
@@ -414,7 +413,6 @@ pub fn render_queue_bar(
         .test_support()
         .a11y_region("composer-queue-bar-rneha", "排队消息栏")
         .relative()
-        .pb(space::XS)
         .border_b_1()
         .border_color(palette.border_subtle)
         .flex()
@@ -429,10 +427,11 @@ pub fn render_queue_bar(
 
     let mut header_row = apply_scale(div(), scale::CAPTION_MEDIUM)
         .h(height::INLINE)
+        .px(space::TIGHT)
         .flex()
         .items_center()
         .justify_between()
-        .gap(space::SM)
+        .gap(space::INLINE)
         .text_color(header_color)
         .child(SharedString::from(header_text));
 
@@ -610,7 +609,11 @@ pub fn render_queue_bar(
 
         let show_buttons = is_failed || morph_raw < 0.99;
         if show_buttons {
-            let mut actions = div().flex().items_center().gap(space::XS).flex_shrink_0();
+            let mut actions = div()
+                .flex()
+                .items_center()
+                .gap(space::TIGHT)
+                .flex_shrink_0();
 
             if can_reorder
                 && queued_ids.len() > 1
@@ -657,7 +660,7 @@ pub fn render_queue_bar(
                             })
                             .child(
                                 Icon::new(IconName::ChevronUp)
-                                    .size(px(13.0))
+                                    .size(icon::SM)
                                     .text_color(palette.text_muted),
                             ),
                     );
@@ -703,7 +706,7 @@ pub fn render_queue_bar(
                             })
                             .child(
                                 Icon::new(IconName::ChevronDown)
-                                    .size(px(13.0))
+                                    .size(icon::SM)
                                     .text_color(palette.text_muted),
                             ),
                     );
@@ -912,7 +915,7 @@ pub fn render_queue_bar(
                 .justify_center()
                 .child(
                     Icon::new(IconName::GripVertical)
-                        .size(px(13.0))
+                        .size(px(14.0))
                         .text_color(palette.text_muted),
                 )
         } else {
@@ -932,7 +935,7 @@ pub fn render_queue_bar(
                         .opacity(grip_op)
                         .child(
                             Icon::new(IconName::GripVertical)
-                                .size(px(13.0))
+                                .size(px(14.0))
                                 .text_color(palette.text_muted)
                                 .transform(Transformation::scale(size(grip_s, grip_s))),
                         ),
@@ -1015,12 +1018,14 @@ pub fn render_queue_bar(
                 .top(flip_y + enter_dy)
                 .opacity(row_opacity)
                 .h(height::CONTROL)
+                .pl(space::TIGHT)
+                .pr(space::MICRO)
                 .border_t_1()
                 .border_color(palette.border_subtle)
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .on_prepaint(move |bounds, _, _| {
                     if !exiting {
                         tr_row.set(row_key.clone(), bounds);
@@ -1032,7 +1037,7 @@ pub fn render_queue_bar(
                         .min_w_0()
                         .flex()
                         .items_center()
-                        .gap(space::TIGHT)
+                        .gap(space::DETAIL)
                         .child(lead_slot)
                         .child(
                             div()

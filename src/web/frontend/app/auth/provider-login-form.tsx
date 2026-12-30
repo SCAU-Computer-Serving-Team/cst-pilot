@@ -1,5 +1,15 @@
-import { Input, Label, TextField } from "@heroui/react";
-import { ArrowRight, Eye, EyeOff, KeyRound, QrCode, ShieldCheck, SlidersHorizontal } from "lucide-react";
+import { Input, Label, ListBox, Select, TextField } from "@heroui/react";
+import {
+	ArrowRight,
+	Check,
+	ChevronDown,
+	Eye,
+	EyeOff,
+	KeyRound,
+	QrCode,
+	ShieldCheck,
+	SlidersHorizontal,
+} from "lucide-react";
 import {
 	type FormEvent,
 	type MutableRefObject,
@@ -9,9 +19,11 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import { type ApiKeyStartBody, apiJson, type ProviderEndpointMode, type ProviderStatus } from "../data/api";
+import { DEFAULT_CONTEXT_WINDOW } from "../settings/custom-model-defaults";
 import { IconSwap } from "../shell/icon-swap";
+import { usePanelDismiss } from "../shell/panel-dismiss";
 import { OAuthPanel } from "./oauth-panel";
 import { ProviderPicker } from "./provider-picker";
 import {
@@ -26,7 +38,13 @@ import {
 	tabProviders,
 } from "./providers";
 
-type LoginStep = "choice" | "cstoa" | "cstoa_key" | "api_key" | "oauth";
+type LoginStep = "choice" | "cstoa" | "cstoa_key" | "api_key" | "oauth" | "custom_gateway";
+const CUSTOM_PROTOCOLS = [
+	["openai-completions", "OpenAI Chat Completions"],
+	["openai-responses", "OpenAI Responses"],
+	["anthropic-messages", "Anthropic Messages"],
+	["google-generative-ai", "Google Gemini"],
+] as const;
 const trimSlash = (url: string) => url.trim().replace(/\/+$/, "");
 
 function inferEndpointMode(item: ProviderStatus | undefined): ProviderEndpointMode {
@@ -76,6 +94,8 @@ export function ProviderLoginForm({
 	const [step, setStep] = useState<LoginStep>(() =>
 		standalone ? "cstoa" : inferInitialStep(requestedProvider, requestedMethod),
 	);
+	const stepRef = useRef<LoginStep>(step);
+	stepRef.current = step;
 	const [cameFromChoice, setCameFromChoice] = useState(!standalone && !hasDirectRequest);
 	const [mode, setMode] = useState<LoginTab>("cstoa");
 	const [provider, setProvider] = useState("");
@@ -85,6 +105,16 @@ export function ProviderLoginForm({
 	const [gatewayId, setGatewayId] = useState("");
 	const [apiKey, setApiKey] = useState("");
 	const [showKey, setShowKey] = useState(false);
+	const [customServiceId, setCustomServiceId] = useState("");
+	const [customApi, setCustomApi] = useState("openai-completions");
+	const [customProtoOpen, setCustomProtoOpen] = useState(false);
+	const [customBaseUrl, setCustomBaseUrl] = useState("");
+	const [customModelId, setCustomModelId] = useState("");
+	const [customApiKey, setCustomApiKey] = useState("");
+	const [customShowKey, setCustomShowKey] = useState(false);
+	const [customSaving, setCustomSaving] = useState(false);
+	const customProtoTriggerRef = useRef<HTMLButtonElement>(null);
+	usePanelDismiss(customProtoOpen, () => setCustomProtoOpen(false), undefined, customProtoTriggerRef);
 	const [loading, setLoading] = useState(true);
 	const [loadFailed, setLoadFailed] = useState(false);
 	const [reloadNonce, setReloadNonce] = useState(0);
@@ -152,6 +182,8 @@ export function ProviderLoginForm({
 			setAccountId("");
 			setGatewayId("");
 			setShowKey(false);
+			setCustomProtoOpen(false);
+			setCustomShowKey(false);
 			setError("");
 			return true;
 		}
@@ -290,6 +322,61 @@ export function ProviderLoginForm({
 		setError("");
 		setApiFlow({ id: crypto.randomUUID(), body });
 		setApiKey("");
+	}
+
+	async function submitCustomGateway(event: FormEvent<HTMLFormElement>) {
+		event.preventDefault();
+		if (customSaving) return;
+		const serviceId = customServiceId.trim();
+		const url = customBaseUrl.trim();
+		const modelId = customModelId.trim();
+		const key = customApiKey.trim();
+		if (!serviceId || !url || !modelId) {
+			setError("请完整填写服务 ID、Base URL 与默认模型 ID。");
+			return;
+		}
+		if (!/^[a-z][a-z0-9_-]{1,63}$/.test(serviceId)) {
+			setError("服务 ID 需以小写字母开头，仅含小写字母、数字、连字符或下划线。");
+			return;
+		}
+		setCustomSaving(true);
+		setError("");
+		try {
+			await apiJson("/api/auth/custom", {
+				method: "POST",
+				body: {
+					id: serviceId,
+					name: serviceId,
+					baseUrl: url,
+					api: customApi,
+					models: [
+						{
+							id: modelId,
+							name: modelId,
+							contextWindow: DEFAULT_CONTEXT_WINDOW,
+							maxTokens: 16_384,
+							reasoning: false,
+							image: false,
+						},
+					],
+					...(key ? { apiKey: key } : {}),
+				},
+			});
+			if (!exited.current && stepRef.current === "custom_gateway") {
+				setCustomServiceId("");
+				setCustomBaseUrl("");
+				setCustomModelId("");
+				setCustomApiKey("");
+				setCustomShowKey(false);
+				void navigate(destination);
+			}
+		} catch (cause) {
+			if (!exited.current && stepRef.current === "custom_gateway") {
+				setError(cause instanceof Error ? cause.message : "无法保存自定义网关，请检查填写内容。");
+			}
+		} finally {
+			if (!exited.current) setCustomSaving(false);
+		}
 	}
 
 	function enterStep(target: LoginStep) {
@@ -524,7 +611,7 @@ export function ProviderLoginForm({
 										type="button"
 										className="btn-icon xs-24 login-key-visibility"
 										onClick={() => setShowKey((visible) => !visible)}
-										aria-label={showKey ? "隐藏 APIKEY" : "显示 APIKEY"}
+										aria-label={showKey ? "隐藏 API Key" : "显示 API Key"}
 									>
 										<IconSwap
 											active={showKey}
@@ -574,7 +661,7 @@ export function ProviderLoginForm({
 						{!hasCstoaOAuth && hasCstoaApiKey ? (
 							<>
 								<KeyRound size={14} aria-hidden="true" />
-								使用 CSTOA APIKEY 登录
+								使用 CSTOA API Key 登录
 							</>
 						) : (
 							<>
@@ -590,7 +677,7 @@ export function ProviderLoginForm({
 						onClick={() => enterStep("api_key")}
 					>
 						<KeyRound size={14} aria-hidden="true" />
-						APIKEY 登录
+						API Key 登录
 					</button>
 					<button
 						type="button"
@@ -608,12 +695,17 @@ export function ProviderLoginForm({
 					<span />
 				</div>
 				<div className="login-stack-group">
-					<Link to="/settings/custom" className="tier-1-btn-outline login-choice-btn">
+					<button
+						type="button"
+						className="tier-1-btn-outline login-choice-btn"
+						disabled={loading}
+						onClick={() => enterStep("custom_gateway")}
+					>
 						<SlidersHorizontal size={14} aria-hidden="true" />
 						自定义网关
-					</Link>
+					</button>
 					<button type="button" className="btn-ghost login-skip-btn" onClick={close}>
-						跳过登录
+						跳过，直接进入主页
 						<ArrowRight size={12} aria-hidden="true" />
 					</button>
 				</div>
@@ -664,7 +756,7 @@ export function ProviderLoginForm({
 							onClick={() => enterStep("cstoa_key")}
 						>
 							<KeyRound size={14} aria-hidden="true" />
-							改用 CSTOA APIKEY
+							改用 CSTOA API Key
 						</button>
 					</div>
 				)}
@@ -672,7 +764,7 @@ export function ProviderLoginForm({
 		);
 	}
 
-	/* 视图 3：KpugI CSTOA 登录 · APIKEY（300px 密钥登录栈） */
+	/* 视图 3：KpugI CSTOA 登录 · API Key（300px 密钥登录栈） */
 	if (step === "cstoa_key") {
 		return (
 			<div
@@ -683,8 +775,8 @@ export function ProviderLoginForm({
 				data-step="cstoa_key"
 			>
 				<header className="login-stack-head">
-					<h1>使用 CSTOA APIKEY 登录</h1>
-					<p>填写在 CSTOA AI Console 创建的个人密钥，登录后自动同步团队模型与可用额度。</p>
+					<h1>使用 CSTOA API Key 登录</h1>
+					<p>填写在 CSTOA AI Console 创建的个人密钥，登录后自动同步团队模型与可用积分。</p>
 				</header>
 				{error ? (
 					<p className="login-message login-message--error login-message--inline" role="alert">
@@ -727,7 +819,7 @@ export function ProviderLoginForm({
 								<Input
 									className="login-input"
 									type={showKey ? "text" : "password"}
-									placeholder="输入 CSTOA APIKEY"
+									placeholder="输入 CSTOA API Key"
 									autoComplete="off"
 									spellCheck={false}
 									disabled={loading}
@@ -736,7 +828,7 @@ export function ProviderLoginForm({
 									type="button"
 									className="btn-icon xs-24 login-key-visibility"
 									onClick={() => setShowKey((visible) => !visible)}
-									aria-label={showKey ? "隐藏 APIKEY" : "显示 APIKEY"}
+									aria-label={showKey ? "隐藏 API Key" : "显示 API Key"}
 								>
 									{showKey ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
 								</button>
@@ -802,12 +894,186 @@ export function ProviderLoginForm({
 		);
 	}
 
-	/* 视图 5：通用 APIKEY 登录（300px 表单栈） */
+	/* 视图 4.5：自定义网关接入（300px 4 字段表单栈） */
+	if (step === "custom_gateway") {
+		return (
+			<div
+				key="custom_gateway"
+				ref={stackRef}
+				tabIndex={-1}
+				className="login-stack login-step-enter"
+				data-step="custom_gateway"
+			>
+				<header className="login-stack-head">
+					<h1>接入自定义网关</h1>
+					<p>连接兼容 OpenAI、Anthropic 或 Gemini 协议的提供商，保存至本地配置。</p>
+				</header>
+				<form className="login-api-form" onSubmit={(event) => void submitCustomGateway(event)}>
+					<div className="login-form-fields">
+						<div
+							style={{
+								display: "grid",
+								gridTemplateColumns: "116px minmax(0, 1fr)",
+								gap: "var(--space-inline)",
+							}}
+						>
+							<TextField
+								className="login-field"
+								value={customServiceId}
+								onChange={(v) => {
+									setCustomServiceId(v);
+									if (error) setError("");
+								}}
+								isDisabled={customSaving}
+							>
+								<Label>服务 ID</Label>
+								<Input
+									className="login-input"
+									style={{ fontFamily: "var(--font-mono)" }}
+									maxLength={64}
+									placeholder="my-gateway"
+									autoComplete="off"
+									spellCheck={false}
+								/>
+							</TextField>
+							<Select
+								aria-label="接口协议"
+								className="login-field login-provider"
+								isOpen={customProtoOpen}
+								onOpenChange={setCustomProtoOpen}
+								selectedKey={customApi}
+								isDisabled={customSaving}
+								onSelectionChange={(key) => {
+									if (key) setCustomApi(String(key));
+									setCustomProtoOpen(false);
+								}}
+							>
+								<Label>接口协议</Label>
+								<Select.Trigger ref={customProtoTriggerRef} className="login-input">
+									<Select.Value>
+										{CUSTOM_PROTOCOLS.find(([id]) => id === customApi)?.[1] ?? "OpenAI Chat Completions"}
+									</Select.Value>
+									<ChevronDown size={14} aria-hidden="true" />
+								</Select.Trigger>
+								<Select.Popover
+									className="tier-2-glass tier-2-menu login-provider-popover"
+									placement="bottom end"
+									offset={6}
+								>
+									<ListBox aria-label="接口协议" className="tier-2-menu-list login-provider-list">
+										{CUSTOM_PROTOCOLS.map(([id, title]) => (
+											<ListBox.Item
+												key={id}
+												id={id}
+												textValue={title}
+												className="menu-row login-provider-option"
+											>
+												<span className="login-provider-option-name">{title}</span>
+												<span className="login-provider-check">
+													<Check size={14} aria-hidden="true" />
+												</span>
+											</ListBox.Item>
+										))}
+									</ListBox>
+								</Select.Popover>
+							</Select>
+						</div>
+						<TextField
+							className="login-field"
+							value={customBaseUrl}
+							onChange={(v) => {
+								setCustomBaseUrl(v);
+								if (error) setError("");
+							}}
+							isDisabled={customSaving}
+						>
+							<Label>Base URL</Label>
+							<Input
+								className="login-input"
+								type="url"
+								style={{ fontFamily: "var(--font-mono)" }}
+								maxLength={2048}
+								placeholder="https://api.example.com/v1"
+								autoComplete="url"
+								spellCheck={false}
+							/>
+						</TextField>
+						<TextField
+							className="login-field"
+							value={customModelId}
+							onChange={(v) => {
+								setCustomModelId(v);
+								if (error) setError("");
+							}}
+							isDisabled={customSaving}
+						>
+							<Label>默认模型 ID</Label>
+							<Input
+								className="login-input"
+								style={{ fontFamily: "var(--font-mono)" }}
+								maxLength={128}
+								placeholder="gpt-4o"
+								autoComplete="off"
+								spellCheck={false}
+							/>
+						</TextField>
+						<TextField
+							className="login-field"
+							value={customApiKey}
+							onChange={(v) => {
+								setCustomApiKey(v);
+								if (error) setError("");
+							}}
+							isDisabled={customSaving}
+						>
+							<Label>API Key（可选）</Label>
+							<div className="login-key-field">
+								<Input
+									className="login-input"
+									type={customShowKey ? "text" : "password"}
+									style={{ fontFamily: "var(--font-mono)" }}
+									maxLength={8192}
+									placeholder="输入 API Key"
+									autoComplete="off"
+									spellCheck={false}
+								/>
+								<button
+									type="button"
+									className="btn-icon xs-24 login-key-visibility"
+									onClick={() => setCustomShowKey((visible) => !visible)}
+									aria-label={customShowKey ? "隐藏 API Key" : "显示 API Key"}
+								>
+									<IconSwap
+										active={customShowKey}
+										size={16}
+										idle={<Eye size={16} aria-hidden="true" />}
+										swapped={<EyeOff size={16} aria-hidden="true" />}
+									/>
+								</button>
+							</div>
+						</TextField>
+						{error ? (
+							<p className="login-message login-message--error login-message--inline" role="alert">
+								{error}
+							</p>
+						) : null}
+					</div>
+					<div className="login-stack-group">
+						<button type="submit" disabled={customSaving} className="tier-1-btn-primary login-action-btn">
+							{customSaving ? "正在保存…" : "保存并接入"}
+						</button>
+					</div>
+				</form>
+			</div>
+		);
+	}
+
+	/* 视图 5：通用 API Key 登录（300px 表单栈） */
 	return (
 		<div key="api_key" ref={stackRef} tabIndex={-1} className="login-stack login-step-enter" data-step="api_key">
 			<header className="login-stack-head">
-				<h1>APIKEY 登录</h1>
-				<p>选择提供商并填写 APIKEY</p>
+				<h1>API Key 登录</h1>
+				<p>选择提供商并填写 API Key</p>
 			</header>
 			{picker}
 			{error ? (
@@ -834,12 +1100,12 @@ export function ProviderLoginForm({
 					<div className="login-form-fields">
 						{endpointFields}
 						<TextField className="login-field" value={apiKey} onChange={setApiKey}>
-							<Label>APIKEY</Label>
+							<Label>API Key</Label>
 							<div className="login-key-field">
 								<Input
 									className="login-input"
 									type={showKey ? "text" : "password"}
-									placeholder="输入 APIKEY"
+									placeholder="输入 API Key"
 									autoComplete="off"
 									spellCheck={false}
 									disabled={loading}
@@ -848,7 +1114,7 @@ export function ProviderLoginForm({
 									type="button"
 									className="btn-icon xs-24 login-key-visibility"
 									onClick={() => setShowKey((visible) => !visible)}
-									aria-label={showKey ? "隐藏 APIKEY" : "显示 APIKEY"}
+									aria-label={showKey ? "隐藏 API Key" : "显示 API Key"}
 								>
 									{showKey ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
 								</button>

@@ -1,6 +1,7 @@
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
+use std::time::Instant;
 
 use chrono::{DateTime, Local, NaiveDate};
 use cst_client::{ClientError, ClientHandle, SessionSummary};
@@ -19,16 +20,17 @@ use gpui_kit::{
 };
 
 use crate::accessibility::A11yElementExt as _;
-use crate::background::{FrostedGlassSpec, render_frosted_scrim, render_frosted_surface};
+use crate::background::{FrostedGlassSpec, render_frosted_surface};
 use crate::sessions::resolve_batch_context_targets;
+use crate::shell::modal_view::{ModalShell, ModalWidth};
 use crate::theme::kbd_focus::{
     DialogActionNav, KbdRowTarget, KbdTone, pointer_moved_past_threshold,
     render_gliding_row_indicator, use_dialog_action_nav,
 };
 use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
 use crate::theme::{
-    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, layout, motion,
-    radius, render_subpage_header_xwjof, scale, space,
+    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, icon, layout,
+    motion, radius, scale, space,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,8 +124,10 @@ struct ContextMenuTarget {
 #[derive(Debug, Clone)]
 pub enum AllSessionsEvent {
     NavigateBack,
+    NewSession,
     OpenSession(String),
     SessionDeleted(String),
+    SessionRenamed(String),
     AiRenameSessions(Vec<String>),
     Notice(String),
     ErrorMessage(String),
@@ -135,11 +139,15 @@ pub struct AllSessionsView {
     smooth_scroll: SmoothWheelController,
     batch_mode: bool,
     pending_confirm_delete_targets: Option<Vec<String>>,
+    last_confirm_delete_count: Option<usize>,
     confirm_delete_clears_batch: bool,
     confirm_delete_trap_focus: FocusHandle,
     selected_ids: BTreeSet<String>,
     optimistically_hidden_ids: BTreeSet<String>,
     optimistic_titles: BTreeMap<String, String>,
+    ai_rename_in_flight: HashMap<String, Instant>,
+    ai_rename_reveals: HashMap<String, (String, Instant)>,
+    ai_rename_optimistic_titles: HashMap<String, String>,
     context_menu: Option<ContextMenuTarget>,
     last_context_menu: Option<(ContextMenuTarget, Pixels)>,
     context_menu_focus: FocusHandle,
@@ -171,11 +179,15 @@ impl AllSessionsView {
             smooth_scroll: SmoothWheelController::new(),
             batch_mode: false,
             pending_confirm_delete_targets: None,
+            last_confirm_delete_count: None,
             confirm_delete_clears_batch: false,
             confirm_delete_trap_focus: cx.focus_handle(),
             selected_ids: BTreeSet::new(),
             optimistically_hidden_ids: BTreeSet::new(),
             optimistic_titles: BTreeMap::new(),
+            ai_rename_in_flight: HashMap::new(),
+            ai_rename_reveals: HashMap::new(),
+            ai_rename_optimistic_titles: HashMap::new(),
             context_menu: None,
             last_context_menu: None,
             context_menu_focus: cx.focus_handle(),
@@ -340,6 +352,7 @@ impl AllSessionsView {
     pub(crate) fn reset_surface(&mut self, cx: &mut Context<Self>) {
         self.batch_mode = false;
         self.pending_confirm_delete_targets = None;
+        self.last_confirm_delete_count = None;
         self.confirm_delete_clears_batch = false;
         self.selected_ids.clear();
         self.context_menu = None;
@@ -487,6 +500,25 @@ impl AllSessionsView {
         true
     }
 
+    pub(crate) fn sync_ai_rename_state(
+        &mut self,
+        in_flight: &HashMap<String, Instant>,
+        reveals: &HashMap<String, (String, Instant)>,
+        optimistic_titles: &HashMap<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.ai_rename_in_flight != *in_flight
+            || self.ai_rename_reveals != *reveals
+            || self.ai_rename_optimistic_titles != *optimistic_titles
+        {
+            self.ai_rename_in_flight.clone_from(in_flight);
+            self.ai_rename_reveals.clone_from(reveals);
+            self.ai_rename_optimistic_titles
+                .clone_from(optimistic_titles);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn visible_sessions(&self) -> Vec<SessionSummary> {
         self.client
             .snapshot()
@@ -496,6 +528,8 @@ impl AllSessionsView {
             .cloned()
             .map(|mut s| {
                 if let Some(title) = self.optimistic_titles.get(&s.id) {
+                    s.title.clone_from(title);
+                } else if let Some(title) = self.ai_rename_optimistic_titles.get(&s.id) {
                     s.title.clone_from(title);
                 }
                 s
@@ -720,6 +754,10 @@ impl AllSessionsView {
                 // The snapshot is authoritative after refresh (including server normalization
                 // and edits made from another view). Never retain a completed title override.
                 this.optimistic_titles.remove(&sid);
+                let rename_ok = res.is_ok();
+                if rename_ok {
+                    cx.emit(AllSessionsEvent::SessionRenamed(sid.clone()));
+                }
                 if let Some(err) = res.err().or_else(|| refresh.err()) {
                     cx.emit(AllSessionsEvent::ErrorMessage(err.to_string()));
                 }
@@ -738,8 +776,7 @@ impl AllSessionsView {
         let row_top = self.cached_sizes[..idx]
             .iter()
             .fold(scroll.offset().y, |top, size| top + size.height);
-        menu_top_in_viewport(row_top, scroll.bounds().size.height, batch)
-            .map(|y| space::GROUP + height::CONTROL + space::SM + y)
+        menu_top_in_viewport(row_top, scroll.bounds().size.height, batch).map(|y| space::GROUP + y)
     }
 
     fn resolved_menu_anchor_x(&self, pointer_x: Pixels, batch: bool) -> Option<f32> {
@@ -770,6 +807,7 @@ impl AllSessionsView {
             };
             match row {
                 VirtualSessionRow::GroupHeader(group) => {
+                    let is_first = idx == 0;
                     elements.push(
                         apply_scale(div(), scale::UI)
                             .id(SharedString::from(format!(
@@ -778,12 +816,20 @@ impl AllSessionsView {
                             )))
                             .test_support()
                             .w_full()
-                            .h(height::CONTROL)
-                            .px(space::MD)
+                            .h(if is_first { px(28.0) } else { px(52.0) })
+                            .when(!is_first, |el| el.pt(space::GROUP))
+                            .pb(space::INLINE)
+                            .px(space::COMPONENT)
                             .text_color(palette.text_secondary)
                             .flex()
-                            .items_center()
-                            .child(cjk_inline_label(group.title()))
+                            .items_start()
+                            .child(
+                                div()
+                                    .h(px(20.0))
+                                    .flex()
+                                    .items_center()
+                                    .child(cjk_inline_label(group.title())),
+                            )
                             .into_any_element(),
                     );
                 }
@@ -795,16 +841,6 @@ impl AllSessionsView {
                     } else {
                         sess.title.clone()
                     };
-                    let updated_text = sess
-                        .updated_at
-                        .as_deref()
-                        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                        .map(|dt| {
-                            dt.with_timezone(&Local)
-                                .format("%Y/%m/%d %H:%M")
-                                .to_string()
-                        })
-                        .unwrap_or_default();
 
                     let ent_click = entity.clone();
                     let sid_click = sid.clone();
@@ -819,7 +855,7 @@ impl AllSessionsView {
                     let slot_w = motion::snap_device_px(
                         gpui_kit::base::motion::transition(
                             SharedString::from(format!("all-sess-shift-{sid}")),
-                            if batch_mode { 28.0_f32 } else { 0.0 },
+                            if batch_mode { 24.0_f32 } else { 0.0 },
                             gpui_kit::base::motion::Transition::new(if batch_mode {
                                 motion::NORMAL
                             } else {
@@ -831,7 +867,7 @@ impl AllSessionsView {
                         ),
                         scale_factor,
                     );
-                    let slot_ratio = (slot_w / 28.0).clamp(0.0, 1.0);
+                    let slot_ratio = (slot_w / 24.0).clamp(0.0, 1.0);
                     let mut left_row = div().flex().items_center().min_w_0().flex_1();
 
                     if batch_mode || slot_w > 0.5 {
@@ -877,27 +913,48 @@ impl AllSessionsView {
                         );
                     }
 
+                    let reduce_motion = cx.reduce_motion();
                     let title_label = SharedString::from(title_str.clone());
-                    left_row = left_row.child(
+                    let title_slot = if let Some(&started_at) = self.ai_rename_in_flight.get(&sid) {
+                        div().flex_1().min_w_0().child(
+                            crate::workbench::turn_segments::render_running_light_label_with_scale(
+                                &title_str,
+                                !reduce_motion,
+                                started_at,
+                                palette.text_secondary,
+                                palette.text_primary,
+                                scale::BODY,
+                                window,
+                                cx,
+                            ),
+                        )
+                    } else if let Some((reveal_title, started_at)) =
+                        self.ai_rename_reveals.get(&sid)
+                    {
+                        div().flex_1().min_w_0().child(
+                            crate::workbench::turn_segments::render_streaming_title_label(
+                                reveal_title,
+                                !reduce_motion,
+                                *started_at,
+                                palette.text_primary,
+                                scale::BODY,
+                                window,
+                                cx,
+                            ),
+                        )
+                    } else {
                         apply_scale(div(), scale::BODY)
                             .flex_1()
                             .min_w_0()
                             .truncate()
                             .text_color(palette.text_primary)
-                            .child(cjk_inline_label(title_str)),
-                    );
+                            .child(cjk_inline_label(title_str))
+                    };
+                    left_row = left_row.child(title_slot);
 
-                    let mut right_slot = div().flex().items_center().gap(space::SM).flex_shrink_0();
-                    if !updated_text.is_empty() {
-                        right_slot = right_slot.child(
-                            apply_scale(div(), scale::CAPTION)
-                                .text_color(palette.text_muted)
-                                .child(SharedString::from(updated_text)),
-                        );
-                    }
-                    if !batch_mode {
+                    let right_slot = (!batch_mode).then(|| {
                         let more_id = SharedString::from(format!("all-sessions-more-btn-{sid}"));
-                        right_slot = right_slot.child(
+                        div().flex().items_center().flex_shrink_0().child(
                             div()
                                 .id(more_id.clone())
                                 .test_support()
@@ -943,17 +1000,20 @@ impl AllSessionsView {
                                         .size(px(16.0))
                                         .text_color(palette.text_secondary),
                                 ),
-                        );
-                    }
+                        )
+                    });
 
                     let row_id = SharedString::from(format!("all-sessions-row-{sid}"));
                     let flip_scope = SharedString::from("list");
+                    let row_top_y = self.cached_sizes[..idx]
+                        .iter()
+                        .fold(px(0.0), |acc, size| acc + size.height);
                     let flip_y = px(motion::snap_device_px(
                         f32::from(motion::flip_row_offset_y(
                             "all-sessions-list",
                             &sid,
                             &flip_scope,
-                            height::HEADER * idx as f32,
+                            row_top_y,
                             window,
                             cx,
                         )),
@@ -966,8 +1026,8 @@ impl AllSessionsView {
                         .top(flip_y)
                         .w_full()
                         .h(height::HEADER)
-                        .pl(space::MD)
-                        .pr(space::SM)
+                        .pl(space::COMPONENT)
+                        .pr(space::INLINE)
                         .rounded(radius::CONTROL)
                         .bg(if batch_mode && is_checked {
                             palette.bg_item_active
@@ -979,7 +1039,7 @@ impl AllSessionsView {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(space::MD)
+                        .gap(space::COMPONENT)
                         .when(
                             self.keyboard_session.is_none() || !self.focus.is_focused(window),
                             |row| row.hover(|s| s.bg(palette.bg_item_hover)),
@@ -1031,7 +1091,12 @@ impl AllSessionsView {
                         row_el = row_el.a11y_listitem(row_id, title_label, false);
                     }
 
-                    elements.push(row_el.child(left_row).child(right_slot).into_any_element());
+                    elements.push(
+                        row_el
+                            .child(left_row)
+                            .children(right_slot)
+                            .into_any_element(),
+                    );
                 }
             }
         }
@@ -1046,7 +1111,7 @@ impl AllSessionsView {
         menu: &ContextMenuTarget,
         top: Pixels,
         palette: &DesktopPalette,
-        _transparency_enabled: bool,
+        transparency_enabled: bool,
         scale_factor: f32,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
@@ -1060,7 +1125,7 @@ impl AllSessionsView {
             let row = apply_scale(div(), scale::UI)
                 .relative()
                 .h(height::CONTROL)
-                .px(space::SM)
+                .px(space::INLINE)
                 .rounded(radius::CONTROL)
                 .text_color(palette.text_primary)
                 .when(kbd_active && active_idx == ai_slot, |el| {
@@ -1068,7 +1133,7 @@ impl AllSessionsView {
                 })
                 .flex()
                 .items_center()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     Icon::new(IconName::Sparkles)
                         .size(px(16.0))
@@ -1079,7 +1144,7 @@ impl AllSessionsView {
                 row.id("all-sessions-ctx-ai-rename")
                     .test_support()
                     .a11y_menuitem("all-sessions-ctx-ai-rename", "AI 重命名")
-                    .hover(|s| s.bg(palette.bg_item_active))
+                    .hover(|s| s.bg(palette.bg_item_hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.activate_context_menu_item(ai_slot, window, cx);
                     }))
@@ -1093,7 +1158,7 @@ impl AllSessionsView {
             let row = apply_scale(div(), scale::UI_MEDIUM)
                 .relative()
                 .h(height::CONTROL)
-                .px(space::SM)
+                .px(space::INLINE)
                 .rounded(radius::CONTROL)
                 .text_color(palette.status_danger)
                 .when(kbd_active && active_idx == delete_slot, |el| {
@@ -1101,10 +1166,10 @@ impl AllSessionsView {
                 })
                 .flex()
                 .items_center()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     Icon::new(IconName::Trash)
-                        .size(px(16.0))
+                        .size(icon::MD)
                         .text_color(palette.status_danger),
                 )
                 .child(cjk_inline_label("删除"));
@@ -1122,8 +1187,8 @@ impl AllSessionsView {
             }
         };
 
-        let mut menu_box = div()
-            .id(if interactive {
+        let mut menu_box = render_frosted_surface(
+            if interactive {
                 if batch {
                     "all-sessions-context-menu-bwktm"
                 } else {
@@ -1133,23 +1198,27 @@ impl AllSessionsView {
                 "all-sessions-context-menu-bwktm-exit"
             } else {
                 "all-sessions-context-menu-uwt8w-exit"
-            })
-            .w(if batch { px(164.0) } else { px(200.0) })
-            .p(if batch { px(6.0) } else { space::XS })
-            .rounded(radius::ROW)
-            .bg(palette.bg_glass)
-            .border_1()
-            .border_color(palette.border_subtle)
-            .flex()
-            .flex_col()
-            .gap(space::MICRO);
+            },
+            FrostedGlassSpec::popover(palette).with_opacity(progress),
+            palette.bg_glass,
+            transparency_enabled,
+            scale_factor,
+        )
+        .w(if batch { px(164.0) } else { px(200.0) })
+        .p(if batch { px(6.0) } else { space::TIGHT })
+        .rounded(radius::ROW)
+        .border_1()
+        .border_color(palette.border_hairline)
+        .flex()
+        .flex_col()
+        .gap(space::MICRO);
 
         if !batch {
             let rename_row = {
                 let row = apply_scale(div(), scale::UI)
                     .relative()
                     .h(height::CONTROL)
-                    .px(space::SM)
+                    .px(space::INLINE)
                     .rounded(radius::CONTROL)
                     .text_color(palette.text_primary)
                     .when(kbd_active && active_idx == 0, |el| {
@@ -1157,7 +1226,7 @@ impl AllSessionsView {
                     })
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         Icon::new(IconName::Pencil)
                             .size(px(16.0))
@@ -1168,7 +1237,7 @@ impl AllSessionsView {
                     row.id("all-sessions-ctx-rename")
                         .test_support()
                         .a11y_menuitem("all-sessions-ctx-rename", "重命名")
-                        .hover(|s| s.bg(palette.bg_item_active))
+                        .hover(|s| s.bg(palette.bg_item_hover))
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.activate_context_menu_item(0, w, cx);
                         }))
@@ -1187,7 +1256,7 @@ impl AllSessionsView {
                 let row = apply_scale(div(), scale::UI)
                     .relative()
                     .h(height::CONTROL)
-                    .px(space::SM)
+                    .px(space::INLINE)
                     .rounded(radius::CONTROL)
                     .text_color(palette.text_primary)
                     .when(kbd_active && active_idx == 2, |el| {
@@ -1195,10 +1264,10 @@ impl AllSessionsView {
                     })
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         Icon::new(IconName::ListChecks)
-                            .size(px(16.0))
+                            .size(icon::MD)
                             .text_color(palette.text_secondary),
                     )
                     .child(cjk_inline_label("管理"));
@@ -1206,7 +1275,7 @@ impl AllSessionsView {
                     row.id("all-sessions-ctx-manage")
                         .test_support()
                         .a11y_menuitem("all-sessions-ctx-manage", "管理")
-                        .hover(|s| s.bg(palette.bg_item_active))
+                        .hover(|s| s.bg(palette.bg_item_hover))
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.activate_context_menu_item(2, w, cx);
                         }))
@@ -1222,7 +1291,7 @@ impl AllSessionsView {
             .child(
                 div()
                     .relative()
-                    .px(if batch { space::SM } else { space::XS })
+                    .px(if batch { space::INLINE } else { space::TIGHT })
                     .py(space::MICRO)
                     .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
             )
@@ -1296,7 +1365,7 @@ impl AllSessionsView {
         if let Some(left_px) = menu.anchor_x {
             positioned = positioned.left(px(left_px));
         } else {
-            positioned = positioned.right(space::SM);
+            positioned = positioned.right(space::INLINE);
         }
 
         let backdrop = div()
@@ -1319,7 +1388,7 @@ impl AllSessionsView {
                         progress,
                         -6.0,
                         scale_factor,
-                        palette.flat_popover_shadows(),
+                        Vec::new(),
                     ))),
             );
 
@@ -1396,20 +1465,16 @@ impl AllSessionsView {
         let click_cancel = Rc::clone(&on_cancel);
         let click_save = Rc::clone(&on_save);
 
-        let modal_card = render_frosted_surface(
+        let modal_card = ModalShell::surface(
             "all-sessions-rename-modal",
-            FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
-            palette.bg_modal,
+            ModalWidth::Standard,
+            scrim_progress,
+            palette,
             transparency_enabled,
             scale_factor,
         )
         .test_support()
         .a11y_dialog("all-sessions-rename-modal", "重命名会话")
-        .w(px(400.0))
-        .p(px(20.0))
-        .rounded(radius::ROW)
-        .border_1()
-        .border_color(palette.border_subtle)
         .capture_action(cx.listener(|this, _: &Escape, window, cx| {
             if let Some(input) = &this.rename_input {
                 super::consume_composing_escape(input, window, cx);
@@ -1461,9 +1526,6 @@ impl AllSessionsView {
                 cx.stop_propagation();
             }
         }))
-        .flex()
-        .flex_col()
-        .gap(space::LG)
         .child(
             apply_scale(div(), scale::BODY_SEMIBOLD)
                 .relative()
@@ -1471,17 +1533,26 @@ impl AllSessionsView {
                 .child(cjk_inline_label("重命名会话")),
         )
         .child({
+            let rename_focused = {
+                use gpui_kit::Focusable as _;
+                inp.read(cx).focus_handle(cx).is_focused(window)
+            };
             let rename_focus_ent = inp.clone();
             div()
                 .id("all-sessions-rename-box")
                 .relative()
                 .w_full()
                 .h(height::FIELD)
-                .px(space::MD)
+                .px(space::SECTION)
                 .rounded(radius::CONTROL)
                 .border_1()
-                .border_color(palette.border_strong)
+                .border_color(if rename_focused {
+                    palette.border_focus
+                } else {
+                    palette.border_strong
+                })
                 .bg(palette.bg_workspace)
+                .shadow(palette.inline_edit_shadows(if rename_focused { 1.0 } else { 0.0 }))
                 .flex()
                 .items_center()
                 .on_click(move |_, w, cx| {
@@ -1504,16 +1575,16 @@ impl AllSessionsView {
                 .relative()
                 .flex()
                 .justify_end()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
-                    apply_scale(div(), scale::UI_MEDIUM)
+                    apply_scale(div(), scale::UI)
                         .id("all-sessions-rename-cancel-btn")
                         .test_support()
                         .track_focus(&cancel_focus)
                         .tab_index(0)
                         .a11y_button("all-sessions-rename-cancel-btn", "取消")
                         .h(height::CONTROL)
-                        .px(space::MD)
+                        .px(space::COMPONENT)
                         .rounded(radius::CONTROL)
                         .border_1()
                         .border_color(palette.border_strong)
@@ -1521,7 +1592,7 @@ impl AllSessionsView {
                         .text_color(palette.text_primary)
                         .flex()
                         .items_center()
-                        .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_hover)))
+                        .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_surface)))
                         .on_click(move |_, window, cx| {
                             nav_click_cancel.clear_keyboard(window, cx);
                             click_cancel(window, cx);
@@ -1537,7 +1608,7 @@ impl AllSessionsView {
                         .tab_index(0)
                         .a11y_button("all-sessions-rename-save-btn", "保存")
                         .h(height::CONTROL)
-                        .px(space::LG)
+                        .px(space::SECTION)
                         .rounded(radius::CONTROL)
                         .bg(palette.accent_solid)
                         .text_color(palette.text_on_accent)
@@ -1564,23 +1635,14 @@ impl AllSessionsView {
                 Vec::new(),
             ));
 
-        render_frosted_scrim(
+        ModalShell::workspace_scrim(
             "all-sessions-rename-scrim",
-            FrostedGlassSpec::workspace_scrim(palette).with_opacity(scrim_progress),
-            palette.bg_scrim,
+            scrim_progress,
+            palette,
             transparency_enabled,
             scale_factor,
         )
-        .rounded(radius::ROW)
         .test_support()
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .bottom_0()
-        .flex()
-        .items_center()
-        .justify_center()
         .occlude()
         .on_mouse_move(move |ev: &MouseMoveEvent, w, cx| {
             nav_move.handle_mouse_move(ev, w, cx);
@@ -1596,21 +1658,14 @@ impl AllSessionsView {
         transparency_enabled: bool,
         scale_factor: f32,
     ) -> gpui_kit::AnyElement {
-        let modal_card = render_frosted_surface(
+        let modal_card = ModalShell::surface(
             "all-sessions-rename-modal-exit",
-            FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
-            palette.bg_modal,
+            ModalWidth::Standard,
+            scrim_progress,
+            palette,
             transparency_enabled,
             scale_factor,
         )
-        .w(px(400.0))
-        .p(px(20.0))
-        .rounded(radius::ROW)
-        .border_1()
-        .border_color(palette.border_subtle)
-        .flex()
-        .flex_col()
-        .gap(space::LG)
         .child(
             apply_scale(div(), scale::BODY_SEMIBOLD)
                 .relative()
@@ -1622,7 +1677,7 @@ impl AllSessionsView {
                 .relative()
                 .w_full()
                 .h(height::FIELD)
-                .px(space::MD)
+                .px(space::SECTION)
                 .rounded(radius::CONTROL)
                 .border_1()
                 .border_color(palette.border_strong)
@@ -1642,11 +1697,11 @@ impl AllSessionsView {
                 .relative()
                 .flex()
                 .justify_end()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
-                    apply_scale(div(), scale::UI_MEDIUM)
+                    apply_scale(div(), scale::UI)
                         .h(height::CONTROL)
-                        .px(space::MD)
+                        .px(space::COMPONENT)
                         .rounded(radius::CONTROL)
                         .border_1()
                         .border_color(palette.border_strong)
@@ -1659,7 +1714,7 @@ impl AllSessionsView {
                 .child(
                     apply_scale(div(), scale::UI_MEDIUM)
                         .h(height::CONTROL)
-                        .px(space::LG)
+                        .px(space::SECTION)
                         .rounded(radius::CONTROL)
                         .bg(palette.accent_solid)
                         .text_color(palette.text_on_accent)
@@ -1669,22 +1724,13 @@ impl AllSessionsView {
                 ),
         );
 
-        render_frosted_scrim(
+        ModalShell::workspace_scrim(
             "all-sessions-rename-scrim-exit",
-            FrostedGlassSpec::workspace_scrim(palette).with_opacity(scrim_progress),
-            palette.bg_scrim,
+            scrim_progress,
+            palette,
             transparency_enabled,
             scale_factor,
         )
-        .rounded(radius::ROW)
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .bottom_0()
-        .flex()
-        .items_center()
-        .justify_center()
         .child(motion::apply_modal_motion(
             modal_card,
             scrim_progress,
@@ -1704,7 +1750,7 @@ fn menu_top_in_viewport(row_top: Pixels, viewport_height: Pixels, batch: bool) -
     let menu_height = if batch {
         height::CONTROL * 2.0 + space::MICRO * 5.0 + px(12.0) + px(3.0)
     } else {
-        height::CONTROL * 4.0 + space::MICRO * 7.0 + space::XS * 2.0 + px(3.0)
+        height::CONTROL * 4.0 + space::MICRO * 7.0 + space::TIGHT * 2.0 + px(3.0)
     };
     let top = if row_bottom + menu_height <= viewport_height {
         row_bottom
@@ -1750,8 +1796,11 @@ impl Render for AllSessionsView {
         self.cached_sizes = Rc::new(
             self.cached_rows
                 .iter()
-                .map(|r| match r {
-                    VirtualSessionRow::GroupHeader(_) => size(px(816.0), height::CONTROL),
+                .enumerate()
+                .map(|(idx, r)| match r {
+                    VirtualSessionRow::GroupHeader(_) => {
+                        size(px(816.0), if idx == 0 { px(28.0) } else { px(52.0) })
+                    }
                     VirtualSessionRow::Session(_) => size(px(816.0), height::HEADER),
                 })
                 .collect(),
@@ -1762,22 +1811,20 @@ impl Render for AllSessionsView {
             !visible.is_empty() && visible.iter().all(|s| self.selected_ids.contains(&s.id));
         let selected_count = self.selected_ids.len();
 
-        // Permanent 32px action bar at the top of the 816px column (`T8gyY` / `Of74P`)
-        // so entering/exiting batch mode causes 0px vertical displacement of the list.
+        // 44px header trailing action slot so entering/exiting batch mode keeps 0px vertical displacement.
         let action_bar_opt = (!visible.is_empty()).then(|| {
             if self.batch_mode {
                 div()
                     .id("all-sessions-batch-bar")
                     .test_support()
-                    .w_full()
                     .h(height::CONTROL)
                     .flex_shrink_0()
-                    .px(space::MD)
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .gap(space::COMPONENT)
                     .child(
                         apply_scale(div(), scale::UI)
+                            .font_features(motion::tabular_nums_features())
                             .text_color(palette.text_secondary)
                             .child(cjk_inline_label(format!("已选择 {selected_count} 个"))),
                     )
@@ -1785,9 +1832,9 @@ impl Render for AllSessionsView {
                         div()
                             .flex()
                             .items_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .child(
-                                apply_scale(div(), scale::UI_MEDIUM)
+                                apply_scale(div(), scale::UI)
                                     .id("all-sessions-select-all-btn")
                                     .test_support()
                                     .a11y_button(
@@ -1799,7 +1846,7 @@ impl Render for AllSessionsView {
                                         },
                                     )
                                     .h(height::CONTROL)
-                                    .px(space::SM)
+                                    .px(space::INLINE)
                                     .rounded(radius::CONTROL)
                                     .text_color(palette.text_primary)
                                     .flex()
@@ -1823,7 +1870,7 @@ impl Render for AllSessionsView {
                                         "批量删除所选会话",
                                     )
                                     .h(height::CONTROL)
-                                    .px(space::SM)
+                                    .px(space::INLINE)
                                     .rounded(radius::CONTROL)
                                     .text_color(if selected_count == 0 {
                                         palette.text_muted
@@ -1832,14 +1879,14 @@ impl Render for AllSessionsView {
                                     })
                                     .flex()
                                     .items_center()
-                                    .gap(space::SM)
+                                    .gap(space::INLINE)
                                     .when(selected_count > 0, |el| {
                                         el.hover(|s| s.bg(palette.status_danger_subtle))
                                     })
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.request_batch_delete_confirm(window, cx)
                                     }))
-                                    .child(Icon::new(IconName::Trash).size(px(16.0)).text_color(
+                                    .child(Icon::new(IconName::Trash).size(icon::MD).text_color(
                                         if selected_count == 0 {
                                             palette.text_muted
                                         } else {
@@ -1849,12 +1896,12 @@ impl Render for AllSessionsView {
                                     .child(cjk_inline_label("删除")),
                             )
                             .child(
-                                apply_scale(div(), scale::UI_MEDIUM)
+                                apply_scale(div(), scale::UI)
                                     .id("all-sessions-done-btn")
                                     .test_support()
                                     .a11y_button("all-sessions-done-btn", "完成批量管理")
                                     .h(height::CONTROL)
-                                    .px(space::SM)
+                                    .px(space::INLINE)
                                     .rounded(radius::CONTROL)
                                     .text_color(palette.text_primary)
                                     .flex()
@@ -1873,25 +1920,22 @@ impl Render for AllSessionsView {
                 div()
                     .id("all-sessions-action-bar")
                     .test_support()
-                    .w_full()
                     .h(height::CONTROL)
                     .flex_shrink_0()
-                    .px(space::MD)
                     .flex()
                     .items_center()
-                    .justify_end()
                     .child(
                         apply_scale(div(), scale::UI)
                             .id("all-sessions-manage-btn")
                             .test_support()
                             .a11y_button("all-sessions-manage-btn", "管理会话")
                             .h(height::CONTROL)
-                            .px(space::SM)
+                            .px(space::INLINE)
                             .rounded(radius::CONTROL)
                             .text_color(palette.text_secondary)
                             .flex()
                             .items_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .hover(|s| s.bg(palette.bg_item_hover).text_color(palette.text_primary))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.context_menu = None;
@@ -1901,7 +1945,7 @@ impl Render for AllSessionsView {
                             }))
                             .child(
                                 Icon::new(IconName::ListChecks)
-                                    .size(px(16.0))
+                                    .size(icon::MD)
                                     .text_color(palette.text_secondary),
                             )
                             .child(cjk_inline_label("管理")),
@@ -1931,15 +1975,70 @@ impl Render for AllSessionsView {
 
         let body_el = if self.cached_rows.is_empty() {
             div()
+                .id("all-sessions-empty-state")
+                .test_support()
                 .flex_1()
                 .w_full()
+                .pb(px(112.0))
                 .flex()
+                .flex_col()
                 .items_center()
                 .justify_center()
                 .child(
-                    apply_scale(div(), scale::UI)
-                        .text_color(palette.text_muted)
-                        .child("暂无历史会话"),
+                    div()
+                        .w(px(360.0))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(space::SECTION)
+                        .child(
+                            div()
+                                .w(px(44.0))
+                                .h(px(44.0))
+                                .rounded(radius::ROW)
+                                .bg(palette.bg_surface)
+                                .border_1()
+                                .border_color(palette.border_subtle)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    Icon::new(IconName::MessagesSquare)
+                                        .size(px(16.0))
+                                        .text_color(palette.text_secondary),
+                                ),
+                        )
+                        .child(
+                            apply_scale(div(), scale::TITLE)
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(palette.text_primary)
+                                .child(cjk_inline_label("暂无历史会话")),
+                        )
+                        .child(
+                            apply_scale(div(), scale::UI_MEDIUM)
+                                .id("all-sessions-empty-new-btn")
+                                .test_support()
+                                .a11y_button("all-sessions-empty-new-btn", "新建对话")
+                                .h(height::CONTROL)
+                                .px(space::SECTION)
+                                .rounded(radius::CONTROL)
+                                .bg(palette.accent_solid)
+                                .text_color(palette.text_on_accent)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(space::INLINE)
+                                .hover(|s| s.bg(palette.accent_hover))
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(AllSessionsEvent::NewSession);
+                                }))
+                                .child(
+                                    Icon::new(IconName::Plus)
+                                        .size(px(16.0))
+                                        .text_color(palette.text_on_accent),
+                                )
+                                .child(cjk_inline_label("新建对话")),
+                        ),
                 )
                 .into_any_element()
         } else {
@@ -2049,159 +2148,238 @@ impl Render for AllSessionsView {
             None
         };
 
-        let batch_delete_confirm_overlay =
+        let delete_open = self.pending_confirm_delete_targets.is_some();
+        if let Some(ref targets) = self.pending_confirm_delete_targets {
+            self.last_confirm_delete_count = Some(targets.len().max(1));
+        }
+        let delete_scrim_p = motion::surface_presence(
+            "all-sessions-batch-delete-scrim-p",
+            delete_open,
+            motion::MODAL_OPEN,
+            window,
+            cx,
+        );
+        let batch_delete_confirm_overlay = if let Some(ref frozen_targets) =
             self.pending_confirm_delete_targets
-                .as_ref()
-                .map(|frozen_targets| {
-                    let count = frozen_targets.len().max(1);
-                    let card = render_frosted_surface(
-                        "all-sessions-batch-delete-modal",
-                        FrostedGlassSpec::modal(&palette, 8.0),
-                        palette.bg_modal,
-                        transparency_enabled,
-                        scale_factor,
-                    )
-                    .test_support()
-                    .a11y_dialog(
-                        "all-sessions-batch-delete-modal",
-                        format!("确认删除 {count} 个会话"),
-                    )
-                    .w(layout::MODAL_STANDARD_WIDTH)
-                    .rounded(radius::ROW)
-                    .border_1()
-                    .border_color(palette.border_subtle)
-                    .p(px(20.0))
-                    .flex()
-                    .flex_col()
-                    .gap(space::MD)
-                    .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                        if ev.keystroke.key.as_str() == "escape" {
-                            cx.stop_propagation();
-                            this.pending_confirm_delete_targets = None;
-                            this.confirm_delete_clears_batch = false;
-                            this.focus.focus(window, cx);
-                            cx.notify();
-                        }
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(space::SM)
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(space::SM)
-                                    .child(
-                                        Icon::new(IconName::CircleAlert)
-                                            .size(px(16.0))
-                                            .text_color(palette.status_danger),
-                                    )
-                                    .child(
-                                        apply_scale(div(), scale::BODY_SEMIBOLD)
-                                            .text_color(palette.text_primary)
-                                            .child(cjk_inline_label(format!(
-                                                "删除 {count} 个会话？"
-                                            ))),
-                                    ),
-                            )
-                            .child(
-                                apply_scale(div(), scale::UI)
-                                    .text_color(palette.text_secondary)
-                                    .child("删除后无法恢复。"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .gap(space::SM)
-                            .child(
-                                apply_scale(div(), scale::UI_MEDIUM)
-                                    .id("all-sessions-cancel-batch-delete-btn")
-                                    .test_support()
-                                    .a11y_button("all-sessions-cancel-batch-delete-btn", "取消")
-                                    .h(height::CONTROL)
-                                    .px(space::MD)
-                                    .rounded(radius::CONTROL)
-                                    .border_1()
-                                    .border_color(palette.border_strong)
-                                    .bg(palette.bg_elevated)
-                                    .text_color(palette.text_primary)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .hover(|s| s.bg(palette.bg_item_hover))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.pending_confirm_delete_targets = None;
-                                        this.confirm_delete_clears_batch = false;
-                                        this.focus.focus(window, cx);
-                                        cx.notify();
-                                    }))
-                                    .child(cjk_inline_label("取消")),
-                            )
-                            .child(
-                                apply_scale(div(), scale::UI_MEDIUM)
-                                    .id("all-sessions-confirm-batch-delete-btn")
-                                    .test_support()
-                                    .a11y_button(
-                                        "all-sessions-confirm-batch-delete-btn",
-                                        "确认删除",
-                                    )
-                                    .h(height::CONTROL)
-                                    .px(space::LG)
-                                    .rounded(radius::CONTROL)
-                                    .bg(palette.status_danger)
-                                    .text_color(palette.text_on_accent)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .hover(|s| s.opacity(0.9))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.execute_batch_delete(window, cx);
-                                    }))
-                                    .child(cjk_inline_label("确认删除")),
-                            ),
-                    );
-                    render_frosted_scrim(
-                        "all-sessions-batch-delete-scrim",
-                        FrostedGlassSpec::scrim(&palette),
-                        palette.bg_scrim,
-                        transparency_enabled,
-                        scale_factor,
-                    )
-                    .test_support()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
+        {
+            let count = frozen_targets.len().max(1);
+            let card = ModalShell::surface(
+                "all-sessions-batch-delete-modal",
+                ModalWidth::Standard,
+                delete_scrim_p,
+                &palette,
+                transparency_enabled,
+                scale_factor,
+            )
+            .test_support()
+            .a11y_dialog(
+                "all-sessions-batch-delete-modal",
+                format!("确认删除 {count} 个会话"),
+            )
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key.as_str() == "escape" {
+                    cx.stop_propagation();
+                    this.pending_confirm_delete_targets = None;
+                    this.confirm_delete_clears_batch = false;
+                    this.focus.focus(window, cx);
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .relative()
                     .flex()
                     .items_center()
-                    .justify_center()
-                    .occlude()
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            this.pending_confirm_delete_targets = None;
-                            this.confirm_delete_clears_batch = false;
-                            this.focus.focus(window, cx);
-                            cx.notify();
-                        }),
+                    .gap(space::INLINE)
+                    .child(
+                        Icon::new(IconName::Trash)
+                            .size(icon::MD)
+                            .text_color(palette.status_danger),
                     )
                     .child(
-                        div()
-                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation()
-                            })
-                            .child(card.focus_trap(
+                        apply_scale(div(), scale::BODY_SEMIBOLD)
+                            .text_color(palette.text_primary)
+                            .child(cjk_inline_label(format!("删除 {count} 个会话？"))),
+                    ),
+            )
+            .child(
+                apply_scale(div(), scale::UI)
+                    .relative()
+                    .text_color(palette.text_secondary)
+                    .child("删除后无法恢复。"),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(space::INLINE)
+                    .child(
+                        apply_scale(div(), scale::UI)
+                            .id("all-sessions-cancel-batch-delete-btn")
+                            .test_support()
+                            .a11y_button("all-sessions-cancel-batch-delete-btn", "取消")
+                            .h(height::CONTROL)
+                            .px(space::COMPONENT)
+                            .rounded(radius::CONTROL)
+                            .border_1()
+                            .border_color(palette.border_strong)
+                            .bg(palette.bg_workspace)
+                            .text_color(palette.text_primary)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|s| s.bg(palette.bg_surface))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.pending_confirm_delete_targets = None;
+                                this.confirm_delete_clears_batch = false;
+                                this.focus.focus(window, cx);
+                                cx.notify();
+                            }))
+                            .child(cjk_inline_label("取消")),
+                    )
+                    .child(
+                        apply_scale(div(), scale::UI_MEDIUM)
+                            .id("all-sessions-confirm-batch-delete-btn")
+                            .test_support()
+                            .a11y_button("all-sessions-confirm-batch-delete-btn", "确认删除")
+                            .h(height::CONTROL)
+                            .px(space::COMPONENT)
+                            .rounded(radius::CONTROL)
+                            .bg(palette.status_danger_solid)
+                            .text_color(palette.text_on_accent)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|s| s.bg(palette.status_danger_hover))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.execute_batch_delete(window, cx);
+                            }))
+                            .child(cjk_inline_label("确认删除")),
+                    ),
+            );
+            Some(
+                ModalShell::workspace_scrim(
+                    "all-sessions-batch-delete-scrim",
+                    delete_scrim_p,
+                    &palette,
+                    transparency_enabled,
+                    scale_factor,
+                )
+                .test_support()
+                .occlude()
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        this.pending_confirm_delete_targets = None;
+                        this.confirm_delete_clears_batch = false;
+                        this.focus.focus(window, cx);
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(motion::apply_modal_motion(
+                            card.focus_trap(
                                 "all-sessions-batch-delete-focus-trap",
                                 &self.confirm_delete_trap_focus,
-                            )),
+                            ),
+                            delete_scrim_p,
+                            scale_factor,
+                            Vec::new(),
+                        )),
+                )
+                .into_any_element(),
+            )
+        } else if delete_scrim_p > 0.001 {
+            let count = self.last_confirm_delete_count.unwrap_or(1);
+            let inert_card = ModalShell::surface(
+                "all-sessions-batch-delete-modal-exit",
+                ModalWidth::Standard,
+                delete_scrim_p,
+                &palette,
+                transparency_enabled,
+                scale_factor,
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(space::INLINE)
+                    .child(
+                        Icon::new(IconName::Trash)
+                            .size(icon::MD)
+                            .text_color(palette.status_danger),
                     )
-                });
+                    .child(
+                        apply_scale(div(), scale::BODY_SEMIBOLD)
+                            .text_color(palette.text_primary)
+                            .child(cjk_inline_label(format!("删除 {count} 个会话？"))),
+                    ),
+            )
+            .child(
+                apply_scale(div(), scale::UI)
+                    .relative()
+                    .text_color(palette.text_secondary)
+                    .child("删除后无法恢复。"),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(space::INLINE)
+                    .child(
+                        apply_scale(div(), scale::UI)
+                            .h(height::CONTROL)
+                            .px(space::COMPONENT)
+                            .rounded(radius::CONTROL)
+                            .border_1()
+                            .border_color(palette.border_strong)
+                            .bg(palette.bg_workspace)
+                            .text_color(palette.text_primary)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(cjk_inline_label("取消")),
+                    )
+                    .child(
+                        apply_scale(div(), scale::UI_MEDIUM)
+                            .h(height::CONTROL)
+                            .px(space::COMPONENT)
+                            .rounded(radius::CONTROL)
+                            .bg(palette.status_danger_solid)
+                            .text_color(palette.text_on_accent)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(cjk_inline_label("确认删除")),
+                    ),
+            );
+            Some(
+                ModalShell::workspace_scrim(
+                    "all-sessions-batch-delete-scrim-exit",
+                    delete_scrim_p,
+                    &palette,
+                    transparency_enabled,
+                    scale_factor,
+                )
+                .child(motion::apply_modal_motion(
+                    inert_card,
+                    delete_scrim_p,
+                    scale_factor,
+                    Vec::new(),
+                ))
+                .into_any_element(),
+            )
+        } else {
+            self.last_confirm_delete_count = None;
+            None
+        };
 
         div()
             .id("all-sessions-view")
@@ -2214,21 +2392,48 @@ impl Render for AllSessionsView {
             .size_full()
             .flex()
             .flex_col()
-            .child(render_subpage_header_xwjof(
-                "all-sessions-subpage-header",
-                IconName::RotateCcwClock,
-                "全部会话",
-                None,
-                Some(std::rc::Rc::new({
-                    let e_back = cx.entity();
-                    move |_, cx| {
-                        e_back.update(cx, |_, cx| cx.emit(AllSessionsEvent::NavigateBack));
-                    }
-                })),
-                &palette,
-                window,
-                cx,
-            ))
+            .child(
+                div()
+                    .id("all-sessions-subpage-header")
+                    .test_support()
+                    .w_full()
+                    .h(height::HEADER)
+                    .px(layout::SUBPAGE_HORIZONTAL_INSET)
+                    .bg(palette.bg_workspace)
+                    .border_b_1()
+                    .border_color(palette.border_subtle)
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(layout::CENTER_COLUMN_MAX_WIDTH)
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(space::COMPONENT)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(space::COMPONENT)
+                                    .child(
+                                        Icon::new(IconName::MessagesSquare)
+                                            .size(icon::MD)
+                                            .text_color(palette.text_secondary),
+                                    )
+                                    .child(
+                                        apply_scale(div(), scale::BODY_SEMIBOLD)
+                                            .text_color(palette.text_primary)
+                                            .child(cjk_inline_label("全部会话")),
+                                    ),
+                            )
+                            .children(action_bar_opt),
+                    ),
+            )
             .child(
                 div()
                     .relative()
@@ -2251,12 +2456,10 @@ impl Render for AllSessionsView {
                             .h_full()
                             .flex()
                             .flex_col()
-                            .gap(space::SM)
                             .on_prepaint(move |bounds, _, _| {
                                 col_left.set(f32::from(bounds.origin.x));
                                 col_width.set(f32::from(bounds.size.width));
                             })
-                            .children(action_bar_opt)
                             .child(body_el)
                     })
                     .children(menu_overlay),

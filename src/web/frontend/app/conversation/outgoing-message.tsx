@@ -1,5 +1,5 @@
 import { Button } from "@heroui/react";
-import { CircleAlert, Clock3, Pencil, RotateCcw, Trash2 } from "lucide-react";
+import { Check, Clock3, Copy, Pencil, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
@@ -15,7 +15,9 @@ import { isWaitingItemBlocked, type OutgoingMessage } from "../data/message-outb
 import { messageOutbox, useMessageOutbox } from "../data/use-message-outbox";
 import { PreviewableImage, type PreviewQueueItem } from "../images/image-preview";
 import { ConfirmDialog } from "../shell/app-dialogs";
+import { IconSwap } from "../shell/icon-swap";
 import { ActionTooltip } from "../shell/tooltip-group";
+import { useCopyFeedback } from "../shell/use-copy-feedback";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
 
 export const EDIT_OUTGOING_EVENT = "cst-edit-outgoing";
@@ -143,6 +145,7 @@ export function OutgoingStatus({ item, visible }: { item: OutgoingMessage; visib
 	const outbox = messageOutbox();
 	const shell = useWorkspaceShell();
 	const tooltipsDisabled = Boolean(shell?.appActive);
+	const { copied, copy } = useCopyFeedback();
 	const inferredVisible = useOutgoingStatusVisible(visible === undefined ? item : undefined);
 	const shouldShow = visible ?? inferredVisible;
 	async function act(action: () => Promise<void> | void) {
@@ -160,7 +163,7 @@ export function OutgoingStatus({ item, visible }: { item: OutgoingMessage; visib
 	if (!shouldShow) return null;
 	const editable = item.state === "failed" || (item.state === "waiting" && !item.attempted);
 	const uncertain = item.state === "unknown";
-	const useTier3bIcons = item.state === "failed";
+	const useTier3bIcons = item.state === "failed" || uncertain;
 	return (
 		<div
 			className="outgoing-status"
@@ -170,24 +173,63 @@ export function OutgoingStatus({ item, visible }: { item: OutgoingMessage; visib
 			<div className="outgoing-actions" data-compact-icons={useTier3bIcons ? "true" : undefined}>
 				{!useTier3bIcons && (
 					<output>
-						{uncertain ? <CircleAlert size={14} aria-hidden="true" /> : <Clock3 size={14} aria-hidden="true" />}
+						<Clock3 size={14} aria-hidden="true" />
 						{labels[item.state]}
 					</output>
 				)}
-				{uncertain && (
-					<Button
-						variant="ghost"
-						aria-disabled={busy || undefined}
-						onPress={() => {
-							if (busy) return;
-							void act(() => outbox.check(item.id));
-						}}
-					>
-						核对状态
-					</Button>
-				)}
 				{useTier3bIcons ? (
 					<>
+						<ActionTooltip label={copied ? "已复制" : "复制"} isDisabled={tooltipsDisabled}>
+							<Button
+								variant="ghost"
+								isIconOnly
+								className="btn-icon xs-24"
+								data-copied={copied || undefined}
+								aria-label={copied ? "已复制消息" : "复制消息"}
+								onPress={() => void copy(item.text)}
+							>
+								<IconSwap
+									active={copied}
+									size={14}
+									idle={<Copy size={14} aria-hidden="true" />}
+									swapped={<Check size={14} aria-hidden="true" />}
+								/>
+							</Button>
+						</ActionTooltip>
+						{uncertain && (
+							<ActionTooltip label="核对状态" isDisabled={tooltipsDisabled}>
+								<Button
+									variant="ghost"
+									isIconOnly
+									className="btn-icon xs-24"
+									aria-label="核对状态"
+									aria-disabled={busy || undefined}
+									onPress={() => {
+										if (busy) return;
+										void act(() => outbox.check(item.id));
+									}}
+								>
+									<RefreshCw size={14} aria-hidden="true" />
+								</Button>
+							</ActionTooltip>
+						)}
+						{editable && (
+							<ActionTooltip label="修改消息" isDisabled={tooltipsDisabled}>
+								<Button
+									variant="ghost"
+									isIconOnly
+									className="btn-icon xs-24"
+									aria-label="修改消息"
+									aria-disabled={busy || undefined}
+									onPress={() => {
+										if (busy) return;
+										window.dispatchEvent(new CustomEvent(EDIT_OUTGOING_EVENT, { detail: item.id }));
+									}}
+								>
+									<Pencil size={14} aria-hidden="true" />
+								</Button>
+							</ActionTooltip>
+						)}
 						<ActionTooltip label="重试发送" isDisabled={tooltipsDisabled}>
 							<Button
 								variant="ghost"
@@ -203,21 +245,6 @@ export function OutgoingStatus({ item, visible }: { item: OutgoingMessage; visib
 								<RotateCcw size={14} aria-hidden="true" />
 							</Button>
 						</ActionTooltip>
-						<ActionTooltip label="修改消息" isDisabled={tooltipsDisabled}>
-							<Button
-								variant="ghost"
-								isIconOnly
-								className="btn-icon xs-24"
-								aria-label="修改消息"
-								aria-disabled={busy || undefined}
-								onPress={() => {
-									if (busy) return;
-									window.dispatchEvent(new CustomEvent(EDIT_OUTGOING_EVENT, { detail: item.id }));
-								}}
-							>
-								<Pencil size={14} aria-hidden="true" />
-							</Button>
-						</ActionTooltip>
 						<ActionTooltip label="移除" isDisabled={tooltipsDisabled}>
 							<Button
 								variant="ghost"
@@ -227,6 +254,10 @@ export function OutgoingStatus({ item, visible }: { item: OutgoingMessage; visib
 								aria-disabled={busy || undefined}
 								onPress={() => {
 									if (busy) return;
+									if (uncertain) {
+										setConfirmRemove(true);
+										return;
+									}
 									void act(() => outbox.remove(item.id));
 								}}
 							>
@@ -236,18 +267,6 @@ export function OutgoingStatus({ item, visible }: { item: OutgoingMessage; visib
 					</>
 				) : (
 					<>
-						{uncertain && (
-							<Button
-								variant="ghost"
-								aria-disabled={busy || undefined}
-								onPress={() => {
-									if (busy) return;
-									void act(() => outbox.retry(item.id));
-								}}
-							>
-								重试
-							</Button>
-						)}
 						{editable && (
 							<Button
 								variant="ghost"
@@ -260,16 +279,13 @@ export function OutgoingStatus({ item, visible }: { item: OutgoingMessage; visib
 								编辑
 							</Button>
 						)}
-						{(editable || uncertain) && (
+						{editable && (
 							<Button
 								variant="ghost"
+								className="outgoing-remove-icon"
 								aria-disabled={busy || undefined}
 								onPress={() => {
 									if (busy) return;
-									if (uncertain) {
-										setConfirmRemove(true);
-										return;
-									}
 									void act(() => outbox.remove(item.id));
 								}}
 							>

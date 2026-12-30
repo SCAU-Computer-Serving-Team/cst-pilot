@@ -94,10 +94,10 @@ async fn tree_and_fork(page: &WebPage, server: &E2eServerHarness, id: &str) -> S
         .unwrap();
     page.wait_for("tree search narrows to earlier reply", "document.querySelectorAll('.tree-row').length === 1 && document.querySelector('.tree-row').innerText.includes('Alpha branch answer')").await.unwrap();
     page.click(".tree-row").await.unwrap();
-    page.wait_for_selector("[role='dialog'][aria-label='选择']")
+    page.wait_for_selector("[role='dialog'][aria-label='切换分支节点']")
         .await
         .unwrap();
-    click_text(page, ".summary-dialog button", "不总结").await;
+    click_text(page, ".summary-dialog button", "直接回退").await;
     page.wait_for("navigation selects the historical branch", &format!("location.pathname === '/s/{id}' && document.body.innerText.includes('{FIRST_REPLY}') && !document.body.innerText.includes('{OLD_REPLY}')")).await.unwrap();
     server.mock_llm().enqueue(MockTurn::text(NEW_REPLY));
     send(page, "在历史节点追加另一个分支").await;
@@ -131,11 +131,10 @@ async fn tree_and_fork(page: &WebPage, server: &E2eServerHarness, id: &str) -> S
 
 async fn export_html(page: &WebPage, server: &E2eServerHarness, id: &str) {
     navigate(page, server, &format!("/s/{id}/export")).await;
-    page.click(".export-select-trigger").await.unwrap();
     click_text(
         page,
-        "[role='listbox'][aria-label='格式'] [role='option']",
-        "离线 HTML",
+        "[aria-labelledby='export-seg-格式'] button.export-quality-option",
+        "HTML",
     )
     .await;
     page.wait_for("iframe preview contains new branch", &format!("[...document.querySelectorAll('iframe[title=\"会话导出预览\"][data-ready=true]')].some(f => f.contentDocument?.body?.innerText.includes('{NEW_REPLY}'))")).await.unwrap();
@@ -186,7 +185,7 @@ async fn batch_delete(
         .await
         .unwrap();
     page.wait_for_text("删除 2 个会话？").await.unwrap();
-    click_text(page, "dialog[open] button", "删除").await;
+    click_text(page, "dialog[open] button", "确认删除").await;
     page.wait_for_text("已删除 2 个会话").await.unwrap();
     let check = format!(
         "Boolean(document.querySelector('.session-list-content [data-session-id=\"{retained}\"]')) && !document.querySelector('.session-list-content [data-session-id=\"{}\"], .session-list-content [data-session-id=\"{}\"]')",
@@ -280,13 +279,13 @@ async fn web_auto_naming_and_manage_mode_alignment() {
             .eval_json("document.querySelector('.session-list-content [data-session-id]').getBoundingClientRect().top")
             .await
             .unwrap();
-        click_text(&page, ".session-list-toolbar button", "管理").await;
+        click_text(&page, ".session-list-header-actions button", "管理").await;
         page.wait_for_text("已选择 0 个").await.unwrap();
         let layout_check: serde_json::Value = page
             .eval_json(
                 r#"(() => {
                     const rowTop = document.querySelector('.session-list-content [data-session-id]').getBoundingClientRect().top;
-                    const btns = [...document.querySelectorAll('.session-list-toolbar button')];
+                    const btns = [...document.querySelectorAll('.session-list-header-actions button')];
                     const delBtn = btns.find(b => b.textContent?.trim() === '删除');
                     const doneBtn = btns.find(b => b.textContent?.trim() === '完成');
                     return {
@@ -308,8 +307,8 @@ async fn web_auto_naming_and_manage_mode_alignment() {
             "完成 button must be right of 删除 button: {layout_check}"
         );
 
-        // Select all (2 sessions) and trigger batch right-click AI 重命名 -> 1 succeeds, 1 fails -> summary modal
-        click_text(&page, ".session-list-toolbar button", "全选").await;
+        // Select all (2 sessions) and trigger batch right-click AI 重命名 -> 1 succeeds, 1 fails -> non-blocking X2gAh toast
+        click_text(&page, ".session-list-header-actions button", "全选").await;
         page.wait_for_text("已选择 2 个").await.unwrap();
         page.eval_json::<serde_json::Value>(
             "document.querySelector('.session-list-content [data-session-id]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 300, clientY: 220 }))",
@@ -319,20 +318,27 @@ async fn web_auto_naming_and_manage_mode_alignment() {
         page.wait_for_text("AI 重命名").await.unwrap();
         click_text(&page, "[role='menu'] button", "AI 重命名").await;
         page.wait_for_text("批量新标题一").await.unwrap();
-        page.wait_for_text("知道了").await.unwrap();
-        click_text(&page, "dialog[open] button", "知道了").await;
+        page.wait_for_selector(".notification[data-kind='danger']")
+            .await
+            .unwrap();
+        page.wait_for_text("已完成 1 个会话，1 个失败").await.unwrap();
+        let modal_count: u64 = page
+            .eval_json("document.querySelectorAll('dialog[open], .tier-3-dialog').length")
+            .await
+            .unwrap();
+        assert_eq!(modal_count, 0, "AI 重命名失败应使用顶部气泡，不得弹出阻断模态框");
 
         browser.step("Settings -> 常规 persists distinct 自动命名模型 override across reload");
         navigate(&page, server, "/settings/general").await;
         page.wait_for_text("自动命名模型").await.unwrap();
-        page.click(".settings-autonaming-trigger").await.unwrap();
-        page.wait_for_selector(".settings-autonaming-menu").await.unwrap();
+        page.click(".model-opt-trigger").await.unwrap();
+        page.wait_for_selector(".model-opt-menu").await.unwrap();
         let chosen_id: String = page
             .eval_json(
                 r#"(async () => {
                     const cur = await (await fetch('/api/settings/auto-naming')).json();
                     const defKey = `${cur.effectiveModel.provider}/${cur.effectiveModel.modelId}`;
-                    const opts = [...document.querySelectorAll(".settings-autonaming-menu button[role='option']")];
+                    const opts = [...document.querySelectorAll(".model-opt-menu button[role='option']")];
                     const distinct = opts.find(b => b.dataset.optionId && b.dataset.optionId !== '__follow_default__' && b.dataset.optionId !== defKey)
                         ?? opts.find(b => b.dataset.optionId && b.dataset.optionId !== '__follow_default__');
                     distinct.click();

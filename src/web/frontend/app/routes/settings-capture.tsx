@@ -1,15 +1,8 @@
 import { Check, ChevronDown, TriangleAlert } from "lucide-react";
-import {
-	type FocusEvent as ReactFocusEvent,
-	type MouseEvent as ReactMouseEvent,
-	useCallback,
-	useEffect,
-	useRef,
-	useState,
-} from "react";
+import { type FocusEvent as ReactFocusEvent, useCallback, useEffect, useRef, useState } from "react";
 import { patchSetting } from "../data/settings-resource-cache";
 import { formatCaptureHotkeyLabel as formatHotkeyLabel, keyEventToCaptureHotkeySpec } from "../settings/capture-hotkey";
-import { focusSettingsStop, SettingsLoadState, useSettingsFeedback } from "../settings/settings-frame";
+import { focusSettingsStop, SettingsLoadState, SettingsSwitch, useSettingsFeedback } from "../settings/settings-frame";
 import { SettingsSegment } from "../settings/settings-segment";
 import { useSettingsResource } from "../settings/use-settings-resource";
 import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
@@ -49,8 +42,8 @@ type CaptureSettingsPayload = {
 };
 
 const QUICK_SCOPE_ITEMS = [
-	{ id: "cursorMonitor", label: "光标所在屏" },
-	{ id: "foregroundWindow", label: "前台窗口" },
+	{ id: "cursorMonitor", label: "鼠标所在屏" },
+	{ id: "foregroundWindow", label: "当前窗口" },
 ] as const;
 
 const IMAGE_QUALITY_ITEMS = [
@@ -72,47 +65,6 @@ const FORMAT_LABELS: Record<CaptureImageFormat, string> = {
 	webp: "WebP",
 	jpeg: "JPEG",
 };
-
-function SettingsSwitch({
-	label,
-	checked,
-	disabled,
-	busy,
-	buttonRef,
-	onFocus,
-	onBlur,
-	onChange,
-}: {
-	label: string;
-	checked: boolean;
-	disabled?: boolean;
-	busy?: boolean;
-	buttonRef?: (node: HTMLButtonElement | null) => void;
-	onFocus?: (event: ReactFocusEvent<HTMLButtonElement>) => void;
-	onBlur?: (event: ReactFocusEvent<HTMLButtonElement>) => void;
-	onChange: (next: boolean, event: ReactMouseEvent<HTMLButtonElement>) => void;
-}) {
-	return (
-		<button
-			ref={buttonRef}
-			type="button"
-			role="switch"
-			aria-label={label}
-			aria-checked={checked}
-			aria-disabled={disabled || busy || undefined}
-			disabled={disabled}
-			className="settings-switch"
-			onFocus={onFocus}
-			onBlur={onBlur}
-			onClick={(event) => {
-				if (disabled || busy) return;
-				onChange(!checked, event);
-			}}
-		>
-			<span className="settings-switch-thumb" aria-hidden="true" />
-		</button>
-	);
-}
 
 export default function CaptureSettings() {
 	const captureState = useSettingsResource<CaptureSettingsPayload>("/api/settings/capture");
@@ -180,7 +132,9 @@ export default function CaptureSettings() {
 	useEffect(() => {
 		if (prevShowLossyRef.current !== showLossyOptions) {
 			prevShowLossyRef.current = showLossyOptions;
-			setLossyAnimating(true);
+			const reduced =
+				typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+			setLossyAnimating(!reduced);
 			if (!showLossyOptions) setFormatMenuOpen(false);
 		}
 	}, [showLossyOptions]);
@@ -317,15 +271,6 @@ export default function CaptureSettings() {
 				</div>
 			)}
 
-			{unelevated && (
-				<output className="settings-capture-alert settings-capture-alert--info">
-					<div className="settings-capture-alert-copy">
-						<TriangleAlert size={14} aria-hidden="true" />
-						<span>当前处于普通权限模式，无法直接捕获管理员权限窗口（如任务管理器、设备管理器）。</span>
-					</div>
-				</output>
-			)}
-
 			<section className="settings-section" aria-label="截图与热键">
 				<header>
 					<div className="settings-section-title-row">
@@ -335,12 +280,19 @@ export default function CaptureSettings() {
 				<div className="settings-flat-list">
 					<div className="settings-flat-row">
 						<div className="settings-row-copy">
-							<span>全局截图热键</span>
-							<span className="settings-description">软件启动时注册全局热键，随时呼出截图</span>
+							<span>全局截图快捷键</span>
+							{unelevated ? (
+								<span className="settings-description settings-description--warn">
+									<TriangleAlert size={14} aria-hidden="true" />
+									当前以普通权限降级运行，仅支持捕获非管理员窗口
+								</span>
+							) : (
+								<span className="settings-description">启动时生效，退出后自动释放</span>
+							)}
 						</div>
 						<SettingsSwitch
 							buttonRef={registerControl("enabled")}
-							label="全局截图热键"
+							label="全局截图快捷键"
 							checked={cap.enabled}
 							disabled={captureDisabled}
 							busy={busy || captureState.loading}
@@ -356,7 +308,7 @@ export default function CaptureSettings() {
 							<span>框选截图</span>
 							{regionConflict ? (
 								<span className="settings-description settings-description--warn">
-									<TriangleAlert size={12} aria-hidden="true" />
+									<TriangleAlert size={14} aria-hidden="true" />
 									{regionConflict}
 								</span>
 							) : null}
@@ -408,16 +360,14 @@ export default function CaptureSettings() {
 					</div>
 					<div className="settings-flat-row">
 						<div className="settings-row-copy">
-							<span>快速截屏并采集环境</span>
+							<span>快速截图并收集环境</span>
 							{quickConflict ? (
 								<span className="settings-description settings-description--warn">
-									<TriangleAlert size={12} aria-hidden="true" />
+									<TriangleAlert size={14} aria-hidden="true" />
 									{quickConflict}
 								</span>
 							) : (
-								<span className="settings-description">
-									静默截取当前屏幕并采集窗口与无障碍文本，自动粘贴到当前会话
-								</span>
+								<span className="settings-description">直接截屏并粘贴到输入框，不打断当前操作</span>
 							)}
 						</div>
 						<div className="settings-hotkey-control">
@@ -473,7 +423,6 @@ export default function CaptureSettings() {
 							label="快速截图范围"
 							value={cap.quickScope ?? "cursorMonitor"}
 							items={QUICK_SCOPE_ITEMS}
-							recessed
 							busy={busy || captureState.loading}
 							disabled={captureDisabled}
 							onChange={(val) => void patchCapture({ quickScope: val })}
@@ -537,7 +486,6 @@ export default function CaptureSettings() {
 							label="图像质量"
 							value={preset}
 							items={IMAGE_QUALITY_ITEMS}
-							recessed
 							busy={busy || captureState.loading}
 							disabled={captureDisabled}
 							onChange={(val) => {
@@ -564,7 +512,11 @@ export default function CaptureSettings() {
 								<div className="settings-row-copy">
 									<span>图片格式</span>
 								</div>
-								<div className="settings-format-dropdown" ref={formatMenuRef}>
+								<div
+									className="settings-format-dropdown"
+									ref={formatMenuRef}
+									data-open={formatMenuOpen || formatMenuPresence.mounted ? "true" : undefined}
+								>
 									<button
 										ref={registerControl("formatTrigger", (node) => {
 											formatTriggerRef.current = node;
@@ -603,7 +555,7 @@ export default function CaptureSettings() {
 										}}
 									>
 										<span>{FORMAT_LABELS[format]}</span>
-										<ChevronDown size={13} aria-hidden="true" />
+										<ChevronDown size={14} aria-hidden="true" />
 									</button>
 									{formatMenuPresence.mounted && (
 										<div
@@ -611,7 +563,7 @@ export default function CaptureSettings() {
 												formatListRef.current = node;
 												formatMenuPresence.surfaceRef(node);
 											}}
-											className="settings-format-menu"
+											className="tier-2-glass settings-format-menu"
 											data-state={formatMenuPresence.state}
 											data-kbd-active={formatMenuKbd && formatFocusedId ? "true" : undefined}
 											inert={formatMenuPresence.exiting || undefined}
@@ -682,7 +634,7 @@ export default function CaptureSettings() {
 														}}
 													>
 														<span>{FORMAT_LABELS[fmt]}</span>
-														{selected ? <Check size={13} aria-hidden="true" /> : null}
+														{selected ? <Check size={14} aria-hidden="true" /> : null}
 													</button>
 												);
 											})}
@@ -706,7 +658,6 @@ export default function CaptureSettings() {
 									label="最大边长"
 									value={String(comp?.maxEdgePx ?? 2560)}
 									items={MAX_EDGE_ITEMS}
-									recessed
 									busy={busy || captureState.loading}
 									disabled={!showLossyOptions || captureDisabled}
 									onChange={(val) => void patchCapture({ compression: { maxEdgePx: Number(val) } })}

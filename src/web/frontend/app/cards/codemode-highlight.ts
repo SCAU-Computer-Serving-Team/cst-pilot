@@ -1,5 +1,5 @@
-/** 00H 三色克制 JS 词法切分：与桌面端 / TUI 共用同一视觉色阶，同步渲染无异步闪烁。 */
-type JsTokenKind = "plain" | "comment" | "keyword" | "literal";
+/** 00H 四色克制 JS 词法切分：与桌面端 / TUI 共用同一视觉色阶，同步渲染无异步闪烁。 */
+type JsTokenKind = "plain" | "comment" | "keyword" | "literal" | "operator";
 
 type JsToken = {
 	kind: JsTokenKind;
@@ -131,6 +131,27 @@ function tokenizeJs(source: string): JsToken[] {
 			if (JS_KEYWORDS.has(word)) pushToken(out, "keyword", word, start);
 			else if (JS_LITERALS.has(word)) pushToken(out, "literal", word, start);
 			else pushToken(out, "plain", word, start);
+			continue;
+		}
+		if (ch === "|") {
+			const step = next === "|" ? 2 : 1;
+			pushToken(out, "operator", source.slice(i, i + step), i);
+			i += step;
+			continue;
+		}
+		if (ch === "&" && next === "&") {
+			pushToken(out, "operator", "&&", i);
+			i += 2;
+			continue;
+		}
+		if (ch === ";") {
+			pushToken(out, "operator", ";", i);
+			i++;
+			continue;
+		}
+		if ((ch === "-" || ch === "=") && next === ">") {
+			pushToken(out, "operator", source.slice(i, i + 2), i);
+			i += 2;
 			continue;
 		}
 		pushToken(out, "plain", ch, i);

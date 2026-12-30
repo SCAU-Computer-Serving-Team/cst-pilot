@@ -1,4 +1,4 @@
-import { Button, Checkbox } from "@heroui/react";
+import { Checkbox } from "@heroui/react";
 import { ArrowDown, ArrowLeft, ArrowUp, ChevronRight, Eye, EyeOff } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiJson } from "../data/api";
@@ -7,6 +7,7 @@ import {
 	focusSettingsStop,
 	isEditableSettingsInput,
 	SettingsLoadState,
+	SettingsSwitch,
 	useSettingsFeedback,
 } from "../settings/settings-frame";
 import { SettingsSegment } from "../settings/settings-segment";
@@ -51,10 +52,6 @@ type ProbeResult = {
 };
 
 const KNOWN_PROVIDERS: WebSearchProviderId[] = ["exa", "deepseek"];
-const ON_OFF_ITEMS = [
-	{ id: "on", label: "开启" },
-	{ id: "off", label: "关闭" },
-] as const;
 const DEEP_TYPE_ITEMS = [
 	{ id: "deep", label: "标准深度" },
 	{ id: "deep-lite", label: "轻量深度" },
@@ -361,7 +358,11 @@ export default function ToolsSettings() {
 					: "未配置";
 
 		return (
-			<div key={`subpage-${subpage}`} className="settings-subpage-enter" data-settings-subpage="true">
+			<div
+				key={`subpage-${subpage}`}
+				className="settings-subpage-enter settings-tools-subpage"
+				data-settings-subpage="true"
+			>
 				<div className="settings-subpage-head">
 					<button ref={backButtonRef} type="button" className="settings-back" onClick={closeSubpage}>
 						<ArrowLeft size={14} aria-hidden="true" />
@@ -408,12 +409,25 @@ export default function ToolsSettings() {
 								<span className="settings-custom-field-label">复用模型密钥</span>
 								<div className="settings-custom-field-control">
 									<Checkbox
+										className="settings-check-box settings-check-box--labeled"
 										isSelected={dsReuseEffective}
 										isDisabled={!dsOfficial}
 										onChange={(selected) => setDsReuseModelKey(selected)}
 									>
 										<Checkbox.Control>
-											<Checkbox.Indicator />
+											<Checkbox.Indicator>
+												<svg
+													viewBox="0 0 24 24"
+													fill="none"
+													stroke="currentColor"
+													strokeWidth="2"
+													strokeLinecap="round"
+													strokeLinejoin="round"
+													aria-hidden="true"
+												>
+													<path d="M20 6 9 17 4 12" pathLength="1" />
+												</svg>
+											</Checkbox.Indicator>
 										</Checkbox.Control>
 										<Checkbox.Content>
 											<span style={{ fontSize: "var(--font-ui)", color: "var(--text-primary)" }}>
@@ -453,9 +467,9 @@ export default function ToolsSettings() {
 										>
 											<IconSwap
 												active={showKey}
-												size={15}
-												idle={<Eye size={15} aria-hidden="true" />}
-												swapped={<EyeOff size={15} aria-hidden="true" />}
+												size={16}
+												idle={<Eye size={16} aria-hidden="true" />}
+												swapped={<EyeOff size={16} aria-hidden="true" />}
 											/>
 										</button>
 									</div>
@@ -470,7 +484,7 @@ export default function ToolsSettings() {
 									</span>
 								)}
 							</div>
-							<div className="settings-section-actions">
+							<div className="settings-section-actions settings-tools-key-actions">
 								<button
 									type="button"
 									className="settings-inline-action"
@@ -535,27 +549,18 @@ export default function ToolsSettings() {
 								</div>
 							</header>
 							<div className="settings-custom-fields">
-								<div
-									className="settings-custom-field"
-									style={{ minHeight: 52, opacity: effectiveExaHasKey ? 1 : 0.45 }}
-								>
-									<span className="settings-custom-field-label">启用深度检索</span>
-									<div className="settings-custom-field-control">
-										<Checkbox
-											isSelected={effectiveExaHasKey && exaDeepEnabled}
-											isDisabled={!effectiveExaHasKey}
-											onChange={(selected) => setExaDeepEnabled(selected)}
-										>
-											<Checkbox.Control>
-												<Checkbox.Indicator />
-											</Checkbox.Control>
-											<Checkbox.Content>
-												<span style={{ fontSize: "var(--font-ui)", color: "var(--text-primary)" }}>
-													允许调用 Exa 深度检索模式
-												</span>
-											</Checkbox.Content>
-										</Checkbox>
+								<div className="settings-flat-row">
+									<div className="settings-row-copy" style={{ opacity: effectiveExaHasKey ? 1 : 0.45 }}>
+										<span>启用深度检索</span>
+										<span className="settings-description">允许调用 Exa 深度检索模式</span>
 									</div>
+									<SettingsSwitch
+										label="启用深度检索"
+										checked={effectiveExaHasKey && exaDeepEnabled}
+										disabled={!effectiveExaHasKey}
+										busy={busy}
+										onChange={(selected) => setExaDeepEnabled(selected)}
+									/>
 								</div>
 
 								{effectiveExaHasKey && exaDeepEnabled && (
@@ -587,26 +592,28 @@ export default function ToolsSettings() {
 					)}
 
 					<div className="settings-custom-actions">
-						<Button
-							variant="secondary"
+						<button
+							type="button"
+							className="tier-1-btn-outline"
 							aria-disabled={busy || undefined}
-							onPress={() => {
+							onClick={() => {
 								if (busy) return;
 								closeSubpage();
 							}}
 						>
 							取消
-						</Button>
-						<Button
-							variant="primary"
+						</button>
+						<button
+							type="button"
+							className="tier-1-btn-primary"
 							aria-disabled={busy || undefined}
-							onPress={() => {
+							onClick={() => {
 								if (busy) return;
 								void saveSubpage();
 							}}
 						>
-							{busy ? "保存中…" : "保存变更"}
-						</Button>
+							{busy ? "保存中…" : "保存"}
+						</button>
 					</div>
 				</div>
 			</div>
@@ -626,12 +633,11 @@ export default function ToolsSettings() {
 						<div className="settings-row-copy">
 							<span>启用联网检索</span>
 						</div>
-						<SettingsSegment
+						<SettingsSwitch
 							label="启用联网检索"
-							value={data.enabled ? "on" : "off"}
-							items={ON_OFF_ITEMS}
+							checked={data.enabled}
 							busy={busy}
-							onChange={(val) => void patchImmediate({ enabled: val === "on" })}
+							onChange={(next) => void patchImmediate({ enabled: next })}
 						/>
 					</div>
 					<div className="settings-flat-row">
@@ -639,14 +645,11 @@ export default function ToolsSettings() {
 							<span>放行 TUN 代理网段</span>
 							<span className="settings-section-count">198.18.0.0/15</span>
 						</div>
-						<SettingsSegment
+						<SettingsSwitch
 							label="放行 TUN 代理网段"
-							value={allowTun ? "on" : "off"}
-							items={ON_OFF_ITEMS}
+							checked={allowTun}
 							busy={busy}
-							onChange={(val) =>
-								void patchImmediate({ ssrf: { allowRanges: val === "on" ? ["198.18.0.0/15"] : [] } })
-							}
+							onChange={(next) => void patchImmediate({ ssrf: { allowRanges: next ? ["198.18.0.0/15"] : [] } })}
 						/>
 					</div>
 				</div>
@@ -690,6 +693,7 @@ export default function ToolsSettings() {
 							>
 								<Checkbox
 									aria-label={`启用 ${title}`}
+									className="settings-check-box"
 									isSelected={enabled}
 									aria-disabled={busy || undefined}
 									onChange={(selected) => {
@@ -697,9 +701,23 @@ export default function ToolsSettings() {
 										void patchImmediate({ providers: { [pid]: { enabled: selected } } });
 									}}
 								>
-									<Checkbox.Control>
-										<Checkbox.Indicator />
-									</Checkbox.Control>
+									<Checkbox.Content>
+										<Checkbox.Control>
+											<Checkbox.Indicator>
+												<svg
+													viewBox="0 0 24 24"
+													fill="none"
+													stroke="currentColor"
+													strokeWidth="2"
+													strokeLinecap="round"
+													strokeLinejoin="round"
+													aria-hidden="true"
+												>
+													<path d="M20 6 9 17 4 12" pathLength="1" />
+												</svg>
+											</Checkbox.Indicator>
+										</Checkbox.Control>
+									</Checkbox.Content>
 								</Checkbox>
 								<div className="settings-row-copy">
 									<span className="settings-service-name" style={{ fontWeight: 500 }}>

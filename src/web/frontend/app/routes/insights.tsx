@@ -316,49 +316,23 @@ export default function InsightsRoute() {
 
 	return (
 		<main className="ci-page" aria-label="上下文洞察">
-			<div className="ci-topbar-band">
-				<header className="ci-spine ci-head-spine">
-					<div className="ci-head-top">
-						<div className="ci-head-title-wrap">
-							<SidebarHeaderToggle />
-							<h1 className="ci-title">上下文洞察</h1>
-							{activeOverview && activeTab !== "composition" && (
-								<span className="ci-head-stat">
-									<span className="ci-head-dot" aria-hidden="true" />
-									<span>{activeOverview.range.sessionCount} 个会话</span>
-								</span>
-							)}
-						</div>
-						<DateRangePicker value={dateRange} onChange={handleDateRangeChange} loading={showOverviewSkeleton} />
+			<header className="chat-header subpage-header">
+				<div className="subpage-header-left">
+					<SidebarHeaderToggle />
+				</div>
+				<div className="subpage-header-center">
+					<div className="subpage-header-title">
+						<h1 className="ci-title cjk">上下文洞察</h1>
+						{activeOverview && (
+							<span className="ci-head-stat">
+								<span aria-hidden="true">·</span>
+								<span>{activeOverview.range.sessionCount} 个会话</span>
+							</span>
+						)}
 					</div>
-					<div className="ci-tabs-bar" role="tablist" aria-label="上下文洞察专题">
-						{TABS.map((t) => (
-							<button
-								key={t.id}
-								ref={(el) => {
-									tabRefs.current[t.id] = el;
-								}}
-								type="button"
-								role="tab"
-								aria-selected={activeTab === t.id}
-								className="ci-topic-tab"
-								data-active={activeTab === t.id ? "true" : "false"}
-								onClick={() => handleSwitchTab(t.id)}
-							>
-								{t.label}
-							</button>
-						))}
-						<span
-							className="ci-tab-indicator"
-							data-instant={indicator.instant ? "true" : "false"}
-							style={{
-								transform: `translateX(${indicator.x}px) scaleX(${indicator.w})`,
-							}}
-						/>
-					</div>
-				</header>
-			</div>
-			<div className="ci-topbar-div" />
+				</div>
+				<div className="subpage-header-right" aria-hidden="true" />
+			</header>
 
 			<div
 				ref={bodyScrollRef}
@@ -367,6 +341,34 @@ export default function InsightsRoute() {
 				style={{ "--ci-enter-shift": `${enterShift}px` } as CSSProperties}
 			>
 				<div className="ci-spine">
+					<div className="ci-body-nav-row">
+						<div className="ci-tabs-bar" role="tablist" aria-label="上下文洞察专题">
+							{TABS.map((t) => (
+								<button
+									key={t.id}
+									ref={(el) => {
+										tabRefs.current[t.id] = el;
+									}}
+									type="button"
+									role="tab"
+									aria-selected={activeTab === t.id}
+									className="ci-topic-tab"
+									data-active={activeTab === t.id ? "true" : "false"}
+									onClick={() => handleSwitchTab(t.id)}
+								>
+									<span className="cjk">{t.label}</span>
+								</button>
+							))}
+							<span
+								className="ci-tab-indicator"
+								data-instant={indicator.instant ? "true" : "false"}
+								style={{
+									transform: `translateX(${indicator.x}px) scaleX(${indicator.w})`,
+								}}
+							/>
+						</div>
+						<DateRangePicker value={dateRange} onChange={handleDateRangeChange} loading={showOverviewSkeleton} />
+					</div>
 					{activeOverviewError && activeTab !== "session" && (
 						<div className="ci-danger" role="alert">
 							{activeOverviewError}

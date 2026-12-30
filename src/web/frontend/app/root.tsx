@@ -1,9 +1,11 @@
 import { useEffect } from "react";
-import { Links, Meta, Outlet, Scripts, ScrollRestoration } from "react-router";
+import { Links, Meta, Outlet, Scripts, ScrollRestoration, useLocation } from "react-router";
 import { collectDraftImages } from "./composer/draft-images";
 import { attachWebLogReporter } from "./data/web-log.ts";
+import { useWebSettings } from "./data/web-settings-store";
 import { installFocusInputShortcut } from "./shell/input-shortcuts";
 import { installSafeViewTransition } from "./shell/safe-view-transition";
+import { THEME_BOOT_SCRIPT } from "./shell/theme";
 import stylesheet from "./styles.css?url";
 
 export function meta() {
@@ -23,6 +25,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
 			<head>
 				<meta charSet="utf-8" />
 				<meta name="viewport" content="width=device-width, initial-scale=1" />
+				<script
+					// biome-ignore lint/security/noDangerouslySetInnerHtml: 首屏防闪白内联主题同步脚本，纯常量无外部输入。
+					dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }}
+				/>
 				<Meta />
 				<Links />
 			</head>
@@ -40,6 +46,8 @@ export function HydrateFallback() {
 }
 
 export default function App() {
+	const { pathname } = useLocation();
+	useWebSettings(pathname !== "/_export");
 	useEffect(() => {
 		void collectDraftImages().catch(() => {
 			/* 引用无法核实时暂停回收。 */

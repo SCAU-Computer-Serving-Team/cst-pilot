@@ -11,6 +11,27 @@ impl Render for AppShell {
         let scale_factor = window.scale_factor();
         let viewport_size = window.viewport_size();
 
+        let now = cx.background_executor().now();
+        let reduce_motion = cx.reduce_motion();
+        self.ai_rename_reveals.retain(|_, (title, started_at)| {
+            if reduce_motion {
+                return false;
+            }
+            let word_count =
+                crate::workbench::turn_segments::streaming_title_word_ranges(title).len();
+            let finish_ms =
+                crate::workbench::turn_segments::streaming_title_duration_ms(word_count);
+            let elapsed_ms = now.saturating_duration_since(*started_at).as_secs_f32() * 1000.0;
+            elapsed_ms < finish_ms
+        });
+        self.all_sessions_view.update(cx, |av, cx| {
+            av.sync_ai_rename_state(
+                &self.ai_rename_in_flight,
+                &self.ai_rename_reveals,
+                &self.ai_rename_optimistic_titles,
+                cx,
+            );
+        });
         let sidebar_sessions = self.all_sessions_view.read(cx).visible_sessions();
         let recent_sidebar = sidebar::filter_recent_sidebar_sessions(&sidebar_sessions, "");
         self.completed_unread.retain_existing(&sidebar_sessions);
@@ -49,7 +70,6 @@ impl Render for AppShell {
             || self.web_switch_confirm.is_some()
             || self.missing_key_modal.is_some()
             || self.missing_voice_pack_modal.is_some()
-            || self.title_failure_modal.is_some()
             || self.rename_modal.is_some()
             || self.update_dialog.open
             || self.update_dialog.handoff_locked
@@ -93,6 +113,12 @@ impl Render for AppShell {
         self.workbench.update(cx, |wb, cx| {
             wb.set_sidebar_collapsed(self.sidebar_collapsed);
             wb.set_route_transition_samples(route_sample.home_enter, route_sample.chat_enter);
+            wb.sync_ai_rename_state(
+                &self.ai_rename_in_flight,
+                &self.ai_rename_reveals,
+                &self.ai_rename_optimistic_titles,
+                cx,
+            );
             wb.sync_route_and_sky(wb_session_id, sky_time, window, cx);
         });
         if self.route == ShellRoute::Login {
@@ -194,7 +220,6 @@ impl Render for AppShell {
                 WorkspaceFrame {
                     shows_tui,
                     route_sample,
-                    active_chat,
                     active_view,
                     allow_body_cache,
                     sidebar: SidebarFrame {
@@ -320,7 +345,6 @@ impl Render for AppShell {
                 || self.update_dialog.open
                 || self.missing_key_modal.is_some()
                 || self.missing_voice_pack_modal.is_some()
-                || self.title_failure_modal.is_some()
                 || self.web_switch_confirm.is_some()
                 || self.command_palette.is_some()
                 || self.account_menu_open
@@ -339,7 +363,6 @@ impl Render for AppShell {
                 web_locked,
                 viewport_size,
                 active_session_id: &active_session_id,
-                active_chat,
             },
             &entity,
             window,

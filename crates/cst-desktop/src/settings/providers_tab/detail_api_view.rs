@@ -43,23 +43,23 @@ impl ProvidersTabView {
             .children((!use_oauth && is_cloudflare).then(|| {
                 div()
                     .w_full()
-                    .h(px(52.0))
+                    .h(layout::SETTINGS_ROW_SINGLE)
                     .border_b_1()
                     .border_color(if acc_focused {
-                        palette.accent_solid
+                        palette.border_focus
                     } else {
                         palette.border_subtle
                     })
                     .flex()
                     .items_center()
-                    .gap(space::LG)
+                    .gap(space::SECTION)
                     .on_prepaint(move |bounds, _, _| tr_acc.set("detail-acc-row", bounds))
                     .child(
                         apply_scale(div(), scale::UI)
                             .w(px(184.0))
                             .flex_shrink_0()
                             .text_color(if acc_focused {
-                                palette.accent_ink
+                                palette.text_primary
                             } else {
                                 palette.text_secondary
                             })
@@ -80,23 +80,23 @@ impl ProvidersTabView {
             .children((!use_oauth && is_cf_gateway).then(|| {
                 div()
                     .w_full()
-                    .h(px(52.0))
+                    .h(layout::SETTINGS_ROW_SINGLE)
                     .border_b_1()
                     .border_color(if gw_focused {
-                        palette.accent_solid
+                        palette.border_focus
                     } else {
                         palette.border_subtle
                     })
                     .flex()
                     .items_center()
-                    .gap(space::LG)
+                    .gap(space::SECTION)
                     .on_prepaint(move |bounds, _, _| tr_gw.set("detail-gw-row", bounds))
                     .child(
                         apply_scale(div(), scale::UI)
                             .w(px(184.0))
                             .flex_shrink_0()
                             .text_color(if gw_focused {
-                                palette.accent_ink
+                                palette.text_primary
                             } else {
                                 palette.text_secondary
                             })
@@ -123,7 +123,7 @@ impl ProvidersTabView {
                     .border_color(palette.border_subtle)
                     .flex()
                     .items_center()
-                    .gap(space::LG)
+                    .gap(space::SECTION)
                     .child(
                         apply_scale(div(), scale::UI)
                             .w(px(184.0))
@@ -148,7 +148,7 @@ impl ProvidersTabView {
                             .track_focus(&self.reset_url_btn_focus)
                             .mr(px(-8.0))
                             .h(height::COMPACT)
-                            .px(space::SM)
+                            .px(space::INLINE)
                             .rounded(radius::CONTROL)
                             .text_color(palette.text_secondary)
                             .flex()
@@ -167,23 +167,23 @@ impl ProvidersTabView {
             .children((!use_oauth && endpoint_mode == "single").then(|| {
                 div()
                     .w_full()
-                    .h(px(52.0))
+                    .h(layout::SETTINGS_ROW_SINGLE)
                     .border_b_1()
                     .border_color(if url_focused {
-                        palette.accent_solid
+                        palette.border_focus
                     } else {
                         palette.border_subtle
                     })
                     .flex()
                     .items_center()
-                    .gap(space::LG)
+                    .gap(space::SECTION)
                     .on_prepaint(move |bounds, _, _| tr_url.set("detail-url-row", bounds))
                     .child(
                         apply_scale(div(), scale::UI)
                             .w(px(184.0))
                             .flex_shrink_0()
                             .text_color(if url_focused {
-                                palette.accent_ink
+                                palette.text_primary
                             } else {
                                 palette.text_secondary
                             })
@@ -207,7 +207,7 @@ impl ProvidersTabView {
                             .a11y_button("providers-builtin-reset-url-btn", "恢复默认")
                             .track_focus(&self.reset_url_btn_focus)
                             .h(height::COMPACT)
-                            .px(space::SM)
+                            .px(space::INLINE)
                             .rounded(radius::CONTROL)
                             .text_color(palette.text_secondary)
                             .flex()
@@ -230,7 +230,7 @@ impl ProvidersTabView {
                             .track_focus(&self.save_url_btn_focus)
                             .mr(px(-8.0))
                             .h(height::COMPACT)
-                            .px(space::SM)
+                            .px(space::INLINE)
                             .rounded(radius::CONTROL)
                             .text_color(palette.accent_ink)
                             .flex()
@@ -265,18 +265,18 @@ impl ProvidersTabView {
                 let tr_cancel_key = self.detail_tracker.clone();
                 div()
                     .w_full()
-                    .h(px(52.0))
+                    .h(layout::SETTINGS_ROW_SINGLE)
                     .border_b_1()
                     .border_color(if self.key_error.is_some() {
                         palette.status_danger
                     } else if key_focused {
-                        palette.accent_solid
+                        palette.border_focus
                     } else {
                         palette.border_subtle
                     })
                     .flex()
                     .items_center()
-                    .gap(space::LG)
+                    .gap(space::SECTION)
                     .on_prepaint(move |bounds, _, _| tr_key.set("detail-key-row", bounds))
                     .capture_action(cx.listener(move |this, _: &MoveDown, window, cx| {
                         if has_detail_models
@@ -308,7 +308,7 @@ impl ProvidersTabView {
                             .w(px(184.0))
                             .flex_shrink_0()
                             .text_color(if key_focused {
-                                palette.accent_ink
+                                palette.text_primary
                             } else {
                                 palette.text_secondary
                             })
@@ -364,7 +364,7 @@ impl ProvidersTabView {
                             .test_support()
                             .a11y_button("providers-builtin-cancel-key-btn", "取消")
                             .h(height::COMPACT)
-                            .px(space::SM)
+                            .px(space::INLINE)
                             .rounded(radius::CONTROL)
                             .text_color(palette.text_secondary)
                             .flex()
@@ -403,7 +403,7 @@ impl ProvidersTabView {
                             )
                             .track_focus(&self.test_key_btn_focus)
                             .h(height::COMPACT)
-                            .px(space::SM)
+                            .px(space::INLINE)
                             .rounded(radius::CONTROL)
                             .text_color(palette.text_secondary)
                             .flex()
@@ -449,7 +449,7 @@ impl ProvidersTabView {
                             .track_focus(&self.save_key_btn_focus)
                             .mr(px(-8.0))
                             .h(height::COMPACT)
-                            .px(space::SM)
+                            .px(space::INLINE)
                             .rounded(radius::CONTROL)
                             .text_color(if show_key_input {
                                 palette.accent_ink
@@ -496,7 +496,7 @@ impl ProvidersTabView {
                     .id("providers-apikey-error-text")
                     .test_support()
                     .a11y_status("providers-apikey-error-text", err.clone())
-                    .mt(space::XS)
+                    .mt(space::TIGHT)
                     .text_color(palette.status_danger)
                     .child(err)
             }))

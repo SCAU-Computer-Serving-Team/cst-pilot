@@ -80,7 +80,7 @@ impl MarkdownPlugin for CjkBold {
             (
                 range,
                 HighlightStyle {
-                    font_weight: Some(FontWeight::BOLD),
+                    font_weight: Some(FontWeight::SEMIBOLD),
                     ..Default::default()
                 },
             )

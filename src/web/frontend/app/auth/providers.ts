@@ -6,7 +6,7 @@ export type LoginTab = "cstoa" | LoginMethod;
 export const loginTabs: { id: LoginTab; label: string }[] = [
 	{ id: "cstoa", label: "cstoa" },
 	{ id: "oauth", label: "OAuth" },
-	{ id: "api_key", label: "APIKEY" },
+	{ id: "api_key", label: "API Key" },
 ];
 
 export function tabProviders(providers: ProviderStatus[], tab: LoginTab): ProviderStatus[] {

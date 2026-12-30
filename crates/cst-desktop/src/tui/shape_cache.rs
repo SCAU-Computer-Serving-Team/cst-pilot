@@ -21,6 +21,7 @@ pub(super) struct RowRunKey {
     pub(super) text: SharedString,
     pub(super) foreground: Rgb,
     pub(super) modifiers: u16,
+    pub(super) font_weight_bits: u32,
     pub(super) columns: u16,
     pub(super) wide: bool,
     pub(super) monospaced: bool,
@@ -192,5 +193,38 @@ mod tests {
         assert_eq!(lru.get(&"a"), Some(&1));
         assert_eq!(lru.get(&"c"), Some(&3));
         assert_eq!(lru.get(&"d"), Some(&4));
+    }
+
+    #[test]
+    fn row_run_key_distinguishes_final_font_weight_for_same_modifiers() {
+        use super::RowRunKey;
+        use cst_tui::Rgb;
+        use gpui::{FontWeight, SharedString};
+
+        let make_key = |weight: FontWeight| RowRunKey {
+            text: SharedString::from("中"),
+            foreground: Rgb {
+                r: 255,
+                g: 255,
+                b: 255,
+            },
+            modifiers: 1,
+            font_weight_bits: weight.0.to_bits(),
+            columns: 2,
+            wide: true,
+            monospaced: false,
+            font_size_bits: 16.0_f32.to_bits(),
+        };
+
+        let medium_key = make_key(FontWeight::MEDIUM);
+        let semibold_key = make_key(FontWeight::SEMIBOLD);
+        assert_ne!(medium_key, semibold_key);
+
+        let mut lru = IntrusiveLru::with_capacity(4);
+        lru.insert(medium_key.clone(), "medium");
+        assert_eq!(lru.get(&semibold_key), None);
+        lru.insert(semibold_key.clone(), "semibold");
+        assert_eq!(lru.get(&medium_key), Some(&"medium"));
+        assert_eq!(lru.get(&semibold_key), Some(&"semibold"));
     }
 }

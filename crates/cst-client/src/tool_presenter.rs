@@ -290,6 +290,8 @@ pub enum ToolBlock {
     Text {
         id: String,
         text: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        monospace: bool,
     },
     Image {
         id: String,
@@ -1356,6 +1358,7 @@ pub fn map_tool(call: &ToolCallInput, result: &ToolResultInput) -> ToolCardView 
                 blocks.push(ToolBlock::Text {
                     id: "content".into(),
                     text: content.to_owned(),
+                    monospace: true,
                 });
             }
         } else if call.name == "get_search_content"
@@ -1367,6 +1370,7 @@ pub fn map_tool(call: &ToolCallInput, result: &ToolResultInput) -> ToolCardView 
                 blocks.push(ToolBlock::Text {
                     id: "content".into(),
                     text: content.to_owned(),
+                    monospace: true,
                 });
             }
         } else if call.name == "pwsh"
@@ -1376,6 +1380,7 @@ pub fn map_tool(call: &ToolCallInput, result: &ToolResultInput) -> ToolCardView 
                 blocks.push(ToolBlock::Text {
                     id: "content".into(),
                     text: output.to_owned(),
+                    monospace: true,
                 });
             }
         } else if !raw.is_empty()
@@ -1386,6 +1391,10 @@ pub fn map_tool(call: &ToolCallInput, result: &ToolResultInput) -> ToolCardView 
             blocks.push(ToolBlock::Text {
                 id: "content".into(),
                 text: raw.clone(),
+                monospace: matches!(
+                    call.name.as_str(),
+                    "read" | "pwsh" | "ffgrep" | "fffind" | "get_search_content"
+                ),
             });
         }
         if call.name == "get_search_content"
@@ -1493,6 +1502,7 @@ pub fn map_tool(call: &ToolCallInput, result: &ToolResultInput) -> ToolCardView 
             blocks.push(ToolBlock::Text {
                 id: "content".into(),
                 text: raw.clone(),
+                monospace: false,
             });
         }
         if let Some(d) = detail {
@@ -1526,6 +1536,7 @@ pub fn map_tool(call: &ToolCallInput, result: &ToolResultInput) -> ToolCardView 
             } else {
                 raw.clone()
             },
+            monospace: false,
         });
     }
 
@@ -1572,6 +1583,7 @@ fn append_group(
             blocks.push(ToolBlock::Text {
                 id: format!("{id}-message"),
                 text: s.to_owned(),
+                monospace: false,
             });
             continue;
         }
@@ -1618,6 +1630,7 @@ fn append_group(
                     blocks.push(ToolBlock::Text {
                         id: format!("{id}-{key}-{idx}"),
                         text,
+                        monospace: false,
                     });
                 }
                 continue;
@@ -1651,6 +1664,7 @@ fn append_group(
                     blocks.push(ToolBlock::Text {
                         id: format!("{id}-{key}-{idx}"),
                         text: words(Some(item)),
+                        monospace: false,
                     });
                     continue;
                 };
@@ -3557,6 +3571,7 @@ mod tests {
             vec![ToolBlock::Text {
                 id: "fallback".into(),
                 text: "结果为空".into(),
+                monospace: false,
             }]
         );
         let view = map_tool(
@@ -3575,15 +3590,17 @@ mod tests {
             },
         );
         assert_eq!(view.status, CardStatus::Success);
-        let text_blocks: Vec<&str> = view
+        let text_blocks: Vec<(&str, bool)> = view
             .blocks
             .iter()
             .filter_map(|b| match b {
-                ToolBlock::Text { text, .. } => Some(text.as_str()),
+                ToolBlock::Text {
+                    text, monospace, ..
+                } => Some((text.as_str(), *monospace)),
                 _ => None,
             })
             .collect();
-        assert_eq!(text_blocks, vec![r#"{"ip":"192.168.1.10"}"#]);
+        assert_eq!(text_blocks, vec![(r#"{"ip":"192.168.1.10"}"#, true)]);
         let serialized = serde_json::to_string(&view.blocks).unwrap();
         assert!(serialized.contains("加载模块"), "blocks={serialized}");
         assert!(

@@ -20,7 +20,7 @@ impl ProvidersTabView {
         if catalog_models.is_empty() {
             model_rows = model_rows.child(
                 apply_scale(div(), scale::UI)
-                    .py(space::LG)
+                    .py(space::SECTION)
                     .text_color(palette.text_muted)
                     .child("暂无匹配的可用模型"),
             );
@@ -83,7 +83,7 @@ impl ProvidersTabView {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(space::MD)
+                        .gap(space::COMPONENT)
                         .active(move |s| {
                             if is_configured {
                                 s.border_color(palette.accent_hover)
@@ -111,7 +111,7 @@ impl ProvidersTabView {
                                 .min_w_0()
                                 .flex()
                                 .items_center()
-                                .gap(space::MD)
+                                .gap(space::COMPONENT)
                                 .child(
                                     div()
                                         .id(chk_id.clone())
@@ -149,10 +149,10 @@ impl ProvidersTabView {
                                         .flex_1()
                                         .min_w_0()
                                         .flex()
-                                        .items_center()
-                                        .gap(space::MD)
+                                        .items_end()
+                                        .gap(space::COMPONENT)
                                         .child(
-                                            apply_scale(div(), scale::BODY)
+                                            apply_scale(div(), scale::BODY_MEDIUM)
                                                 .truncate()
                                                 .text_color(if is_enabled {
                                                     palette.text_primary
@@ -162,8 +162,8 @@ impl ProvidersTabView {
                                                 .child(SharedString::from(display_name)),
                                         )
                                         .child(
-                                            apply_scale(div(), scale::CAPTION)
-                                                .pt(px(2.0))
+                                            apply_scale(div(), scale::UI)
+                                                .pb(px(1.0))
                                                 .truncate()
                                                 .text_color(palette.text_muted)
                                                 .child(SharedString::from(m.id.clone())),
@@ -171,10 +171,10 @@ impl ProvidersTabView {
                                 ),
                         )
                         .child(
-                            apply_scale(div(), scale::CAPTION)
+                            apply_scale(div(), scale::UI)
                                 .flex_shrink_0()
                                 .text_color(palette.text_muted)
-                                .child(SharedString::from(ctx_spec)),
+                                .child(cjk_inline_label(ctx_spec)),
                         ),
                 );
             }
@@ -182,10 +182,37 @@ impl ProvidersTabView {
 
         model_rows
     }
+    pub(super) fn trigger_detail_refresh_models(
+        &mut self,
+        refresh_failed_state: Entity<bool>,
+        cx: &mut Context<Self>,
+    ) {
+        let client = self.client.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = client.refresh_models_catalog().await;
+            let _ = client.refresh_models(None).await;
+            let _ = weak.update(cx, |_, cx| {
+                match res {
+                    Ok(_) => {
+                        refresh_failed_state.update(cx, |failed, _| *failed = false);
+                        cx.emit(ProvidersTabEvent::Notice("模型目录已更新。".into()));
+                    }
+                    Err(err) => {
+                        refresh_failed_state.update(cx, |failed, _| *failed = true);
+                        cx.emit(ProvidersTabEvent::ErrorMessage(err.to_string()));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn render_detail_models(
         &self,
         frame: DetailModelsFrame<'_>,
         model_rows: gpui::Div,
+        refresh_failed_state: Entity<bool>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -199,33 +226,37 @@ impl ProvidersTabView {
             ..
         } = frame;
         let has_detail_models = !catalog_models.is_empty();
+        let refresh_failed = *refresh_failed_state.read(cx);
+        let refresh_failed_for_click = refresh_failed_state.clone();
         let tr_hdr_search = self.detail_tracker.clone();
         let tr_hdr_refresh = self.detail_tracker.clone();
+        let tr_hdr_add = self.detail_tracker.clone();
         div()
-            .mt(px(40.0))
+            .mt(layout::SETTINGS_GROUP_GAP)
             .w_full()
             .flex()
             .flex_col()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .child(
                 div()
                     .w_full()
+                    .h(px(28.0))
                     .flex()
                     .items_center()
                     .justify_between()
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .gap(space::SM)
+                            .items_end()
+                            .gap(space::INLINE)
                             .child(
                                 apply_scale(div(), scale::BODY_SEMIBOLD)
                                     .text_color(palette.text_primary)
                                     .child("可用模型"),
                             )
                             .child(
-                                apply_scale(div(), scale::CAPTION)
-                                    .pt(px(2.0))
+                                apply_scale(div(), scale::UI)
+                                    .pb(px(1.0))
                                     .text_color(palette.text_muted)
                                     .child(SharedString::from(format!(
                                         "{enabled_in_provider} / {total_models_count}"
@@ -237,7 +268,7 @@ impl ProvidersTabView {
                             .mr(px(-4.0))
                             .flex()
                             .items_center()
-                            .gap(space::XS)
+                            .gap(space::TIGHT)
                             .child(
                                 div()
                                     .id("providers-hdr-search-btn")
@@ -302,18 +333,99 @@ impl ProvidersTabView {
                                         }
                                     })
                                     .active(|s| s.bg(palette.bg_active_press))
-                                    .on_click(cx.listener(|this, ev: &gpui::ClickEvent, w, cx| {
-                                        let from_kbd = matches!(ev, gpui::ClickEvent::Keyboard(_));
-                                        this.detail_kbd_active = from_kbd;
-                                        this.detail_last_pointer =
-                                            from_kbd.then(|| w.mouse_position());
-                                        this.trigger_refresh_models(cx);
-                                    }))
+                                    .on_click(cx.listener(
+                                        move |this, ev: &gpui::ClickEvent, w, cx| {
+                                            let from_kbd =
+                                                matches!(ev, gpui::ClickEvent::Keyboard(_));
+                                            this.detail_kbd_active = from_kbd;
+                                            this.detail_last_pointer =
+                                                from_kbd.then(|| w.mouse_position());
+                                            this.trigger_detail_refresh_models(
+                                                refresh_failed_for_click.clone(),
+                                                cx,
+                                            );
+                                        },
+                                    ))
                                     .on_prepaint(move |bounds, _, _| {
                                         tr_hdr_refresh.set("detail-hdr-refresh", bounds)
                                     })
                                     .child(
-                                        Icon::new(IconName::RefreshCw)
+                                        Icon::new(IconName::RefreshCw).size(px(14.0)).text_color(
+                                            if refresh_failed {
+                                                palette.status_danger
+                                            } else {
+                                                palette.text_secondary
+                                            },
+                                        ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("providers-hdr-add-model-btn")
+                                    .test_support()
+                                    .a11y_button("providers-hdr-add-model-btn", "添加模型")
+                                    .track_focus(&self.hdr_add_model_btn_focus)
+                                    .w(height::COMPACT)
+                                    .h(height::COMPACT)
+                                    .rounded(radius::CONTROL)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .hover(move |s| {
+                                        if detail_kbd {
+                                            s
+                                        } else {
+                                            s.bg(palette.bg_item_hover)
+                                        }
+                                    })
+                                    .active(|s| s.bg(palette.bg_active_press))
+                                    .on_key_down(cx.listener(
+                                        move |this, ev: &KeyDownEvent, w, cx| {
+                                            if ev.keystroke.modifiers != gpui::Modifiers::default()
+                                            {
+                                                return;
+                                            }
+                                            match ev.keystroke.key.as_str() {
+                                                "left" => {
+                                                    this.detail_selected_target =
+                                                        Some(DetailTarget::ModelRefreshBtn);
+                                                    this.detail_kbd_active = true;
+                                                    this.detail_last_pointer =
+                                                        Some(w.mouse_position());
+                                                    this.detail_list_focus.focus(w, cx);
+                                                    cx.stop_propagation();
+                                                    cx.notify();
+                                                }
+                                                "down" if has_detail_models => {
+                                                    this.detail_selected_idx = first_model_stop_idx;
+                                                    this.detail_selected_target = None;
+                                                    this.detail_kbd_active = true;
+                                                    this.detail_last_pointer =
+                                                        Some(w.mouse_position());
+                                                    this.detail_list_focus.focus(w, cx);
+                                                    scroll_dynamic_target_into_view(
+                                                        &this.body_scroll,
+                                                        &this.detail_tracker,
+                                                        "detail-row-0",
+                                                        16.0,
+                                                        w,
+                                                    );
+                                                    cx.stop_propagation();
+                                                    cx.notify();
+                                                }
+                                                _ => {}
+                                            }
+                                        },
+                                    ))
+                                    .on_click(cx.listener(|this, ev: &gpui::ClickEvent, w, cx| {
+                                        let from_kbd = matches!(ev, gpui::ClickEvent::Keyboard(_));
+                                        this.open_new_custom_provider_with_mode(from_kbd, w, cx);
+                                    }))
+                                    .on_prepaint(move |bounds, _, _| {
+                                        tr_hdr_add.set("detail-hdr-add", bounds)
+                                    })
+                                    .child(
+                                        Icon::new(IconName::Plus)
                                             .size(px(14.0))
                                             .text_color(palette.text_secondary),
                                     ),
@@ -334,13 +446,13 @@ impl ProvidersTabView {
                     .h(px(40.0))
                     .border_b_1()
                     .border_color(if search_focused {
-                        palette.accent_solid
+                        palette.border_focus
                     } else {
                         palette.border_subtle
                     })
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .on_prepaint(move |bounds, _, _| {
                         tr_detail_search.set("detail-search-row", bounds)
                     })
@@ -389,7 +501,7 @@ impl ProvidersTabView {
                         ),
                     )
                     .child(
-                        apply_scale(div(), scale::CAPTION)
+                        apply_scale(div(), scale::UI)
                             .text_color(palette.text_muted)
                             .child(SharedString::from(format!(
                                 "{} / {total_models_count}",
@@ -399,8 +511,8 @@ impl ProvidersTabView {
                     .child(
                         div()
                             .id("providers-builtin-search-close")
-                            .w(px(20.0))
-                            .h(px(20.0))
+                            .w(height::INLINE)
+                            .h(height::INLINE)
                             .rounded(radius::CONTROL)
                             .flex()
                             .items_center()
@@ -414,7 +526,7 @@ impl ProvidersTabView {
                             }))
                             .child(
                                 Icon::new(IconName::X)
-                                    .size(px(13.0))
+                                    .size(icon::SM)
                                     .text_color(palette.text_muted),
                             ),
                     )

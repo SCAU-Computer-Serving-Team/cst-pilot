@@ -5,11 +5,11 @@ use cst_client::{
     ClientSnapshot, ComposerDraft, OutboxItem, OutboxItemState, SessionViewSnapshot, ThemeModeDto,
 };
 use cst_tui::{
-    ALL_THINKING_LEVELS, BRANDING_FREEZE_AT_SECS, BrandingHeaderInput, FontCommandArg,
-    ParsedSlashCommand, ResolvedTuiTheme, Rgb, StatusBarData, TUI_SLASH_CATALOG, TuiAction,
-    TuiEditor, TuiEngine, TuiKey, TuiPalette, TuiPopup, TuiRenderContext, TuiScrollMode,
-    TuiSecretBuffer, filter_slash_commands, parse_slash_command, render_branding_header,
-    render_markdown_lines, render_status_bar,
+    ALL_THINKING_LEVELS, BRANDING_FREEZE_AT_SECS, BrandingBannerPalette, BrandingHeaderInput,
+    CellModifier, FontCommandArg, ParsedSlashCommand, ResolvedTuiTheme, Rgb, StatusBarData,
+    TUI_SLASH_CATALOG, TuiAction, TuiEditor, TuiEngine, TuiKey, TuiPalette, TuiPopup,
+    TuiRenderContext, TuiScrollMode, TuiSecretBuffer, filter_slash_commands, parse_slash_command,
+    render_branding_header, render_markdown_lines, render_status_bar, render_status_bar_with_meta,
 };
 use serde_json::json;
 use unicode_width::UnicodeWidthStr;
@@ -56,9 +56,14 @@ fn branding_header_adapts_across_three_width_tiers_and_both_themes() {
             .map(|l| l.to_string())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(wide_text.contains("Welcome"));
-        assert!(wide_text.contains("Commands"));
-        assert!(wide_text.contains("用心服务，真诚为您"));
+        assert!(wide_text.contains("快捷引导"));
+        assert!(wide_text.contains("常用引导"));
+        assert!(wide_text.contains("本地系统诊断与排障终端"));
+        assert!(wide_text.contains("/help"));
+        assert!(wide_text.contains("Ctrl+P"));
+        assert!(wide_text.contains("/tree"));
+        assert!(wide_text.contains("/context"));
+        assert!(!wide_text.contains("用心服务"));
         for l in &wide {
             assert!(
                 l.to_string().width() <= 120,
@@ -1210,7 +1215,7 @@ fn compaction_running_and_summary_render_as_tool_fold_with_braille_spinner() {
         "active compacting renders live tool fold:\n{screen}"
     );
     assert!(
-        !screen.contains('\u{EA77}') && screen.contains("compacting"),
+        !screen.contains('\u{EA77}') && screen.contains("压缩中"),
         "status bar compacting must use Braille loading dots instead of static cod-sync:\n{screen}"
     );
 
@@ -1719,7 +1724,7 @@ fn branding_sweep_matches_original_header_timing_and_thinking_colors() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        !early_text.contains("用心服务，真诚为您"),
+        !early_text.contains("本地系统诊断与排障终端"),
         "at 1.5s sweep should still be in progress, tagline must not fade in prematurely"
     );
 
@@ -2840,4 +2845,1576 @@ fn tui_terminal_editing_shortcuts_cover_editor_popups_tree_and_secret_input() {
     assert_eq!(panel.active_text_input(), Some("keep error "));
     panel.handle_key(TuiKey::CtrlU);
     assert_eq!(panel.active_text_input(), Some(""));
+}
+
+#[test]
+fn t01_markdown_h1_to_h3_reserve_three_height_units_and_keep_scroll_contiguous() {
+    let md = "# 一级诊断标题\n\n## 二级存储分析\n\n### 三级建议项\n\n#### 四级小节\n\n###### 六级注脚\n\n普通正文段落。";
+    let session = SessionViewSnapshot::from_http_payload(
+        json!({
+            "id": "s-t01",
+            "entries": [
+                {
+                    "id": "u-1",
+                    "type": "message",
+                    "message": { "role": "user", "content": [{ "type": "text", "text": "检查系统" }] }
+                },
+                {
+                    "id": "a-1",
+                    "type": "message",
+                    "message": { "role": "assistant", "content": [{ "type": "text", "text": md }] }
+                }
+            ]
+        }),
+        1,
+    )
+    .expect("session payload");
+
+    let empty_runbooks = BTreeMap::new();
+    let empty_folds = std::collections::BTreeSet::new();
+    let conv = cst_tui::build_conversation_lines(&cst_tui::ConversationBuildInput {
+        width: 96,
+        palette: TuiPalette::dark(),
+        branding: cst_tui::BrandingHeaderInput {
+            version: "0.0.0",
+            model_label: "k3-256k",
+            thinking_label: "high",
+            cwd: ".",
+            elapsed_secs: None,
+        },
+        session: Some(&session),
+        outbox_items: &[],
+        pending_echo: None,
+        exported_runbooks: &empty_runbooks,
+        active_copied_key: None,
+        expanded_folds: &empty_folds,
+        collapsed_active_folds: &empty_folds,
+        local_notices: &[],
+        secret_buffer: None,
+        secret_focused: false,
+        spinner_frame: 0,
+    });
+
+    for level in [1u8, 2, 3] {
+        let row = conv
+            .lines
+            .iter()
+            .find(|l| l.heading_level == Some(level))
+            .unwrap_or_else(|| panic!("expected heading level {level}"));
+        assert_eq!(
+            row.height_units, 3,
+            "H{level} must reserve 3 half-row units (36px at 16px base) to prevent clipping"
+        );
+    }
+    for level in [4u8, 6] {
+        let row = conv
+            .lines
+            .iter()
+            .find(|l| l.heading_level == Some(level))
+            .unwrap_or_else(|| panic!("expected heading level {level}"));
+        assert_eq!(
+            row.height_units, 2,
+            "H{level} keeps standard 2 half-row units"
+        );
+    }
+
+    // Verify engine `conv_visible_rows()` keeps height_units and vertical contiguity synced.
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    let ctx = make_render_ctx(
+        &snap,
+        Some(&session),
+        Some("s-t01"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
+    let mut engine = TuiEngine::new(96, 28);
+    engine.resize_and_render(96, 28, &ctx);
+    let vis = engine.conv_visible_rows();
+    for pair in vis.windows(2) {
+        let expected_next = pair[0].y_units_rel + f32::from(pair[0].height_units);
+        assert!(
+            (pair[1].y_units_rel - expected_next).abs() < 0.01,
+            "H1-H3 scaled rows must remain strictly contiguous with neighbors"
+        );
+    }
+    assert!(
+        vis.iter()
+            .any(|r| r.meta.heading_level == Some(1) && r.height_units == 3),
+        "visible H1 row must propagate height_units=3"
+    );
+}
+
+#[test]
+fn t02_t03_steering_label_and_queue_header_hints_match_ojg3k_contract() {
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+
+    // 1. T-02: Steering item renders `[steering]` in `#FFED8A` (dark) / `#8C5A00` (light).
+    let mut steer_session = SessionViewSnapshot::from_http_payload(
+        json!({
+            "id": "s-steer",
+            "entries": [{
+                "id": "u-1",
+                "type": "message",
+                "message": { "role": "user", "content": [{ "type": "text", "text": "清理磁盘" }] }
+            }]
+        }),
+        1,
+    )
+    .expect("steer session");
+    steer_session.queue = Some(json!({
+        "version": 1,
+        "items": [{
+            "id": "q-steer",
+            "text": "先停下清理，只核对蓝屏 Minidump 路径",
+            "delivery": "steer",
+            "status": "pending"
+        }]
+    }));
+
+    for mode in [ResolvedTuiTheme::Dark, ResolvedTuiTheme::Light] {
+        let palette = TuiPalette::for_mode(mode);
+        let ctx = make_render_ctx(
+            &snap,
+            Some(&steer_session),
+            Some("s-steer"),
+            &draft,
+            &[],
+            mode,
+        );
+        let mut engine = TuiEngine::new(108, 28);
+        engine.resize_and_render(108, 28, &ctx);
+        let screen = buffer_to_text(&engine);
+        assert!(
+            screen.contains("[steering]"),
+            "steering row must render [steering] in {mode:?}:\n{screen}"
+        );
+        assert!(
+            !screen.contains("↪ [打断中]"),
+            "legacy blue steering tag must be removed:\n{screen}"
+        );
+
+        let buf = engine.buffer();
+        let mut found_tag_fg = None;
+        for y in 0..buf.area.height {
+            let row_str: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+            if let Some(byte_idx) = row_str.find("[steering]") {
+                let col = row_str[..byte_idx].width() as u16;
+                found_tag_fg = Some(buf[(col, y)].fg);
+                break;
+            }
+        }
+        assert_eq!(
+            found_tag_fg,
+            Some(palette.steering_tag_fg.to_ratatui()),
+            "[steering] tag color must match palette.steering_tag_fg in {mode:?}"
+        );
+    }
+
+    // 2. T-03: Queue header hints for unselected vs selected queue items.
+    let mut queue_session = SessionViewSnapshot::from_http_payload(
+        json!({
+            "id": "s-queue",
+            "entries": [{
+                "id": "u-1",
+                "type": "message",
+                "message": { "role": "user", "content": [{ "type": "text", "text": "排查蓝屏" }] }
+            }]
+        }),
+        1,
+    )
+    .expect("queue session");
+    queue_session.queue = Some(json!({
+        "version": 2,
+        "items": [
+            { "id": "q-1", "text": "查最近 7 天系统事件日志里的蓝屏记录", "delivery": "queue", "status": "pending" },
+            { "id": "q-2", "text": "整理清理命令清单并标注管理员权限项", "delivery": "queue", "status": "pending" }
+        ]
+    }));
+    let mut snap_with_q = ClientSnapshot::default();
+    Arc::make_mut(&mut snap_with_q.loaded_sessions)
+        .insert("s-queue".to_owned(), Arc::new(queue_session.clone()));
+    let ctx = make_render_ctx(
+        &snap_with_q,
+        Some(&queue_session),
+        Some("s-queue"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
+    let mut engine = TuiEngine::new(108, 28);
+    engine.resize_and_render(108, 28, &ctx);
+    let unselected_screen = buffer_to_text(&engine);
+    assert!(
+        unselected_screen.contains("Ctrl+↑ 选中排队项"),
+        "unselected queue header must render `Ctrl+↑ 选中排队项`:\n{unselected_screen}"
+    );
+    assert!(
+        !unselected_screen.contains("消息队列 · "),
+        "unselected queue header must drop redundant `消息队列 · ` prefix:\n{unselected_screen}"
+    );
+
+    // Select a queue item via Ctrl+Up -> header hint switches to `Alt+Q 覆盖编辑 · Alt+↑↓ 排序 · Ctrl+Enter 发送`.
+    engine.handle_key(
+        TuiKey::CtrlUp,
+        &snap_with_q,
+        Some(&queue_session),
+        Some("s-queue"),
+        false,
+        16,
+    );
+    engine.resize_and_render(108, 28, &ctx);
+    let selected_screen = buffer_to_text(&engine);
+    assert!(
+        selected_screen.contains("Alt+Q 覆盖编辑 · Alt+↑↓ 排序 · Ctrl+Enter 发送"),
+        "selected queue header must match ddRPU copy:\n{selected_screen}"
+    );
+    assert!(
+        !selected_screen.contains("Alt+Q 取回"),
+        "legacy `Alt+Q 取回` copy must be replaced:\n{selected_screen}"
+    );
+}
+
+#[test]
+fn t04_composer_inlines_skill_badge_image_path_and_body_with_aligned_caret_and_ime() {
+    let snap = ClientSnapshot::default();
+    let pool = cst_client::ImageBudgetPool::with_budget(4 * 1024 * 1024);
+    // Minimal valid 1x1 RGBA PNG header + IHDR + IDAT + IEND so ImageBudgetPool admits it.
+    const ONE_BY_ONE_PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let handle = pool
+        .admit_image(
+            ONE_BY_ONE_PNG.to_vec(),
+            Some(r"C:\Users\Tim\bsod.png".to_owned()),
+        )
+        .expect("admit draft image");
+
+    let mut draft = ComposerDraft::default();
+    draft.images.push(handle);
+
+    let mut engine = TuiEngine::new(100, 28);
+    engine
+        .editor
+        .set_skill_token(Some(cst_client::InlineToken::Command {
+            raw: "/skill:disk".to_owned(),
+            name: "/skill:disk".to_owned(),
+        }));
+    engine
+        .editor
+        .set_text_and_cursor_char("核对夹".to_owned(), 2);
+    engine.editor.mark_utf16(None, "wenjian", Some(7..7));
+
+    let ctx = make_render_ctx(&snap, None, None, &draft, &[], ResolvedTuiTheme::Dark);
+    engine.resize_and_render(100, 28, &ctx);
+
+    // Must occupy 1 inline content row (editor_rect.height == 2), NOT 3 separate rows.
+    assert_eq!(engine.editor_inner_rect().height, 1);
+    assert_eq!(engine.editor_rect().height, 2);
+
+    let inner = engine.editor_inner_rect();
+    let buf = engine.buffer();
+    let mut row_text = String::new();
+    let mut x = inner.x;
+    while x < inner.right() {
+        let sym = buf[(x, inner.y)].symbol();
+        row_text.push_str(sym);
+        x = x.saturating_add(sym.width().max(1) as u16);
+    }
+    let trimmed = row_text.trim_end();
+    assert_eq!(
+        trimmed, r"[/skill:disk] C:\Users\Tim\bsod.png 核对wenjian夹",
+        "skill badge, image path, body text, and IME preedit must share one inline flow"
+    );
+
+    // Verify per-token colors on the inline row.
+    let dark = TuiPalette::dark();
+    assert_eq!(buf[(inner.x, inner.y)].fg, dark.accent_ink.to_ratatui());
+    let img_col = inner.x + "[/skill:disk] ".width() as u16;
+    assert_eq!(buf[(img_col, inner.y)].fg, dark.text_secondary.to_ratatui());
+    let body_col = img_col + r"C:\Users\Tim\bsod.png ".width() as u16;
+    assert_eq!(buf[(body_col, inner.y)].fg, dark.text_primary.to_ratatui());
+
+    // Caret must sit directly on `夹` (after prefix + `核对` + `wenjian`).
+    let expected_caret_col = body_col + "核对wenjian".width() as u16;
+    assert_eq!(engine.cursor_position().y, inner.y);
+    assert_eq!(engine.cursor_position().x, expected_caret_col);
+    assert_eq!(buf[(expected_caret_col, inner.y)].symbol(), "夹");
+
+    // IME position & hit-test roundtrip must align with the inline prefix offset.
+    let ime_pos = engine.ime_position(2).expect("ime position at offset 2");
+    assert_eq!(ime_pos.y, inner.y);
+    assert_eq!(ime_pos.x, body_col + "核对".width() as u16);
+    assert_eq!(engine.ime_index_at_cell(body_col, inner.y), Some(0));
+
+    // Clicking on `夹` places caret right before `夹`; clicking inside `[/skill:disk]` snaps to byte 0.
+    engine.editor.cancel_preedit();
+    engine.resize_and_render(100, 28, &ctx);
+    let jia_col = body_col + "核对".width() as u16;
+    engine.mouse_down(jia_col, inner.y);
+    assert_eq!(engine.editor.cursor_char_offset(), 2);
+    engine.mouse_down(inner.x + 2, inner.y);
+    assert_eq!(engine.editor.cursor_char_offset(), 0);
+
+    // Narrow viewport wraps inline prefix + body text naturally and keeps Up/Down working.
+    engine.resize_and_render(36, 28, &ctx);
+    assert!(
+        engine.editor_inner_rect().height >= 2,
+        "narrow viewport must naturally wrap inline prefix + body text"
+    );
+}
+
+#[test]
+fn t05_context_command_renders_8_color_bar_reclaim_suffix_and_fjvl8_rounded_card() {
+    // 13 assistant messages + 1 compaction at step 14 reclaiming 148k tokens.
+    let mut entries = Vec::new();
+    for i in 1..=13 {
+        entries.push(json!({
+            "id": format!("a-{i}"),
+            "type": "message",
+            "message": {
+                "role": "assistant",
+                "stopReason": "stop",
+                "content": [{ "type": "text", "text": format!("步骤 {i}") }]
+            }
+        }));
+    }
+    entries.push(json!({
+        "id": "c-14",
+        "type": "compaction",
+        "summary": "已整理早期记录",
+        "tokensBefore": 150_000,
+        "tokensAfter": 2_000
+    }));
+
+    let mut session = SessionViewSnapshot::from_http_payload(
+        json!({ "id": "s-ctx-fjvl8", "entries": entries }),
+        1,
+    )
+    .expect("ctx session");
+    session.context_usage = Some(json!({
+        "tokens": 68_400,
+        "contextWindow": 256_000,
+        "percent": 26.7,
+        "source": "exact",
+        "reserveCompactTokens": 16_384,
+        "reserveOutputTokens": 32_768,
+        "breakdown": {
+            "toolResults": 22_000,
+            "toolCalls": 8_000,
+            "messages": 14_000,
+            "thinking": 5_000,
+            "system": 4_000,
+            "toolDefinitions": 6_000,
+            "skills": 4_500,
+            "hooks": 2_500,
+            "compactionSummary": 2_400,
+            "branchSummary": 0,
+            "streamingDelta": 0
+        }
+    }));
+    session.usage = Some(json!({
+        "sessionTotals": {
+            "totalTokens": 1_710_000,
+            "cacheHitRate": 0.927,
+            "avgOutputTokPerSec": 191.0,
+            "apiCost": { "cny": 1.72, "usd": 0.0 },
+            "cstoaUsed": true,
+            "cstoaPoints": 680,
+            "compactionCount": 1
+        }
+    }));
+
+    let mut snap = ClientSnapshot::default();
+    Arc::make_mut(&mut snap.loaded_sessions)
+        .insert("s-ctx-fjvl8".to_owned(), Arc::new(session.clone()));
+    let draft = ComposerDraft::default();
+
+    for mode in [ResolvedTuiTheme::Dark, ResolvedTuiTheme::Light] {
+        let palette = TuiPalette::for_mode(mode);
+        let mut engine = TuiEngine::new(136, 30);
+        let ctx = make_render_ctx(
+            &snap,
+            Some(&session),
+            Some("s-ctx-fjvl8"),
+            &draft,
+            &[],
+            mode,
+        );
+        engine.resize_and_render(136, 30, &ctx);
+
+        engine
+            .editor
+            .set_text_and_cursor_char("/context".to_owned(), 8);
+        engine.handle_key(
+            TuiKey::Enter,
+            &snap,
+            Some(&session),
+            Some("s-ctx-fjvl8"),
+            false,
+            16,
+        );
+        engine.resize_and_render(136, 30, &ctx);
+
+        let vis = engine.conv_visible_rows();
+        let card_rows: Vec<_> = vis
+            .iter()
+            .filter(|r| {
+                r.meta
+                    .card_border
+                    .is_some_and(|cb| cb.corner_radius_px == 8)
+            })
+            .collect();
+        assert_eq!(
+            card_rows.len(),
+            2,
+            "/context must render strictly 2 rounded FJvL8 card rows in {mode:?}"
+        );
+
+        let r0 = card_rows[0];
+        let r1 = card_rows[1];
+        assert!(r0.meta.compact_text && r1.meta.compact_text);
+        assert_eq!(r0.height_units, 3);
+        assert_eq!(r1.height_units, 3);
+
+        let cb0 = r0.meta.card_border.unwrap();
+        let cb1 = r1.meta.card_border.unwrap();
+        assert_eq!(cb0.fill, Some(palette.bg_shell));
+        assert_eq!(cb0.color, palette.border_strong);
+        assert!(cb0.top && !cb0.bottom);
+        assert!(!cb1.top && cb1.bottom);
+
+        // Verify all 8 semantic colors are present in `ContextBarMeta`.
+        let bar = r0
+            .meta
+            .context_bar
+            .expect("Row 0 must carry 8-segment ContextBarMeta");
+        assert_eq!(bar.count, 8, "all 8 context segments must be populated");
+        let expected_colors = palette.context_segment_colors();
+        for (i, expected_rgb) in expected_colors.iter().enumerate() {
+            assert_eq!(
+                bar.segments[i].color, *expected_rgb,
+                "segment {i} color mismatch in {mode:?}"
+            );
+            assert!(
+                bar.segments[i].weight > 0,
+                "segment {i} must have positive weight"
+            );
+        }
+
+        // Verify Row 0 text hierarchy (`当前上下文 ` secondary, stats primary) & Row 1 (`text_secondary` + reclaim suffix).
+        let read_row_text = |row_buf: &cst_tui::CellBuffer| -> String {
+            let mut s = String::new();
+            let mut x = 0u16;
+            while x < row_buf.area.width {
+                let sym = row_buf[(x, 0)].symbol();
+                if !sym.is_empty() {
+                    s.push_str(sym);
+                    x = x.saturating_add(sym.width().max(1) as u16);
+                } else {
+                    x = x.saturating_add(1);
+                }
+            }
+            s
+        };
+        let row0_str = read_row_text(&r0.buffer);
+        let row1_str = read_row_text(&r1.buffer);
+        assert!(row0_str.contains("当前上下文 "), "row0={row0_str}");
+        assert!(
+            row0_str.contains("68.4k / 256.0k (26.7%)"),
+            "row0={row0_str}"
+        );
+        assert!(
+            row1_str.contains("压缩 1 次（-148k @步14）"),
+            "Row 1 must include compaction reclaim suffix in {mode:?}: {row1_str}"
+        );
+
+        let prefix_col = row0_str[..row0_str.find("当前上下文").unwrap()].width() as u16;
+        assert_eq!(
+            r0.buffer[(prefix_col, 0)].fg,
+            palette.text_secondary.to_ratatui(),
+            "Row 0 `当前上下文` label must use text_secondary"
+        );
+        let stats_col = row0_str[..row0_str.find("68.4k").unwrap()].width() as u16;
+        assert_eq!(
+            r0.buffer[(stats_col, 0)].fg,
+            palette.text_primary.to_ratatui(),
+            "Row 0 capacity figures must use text_primary"
+        );
+        let line2_col = row1_str[..row1_str.find("会话累计").unwrap()].width() as u16;
+        assert_eq!(
+            r1.buffer[(line2_col, 0)].fg,
+            palette.text_secondary.to_ratatui(),
+            "Row 1 summary must use text_secondary (no longer dimmed to text_muted)"
+        );
+    }
+}
+
+#[test]
+fn t06_light_theme_text_muted_separates_from_text_secondary() {
+    let light = TuiPalette::light();
+    assert_eq!(light.text_secondary, Rgb::from_hex(0x6B6B6B));
+    assert_eq!(light.text_muted, Rgb::from_hex(0x8A8A8E));
+    assert_ne!(light.text_muted, light.text_secondary);
+}
+
+#[test]
+fn t12_t13_expanded_tool_spacers_detail_top_gap_and_fixed_56px_key_column() {
+    let session = SessionViewSnapshot::from_http_payload(
+        json!({
+            "id": "s-t12-t13",
+            "entries": [
+                {
+                    "id": "u-1",
+                    "type": "message",
+                    "message": { "role": "user", "content": [{ "type": "text", "text": "检查磁盘和系统" }] }
+                },
+                {
+                    "id": "a-1",
+                    "type": "message",
+                    "message": {
+                        "role": "assistant",
+                        "content": [
+                            { "type": "thinking", "thinking": "先核对系统磁盘与配置" },
+                            { "type": "toolCall", "id": "tc-1", "name": "ls", "arguments": { "path": "C:\\", "top": 20 } },
+                            { "type": "toolCall", "id": "tc-2", "name": "sys", "arguments": { "scope": "summary" } }
+                        ]
+                    }
+                },
+                {
+                    "id": "tr-1",
+                    "type": "message",
+                    "message": {
+                        "role": "toolResult",
+                        "toolCallId": "tc-1",
+                        "toolName": "ls",
+                        "details": {
+                            "path": "C:\\Work",
+                            "totalSize": "147.29 GB",
+                            "totalChildren": 42
+                        },
+                        "content": [{
+                            "type": "text",
+                            "text": "ok"
+                        }]
+                    }
+                },
+                {
+                    "id": "tr-2",
+                    "type": "message",
+                    "message": {
+                        "role": "toolResult",
+                        "toolCallId": "tc-2",
+                        "toolName": "sys",
+                        "content": [{
+                            "type": "text",
+                            "text": json!({
+                                "machine": { "manufacturer": "Lenovo", "model": "ThinkPad X1", "cpu": "i7-13700H" },
+                                "logicalCores": 14
+                            }).to_string()
+                        }]
+                    }
+                }
+            ]
+        }),
+        1,
+    )
+    .expect("session");
+
+    let empty_runbooks = BTreeMap::new();
+    let mut expanded_folds = std::collections::BTreeSet::new();
+    expanded_folds.insert("proc-t1-g1".to_owned());
+    expanded_folds.insert("tool-tc-1".to_owned());
+    expanded_folds.insert("tool-tc-2".to_owned());
+    let empty_collapsed = std::collections::BTreeSet::new();
+
+    let conv = cst_tui::build_conversation_lines(&cst_tui::ConversationBuildInput {
+        width: 96,
+        palette: TuiPalette::dark(),
+        branding: cst_tui::BrandingHeaderInput {
+            version: "0.0.0",
+            model_label: "k3-256k",
+            thinking_label: "high",
+            cwd: ".",
+            elapsed_secs: None,
+        },
+        session: Some(&session),
+        outbox_items: &[],
+        pending_echo: None,
+        exported_runbooks: &empty_runbooks,
+        active_copied_key: None,
+        expanded_folds: &expanded_folds,
+        collapsed_active_folds: &empty_collapsed,
+        local_notices: &[],
+        secret_buffer: None,
+        secret_focused: false,
+        spinner_frame: 0,
+    });
+
+    // T-12: Process head-gap and entry-gaps reserve full 2 half-row units (24px breathing space).
+    let head_gap = conv
+        .lines
+        .iter()
+        .find(|l| l.block_id == "proc-t1-g1-head-gap")
+        .expect("process head gap");
+    assert_eq!(head_gap.height_units, 2);
+    let entry_gap_0 = conv
+        .lines
+        .iter()
+        .find(|l| l.block_id == "proc-t1-g1-entry-gap-0")
+        .expect("entry gap 0");
+    assert_eq!(entry_gap_0.height_units, 2);
+
+    // T-13: Expanded tool emits a detail-gap spacer with continuous guide rail directly below Done.
+    let detail_gap = conv
+        .lines
+        .iter()
+        .find(|l| l.block_id == "tool-tc-1-detail-gap")
+        .expect("tool detail top gap spacer");
+    assert!(detail_gap.compact_spacer);
+    assert_eq!(detail_gap.guide_rail_col, Some(2));
+
+    // T-13: Key-value detail rows (after `detail-gap`) lock values to the same fixed 56px (~6+1 col)
+    // alignment spine across 4-col (`路径`), 6-col (`总大小`), and >6-col (`直接子项总数`) labels.
+    let detail_gap_idx = conv
+        .lines
+        .iter()
+        .position(|l| l.block_id == "tool-tc-1-detail-gap")
+        .expect("detail gap index");
+    let mut value_cols = Vec::new();
+    for line in &conv.lines[(detail_gap_idx + 1)..] {
+        if line.block_id != "tool-tc-1" {
+            break;
+        }
+        let text: String = line.line.spans.iter().map(|s| s.content.as_ref()).collect();
+        for needle in ["C:\\Work", "147.29 GB", "42"] {
+            if let Some(pos) = text.find(needle) {
+                value_cols.push((needle, text[..pos].width()));
+            }
+        }
+    }
+    assert_eq!(
+        value_cols.len(),
+        3,
+        "expected 3 tool detail key-value rows (路径/总大小/直接子项总数): {value_cols:?}"
+    );
+    let first_col = value_cols[0].1;
+    // inset(2) + detail_indent(4) + fixed_key(6) + gap(1) = 13 cols
+    assert_eq!(
+        first_col, 13,
+        "value column must align to fixed 56px key column spine: {value_cols:?}"
+    );
+    for (needle, col) in &value_cols {
+        assert_eq!(
+            *col, first_col,
+            "value {needle:?} drifted from fixed key spine: {value_cols:?}"
+        );
+    }
+}
+
+#[test]
+fn t18_completion_footer_and_file_metadata_use_14px_compact_scale() {
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    let ctx = make_render_ctx(&snap, None, None, &draft, &[], ResolvedTuiTheme::Dark);
+    let mut engine = TuiEngine::new(96, 28);
+    engine.popup = Some(TuiPopup::FileCompletion {
+        request_id: 1,
+        replace_start: 0,
+        replace_end: 1,
+        query: String::new(),
+        items: vec!["crates/".to_owned(), "Cargo.toml".to_owned()],
+        selected: 0,
+    });
+    engine.resize_and_render(96, 28, &ctx);
+
+    let comp = engine.completion_rect();
+    assert!(comp.height >= 3, "expected file completion rows + footer");
+    // Item 0 ("crates/") has right-aligned "目录  " marked with compact_text_from_col.
+    let item0_meta = engine.row_meta(comp.y);
+    assert!(
+        !item0_meta.compact_text,
+        "completion item path must stay 16px"
+    );
+    assert!(
+        item0_meta.compact_text_from_col.is_some(),
+        "completion item right metadata must drop to 14px via compact_text_from_col"
+    );
+    // Footer hint row uses full-row compact_text (14px).
+    let footer_y = comp.bottom().saturating_sub(1);
+    assert!(
+        engine.row_meta(footer_y).compact_text,
+        "completion footer hint row must render at 14px"
+    );
+}
+
+#[test]
+fn t20_tree_panel_renders_5px_dots_tab_underline_search_hint_and_normative_scale() {
+    let mut engine = TuiEngine::new(96, 26);
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    engine.editor.insert_str("/tree");
+    engine.handle_key(TuiKey::Enter, &snap, None, Some("s-tree-t20"), false, 16);
+
+    let payload = serde_json::json!({
+        "leafId": "a2",
+        "entries": [
+            { "entry": { "id": "u1", "parentId": null, "type": "message", "message": { "role": "user", "content": "首问" } } },
+            { "entry": { "id": "a1", "parentId": "u1", "type": "message", "message": { "role": "assistant", "content": "首答" } } },
+            { "entry": { "id": "u2", "parentId": "a1", "type": "message", "message": { "role": "user", "content": "活跃分支" } } },
+            { "entry": { "id": "a2", "parentId": "u2", "type": "message", "message": { "role": "assistant", "content": "当前叶" } } },
+            { "entry": { "id": "u3", "parentId": "a1", "type": "message", "message": { "role": "user", "content": "旁路分支" } } },
+            { "entry": { "id": "bs1", "parentId": "a1", "type": "branch_summary", "summary": "旁路摘要" } }
+        ]
+    });
+    engine.apply_session_tree("s-tree-t20", &payload);
+
+    let ctx = make_render_ctx(
+        &snap,
+        None,
+        Some("s-tree-t20"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
+    engine.resize_and_render(96, 26, &ctx);
+
+    let tree_rect = engine.tree_rect().expect("tree_rect");
+    // Header row is 14px (compact_text, !caption_text) and carries 2px active filter underline.
+    let hdr_meta = engine.row_meta(tree_rect.y);
+    assert!(hdr_meta.compact_text && !hdr_meta.caption_text);
+    assert!(
+        hdr_meta.active_tab_underline.is_some(),
+        "active filter tab must carry 2px blue bottom underline"
+    );
+
+    // Search row uses 12px caption_text, standard VbaPz hint copy, and thin bar cursor.
+    let search_y = tree_rect.y + 1;
+    assert!(engine.row_meta(search_y).caption_text);
+    assert!(
+        engine.cursor_hint().thin_bar,
+        "/tree search cursor must use thin vertical bar (2x14)"
+    );
+    let screen = buffer_to_text(&engine);
+    assert!(
+        screen.contains("任意输入过滤 · Esc 清空"),
+        "search bar must use standard VbaPz hint copy:\n{screen}"
+    );
+    assert!(
+        !screen.contains("Esc 关闭") && !screen.contains("• "),
+        "/tree must not use legacy hint copy or ASCII bullet glyphs:\n{screen}"
+    );
+
+    // ALL expanded non-summary nodes (including inactive branch `u3`) emit geometric 5x5px `tree_dot`,
+    // while `branch_summary` does not.
+    let mut dot_rows = 0usize;
+    let mut inactive_branch_has_dot = false;
+    let mut summary_has_dot = false;
+    let screen_lines: Vec<&str> = screen.lines().collect();
+    for y in (tree_rect.y + 2)..tree_rect.bottom().saturating_sub(1) {
+        let row_str = screen_lines.get(y as usize).copied().unwrap_or("");
+        let has_dot = engine.row_meta(y).tree_dot.is_some();
+        if has_dot {
+            dot_rows += 1;
+        }
+        if row_str.contains("旁路分支") {
+            inactive_branch_has_dot = has_dot;
+        }
+        if row_str.contains("[分支摘要]") {
+            summary_has_dot = has_dot;
+        }
+    }
+    assert!(
+        dot_rows >= 5 && inactive_branch_has_dot,
+        "all expanded nodes including non-active branch must carry 5x5px blue dot (dot_rows={dot_rows}, inactive={inactive_branch_has_dot})"
+    );
+    assert!(
+        !summary_has_dot,
+        "branch_summary node must not carry conn_dot"
+    );
+}
+
+#[test]
+fn t21_t22_runbook_pwsh_env_label_and_inset_alignment() {
+    let session = SessionViewSnapshot::from_http_payload(
+        json!({
+            "id": "s-rb-t21-t22",
+            "entries": [
+                {
+                    "id": "u-1",
+                    "type": "message",
+                    "message": { "role": "user", "content": [{ "type": "text", "text": "整理命令清单" }] }
+                },
+                {
+                    "id": "a-1",
+                    "type": "message",
+                    "message": {
+                        "role": "assistant",
+                        "content": [
+                            { "type": "text", "text": "以下是操作步骤：" },
+                            {
+                                "type": "toolCall",
+                                "id": "rb-t21",
+                                "name": "runbook",
+                                "arguments": { "title": "系统清理命令" }
+                            }
+                        ]
+                    }
+                },
+                {
+                    "id": "tr-1",
+                    "type": "message",
+                    "message": {
+                        "role": "toolResult",
+                        "toolCallId": "rb-t21",
+                        "toolName": "runbook",
+                        "isError": false,
+                        "content": [{"type": "text", "text": "ok"}],
+                        "details": {
+                            "runbook": {
+                                "action": "planned",
+                                "title": "系统清理命令",
+                                "levelLabel": "安全",
+                                "commands": [
+                                    {
+                                        "shell": "powershell",
+                                        "admin": false,
+                                        "summary": "查看 C 盘空间",
+                                        "command": "Get-PSDrive C"
+                                    },
+                                    {
+                                        "shell": "pwsh",
+                                        "admin": true,
+                                        "summary": "重启更新服务",
+                                        "command": "Restart-Service wuauserv"
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                }
+            ]
+        }),
+        1,
+    )
+    .expect("session");
+
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    let ctx = make_render_ctx(
+        &snap,
+        Some(&session),
+        Some("s-rb-t21-t22"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
+    let mut engine = TuiEngine::new(92, 34);
+    engine.resize_and_render(92, 34, &ctx);
+    let screen = buffer_to_text(&engine);
+
+    // T-21: Pwsh env line shows concise `内置 Pwsh 7` / `内置 Pwsh 7 · 管理员` without redundant suffix.
+    assert!(
+        screen.contains("内置 Pwsh 7"),
+        "Pwsh step must display 内置 Pwsh 7:\n{screen}"
+    );
+    assert!(
+        screen.contains("内置 Pwsh 7 · 管理员"),
+        "Admin Pwsh step must display 内置 Pwsh 7 · 管理员:\n{screen}"
+    );
+    assert!(
+        !screen.contains("复制后 /shell 运行"),
+        "Pwsh step must NOT include redundant `/shell` suffix:\n{screen}"
+    );
+
+    // T-22: Runbook card borders align strictly to `inset = 2` (`2..90`) matching prose above.
+    let card_borders: Vec<_> = engine
+        .conv_visible_rows()
+        .iter()
+        .filter_map(|r| r.meta.card_border)
+        .collect();
+    assert!(!card_borders.is_empty());
+    for cb in &card_borders {
+        assert_eq!(
+            cb.left_col, 2,
+            "runbook card left border must align to inset=2"
+        );
+        assert_eq!(
+            cb.right_col, 90,
+            "runbook card right border must align to width-inset=90"
+        );
+    }
+    let palette = TuiPalette::dark();
+    for row in engine.conv_visible_rows() {
+        if row.meta.card_border.is_some() {
+            assert_eq!(
+                row.buffer[(0, 0)].bg,
+                palette.bg_workspace.to_ratatui(),
+                "outer left inset margin must remain workspace background"
+            );
+            assert_eq!(
+                row.buffer[(1, 0)].bg,
+                palette.bg_workspace.to_ratatui(),
+                "outer left inset margin must remain workspace background"
+            );
+        }
+    }
+}
+
+#[test]
+fn t25_t26_markdown_table_padding_and_compact_thematic_break_sync_scroll_and_copy() {
+    let md = "第一段正文。\n\n\
+        ---\n\n\
+        | 路径 | 体积 | 处理建议 |\n\
+        |---|---|---|\n\
+        | C:\\hiberfil.sys | 25.4 GB | 关闭休眠即可整块释放 |\n\
+        | C:\\Users\\Tim2354\\AppData | 64.8 GB | 按子目录核查 |\n\n\
+        收尾段落。";
+    let palette = TuiPalette::dark();
+
+    // T-25 & T-26 markdown layout contract: compact_rule on `---` and table rules, table_header on header row.
+    let rendered = render_markdown_lines(md, 96, palette);
+    let hr_line = rendered
+        .iter()
+        .find(|l| {
+            let s = l.line.to_string();
+            s.contains('─') && !s.contains('┌') && !s.contains('├') && !s.contains('└')
+        })
+        .expect("thematic break line");
+    assert!(
+        hr_line.compact_rule,
+        "Markdown `---` must emit compact_rule"
+    );
+    assert!(!hr_line.table_header);
+    assert_eq!(hr_line.line.to_string().width(), 96);
+
+    let table_rules: Vec<_> = rendered
+        .iter()
+        .filter(|l| {
+            let s = l.line.to_string();
+            s.starts_with('┌') || s.starts_with('├') || s.starts_with('└')
+        })
+        .collect();
+    assert_eq!(table_rules.len(), 4, "top + 2 inner + bottom table rules");
+    for rule in &table_rules {
+        assert!(
+            rule.compact_rule,
+            "table border rule must use compact_rule (12px -> 6px top/bottom cell padding)"
+        );
+    }
+
+    let header_row = rendered
+        .iter()
+        .find(|l| l.line.to_string().contains("路径") && l.line.to_string().contains("体积"))
+        .expect("table header row");
+    assert!(
+        header_row.table_header && !header_row.compact_rule,
+        "table header row must carry table_header=true"
+    );
+    // Wide table grants breathing columns to non-last columns (`体积` cell wider than min `25.4 GB`).
+    let header_text = header_row.line.to_string();
+    let cols_parts: Vec<&str> = header_text.split('│').collect();
+    assert_eq!(cols_parts.len(), 5, "3-col bordered table keeps │ walls");
+    assert!(
+        cols_parts[2].width() >= " 25.4 GB ".width() + 2,
+        "short middle column should gain breathing slack on wide viewport: {header_text:?}"
+    );
+
+    // Narrow viewports stay strictly within bounds.
+    for narrow_w in [20usize, 40, 60] {
+        for line in render_markdown_lines(md, narrow_w, palette) {
+            assert!(
+                line.line.to_string().width() <= narrow_w,
+                "table/hr overflowed {narrow_w} cols: {:?}",
+                line.line.to_string()
+            );
+        }
+    }
+
+    // End-to-end conversation + scroll contiguity + drag-selection copy across `---` & table.
+    let session = SessionViewSnapshot::from_http_payload(
+        json!({
+            "id": "s-t25-t26",
+            "entries": [{
+                "id": "a-1",
+                "type": "message",
+                "message": { "role": "assistant", "content": [{ "type": "text", "text": md }] }
+            }]
+        }),
+        1,
+    )
+    .expect("session");
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    let ctx = make_render_ctx(
+        &snap,
+        Some(&session),
+        Some("s-t25-t26"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
+    let mut engine = TuiEngine::new(96, 36);
+    engine.resize_and_render(96, 36, &ctx);
+
+    let vis = engine.conv_visible_rows();
+    for pair in vis.windows(2) {
+        let expected_next = pair[0].y_units_rel + f32::from(pair[0].height_units);
+        assert!(
+            (pair[1].y_units_rel - expected_next).abs() < 0.01,
+            "compact rule rows must stay strictly contiguous in visual-unit scroll space"
+        );
+    }
+
+    let read_row = |row: &cst_tui::ConvVisibleRow| -> String {
+        let mut s = String::new();
+        let mut x = 0u16;
+        while x < row.buffer.area.width {
+            let sym = row.buffer[(x, 0)].symbol();
+            if !sym.is_empty() {
+                s.push_str(sym);
+                x = x.saturating_add(sym.width().max(1) as u16);
+            } else {
+                x = x.saturating_add(1);
+            }
+        }
+        s
+    };
+
+    let first_para_idx = vis
+        .iter()
+        .find(|r| read_row(r).contains("第一段正文"))
+        .expect("first para")
+        .line_idx;
+    let hr_vis = vis
+        .iter()
+        .find(|r| {
+            let s = read_row(r);
+            r.line_idx > first_para_idx
+                && s.contains('─')
+                && !s.contains('│')
+                && !s.contains('┌')
+                && !s.contains('├')
+                && !s.contains('└')
+        })
+        .expect("visible thematic break row");
+    assert_eq!(
+        hr_vis.height_units, 1,
+        "--- must occupy 1 half-row unit (12px)"
+    );
+    assert!(
+        !hr_vis.meta.compact_spacer,
+        "--- must NOT be marked compact_spacer so GPUI paints its 1px centered rule"
+    );
+
+    let vis_table_rules: Vec<_> = vis
+        .iter()
+        .filter(|r| {
+            let s = read_row(r);
+            r.line_idx > first_para_idx && (s.contains('┌') || s.contains('├') || s.contains('└'))
+        })
+        .collect();
+    assert_eq!(
+        vis_table_rules.len(),
+        4,
+        "all 4 visible table border rules must be present"
+    );
+    for rule in vis_table_rules {
+        assert_eq!(
+            rule.height_units, 1,
+            "table border rule must occupy 1 half-row unit (12px -> 6px padding)"
+        );
+    }
+
+    let hdr_vis = vis
+        .iter()
+        .find(|r| read_row(r).contains("路径") && read_row(r).contains("体积"))
+        .expect("visible table header row");
+    assert!(hdr_vis.meta.table_header);
+    assert_eq!(hdr_vis.height_units, 2);
+
+    let body_row_idx = vis
+        .iter()
+        .find(|r| read_row(r).contains("25.4 GB"))
+        .expect("table body row")
+        .line_idx;
+    let _ = engine.mouse_down_conv(0, first_para_idx);
+    engine.mouse_move_conv(95, body_row_idx);
+    let _ = engine.release_mouse_conv(Some((95, body_row_idx)));
+    let actions = engine.handle_key(
+        TuiKey::CtrlC,
+        &snap,
+        Some(&session),
+        Some("s-t25-t26"),
+        false,
+        16,
+    );
+    let copied = actions
+        .into_iter()
+        .find_map(|a| match a {
+            TuiAction::CopyToClipboard(t) => Some(t),
+            _ => None,
+        })
+        .expect("Ctrl+C copy across --- and table");
+    assert!(
+        copied.contains("第一段正文。") && copied.contains('─') && copied.contains("25.4 GB"),
+        "selection copy across compact --- and table must stay synchronized: {copied:?}"
+    );
+}
+
+#[test]
+fn t27_status_bar_emits_capacity_rail_and_metrics_meta_keeping_thinking_bold() {
+    let palette = TuiPalette::dark();
+    let data = StatusBarData {
+        cwd: r"E:\cst-pilot".into(),
+        running: true,
+        status_elapsed_label: Some("3.1s".into()),
+        context_used_tokens: Some(420_000),
+        context_window_tokens: Some(1_000_000),
+        model_provider: "cstoa".into(),
+        model_id: "deepseek-flash".into(),
+        thinking_level: "high".into(),
+        ..Default::default()
+    };
+
+    // Wide status bar (>= 88 cols): emits icon + 8-cell rail + flush-right metrics meta.
+    let (wide_lines, wide_meta) = render_status_bar_with_meta(100, &data, palette);
+    let cap = wide_meta.expect("wide status bar must emit StatusCapacityMeta");
+    assert_eq!(cap.rail_start_col, cap.icon_col + 2);
+    assert_eq!(cap.rail_end_col - cap.rail_start_col, 8);
+    assert_eq!(cap.metrics_start_col, cap.rail_end_col);
+    assert_eq!(cap.metrics_end_col, 100);
+
+    // T-17 thinking level remains bold on Row 2.
+    let high_span = wide_lines[1]
+        .spans
+        .iter()
+        .find(|s| s.content.as_ref() == "high")
+        .expect("thinking level span");
+    assert!(
+        high_span.style.add_modifier.contains(CellModifier::BOLD),
+        "T-17 thinking level must stay bold"
+    );
+
+    // Narrow status bar (< 88 cols): omits 8-cell rail while keeping icon + metrics meta.
+    let (_, narrow_meta) = render_status_bar_with_meta(72, &data, palette);
+    let narrow_cap = narrow_meta.expect("narrow status bar must emit StatusCapacityMeta");
+    assert_eq!(narrow_cap.rail_start_col, narrow_cap.rail_end_col);
+    assert_eq!(narrow_cap.metrics_end_col, 72);
+
+    // Engine propagates `status_capacity` exclusively on footer Row 1 (`RowRenderMeta`).
+    let mut session =
+        SessionViewSnapshot::from_http_payload(json!({ "id": "s-t27", "entries": [] }), 1)
+            .expect("session");
+    session.context_usage = Some(json!({ "tokens": 420_000, "contextWindow": 1_000_000 }));
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    let ctx = make_render_ctx(
+        &snap,
+        Some(&session),
+        Some("s-t27"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
+    let mut engine = TuiEngine::new(100, 26);
+    engine.resize_and_render(100, 26, &ctx);
+
+    let footer_y = engine.footer_rect().y;
+    let footer_cap = engine
+        .row_meta(footer_y)
+        .status_capacity
+        .expect("footer Row 1 must carry status_capacity metadata");
+    assert_eq!(footer_cap.rail_end_col - footer_cap.rail_start_col, 8);
+    assert_eq!(footer_cap.metrics_end_col, 100);
+    assert!(
+        engine.row_meta(footer_y + 1).status_capacity.is_none(),
+        "footer Row 2 must not carry status_capacity metadata"
+    );
+    assert!(
+        engine.row_meta(0).status_capacity.is_none(),
+        "main grid rows must never carry status_capacity metadata"
+    );
+}
+
+#[test]
+fn t28_slash_completion_follows_command_with_two_space_gap_instead_of_fixed_18_cols() {
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    let ctx = make_render_ctx(&snap, None, None, &draft, &[], ResolvedTuiTheme::Dark);
+    let mut engine = TuiEngine::new(100, 28);
+
+    for ch in "/n".chars() {
+        engine.handle_key(TuiKey::Char(ch), &snap, None, None, false, 16);
+    }
+    assert!(matches!(
+        engine.popup,
+        Some(TuiPopup::SlashCompletion { .. })
+    ));
+    engine.resize_and_render(100, 28, &ctx);
+
+    let comp = engine.completion_rect();
+    assert!(comp.height >= 3, "expected /new and /name rows + footer");
+
+    let buf = engine.buffer();
+    let read_buf_row = |y: u16| -> String {
+        let mut s = String::new();
+        let mut x = comp.x;
+        while x < comp.right() {
+            let sym = buf[(x, y)].symbol();
+            if !sym.is_empty() {
+                s.push_str(sym);
+                x = x.saturating_add(sym.width().max(1) as u16);
+            } else {
+                x = x.saturating_add(1);
+            }
+        }
+        s
+    };
+
+    let rows: Vec<String> = (comp.y..comp.bottom().saturating_sub(1))
+        .map(read_buf_row)
+        .collect();
+    let new_row = rows
+        .iter()
+        .find(|r| r.contains("/new"))
+        .expect("/new completion row");
+    assert!(
+        new_row.starts_with("  /new  新建空白对话"),
+        "description must follow command after fixed 2-col gap (not padded to 18 cols): {new_row:?}"
+    );
+    let name_row = rows
+        .iter()
+        .find(|r| r.contains("/name"))
+        .expect("/name completion row");
+    assert!(
+        name_row.starts_with("  /name  重命名当前会话"),
+        "description must follow /name after fixed 2-col gap: {name_row:?}"
+    );
+}
+
+#[test]
+fn t30_branding_banner_palette_centralizes_dual_theme_colors_with_identical_render() {
+    let dark = TuiPalette::dark();
+    let light = TuiPalette::light();
+    let dark_banner = dark.branding_banner();
+    let light_banner = light.branding_banner();
+
+    assert_eq!(dark_banner, BrandingBannerPalette::dark());
+    assert_eq!(light_banner, BrandingBannerPalette::light());
+    assert_ne!(dark_banner.solid_stops, light_banner.solid_stops);
+    assert_eq!(dark_banner.solid_stops[0].1, Rgb::from_hex(0x0D47A1));
+    assert_eq!(dark_banner.solid_stops[3].1, Rgb::from_hex(0xF8FBFF));
+    assert_eq!(light_banner.solid_stops[0].1, Rgb::from_hex(0x0C3378));
+    assert_eq!(light_banner.solid_stops[3].1, Rgb::from_hex(0x2563EB));
+    assert_eq!(dark_banner.art_star, Rgb::from_hex(0x22D3EE));
+    assert_eq!(light_banner.art_star, Rgb::from_hex(0x0284C7));
+    assert_eq!(dark_banner.sweep_ramp[0], Rgb::from_hex(0xF8FBFF));
+    assert_eq!(light_banner.sweep_ramp[0], Rgb::from_hex(0x38BDF8));
+
+    for (palette, elapsed) in [
+        (dark, None),
+        (dark, Some(2.6)),
+        (dark, Some(6.0)),
+        (light, None),
+        (light, Some(2.6)),
+        (light, Some(6.0)),
+    ] {
+        let lines = render_branding_header(
+            110,
+            &BrandingHeaderInput {
+                version: "0.9.4",
+                model_label: "cstoa/deepseek-flash",
+                thinking_label: "high",
+                cwd: r"E:\cst-pilot",
+                elapsed_secs: elapsed,
+            },
+            palette,
+        );
+        assert!(lines.len() >= 10);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.spans.iter().any(|s| s.content.contains('█'))),
+            "banner must render ASCII shadow art blocks for {:?} elapsed={elapsed:?}",
+            palette.mode
+        );
+    }
+}
+
+#[test]
+fn t32_compaction_summary_expanded_emits_detail_gap_with_guide_rail() {
+    let session = SessionViewSnapshot::from_http_payload(
+        json!({
+            "id": "s-t32",
+            "entries": [
+                {
+                    "id": "u-1",
+                    "type": "message",
+                    "message": { "role": "user", "content": "排查磁盘" }
+                },
+                {
+                    "id": "c-1",
+                    "type": "message",
+                    "message": {
+                        "role": "compactionSummary",
+                        "summary": "- 已完成 C 盘空间与休眠排查，释放 18.4 GB\n- 待执行：`runbook` 驱动修复",
+                        "tokensBefore": 148_000
+                    }
+                }
+            ]
+        }),
+        1,
+    )
+    .expect("session");
+
+    let empty_runbooks = BTreeMap::new();
+    let mut expanded_folds = std::collections::BTreeSet::new();
+    expanded_folds.insert("compact-c-1".to_owned());
+    let empty_collapsed = std::collections::BTreeSet::new();
+
+    let conv = cst_tui::build_conversation_lines(&cst_tui::ConversationBuildInput {
+        width: 96,
+        palette: TuiPalette::dark(),
+        branding: BrandingHeaderInput {
+            version: "0.9.4",
+            model_label: "cstoa/deepseek-flash",
+            thinking_label: "high",
+            cwd: ".",
+            elapsed_secs: None,
+        },
+        session: Some(&session),
+        outbox_items: &[],
+        pending_echo: None,
+        exported_runbooks: &empty_runbooks,
+        active_copied_key: None,
+        expanded_folds: &expanded_folds,
+        collapsed_active_folds: &empty_collapsed,
+        local_notices: &[],
+        secret_buffer: None,
+        secret_focused: false,
+        spinner_frame: 0,
+    });
+
+    let done_idx = conv
+        .lines
+        .iter()
+        .position(|l| l.line.to_string().contains("已完成 · 较早对话已整理为摘要"))
+        .expect("compaction 已完成 row");
+    let gap_idx = conv
+        .lines
+        .iter()
+        .position(|l| l.block_id == "compact-c-1-detail-gap")
+        .expect("compaction detail-gap spacer");
+    let body_idx = conv
+        .lines
+        .iter()
+        .position(|l| l.block_id == "compact-c-1-body")
+        .expect("compaction body row");
+
+    assert_eq!(
+        gap_idx,
+        done_idx + 1,
+        "detail-gap spacer must sit immediately after the Done row"
+    );
+    assert_eq!(
+        body_idx,
+        gap_idx + 1,
+        "summary body must follow immediately after the detail-gap spacer"
+    );
+    let gap = &conv.lines[gap_idx];
+    assert!(gap.compact_spacer);
+    assert_eq!(gap.height_units, 1);
+    assert_eq!(
+        gap.guide_rail_col,
+        Some(2),
+        "detail-gap spacer must preserve continuous 1px left guide rail"
+    );
+}
+
+#[test]
+fn t33_tree_panel_active_renders_footer_top_subtle_divider_and_clears_on_close() {
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    let payload = json!({
+        "leafId": "a1",
+        "entries": [
+            { "entry": { "id": "u1", "parentId": null, "type": "message", "message": { "role": "user", "content": "首问" } } },
+            { "entry": { "id": "a1", "parentId": "u1", "type": "message", "message": { "role": "assistant", "content": "首答" } } }
+        ]
+    });
+
+    for mode in [ResolvedTuiTheme::Dark, ResolvedTuiTheme::Light] {
+        let palette = TuiPalette::for_mode(mode);
+        let mut engine = TuiEngine::new(96, 26);
+        engine.editor.insert_str("/tree");
+        engine.handle_key(TuiKey::Enter, &snap, None, Some("s-t33"), false, 16);
+        engine.apply_session_tree("s-t33", &payload);
+
+        let ctx = make_render_ctx(&snap, None, Some("s-t33"), &draft, &[], mode);
+        engine.resize_and_render(96, 26, &ctx);
+
+        let footer = engine.footer_rect();
+        assert_eq!(footer.y, 24);
+        assert_eq!(footer.height, 2);
+        let divider_meta = engine.row_meta(footer.y - 1);
+        assert_eq!(
+            divider_meta.bottom_rule,
+            Some((footer.x, footer.right(), palette.border_subtle)),
+            "active /tree must paint 1px $border-subtle divider above footer_rect in {mode:?}"
+        );
+        assert_eq!(
+            divider_meta.bottom_rule_inset_px, 10,
+            "when gap row exists, footer divider lifts 10px above footer_rect (`r5xMNz` padding top)"
+        );
+
+        // Compact terminal height (h < 12 -> footer_gap_h = 0): divider rests flush with inset 0.
+        engine.resize_and_render(96, 10, &ctx);
+        let compact_footer = engine.footer_rect();
+        assert_eq!(compact_footer.y, 8);
+        let compact_meta = engine.row_meta(compact_footer.y - 1);
+        assert_eq!(
+            compact_meta.bottom_rule,
+            Some((
+                compact_footer.x,
+                compact_footer.right(),
+                palette.border_subtle
+            ))
+        );
+        assert_eq!(compact_meta.bottom_rule_inset_px, 0);
+
+        // Closing `/tree` removes the footer top divider cleanly.
+        engine.handle_key(TuiKey::Escape, &snap, None, Some("s-t33"), false, 16);
+        assert!(!engine.has_tree_panel());
+        engine.resize_and_render(96, 26, &ctx);
+        let closed_meta = engine.row_meta(engine.footer_rect().y - 1);
+        assert!(
+            closed_meta.bottom_rule.is_none(),
+            "closing /tree must clear footer top divider"
+        );
+        assert_eq!(closed_meta.bottom_rule_inset_px, 0);
+    }
+}
+
+#[test]
+fn q12_tui_readability_order_and_insights_palette_contract() {
+    let light = TuiPalette::light();
+    let dark = TuiPalette::dark();
+
+    // 1. Light user message band uses readable tint (#EEF2FF) + dark ink (#111111) + left accent bar.
+    assert_eq!(light.user_msg_bg, Rgb::from_hex(0xEEF2FF));
+    assert_eq!(light.user_msg_fg, Rgb::from_hex(0x111111));
+
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    let session = SessionViewSnapshot::from_http_payload(
+        json!({
+            "id": "s-q12",
+            "entries": [
+                {
+                    "id": "u-1",
+                    "type": "message",
+                    "message": { "role": "user", "content": [{ "type": "text", "text": "浅色可读性检查" }] }
+                },
+                {
+                    "id": "a-1",
+                    "type": "message",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{ "type": "text", "text": "| 项 | 值 |\n|---|---|\n| 盘 | C: |" }]
+                    }
+                }
+            ]
+        }),
+        1,
+    )
+    .expect("session");
+    let ctx = make_render_ctx(
+        &snap,
+        Some(&session),
+        Some("s-q12"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Light,
+    );
+    let mut engine = TuiEngine::new(96, 36);
+    engine.resize_and_render(96, 36, &ctx);
+    let buf = engine.buffer();
+    let user_y = (0..36)
+        .find(|&y| buf[(2, y)].symbol() == "浅")
+        .expect("light user message text starts at col 2");
+    assert_eq!(buf[(0, user_y)].symbol(), "▌");
+    assert_eq!(buf[(0, user_y)].fg, light.accent_solid.to_ratatui());
+    assert_eq!(buf[(0, user_y)].bg, light.user_msg_bg.to_ratatui());
+
+    // 2. Markdown table rules use neutral border_strong instead of primary ink.
+    let md_lines = render_markdown_lines("| A | B |\n|---|---|\n| 1 | 2 |", 40, light);
+    let top_rule = md_lines
+        .iter()
+        .find(|l| l.line.to_string().starts_with('┌'))
+        .expect("table top rule");
+    assert!(
+        top_rule
+            .line
+            .spans
+            .iter()
+            .any(|s| s.style.fg == Some(light.border_strong.to_ratatui())),
+        "table rule must use border_strong"
+    );
+
+    // 3. `/tree` removes left blue rail on selected row while keeping `›` + Chinese action labels.
+    engine.editor.insert_str("/tree");
+    engine.handle_key(
+        TuiKey::Enter,
+        &snap,
+        Some(&session),
+        Some("s-q12"),
+        false,
+        16,
+    );
+    engine.apply_session_tree(
+        "s-q12",
+        &json!({
+            "leafId": "a-1",
+            "entries": [
+                { "entry": { "id": "u-1", "parentId": null, "type": "message", "message": { "role": "user", "content": "问题" } } },
+                { "entry": { "id": "a-1", "parentId": "u-1", "type": "message", "message": { "role": "assistant", "content": "答复" } } }
+            ]
+        }),
+    );
+    engine.resize_and_render(96, 36, &ctx);
+    assert!(
+        engine.left_rails().is_empty(),
+        "/tree must not emit left blue rail on selected row: {:?}",
+        engine.left_rails()
+    );
+    let tree_screen = buffer_to_text(&engine);
+    assert!(tree_screen.contains("Enter 切换分支"));
+
+    // 4. Status bar uses localized Chinese state words.
+    let status = render_status_bar(
+        96,
+        &StatusBarData {
+            cwd: r"E:\cst-pilot".into(),
+            status_elapsed_label: Some("1.2s".into()),
+            ..Default::default()
+        },
+        light,
+    );
+    let status_row0: String = status[0].spans.iter().map(|s| s.content.as_ref()).collect();
+    assert!(status_row0.contains("已完成 1.2s"), "got {status_row0}");
+
+    // 5. `/context` palette matches insightsPalette (cyan-teal skill + amber summary).
+    let light_ctx = light.context_segment_colors();
+    let dark_ctx = dark.context_segment_colors();
+    assert_eq!(light_ctx[3], Rgb::from_hex(0x0F766E));
+    assert_eq!(dark_ctx[3], Rgb::from_hex(0x2DD4BF));
+    assert_eq!(light_ctx[4], Rgb::from_hex(0xB45309));
+    assert_eq!(dark_ctx[4], Rgb::from_hex(0xE4A247));
 }

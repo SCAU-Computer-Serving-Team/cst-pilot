@@ -24,7 +24,7 @@ export function runbookExecutionMatchesCard(
 
 export function runbookShellLabel(shell: string, legacy?: boolean): string {
 	const lower = shell.trim().toLowerCase();
-	if (lower === "powershell" || lower === "pwsh") return legacy ? "Windows PowerShell 5.1" : "内置Pwsh7";
+	if (lower === "powershell" || lower === "pwsh") return legacy ? "Windows PowerShell 5.1" : "内置 Pwsh 7";
 	return lower === "cmd" ? "cmd" : "环境未知";
 }
 
@@ -287,16 +287,16 @@ export function mapSpecialTool(call: SpecialToolCall, result?: Message, live = f
 			status,
 			title: "整机概览",
 			summary: !result
-				? base.summary === "执行中"
+				? base.summary === "执行中" || base.summary === "等待执行"
 					? "正在采集"
-					: base.summary
+					: base.summary === "未完成或已中断"
+						? "已中断"
+						: base.summary
 				: status === "error"
 					? "采集失败"
 					: status === "degraded"
 						? "部分数据缺失"
-						: live
-							? "刚刚采集"
-							: "已采集",
+						: "已采集",
 			machine: [
 				string(machine?.vendor),
 				string(machine?.cpu),
@@ -636,15 +636,17 @@ export function mapSpecialTool(call: SpecialToolCall, result?: Message, live = f
 								: scope === "unlock" && volumes.some((v) => v.lock === "锁定状态未确认")
 									? "锁定状态未确认"
 									: "部分状态缺失";
+		} else if (!volumes.length) {
+			status = "unknown";
+			summary = "结果未确认";
 		} else {
 			status = "success";
-			summary = !volumes.length
-				? "无可处理的卷"
-				: scope === "unlock"
-					? volumes.length > 0 && volumes.every((v) => v.lock === "已解锁")
+			summary =
+				scope === "unlock"
+					? volumes.every((v) => v.lock === "已解锁")
 						? "已解锁"
 						: "请求已返回"
-					: volumes.length > 0 && volumes.every((v) => v.conversionCode === 0)
+					: volumes.every((v) => v.conversionCode === 0)
 						? "已完全解密"
 						: volumes.some((v) => v.conversionCode === 3)
 							? "解密中"

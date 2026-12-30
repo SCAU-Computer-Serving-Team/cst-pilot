@@ -10,6 +10,14 @@ use crate::theme::typography::{
     FALLBACK_MONO_FONT_FAMILY, FALLBACK_UI_FONT_FAMILY, MONO_FONT_FAMILY, UI_FONT_FAMILY,
 };
 
+/// Strictly locks the base terminal grid line height to `1.5×` the logical font size
+/// (`24.0px` at the `16px` default scale, aligned with `cst-pilot-desktop.pen` `IoYJe > Vzgmm`),
+/// preventing font natural `ascent + descent` from stretching the row grid while preserving
+/// Batch 1 scaled H1–H3 heading line heights (`32.4 / 28.0 / 26.1px` inside 3 half-row units).
+pub fn locked_base_line_height_px(font_size_px: f32) -> f32 {
+    font_size_px * 1.5
+}
+
 /// Physical-pixel-aligned cell metrics for the built-in TUI viewport.
 /// Rounding cell dimensions in physical pixels before converting back to logical pixels
 /// eliminates 1px subpixel gaps between adjacent quads and box lines at 125%/150%/175% DPI.
@@ -41,10 +49,7 @@ impl CellMetrics {
             None,
         );
         let raw_w = f32::from(shaped.width()).max(font_size_px * 0.55);
-        let font_id = window.text_system().resolve_font(&run.font);
-        let ascent = window.text_system().ascent(font_id, font_size);
-        let descent = window.text_system().descent(font_id, font_size);
-        let raw_h = f32::from(ascent + descent.abs()).max(font_size_px * 1.5);
+        let raw_h = locked_base_line_height_px(font_size_px);
 
         let cell_w_logical = (raw_w * scale).round().max(6.0) / scale;
         let cell_h_logical = (raw_h * scale).round().max(12.0) / scale;
@@ -195,4 +200,24 @@ fn is_anchored_mono_symbol(ch: char) -> bool {
             | '\u{E000}'..='\u{F8FF}'
             | '\u{F0000}'..='\u{F0FFF}'
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::locked_base_line_height_px;
+
+    #[test]
+    fn t08_base_line_height_is_strictly_locked_to_1_5x_grid() {
+        assert_eq!(locked_base_line_height_px(16.0), 24.0);
+        assert_eq!(locked_base_line_height_px(12.0), 18.0);
+        assert_eq!(locked_base_line_height_px(20.0), 30.0);
+        assert_eq!(locked_base_line_height_px(24.0), 36.0);
+        for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+            let snapped = (locked_base_line_height_px(16.0) * scale).round().max(12.0) / scale;
+            assert!(
+                (snapped - 24.0).abs() < 1e-5,
+                "16px base line height must stay strictly 24.0px at scale={scale}, got {snapped}"
+            );
+        }
+    }
 }

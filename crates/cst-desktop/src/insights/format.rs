@@ -3,6 +3,7 @@ use cst_client::InsightsCurrencyCostDto;
 use gpui_kit::{Hsla, rgba};
 
 use crate::theme::DesktopPalette;
+use crate::theme::generated_tokens::{dark_insights as di, light_insights as li};
 
 /// 长列表默认折叠展示上限（超过后折叠，底部提供展开/收起控制）。
 pub(super) const DEFAULT_LIST_FOLD_LIMIT: usize = 20;
@@ -36,73 +37,73 @@ pub(super) struct InsightColors {
     pub(super) time_other: Hsla,
 }
 
-fn hex_hsla(hex: u32) -> Hsla {
-    rgba((hex << 8) | 0xFF).into()
+fn tok_hsla(rgba_hex: u32) -> Hsla {
+    rgba(rgba_hex).into()
 }
 
 impl InsightColors {
     pub(super) fn for_palette(palette: &DesktopPalette) -> Self {
         if palette.mode == crate::theme::ResolvedTheme::Dark {
             Self {
-                cat_tool_result: hex_hsla(0x3B6BF5),
-                cat_tool_call: hex_hsla(0x3493FB),
-                cat_tool_def: hex_hsla(0x7F888C),
-                cat_sys: hex_hsla(0xAAB3B7),
-                cat_skill: hex_hsla(0x3CB264),
-                cat_dialog: hex_hsla(0x77B4FF),
-                cat_thinking: hex_hsla(0x7785DE),
-                cat_inject: hex_hsla(0x9776E5),
-                cat_summary: hex_hsla(0xE4A247),
+                cat_tool_result: tok_hsla(di::INSIGHT_CAT_TOOL_RESULT),
+                cat_tool_call: tok_hsla(di::INSIGHT_CAT_TOOL_CALL),
+                cat_tool_def: tok_hsla(di::INSIGHT_CAT_TOOL_DEF),
+                cat_sys: tok_hsla(di::INSIGHT_CAT_SYS),
+                cat_skill: tok_hsla(di::INSIGHT_CAT_SKILL),
+                cat_dialog: tok_hsla(di::INSIGHT_CAT_DIALOG),
+                cat_thinking: tok_hsla(di::INSIGHT_CAT_THINKING),
+                cat_inject: tok_hsla(di::INSIGHT_CAT_INJECT),
+                cat_summary: tok_hsla(di::INSIGHT_CAT_SUMMARY),
                 bar: [
-                    hex_hsla(0x21212C),
-                    hex_hsla(0x162434),
-                    hex_hsla(0x1D344F),
-                    hex_hsla(0x2E5787),
-                    hex_hsla(0x3B6BF5),
+                    tok_hsla(di::INSIGHT_BAR_0),
+                    tok_hsla(di::INSIGHT_BAR_1),
+                    tok_hsla(di::INSIGHT_BAR_2),
+                    tok_hsla(di::INSIGHT_BAR_3),
+                    tok_hsla(di::INSIGHT_BAR_4),
                 ],
-                reserve_compact: hex_hsla(0x6F4E1F),
-                reserve_output: hex_hsla(0x393948),
-                signal_danger_soft: hex_hsla(0x8B3531),
-                tint_warning: hex_hsla(0x2C2012),
-                tint_danger: hex_hsla(0x361917),
-                tint_danger_text: hex_hsla(0xFF8A80),
-                time_wait: hex_hsla(0xA9D0FF),
-                time_think: hex_hsla(0x3B4EA8),
-                time_reply: hex_hsla(0x137BE1),
-                time_args: hex_hsla(0x1B85F2),
-                time_exec: hex_hsla(0x189A4E),
-                time_other: hex_hsla(0x4F575B),
+                reserve_compact: tok_hsla(di::INSIGHT_RESERVE_COMPACT),
+                reserve_output: tok_hsla(di::INSIGHT_RESERVE_OUTPUT),
+                signal_danger_soft: tok_hsla(di::INSIGHT_SIGNAL_DANGER_SOFT),
+                tint_warning: tok_hsla(di::INSIGHT_TINT_WARNING),
+                tint_danger: tok_hsla(di::INSIGHT_TINT_DANGER),
+                tint_danger_text: tok_hsla(di::INSIGHT_TINT_DANGER_TEXT),
+                time_wait: tok_hsla(di::INSIGHT_TIME_WAIT),
+                time_think: tok_hsla(di::INSIGHT_TIME_THINK),
+                time_reply: tok_hsla(di::INSIGHT_TIME_REPLY),
+                time_args: tok_hsla(di::INSIGHT_TIME_ARGS),
+                time_exec: tok_hsla(di::INSIGHT_TIME_EXEC),
+                time_other: tok_hsla(di::INSIGHT_TIME_OTHER),
             }
         } else {
             Self {
-                cat_tool_result: hex_hsla(0x1A4BE0),
-                cat_tool_call: hex_hsla(0x3493FB),
-                cat_tool_def: hex_hsla(0x7F888C),
-                cat_sys: hex_hsla(0x5F676C),
-                cat_skill: hex_hsla(0x20A655),
-                cat_dialog: hex_hsla(0x688FF8),
-                cat_thinking: hex_hsla(0x7785DE),
-                cat_inject: hex_hsla(0x9776E5),
-                cat_summary: hex_hsla(0xDF9520),
+                cat_tool_result: tok_hsla(li::INSIGHT_CAT_TOOL_RESULT),
+                cat_tool_call: tok_hsla(li::INSIGHT_CAT_TOOL_CALL),
+                cat_tool_def: tok_hsla(li::INSIGHT_CAT_TOOL_DEF),
+                cat_sys: tok_hsla(li::INSIGHT_CAT_SYS),
+                cat_skill: tok_hsla(li::INSIGHT_CAT_SKILL),
+                cat_dialog: tok_hsla(li::INSIGHT_CAT_DIALOG),
+                cat_thinking: tok_hsla(li::INSIGHT_CAT_THINKING),
+                cat_inject: tok_hsla(li::INSIGHT_CAT_INJECT),
+                cat_summary: tok_hsla(li::INSIGHT_CAT_SUMMARY),
                 bar: [
-                    hex_hsla(0xF4F4F5),
-                    hex_hsla(0xDDECFF),
-                    hex_hsla(0xA9D0FF),
-                    hex_hsla(0x688FF8),
-                    hex_hsla(0x1A4BE0),
+                    tok_hsla(li::INSIGHT_BAR_0),
+                    tok_hsla(li::INSIGHT_BAR_1),
+                    tok_hsla(li::INSIGHT_BAR_2),
+                    tok_hsla(li::INSIGHT_BAR_3),
+                    tok_hsla(li::INSIGHT_BAR_4),
                 ],
-                reserve_compact: hex_hsla(0xF1D8BB),
-                reserve_output: hex_hsla(0xE4E4E7),
-                signal_danger_soft: hex_hsla(0xFF8A80),
-                tint_warning: hex_hsla(0xFAEEDF),
-                tint_danger: hex_hsla(0xFFEAE8),
-                tint_danger_text: hex_hsla(0xBF091B),
-                time_wait: hex_hsla(0xA9D0FF),
-                time_think: hex_hsla(0x3B4EA8),
-                time_reply: hex_hsla(0x137BE1),
-                time_args: hex_hsla(0x0665BE),
-                time_exec: hex_hsla(0x189A4E),
-                time_other: hex_hsla(0xC5CED2),
+                reserve_compact: tok_hsla(li::INSIGHT_RESERVE_COMPACT),
+                reserve_output: tok_hsla(li::INSIGHT_RESERVE_OUTPUT),
+                signal_danger_soft: tok_hsla(li::INSIGHT_SIGNAL_DANGER_SOFT),
+                tint_warning: tok_hsla(li::INSIGHT_TINT_WARNING),
+                tint_danger: tok_hsla(li::INSIGHT_TINT_DANGER),
+                tint_danger_text: tok_hsla(li::INSIGHT_TINT_DANGER_TEXT),
+                time_wait: tok_hsla(li::INSIGHT_TIME_WAIT),
+                time_think: tok_hsla(li::INSIGHT_TIME_THINK),
+                time_reply: tok_hsla(li::INSIGHT_TIME_REPLY),
+                time_args: tok_hsla(li::INSIGHT_TIME_ARGS),
+                time_exec: tok_hsla(li::INSIGHT_TIME_EXEC),
+                time_other: tok_hsla(li::INSIGHT_TIME_OTHER),
             }
         }
     }
@@ -166,7 +167,7 @@ impl DatePreset {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Today => "今天",
-            Self::Yesterday => "1 天",
+            Self::Yesterday => "昨天",
             Self::Day7 => "7 天",
             Self::Day14 => "14 天",
             Self::Day30 => "30 天",
@@ -245,7 +246,7 @@ pub enum InsightsViewEvent {
 pub(super) fn parse_valid_ymd_date(raw: &str) -> Option<NaiveDate> {
     let trimmed = raw.trim();
     let bytes = trimmed.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+    if bytes.len() != 10 || !matches!(bytes[4], b'/' | b'-') || bytes[4] != bytes[7] {
         return None;
     }
     if !bytes[..4].iter().all(u8::is_ascii_digit)
@@ -265,6 +266,10 @@ pub(super) fn parse_valid_ymd_date(raw: &str) -> Option<NaiveDate> {
 
 pub(super) fn parse_valid_ymd(raw: &str) -> Option<String> {
     parse_valid_ymd_date(raw).map(|d| d.format("%Y-%m-%d").to_string())
+}
+
+pub(super) fn fmt_ymd_slash(ymd: &str) -> String {
+    ymd.replace('-', "/")
 }
 
 pub(super) fn shift_calendar_month(year: i32, month: u32, delta: i32) -> (i32, u32) {
@@ -429,9 +434,9 @@ pub(super) fn fmt_md(ymd: &str) -> String {
 
 pub(super) fn fmt_span(from: &str, to: &str) -> String {
     if from.get(0..4) == to.get(0..4) {
-        format!("{} – {}", from.replace('-', "/"), fmt_md(to))
+        format!("{} – {}", fmt_ymd_slash(from), fmt_md(to))
     } else {
-        format!("{} – {}", from.replace('-', "/"), to.replace('-', "/"))
+        format!("{} – {}", fmt_ymd_slash(from), fmt_ymd_slash(to))
     }
 }
 

@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::accessibility::A11yElementExt as _;
 use crate::theme::{
-    DesktopPalette, apply_scale, cjk_inline_label, height, motion, radius, scale, space,
+    DesktopPalette, apply_scale, cjk_inline_label, height, icon, motion, radius, scale, space,
 };
 use crate::tools::{
     render_selectable_tool_notice_line, render_special_details_section, selectable_tool_text,
@@ -194,55 +194,111 @@ pub fn render_bitlocker_card<V: 'static>(
     }
 
     let has_pending_ui = props.pending.is_some();
+    let is_decrypt = props.scope == "decrypt"
+        || props
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.kind == BitLockerRequestKind::Decrypt);
 
     let is_unknown = !has_pending_ui
         && (props.status == SpecialStatus::Unknown
             || (props.status == SpecialStatus::Success && props.volumes.is_empty()));
 
-    let (status_label, status_color, status_icon) = if has_pending_ui {
+    let (status_label, status_color, status_text_color, status_icon) = if has_pending_ui {
         if pending_expired {
-            ("已超时", palette.status_danger, IconName::Clock3)
+            (
+                "已过期",
+                palette.status_warning,
+                palette.status_warning,
+                IconName::Clock3,
+            )
         } else if props
             .pending
             .as_ref()
             .is_some_and(|p| p.kind == BitLockerRequestKind::Password)
         {
-            ("等待输入", palette.text_secondary, IconName::Clock3)
+            (
+                "等待输入",
+                palette.text_secondary,
+                palette.text_secondary,
+                IconName::Clock3,
+            )
         } else {
-            ("等待确认", palette.text_secondary, IconName::Clock3)
+            (
+                "等待确认",
+                palette.text_secondary,
+                palette.text_secondary,
+                IconName::Clock3,
+            )
         }
     } else if is_unknown {
         (
             "结果未确认",
             palette.status_warning,
-            IconName::TriangleAlert,
+            palette.status_warning,
+            IconName::CircleAlert,
         )
     } else {
         match props.status {
-            SpecialStatus::Pending | SpecialStatus::Running => {
-                ("处理中", palette.accent_ink, IconName::LoaderCircle)
-            }
+            SpecialStatus::Pending | SpecialStatus::Running => (
+                "处理中",
+                palette.text_secondary,
+                palette.text_secondary,
+                IconName::LoaderCircle,
+            ),
             SpecialStatus::Success => {
                 if props.volumes.iter().any(|v| v.conversion_code == Some(3)) {
-                    ("解密中", palette.status_success, IconName::CircleCheck)
+                    (
+                        "解密中",
+                        palette.accent_ink,
+                        palette.text_secondary,
+                        IconName::LoaderCircle,
+                    )
                 } else if props.volumes.iter().any(|v| v.conversion_code == Some(2)) {
-                    ("加密中", palette.status_success, IconName::CircleCheck)
+                    (
+                        "加密中",
+                        palette.accent_ink,
+                        palette.text_secondary,
+                        IconName::LoaderCircle,
+                    )
                 } else {
-                    ("已完成", palette.status_success, IconName::CircleCheck)
+                    (
+                        "已完成",
+                        palette.status_success,
+                        palette.text_secondary,
+                        IconName::CircleCheck,
+                    )
                 }
             }
-            SpecialStatus::Degraded => {
-                ("部分完成", palette.status_warning, IconName::TriangleAlert)
-            }
-            SpecialStatus::Cancelled => ("已取消", palette.text_muted, IconName::Clock3),
-            SpecialStatus::Interrupted => {
-                ("已中断", palette.status_warning, IconName::TriangleAlert)
-            }
-            SpecialStatus::Error => ("执行失败", palette.status_danger, IconName::CircleAlert),
+            SpecialStatus::Degraded => (
+                "部分完成",
+                palette.status_warning,
+                palette.text_secondary,
+                IconName::CircleAlert,
+            ),
+            SpecialStatus::Cancelled => (
+                "已取消",
+                palette.text_muted,
+                palette.text_secondary,
+                IconName::Clock3,
+            ),
+            SpecialStatus::Interrupted => (
+                "已中断",
+                palette.status_warning,
+                palette.text_secondary,
+                IconName::CircleAlert,
+            ),
+            SpecialStatus::Error => (
+                "执行失败",
+                palette.status_danger,
+                palette.text_secondary,
+                IconName::CircleX,
+            ),
             SpecialStatus::Unknown => (
                 "结果未确认",
                 palette.status_warning,
-                IconName::TriangleAlert,
+                palette.status_warning,
+                IconName::CircleAlert,
             ),
         }
     };
@@ -250,7 +306,7 @@ pub fn render_bitlocker_card<V: 'static>(
     let right_status = div()
         .flex()
         .items_center()
-        .gap(space::XS)
+        .gap(space::TIGHT)
         .flex_shrink_0()
         .child(if status_icon == IconName::LoaderCircle {
             motion::animated_spinner(
@@ -279,7 +335,7 @@ pub fn render_bitlocker_card<V: 'static>(
                     status_label,
                     false,
                     cx.background_executor().now(),
-                    palette.text_secondary,
+                    status_text_color,
                     palette.text_primary,
                     scale::CAPTION,
                     window,
@@ -289,16 +345,19 @@ pub fn render_bitlocker_card<V: 'static>(
 
     let header_title = if !props.title.trim().is_empty() {
         props.title.to_owned()
+    } else if is_decrypt {
+        "关闭 BitLocker".to_owned()
     } else if let Some(ref p) = props.pending
         && !p.drive.is_empty()
     {
-        if p.kind == BitLockerRequestKind::Decrypt || props.scope == "decrypt" {
-            format!("关闭加密 {}", p.drive)
-        } else {
-            format!("解锁 {}", p.drive)
-        }
+        format!("解锁 {}", p.drive)
     } else {
         "BitLocker 卷操作".to_owned()
+    };
+    let header_icon = if is_decrypt {
+        IconName::Shield
+    } else {
+        IconName::LockKeyhole
     };
 
     let mut card = div()
@@ -312,31 +371,30 @@ pub fn render_bitlocker_card<V: 'static>(
             header_title.clone(),
         )
         .w_full()
-        .p(space::LG)
+        .p(space::SECTION)
         .rounded(radius::SPECIAL)
         .border_1()
         .border_color(palette.border_subtle)
         .bg(palette.bg_special)
-        .shadow(palette.craft_stack_shadows())
         .flex()
         .flex_col()
-        .gap(space::LG)
+        .gap(space::SECTION)
         .child(
             div()
                 .h(height::COMPACT)
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::MD)
+                .gap(space::COMPONENT)
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .min_w_0()
                         .child(
-                            Icon::new(IconName::LockKeyhole)
-                                .size(px(18.0))
+                            Icon::new(header_icon)
+                                .size(icon::LG)
                                 .text_color(palette.text_primary),
                         )
                         .child(
@@ -354,13 +412,18 @@ pub fn render_bitlocker_card<V: 'static>(
         if !pending.prompt.trim().is_empty() {
             card = card.child(
                 apply_scale(div(), scale::UI)
-                    .text_color(palette.text_secondary)
+                    .text_color(if is_decrypt {
+                        palette.text_primary
+                    } else {
+                        palette.text_secondary
+                    })
                     .child(SharedString::from(pending.prompt.clone())),
             );
         }
 
         let countdown_el = countdown_display.map(|(txt, col)| {
             apply_scale(div(), scale::CAPTION)
+                .font_features(motion::tabular_nums_features())
                 .text_color(col)
                 .flex_shrink_0()
                 .child(SharedString::from(txt))
@@ -379,12 +442,12 @@ pub fn render_bitlocker_card<V: 'static>(
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(space::MD)
+                        .gap(space::COMPONENT)
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(space::MD)
+                                .gap(space::COMPONENT)
                                 .min_w_0()
                                 .child(
                                     apply_scale(div(), scale::CAPTION)
@@ -448,7 +511,7 @@ pub fn render_bitlocker_card<V: 'static>(
 
             card = card
                 .child(secret_entity)
-                // `32px` Action bar (`h1sNW`): left `[主按钮 (px: 16px, accent_solid, "解锁")] + [次按钮 (px: 12px, border_strong, "取消")]` | right `剩余 MM:SS`
+                // `32px` Action bar (`h1sNW`): left `[次按钮 (px: 12px, border_strong, "取消")] + [主按钮 (px: 16px, accent_solid, "解锁")]` | right `剩余 MM:SS`
                 .child(
                     div()
                         .w_full()
@@ -456,12 +519,53 @@ pub fn render_bitlocker_card<V: 'static>(
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(space::MD)
+                        .gap(space::COMPONENT)
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(space::SM)
+                                .gap(space::INLINE)
+                                .opacity(if pending_expired { 0.45 } else { 1.0 })
+                                .child(
+                                    apply_scale(div(), scale::UI)
+                                        .id(SharedString::from(format!(
+                                            "bitlocker-cancel-btn-{}",
+                                            props.call_id
+                                        )))
+                                        .test_support()
+                                        .a11y_button(
+                                            SharedString::from(format!(
+                                                "bitlocker-cancel-btn-{}",
+                                                props.call_id
+                                            )),
+                                            "取消",
+                                        )
+                                        .h(height::CONTROL)
+                                        .px(space::COMPONENT)
+                                        .rounded(radius::CONTROL)
+                                        .border_1()
+                                        .border_color(palette.border_strong)
+                                        .bg(palette.bg_workspace)
+                                        .text_color(palette.text_primary)
+                                        .flex()
+                                        .items_center()
+                                        .hover(move |s| {
+                                            if pending_expired {
+                                                s
+                                            } else {
+                                                s.bg(palette.bg_surface)
+                                            }
+                                        })
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            if pending_expired {
+                                                return;
+                                            }
+                                            si_cancel.update(cx, |_, cx| {
+                                                cx.emit(SecretInputEvent::CancelRequested);
+                                            });
+                                        }))
+                                        .child(cjk_inline_label("取消")),
+                                )
                                 .child(
                                     apply_scale(div(), scale::UI_MEDIUM)
                                         .id(SharedString::from(format!(
@@ -477,51 +581,28 @@ pub fn render_bitlocker_card<V: 'static>(
                                             "解锁",
                                         )
                                         .h(height::CONTROL)
-                                        .px(space::LG)
+                                        .px(space::SECTION)
                                         .rounded(radius::CONTROL)
                                         .bg(palette.accent_solid)
                                         .text_color(palette.text_on_accent)
-                                        .opacity(if pending_expired { 0.45 } else { 1.0 })
                                         .flex()
                                         .items_center()
-                                        .hover(|s| s.bg(palette.accent_hover))
+                                        .hover(move |s| {
+                                            if pending_expired {
+                                                s
+                                            } else {
+                                                s.bg(palette.accent_hover)
+                                            }
+                                        })
                                         .on_click(cx.listener(move |_, _, _, cx| {
+                                            if pending_expired {
+                                                return;
+                                            }
                                             si_submit.update(cx, |_, cx| {
                                                 cx.emit(SecretInputEvent::SubmitRequested);
                                             });
                                         }))
                                         .child(cjk_inline_label("解锁")),
-                                )
-                                .child(
-                                    apply_scale(div(), scale::UI_MEDIUM)
-                                        .id(SharedString::from(format!(
-                                            "bitlocker-cancel-btn-{}",
-                                            props.call_id
-                                        )))
-                                        .test_support()
-                                        .a11y_button(
-                                            SharedString::from(format!(
-                                                "bitlocker-cancel-btn-{}",
-                                                props.call_id
-                                            )),
-                                            "取消",
-                                        )
-                                        .h(height::CONTROL)
-                                        .px(space::MD)
-                                        .rounded(radius::CONTROL)
-                                        .border_1()
-                                        .border_color(palette.border_strong)
-                                        .bg(palette.bg_elevated)
-                                        .text_color(palette.text_primary)
-                                        .flex()
-                                        .items_center()
-                                        .hover(|s| s.bg(palette.bg_item_hover))
-                                        .on_click(cx.listener(move |_, _, _, cx| {
-                                            si_cancel.update(cx, |_, cx| {
-                                                cx.emit(SecretInputEvent::CancelRequested);
-                                            });
-                                        }))
-                                        .child(cjk_inline_label("取消")),
                                 ),
                         )
                         .children(countdown_el),
@@ -546,7 +627,7 @@ pub fn render_bitlocker_card<V: 'static>(
                             .cursor(CursorStyle::PointingHand)
                             .flex()
                             .items_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .text_color(palette.text_secondary)
                             .hover(|s| s.text_color(palette.accent_ink))
                             .on_click(|_, _, _| {
@@ -564,8 +645,6 @@ pub fn render_bitlocker_card<V: 'static>(
                 );
         } else if pending.kind != BitLockerRequestKind::Password {
             // `parameter` (AI-prefilled local confirmation) or `decrypt` (turn off encryption confirmation)
-            let is_decrypt =
-                pending.kind == BitLockerRequestKind::Decrypt || props.scope == "decrypt";
             let target_volumes: Vec<SpecialVolumeView> = if props.volumes.is_empty() {
                 pending
                     .targets
@@ -582,37 +661,24 @@ pub fn render_bitlocker_card<V: 'static>(
             };
 
             if is_decrypt {
-                card = card.child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .child(
-                            Icon::new(IconName::TriangleAlert)
-                                .size(px(14.0))
-                                .text_color(palette.status_warning),
-                        )
-                        .child(
-                            apply_scale(div(), scale::CAPTION)
-                                .flex_1()
-                                .min_w_0()
-                                .text_color(palette.status_warning)
-                                .child("关闭 BitLocker 将对目标卷执行全盘解密，耗时较长期间请勿断电或拔出磁盘。"),
-                        ),
-                );
+                if pending.prompt.trim().is_empty() {
+                    card = card.child(
+                        apply_scale(div(), scale::UI)
+                            .text_color(palette.text_primary)
+                            .child("将解除加密保护，完成后移除保护器。"),
+                    );
+                }
             } else if pending.prompt.trim().is_empty() {
                 card = card.child(
-                    apply_scale(div(), scale::UI)
-                        .text_color(palette.text_secondary)
-                        .child("将使用工具参数中的恢复密码，并在本地执行解锁而不落盘。凭据可能已进入模型上下文并发送给提供商，原用户消息也可能留在本地草稿或收件箱。确认后只解锁，不关闭加密。"),
+                    apply_scale(div(), scale::CAPTION)
+                        .text_color(palette.text_primary)
+                        .child("将使用工具参数中的恢复密码。凭据可能已进入模型上下文并发送给提供商，原用户消息也可能留在本地草稿或收件箱。确认后只解锁，不关闭加密。"),
                 );
             }
             if !effective_volumes.is_empty() {
                 card = card.child(render_volume_rows(
                     props.call_id,
                     effective_volumes,
-                    mono_family.clone(),
                     palette,
                     window,
                     cx,
@@ -623,8 +689,8 @@ pub fn render_bitlocker_card<V: 'static>(
                     div()
                         .w_full()
                         .flex()
-                        .items_center()
-                        .gap(space::MD)
+                        .flex_col()
+                        .gap(space::TIGHT)
                         .child(
                             apply_scale(div(), scale::CAPTION)
                                 .text_color(palette.text_secondary)
@@ -660,12 +726,87 @@ pub fn render_bitlocker_card<V: 'static>(
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(space::MD)
+                    .gap(space::COMPONENT)
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
+                            .child(
+                                apply_scale(div(), scale::UI)
+                                    .id(SharedString::from(format!(
+                                        "bitlocker-cancel-btn-{}",
+                                        props.call_id
+                                    )))
+                                    .test_support()
+                                    .a11y_button(
+                                        SharedString::from(format!(
+                                            "bitlocker-cancel-btn-{}",
+                                            props.call_id
+                                        )),
+                                        "取消",
+                                    )
+                                    .h(height::CONTROL)
+                                    .px(space::COMPONENT)
+                                    .rounded(radius::CONTROL)
+                                    .border_1()
+                                    .border_color(palette.border_strong)
+                                    .bg(palette.bg_workspace)
+                                    .text_color(palette.text_primary)
+                                    .opacity(if action_disabled { 0.45 } else { 1.0 })
+                                    .flex()
+                                    .items_center()
+                                    .hover(move |s| {
+                                        if action_disabled {
+                                            s
+                                        } else {
+                                            s.bg(palette.bg_surface)
+                                        }
+                                    })
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        if pending_expired {
+                                            return;
+                                        }
+                                        let already_busy = guard_cancel.update(cx, |g, _| {
+                                            if g.in_flight_request.as_deref()
+                                                == Some(rid_cancel.as_str())
+                                            {
+                                                true
+                                            } else {
+                                                g.in_flight_request = Some(rid_cancel.clone());
+                                                false
+                                            }
+                                        });
+                                        if already_busy {
+                                            return;
+                                        }
+                                        cx.notify();
+                                        let c = client_cancel.clone();
+                                        let s_id = sid_cancel.clone();
+                                        let r_id = rid_cancel.clone();
+                                        let e_cb = err_cancel_cb.clone();
+                                        let guard = guard_cancel.clone();
+                                        cx.spawn(async move |weak, cx| {
+                                            if let Err(err) =
+                                                c.cancel_bitlocker_request(s_id, r_id.clone()).await
+                                            {
+                                                let _ = weak.update(cx, |_, cx| {
+                                                    guard.update(cx, |g, _| {
+                                                        if g.in_flight_request.as_deref()
+                                                            == Some(r_id.as_str())
+                                                        {
+                                                            g.in_flight_request = None;
+                                                        }
+                                                    });
+                                                    e_cb(err.to_string(), cx);
+                                                    cx.notify();
+                                                });
+                                            }
+                                        })
+                                        .detach();
+                                    }))
+                                    .child(cjk_inline_label("取消")),
+                            )
                             .child(
                                 apply_scale(div(), scale::UI_MEDIUM)
                                     .id(SharedString::from(format!(
@@ -685,14 +826,26 @@ pub fn render_bitlocker_card<V: 'static>(
                                         },
                                     )
                                     .h(height::CONTROL)
-                                    .px(space::LG)
+                                    .px(space::SECTION)
                                     .rounded(radius::CONTROL)
-                                    .bg(palette.accent_solid)
+                                    .bg(if is_decrypt {
+                                        palette.status_danger_solid
+                                    } else {
+                                        palette.accent_solid
+                                    })
                                     .text_color(palette.text_on_accent)
                                     .opacity(if action_disabled { 0.45 } else { 1.0 })
                                     .flex()
                                     .items_center()
-                                    .hover(|s| s.bg(palette.accent_hover))
+                                    .hover(move |s| {
+                                        if action_disabled {
+                                            s
+                                        } else if is_decrypt {
+                                            s.bg(palette.status_danger_hover)
+                                        } else {
+                                            s.bg(palette.accent_hover)
+                                        }
+                                    })
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         if pending_expired {
                                             return;
@@ -741,79 +894,56 @@ pub fn render_bitlocker_card<V: 'static>(
                                     } else {
                                         "确认解锁"
                                     })),
-                            )
-                            .child(
-                                apply_scale(div(), scale::UI_MEDIUM)
-                                    .id(SharedString::from(format!(
-                                        "bitlocker-cancel-btn-{}",
-                                        props.call_id
-                                    )))
-                                    .test_support()
-                                    .a11y_button(
-                                        SharedString::from(format!(
-                                            "bitlocker-cancel-btn-{}",
-                                            props.call_id
-                                        )),
-                                        "取消",
-                                    )
-                                    .h(height::CONTROL)
-                                    .px(space::MD)
-                                    .rounded(radius::CONTROL)
-                                    .border_1()
-                                    .border_color(palette.border_strong)
-                                    .bg(palette.bg_elevated)
-                                    .text_color(palette.text_primary)
-                                    .opacity(if action_disabled { 0.45 } else { 1.0 })
-                                    .flex()
-                                    .items_center()
-                                    .hover(|s| s.bg(palette.bg_item_hover))
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        if pending_expired {
-                                            return;
-                                        }
-                                        let already_busy = guard_cancel.update(cx, |g, _| {
-                                            if g.in_flight_request.as_deref()
-                                                == Some(rid_cancel.as_str())
-                                            {
-                                                true
-                                            } else {
-                                                g.in_flight_request = Some(rid_cancel.clone());
-                                                false
-                                            }
-                                        });
-                                        if already_busy {
-                                            return;
-                                        }
-                                        cx.notify();
-                                        let c = client_cancel.clone();
-                                        let s_id = sid_cancel.clone();
-                                        let r_id = rid_cancel.clone();
-                                        let e_cb = err_cancel_cb.clone();
-                                        let guard = guard_cancel.clone();
-                                        cx.spawn(async move |weak, cx| {
-                                            if let Err(err) =
-                                                c.cancel_bitlocker_request(s_id, r_id.clone()).await
-                                            {
-                                                let _ = weak.update(cx, |_, cx| {
-                                                    guard.update(cx, |g, _| {
-                                                        if g.in_flight_request.as_deref()
-                                                            == Some(r_id.as_str())
-                                                        {
-                                                            g.in_flight_request = None;
-                                                        }
-                                                    });
-                                                    e_cb(err.to_string(), cx);
-                                                    cx.notify();
-                                                });
-                                            }
-                                        })
-                                        .detach();
-                                    }))
-                                    .child(cjk_inline_label("取消")),
                             ),
                     )
                     .children(countdown_el),
             );
+        }
+
+        let mut pending_fields: Vec<FieldRow> = props.fields.to_vec();
+        for target in &pending.targets {
+            let drive_lbl = if target.drive.trim().is_empty() {
+                "无盘符"
+            } else {
+                target.drive.as_str()
+            };
+            let value = if target.volume_id.trim().is_empty() {
+                drive_lbl.to_owned()
+            } else {
+                format!("{drive_lbl} · {}", target.volume_id)
+            };
+            pending_fields.push(FieldRow {
+                label: "固定目标".to_owned(),
+                value,
+            });
+        }
+        let pending_capsule = if is_decrypt {
+            "bitlocker(scope: \"decrypt\")".to_owned()
+        } else if !pending.drive.trim().is_empty() {
+            format!("bitlocker(scope: \"unlock\", drive: {:?})", pending.drive)
+        } else {
+            "bitlocker(scope: \"unlock\")".to_owned()
+        };
+        if let Some(details_section) = render_special_details_section(
+            SharedString::from(format!("bitlocker-detail-toggle-{}", props.call_id)),
+            "BitLocker 详情",
+            props.details_expanded,
+            Some(pending_capsule.as_str()),
+            &pending_fields,
+            props.errors,
+            false,
+            SharedString::from(format!("bitlocker-raw-{}", props.call_id)),
+            props.raw,
+            None,
+            mono_family,
+            palette,
+            is_copied_fn,
+            on_toggle_details,
+            on_mark_copied,
+            window,
+            cx,
+        ) {
+            card = card.child(details_section);
         }
 
         return card.into_any_element();
@@ -838,7 +968,6 @@ pub fn render_bitlocker_card<V: 'static>(
         card = card.child(render_volume_rows(
             props.call_id,
             props.volumes,
-            mono_family.clone(),
             palette,
             window,
             cx,
@@ -846,7 +975,7 @@ pub fn render_bitlocker_card<V: 'static>(
     } else if is_unknown && props.errors.is_empty() {
         card = card.child(render_selectable_tool_notice_line(
             format!("bitlocker-unknown-notice-{}", props.call_id),
-            IconName::TriangleAlert,
+            IconName::CircleAlert,
             palette.status_warning,
             "操作中断且未采集到目标卷确认状态，请核对磁盘当前锁定与加密情况。",
             palette,
@@ -854,11 +983,7 @@ pub fn render_bitlocker_card<V: 'static>(
     }
 
     if let Some(first_err) = props.errors.first() {
-        let (err_icon, err_color) = if is_unknown {
-            (IconName::TriangleAlert, palette.status_warning)
-        } else {
-            (IconName::CircleAlert, palette.status_danger)
-        };
+        let (err_icon, err_color) = (IconName::CircleAlert, palette.status_warning);
         card = card.child(
             render_selectable_tool_notice_line(
                 format!("bitlocker-first-error-text-{}", props.call_id),
@@ -887,7 +1012,7 @@ pub fn render_bitlocker_card<V: 'static>(
         SharedString::from(format!("bitlocker-raw-{}", props.call_id)),
         props.raw,
         None,
-        mono_family.clone(),
+        mono_family,
         palette,
         is_copied_fn,
         on_toggle_details,
@@ -905,7 +1030,6 @@ pub fn render_bitlocker_card<V: 'static>(
 fn render_volume_rows(
     call_id: &str,
     volumes: &[SpecialVolumeView],
-    mono_family: SharedString,
     palette: &DesktopPalette,
     window: &mut Window,
     cx: &mut gpui_kit::App,
@@ -918,7 +1042,7 @@ fn render_volume_rows(
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(space::MD)
+            .gap(space::COMPONENT)
             .child(
                 apply_scale(div(), scale::UI)
                     .cursor_text()
@@ -956,6 +1080,7 @@ fn render_volume_rows(
         if let Some(pct) = vol.percentage {
             metrics_row = metrics_row.child(
                 apply_scale(div(), scale::CAPTION)
+                    .font_features(motion::tabular_nums_features())
                     .cursor_text()
                     .text_color(palette.text_secondary)
                     .child(selectable_tool_text(
@@ -976,7 +1101,7 @@ fn render_volume_rows(
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .child(metrics_row);
 
         if let Some(pct) = progress_pct {
@@ -1005,16 +1130,15 @@ fn render_volume_rows(
 
         let mut row = div()
             .w_full()
-            .py(space::SM)
+            .py(space::INLINE)
             .flex()
             .items_start()
-            .gap(space::LG)
+            .gap(space::SECTION)
             .child(
                 apply_scale(div(), scale::UI_MEDIUM)
                     .w(px(60.0))
                     .flex_shrink_0()
                     .cursor_text()
-                    .font_family(mono_family.clone())
                     .text_color(palette.text_primary)
                     .child(selectable_tool_text(
                         format!("bitlocker-vol-drive-{call_id}-{idx}"),

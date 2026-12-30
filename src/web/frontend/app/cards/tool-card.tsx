@@ -1,17 +1,5 @@
 import { Card } from "@heroui/react";
-import {
-	Braces,
-	Check,
-	CheckCheck,
-	CircleCheck,
-	CirclePause,
-	CircleX,
-	Clock3,
-	Copy,
-	Info,
-	LoaderCircle,
-	TriangleAlert,
-} from "lucide-react";
+import { Braces, Check, CircleCheck, CircleX, Clock3, Copy, Info, LoaderCircle, TriangleAlert } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { RunningLight } from "../conversation/running-light";
 import { TranscriptDisclosure, type TranscriptFormat } from "../conversation/transcript-disclosure";
@@ -19,6 +7,7 @@ import type { ContentPart, Message } from "../data/web-state";
 import { PreviewableImage } from "../images/image-preview";
 import { CodeBlock } from "../shell/code-block";
 import { IconSwap } from "../shell/icon-swap";
+import { ActionTooltip } from "../shell/tooltip-group";
 import { useCopyFeedback } from "../shell/use-copy-feedback";
 import { type Block, type CardView, mapTool } from "./map-tool";
 import {
@@ -33,11 +22,74 @@ type Call = Extract<ContentPart, { type: "toolCall" }>;
 const stateLabels: Record<ToolState, string> = {
 	pending: "等待执行",
 	running: "执行中",
-	interrupted: "未完成或已中断",
+	interrupted: "已中断",
 	error: "执行失败",
 	degraded: "部分结果",
 	success: "已完成",
 };
+
+function localizedNormalToolTitle(toolName: string): string {
+	switch (toolName) {
+		case "disk":
+			return "磁盘与卷检查";
+		case "driver":
+			return "驱动程序检查";
+		case "eventlog":
+			return "系统事件日志";
+		case "ls":
+			return "目录列表";
+		case "startup":
+			return "开机自启审查";
+		case "sys":
+			return "硬件与进程采样";
+		case "bitlocker":
+			return "BitLocker 卷状态";
+		case "runbook":
+			return "命令清单管理";
+		case "read":
+			return "读取文件内容";
+		case "fffind":
+			return "按名查找文件";
+		case "ffgrep":
+			return "内容全文检索";
+		case "source_check":
+			return "软件来源核验";
+		case "web_fetch":
+		case "fetch_content":
+			return "抓取网页正文";
+		case "get_search_content":
+			return "读取检索缓存";
+		case "pwsh":
+			return "PowerShell 诊断";
+		default:
+			return "诊断工具调用";
+	}
+}
+
+function formatCallArgValue(value: unknown): string {
+	if (typeof value === "string") {
+		const chars = Array.from(value);
+		return chars.length > 42 ? `${chars.slice(0, 39).join("")}…` : JSON.stringify(value);
+	}
+	if (value === null) return "null";
+	if (typeof value === "boolean" || typeof value === "number") return String(value);
+	if (Array.isArray(value)) return `[…${value.length}]`;
+	if (typeof value === "object") return "{…}";
+	return String(value);
+}
+
+function formatCallCapsule(call: Call): string {
+	const entries = Object.entries(call.arguments).filter(([, value]) => value !== undefined && value !== null);
+	if (entries.length === 0) return `${call.name}()`;
+	const parts: string[] = [];
+	const scopeEntry = entries.find(([key]) => key === "scope");
+	if (scopeEntry) parts.push(`scope: ${formatCallArgValue(scopeEntry[1])}`);
+	for (const [key, value] of entries) {
+		if (key === "scope") continue;
+		parts.push(`${key}: ${formatCallArgValue(value)}`);
+	}
+	return `${call.name}(${parts.join(", ")})`;
+}
 
 function StatusIcon({ state, size = 16 }: { state: ToolState; size?: number }) {
 	const Icon =
@@ -45,45 +97,40 @@ function StatusIcon({ state, size = 16 }: { state: ToolState; size?: number }) {
 			? Clock3
 			: state === "running"
 				? LoaderCircle
-				: state === "interrupted"
-					? CirclePause
-					: state === "success"
-						? CircleCheck
-						: state === "degraded"
-							? TriangleAlert
-							: CircleX;
-	return (
-		<Icon
-			aria-hidden="true"
-			className={`tool-status-icon tool-status-icon--${state === "degraded" ? "warning" : state}`}
-			size={size}
-		/>
-	);
+				: state === "success"
+					? CircleCheck
+					: state === "degraded" || state === "interrupted"
+						? TriangleAlert
+						: CircleX;
+	const tone = state === "degraded" || state === "interrupted" ? "warning" : state;
+	return <Icon aria-hidden="true" className={`tool-status-icon tool-status-icon--${tone}`} size={size} />;
 }
 
-function CommandCopyButton({ command }: { command: string }) {
+function InlineCommandBox({ command }: { command: string }) {
 	const { status, copy } = useCopyFeedback();
 	return (
-		<>
-			<button
-				type="button"
-				className="btn-icon sm-28 tool-command-copy"
-				aria-label={status === "copied" ? "已复制命令" : "复制命令"}
-				title={status === "copied" ? "已复制" : "复制命令"}
-				data-copied={status === "copied" || undefined}
-				onClick={() => void copy(command)}
-			>
-				<IconSwap
-					active={status === "copied"}
-					size={14}
-					idle={<Copy size={14} aria-hidden="true" />}
-					swapped={<Check size={14} aria-hidden="true" />}
-				/>
-			</button>
+		<div className="tool-command" data-copied={status === "copied" || undefined}>
+			<pre>{command}</pre>
+			<ActionTooltip label={status === "copied" ? "已复制" : "复制命令"}>
+				<button
+					type="button"
+					className="btn-icon sm-28 tool-command-copy"
+					aria-label={status === "copied" ? "已复制命令" : "复制命令"}
+					data-copied={status === "copied" || undefined}
+					onClick={() => void copy(command)}
+				>
+					<IconSwap
+						active={status === "copied"}
+						size={14}
+						idle={<Copy size={14} aria-hidden="true" />}
+						swapped={<Check size={14} aria-hidden="true" />}
+					/>
+				</button>
+			</ActionTooltip>
 			<output className={status === "error" ? "tool-command-copy-error" : "visually-hidden"}>
 				{status === "copied" ? "已复制" : status === "error" ? "复制失败，请手动选择复制" : ""}
 			</output>
-		</>
+		</div>
 	);
 }
 
@@ -96,7 +143,13 @@ function Listing({ block, all = false }: { block: Extract<Block, { kind: "listin
 					<li key={`${index}-${item.name}`}>
 						<strong>{item.name}</strong>
 						<span title={item.metrics.map((metric) => `${metric.label}：${metric.value}`).join(" · ")}>
-							{item.metrics.map((metric) => metric.value).join(" · ")}
+							{item.metrics
+								.map((metric) =>
+									!metric.label || metric.label === "大小" || metric.label === "占比"
+										? metric.value
+										: `${metric.label} ${metric.value}`,
+								)
+								.join(" · ")}
 						</span>
 					</li>
 				))}
@@ -164,13 +217,7 @@ function renderBlock(block: Block, all = false) {
 			<ol>
 				{block.items.map((item, index) => (
 					<li key={`${index}-${item.command}`}>
-						<span className="tool-command-meta">
-							{item.shell} · {item.admin ? "管理员" : "普通权限"} ｜ {item.summary}
-						</span>
-						<div className="tool-command">
-							<pre>{item.command}</pre>
-							<CommandCopyButton command={item.command} />
-						</div>
+						<InlineCommandBox command={item.command} />
 					</li>
 				))}
 			</ol>
@@ -265,16 +312,8 @@ const ToolCard = memo(function ToolCard({
 			: call.name === "runbook" && typeof call.arguments.action === "string"
 				? call.arguments.action
 				: undefined;
-	const invocation = `${call.name}${scope ? `(${scope})` : ""}`;
-	const argumentSummary = Object.fromEntries(
-		Object.entries(call.arguments).filter(([key]) => key !== "items" && key !== "data"),
-	);
-	// 画布把参数摘要写成 key: value 风格。
-	const callText = `${call.name}(${Object.entries(argumentSummary)
-		.map(([key, value]) => `${key}: ${JSON.stringify(value)}`)
-		.join(
-			", ",
-		)}${Array.isArray(call.arguments.items) ? `${Object.keys(argumentSummary).length ? ", " : ""}items: ${call.arguments.items.length}` : ""})`;
+	const invocation = scope ? `${call.name}(${scope})` : `${call.name} · ${localizedNormalToolTitle(call.name)}`;
+	const callText = formatCallCapsule(call);
 	const detailsObj =
 		details && typeof details === "object" && !Array.isArray(details)
 			? (details as Record<string, unknown>)
@@ -342,31 +381,19 @@ const ToolCard = memo(function ToolCard({
 		</div>
 	);
 	return (
-		<Card
-			variant="transparent"
-			className={`tool-card ${special ? "tool-card--special" : ""} ${state === "error" ? "tool-card--error" : ""}`}
-		>
-			{special ? (
-				<>
-					<Card.Header>
-						<div className="tool-card-heading tool-static-heading">{heading}</div>
-					</Card.Header>
-					{content}
-				</>
-			) : (
-				<TranscriptDisclosure
-					format={format}
-					isExpanded={open}
-					onExpandedChange={(value) => {
-						setTouched(true);
-						setOpen(value);
-					}}
-					triggerClassName="tool-card-heading"
-					heading={heading}
-				>
-					{content}
-				</TranscriptDisclosure>
-			)}
+		<Card variant="transparent" className="tool-card">
+			<TranscriptDisclosure
+				format={format}
+				isExpanded={open}
+				onExpandedChange={(value) => {
+					setTouched(true);
+					setOpen(value);
+				}}
+				triggerClassName="tool-card-heading"
+				heading={heading}
+			>
+				{content}
+			</TranscriptDisclosure>
 		</Card>
 	);
 });
@@ -405,26 +432,28 @@ function CollapsedToolGroup({
 			heading={
 				<>
 					{!finished ? (
-						<StatusIcon state={live ? "running" : "interrupted"} size={18} />
+						<StatusIcon state={live ? "running" : "interrupted"} size={16} />
 					) : failed ? (
-						<StatusIcon state="error" size={18} />
+						<StatusIcon state="error" size={16} />
 					) : degraded ? (
-						<StatusIcon state="degraded" size={18} />
+						<StatusIcon state="degraded" size={16} />
 					) : (
-						<CheckCheck size={18} className="success-icon" aria-hidden="true" />
+						<CircleCheck size={16} className="tool-status-icon tool-status-icon--success" aria-hidden="true" />
 					)}
-					<RunningLight active={!finished && !!live}>
-						{!finished
-							? live
-								? "正在调用多个工具…"
-								: "检查未完成"
-							: failed
-								? "部分检查失败"
-								: degraded
-									? "检查返回部分结果"
-									: "已完成检查"}
-					</RunningLight>
-					<small>{items.length} 次工具调用</small>
+					<span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+						<RunningLight active={!finished && !!live}>
+							{!finished
+								? live
+									? "正在调用多个工具…"
+									: "检查未完成"
+								: failed
+									? "部分检查失败"
+									: degraded
+										? "检查返回部分结果"
+										: "已完成检查"}
+						</RunningLight>
+						<small> · {items.length} 次工具调用</small>
+					</span>
 				</>
 			}
 		>

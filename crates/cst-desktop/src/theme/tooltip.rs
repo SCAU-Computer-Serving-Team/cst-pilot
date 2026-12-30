@@ -215,16 +215,14 @@ impl Render for DesktopTooltipContentView {
             .id(self.elem_id.clone())
             .test_support()
             .max_w(max_w)
-            .px(space::SM)
-            .py(space::XS)
+            .px(space::INLINE)
+            .py(space::TIGHT)
             .rounded(radius::CONTROL)
-            .bg(palette.bg_elevated)
-            .border_1()
-            .border_color(palette.border_subtle)
-            .shadow(palette.flat_popover_shadows())
+            .bg(palette.text_primary)
+            .shadow(palette.craft_lift_shadows())
             .child(
                 apply_scale(div(), scale::CAPTION)
-                    .text_color(palette.text_primary)
+                    .text_color(palette.bg_workspace)
                     .child(self.text.clone()),
             )
             .into_any_element()
@@ -321,7 +319,7 @@ pub trait DesktopTooltipExt: StatefulInteractiveElement + ElementExt + Sized {
                             })
                             .into()
                         })
-                        .with_offset(space::XS);
+                        .with_offset(space::TIGHT);
                         overlay.request_show(request, window, cx);
                     });
                 } else if this

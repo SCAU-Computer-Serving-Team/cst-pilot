@@ -244,6 +244,23 @@ async fn web_voice_motion_focus_ime_and_discard() {
         page.wait_for_selector(RECORDING).await.unwrap();
         page.wait_for("focus moves to cancel", "voiceTest.at('.composer-voice-close')").await.unwrap();
         run_js(&page, "voiceTest.composer.dataset.voiceActive === 'true' && voiceTest.caretHidden()").await;
+        // Narrow viewport (< 520px) switches to compact 10-bar recording and hides model controls.
+        run_js(&page, r#"(() => {
+            const actions = document.querySelector('.composer-actions');
+            const model = document.querySelector('.composer-model-controls');
+            const bars = document.querySelectorAll('.composer-voice-bar');
+            const rail = document.querySelector('.composer-voice-rail').getBoundingClientRect();
+            return actions.dataset.voiceCompact === 'true'
+                && getComputedStyle(model).display === 'none'
+                && bars.length === 10
+                && rail.right <= innerWidth;
+        })()"#).await;
+        page.press_key("ArrowRight").await.unwrap();
+        run_js(&page, "voiceTest.at('.composer-voice-close')").await;
+        // Expanding to desktop width restores model controls with roving focus and pinned right alignment.
+        page.set_viewport(840, 780).await.unwrap();
+        page.wait_for("desktop width restores model controls", "document.querySelector('.composer-actions').dataset.voiceCompact !== 'true' && getComputedStyle(document.querySelector('.composer-model-controls')).display !== 'none'").await.unwrap();
+        run_js(&page, "(voiceTest.right = voiceTest.pos(), true)").await;
         page.press_key("ArrowRight").await.unwrap();
         run_js(&page, "!!document.activeElement.closest('.composer-model-controls')").await;
         page.press_key("ArrowLeft").await.unwrap();

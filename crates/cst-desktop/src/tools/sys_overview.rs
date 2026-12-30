@@ -46,10 +46,10 @@ pub fn render_sys_overview_card<V: 'static>(
 ) -> gpui_kit::AnyElement {
     let (status_icon, status_icon_color, status_text) = match props.status {
         SpecialStatus::Running | SpecialStatus::Pending => {
-            (IconName::LoaderCircle, palette.accent_ink, "采集中")
+            (IconName::LoaderCircle, palette.text_secondary, "正在采集")
         }
         SpecialStatus::Degraded => (
-            IconName::TriangleAlert,
+            IconName::CircleAlert,
             palette.status_warning,
             "部分数据缺失",
         ),
@@ -96,15 +96,14 @@ pub fn render_sys_overview_card<V: 'static>(
             card_title,
         )
         .w_full()
-        .p(space::LG)
+        .p(space::SECTION)
         .rounded(radius::SPECIAL)
         .border_1()
         .border_color(palette.border_subtle)
         .bg(palette.bg_special)
-        .shadow(palette.craft_stack_shadows())
         .flex()
         .flex_col()
-        .gap(space::LG)
+        .gap(space::SECTION)
         // 1. `28px` Header (`E8ziuK`): left `18px` Monitor + `16/24 @ 500` title; right `12px` status icon + `12/16` text
         .child(
             div()
@@ -112,12 +111,12 @@ pub fn render_sys_overview_card<V: 'static>(
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::MD)
+                .gap(space::COMPONENT)
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .min_w_0()
                         .child(
                             Icon::new(IconName::Monitor)
@@ -139,7 +138,7 @@ pub fn render_sys_overview_card<V: 'static>(
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::XS)
+                        .gap(space::TIGHT)
                         .flex_shrink_0()
                         .child(if status_icon == IconName::LoaderCircle {
                             motion::animated_spinner(
@@ -229,7 +228,7 @@ pub fn render_sys_overview_card<V: 'static>(
     let left_uptime = div()
         .flex()
         .items_center()
-        .gap(space::SM)
+        .gap(space::INLINE)
         .min_w_0()
         .child(
             Icon::new(IconName::Clock3)
@@ -242,6 +241,7 @@ pub fn render_sys_overview_card<V: 'static>(
                 .overflow_x_hidden()
                 .whitespace_nowrap()
                 .cursor_text()
+                .font_features(motion::tabular_nums_features())
                 .text_color(palette.text_secondary)
                 .child(selectable_tool_text(
                     format!("sys-overview-uptime-{}", props.call_id),
@@ -316,18 +316,18 @@ fn render_metric_column(
         .min_w_0()
         .flex()
         .flex_col()
-        .gap(space::SM)
+        .gap(space::INLINE)
         .child(
             div()
                 .h(height::COMPACT)
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
-                    apply_scale(div(), scale::UI)
+                    apply_scale(div(), scale::UI_MEDIUM)
                         .cursor_text()
-                        .text_color(palette.text_secondary)
+                        .text_color(palette.text_primary)
                         .child(selectable_tool_text(
                             format!("{bar_id_ref}-label"),
                             label,
@@ -337,6 +337,7 @@ fn render_metric_column(
                 .child(
                     apply_scale(div(), scale::UI_MEDIUM)
                         .font_weight(FontWeight::SEMIBOLD)
+                        .font_features(motion::tabular_nums_features())
                         .cursor_text()
                         .text_color(palette.text_primary)
                         .child(selectable_tool_text(

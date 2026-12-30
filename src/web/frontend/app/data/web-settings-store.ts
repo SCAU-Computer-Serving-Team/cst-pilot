@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { subscribeGlobalEvents } from "./event-stream.ts";
 import { invalidateSetting, loadSetting } from "./settings-resource-cache.ts";
+import { persistThemePreference, readClientTheme } from "./theme-preference.ts";
 import {
 	createWebSettingsStore,
 	type KeyboardFocusStyle,
 	normalizeKeyboardFocusStyle,
-	type ThemePreference,
 	type WebSettingsResponse,
 	type WebSettingsSnapshot,
 } from "./web-settings-core.ts";
@@ -14,10 +14,9 @@ export { type KeyboardFocusStyle, normalizeKeyboardFocusStyle };
 
 function readDomSettings(): WebSettingsSnapshot {
 	if (typeof document === "undefined") {
-		return { theme: "light", keyboardFocusStyle: "brackets" };
+		return { theme: "system", keyboardFocusStyle: "brackets" };
 	}
-	const rawTheme = document.documentElement.dataset.theme;
-	const theme: ThemePreference = rawTheme === "dark" || rawTheme === "system" ? rawTheme : "light";
+	const theme = readClientTheme();
 	const keyboardFocusStyle = normalizeKeyboardFocusStyle(document.documentElement.dataset.kbdFocus);
 	return { theme, keyboardFocusStyle };
 }
@@ -30,6 +29,7 @@ function applyDomSettings(snapshot: WebSettingsSnapshot): void {
 	if (document.documentElement.dataset.kbdFocus !== snapshot.keyboardFocusStyle) {
 		document.documentElement.dataset.kbdFocus = snapshot.keyboardFocusStyle;
 	}
+	persistThemePreference(snapshot.theme);
 }
 
 const defaultStore = createWebSettingsStore({

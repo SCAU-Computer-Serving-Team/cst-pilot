@@ -197,10 +197,10 @@ async fn session_sidebar_rename_tree_and_batch_selection(cx: &mut TestAppContext
         .await;
 
         app.press(cx, "ctrl-b");
-        app.click(cx, "topbar-session-more-btn");
-        app.wait_for_element(cx, "topbar-session-more-menu", UI)
+        app.click(cx, "session-header-more-btn");
+        app.wait_for_element(cx, "session-header-more-menu", UI)
             .await;
-        app.click(cx, "topbar-session-more-tree-btn");
+        app.click(cx, "session-header-tree-btn");
         app.wait_for_element(cx, "branch-tree-view", UI).await;
         app.click(cx, "tree-filter-dropdown-btn");
         app.wait_for_element(cx, "tree-filter-dropdown-menu", UI)
@@ -498,16 +498,18 @@ async fn auto_naming_and_manage_mode_alignment(cx: &mut TestAppContext) {
         })
         .await;
 
-        // 3. Second manual AI 重命名 fails -> centered frosted-glass failure modal appears and dismisses
+        // 3. Second manual AI 重命名 fails -> non-blocking X2gAh top error bubble appears (no modal)
         app.press(cx, "ctrl-p");
         app.wait_for_element(cx, "command-palette-modal-i70mz", UI)
             .await;
         app.click(cx, "command-palette-item-4");
-        app.wait_for_element(cx, "title-failure-dialog-k3x72", UI)
-            .await;
-        app.click(cx, "title-failure-ok-btn");
         app.wait_for(cx, UI, |win, _| {
             win.try_find("title-failure-dialog-k3x72").is_none()
+                && win.try_find("workspace-top-error-bar").is_some_and(|el| {
+                    el.label().is_some_and(|label| {
+                        label.contains("AI 重命名失败") && label.contains("重命名系统盘排查")
+                    })
+                })
         })
         .await;
 

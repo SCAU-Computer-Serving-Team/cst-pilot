@@ -120,7 +120,7 @@ export function processSegmentLabel(
 	if (!meaningful.length) return undefined;
 	return meaningful.every(({ part }) => part.kind === "thinking") ? "思考过程" : "处理过程";
 }
-/** 特殊组件、附图与助手正文持续外显；相邻思考与普通工具独立折叠，始终保留第一段工作时长入口。 */
+/** 特殊组件、附图与助手正文持续外显；相邻思考与普通工具独立折叠，始终保留第一段工作时长入口（含纯正文与错误结束态）。 */
 export function turnSegments(process: TurnPart[]): TurnSegment[] {
 	const segments: TurnSegment[] = [];
 	for (const item of process) {

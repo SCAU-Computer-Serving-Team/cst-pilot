@@ -151,14 +151,7 @@ async fn tool_settings_persist_and_provider_subpages_open(cx: &mut TestAppContex
             .as_array()
             .unwrap()
             .len();
-        app.click(
-            cx,
-            if ranges == 0 {
-                "tools-tun-on"
-            } else {
-                "tools-tun-off"
-            },
-        );
+        app.click(cx, "tools-tun");
         app.wait_for(cx, UI, |_, cx| {
             !saving(cx)
                 && config(app, "web-search.json")["ssrf"]["allowRanges"]
@@ -166,7 +159,7 @@ async fn tool_settings_persist_and_provider_subpages_open(cx: &mut TestAppContex
                     .is_some_and(|ranges_after| ranges_after.is_empty() != (ranges == 0))
         })
         .await;
-        app.click(cx, "tools-enabled-off");
+        app.click(cx, "tools-enabled");
         app.wait_for(cx, UI, |_, cx| {
             !saving(cx) && config(app, "web-search.json")["enabled"] == false
         })

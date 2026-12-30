@@ -184,7 +184,7 @@ export interface ContextInsightsOverview {
 	compactionStats: InsightsCompactionStats;
 }
 
-interface InsightsContextBreakdown {
+export interface InsightsContextBreakdown {
 	system: number;
 	toolDefinitions: number;
 	messages: number;

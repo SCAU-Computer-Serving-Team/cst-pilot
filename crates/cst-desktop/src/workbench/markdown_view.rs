@@ -78,8 +78,8 @@ fn build_code_body_style(palette: &DesktopPalette, mono_family: &SharedString) -
         .border_0()
         .border_color(gpui::transparent_black())
         .font_family(mono_family.clone())
-        .text_size(px(13.0))
-        .line_height(px(21.0));
+        .text_size(scale::UI.font_size)
+        .line_height(scale::UI.line_height);
 
     TextViewStyle::default()
         .with_foreground(palette.text_primary)
@@ -513,14 +513,14 @@ fn build_markdown_style_with_scroll(palette: &DesktopPalette, interactive: bool)
 
     let table_head_style = StyleRefinement::default()
         .font_weight(FontWeight::MEDIUM)
-        .text_size(px(13.0))
-        .line_height(px(20.0))
+        .text_size(scale::UI.font_size)
+        .line_height(scale::UI.line_height)
         .text_color(palette.text_secondary);
     let table_cell_style = StyleRefinement::default()
         .text_size(scale::UI.font_size)
-        .line_height(px(21.0))
+        .line_height(scale::UI.line_height)
         .px(px(14.0))
-        .py(px(11.0))
+        .py(px(12.0))
         // Hide inner vertical column dividers while keeping the outer frame and horizontal row rules.
         .border_color(gpui::transparent_black());
 
@@ -530,8 +530,8 @@ fn build_markdown_style_with_scroll(palette: &DesktopPalette, interactive: bool)
         .rounded(radius::ROW)
         .border_1()
         .border_color(palette.border_subtle)
-        .text_size(px(13.0))
-        .line_height(px(21.0));
+        .text_size(scale::UI.font_size)
+        .line_height(px(22.0));
 
     let blockquote_style = StyleRefinement::default()
         .border_l(px(3.0))
@@ -541,8 +541,8 @@ fn build_markdown_style_with_scroll(palette: &DesktopPalette, interactive: bool)
         .rounded_br(radius::CONTROL)
         .px(px(14.0))
         .py(px(10.0))
-        .text_size(px(15.0))
-        .line_height(px(24.0))
+        .text_size(scale::BODY.font_size)
+        .line_height(scale::BODY.line_height)
         .text_color(palette.text_secondary);
 
     let list_style = StyleRefinement::default().text_color(palette.text_muted);
@@ -562,7 +562,7 @@ fn build_markdown_style_with_scroll(palette: &DesktopPalette, interactive: bool)
         })
         .with_inline_code_style(
             StyleRefinement::default()
-                .text_size(px(13.0))
+                .text_size(scale::UI.font_size)
                 .px(px(5.0))
                 .py(px(1.0))
                 .rounded(radius::CONTROL)
@@ -576,8 +576,8 @@ fn build_markdown_style_with_scroll(palette: &DesktopPalette, interactive: bool)
         .with_paragraph_gap(rems(1.0))
         .with_heading(move |level| match level {
             1 => StyleRefinement::default()
-                .text_size(px(24.0))
-                .line_height(px(32.0))
+                .text_size(scale::DISPLAY.font_size)
+                .line_height(scale::DISPLAY.line_height)
                 .font_weight(FontWeight::SEMIBOLD)
                 .pb(px(10.0))
                 .border_b_1()
@@ -588,16 +588,17 @@ fn build_markdown_style_with_scroll(palette: &DesktopPalette, interactive: bool)
                 .font_weight(FontWeight::SEMIBOLD)
                 .pt(px(6.0)),
             3 => StyleRefinement::default()
-                .text_size(px(17.0))
-                .line_height(px(25.0))
-                .font_weight(FontWeight::SEMIBOLD),
+                .text_size(scale::HEADING.font_size)
+                .line_height(scale::HEADING.line_height)
+                .font_weight(FontWeight::SEMIBOLD)
+                .pt(px(2.0)),
             4 | 5 => StyleRefinement::default()
-                .text_size(px(15.0))
-                .line_height(px(24.0))
+                .text_size(scale::UI.font_size)
+                .line_height(scale::UI.line_height)
                 .font_weight(FontWeight::SEMIBOLD),
             _ => StyleRefinement::default()
                 .text_size(scale::UI.font_size)
-                .line_height(px(22.0))
+                .line_height(scale::UI.line_height)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(text_secondary),
         })
@@ -665,8 +666,8 @@ fn build_compact_markdown_style_with_scroll(
         .rounded_br(radius::CONTROL)
         .px(px(10.0))
         .py(px(6.0))
-        .text_size(px(13.0))
-        .line_height(px(20.0))
+        .text_size(scale::UI.font_size)
+        .line_height(scale::UI.line_height)
         .text_color(palette.text_secondary);
 
     let list_style = StyleRefinement::default().text_color(palette.text_muted);
@@ -700,15 +701,15 @@ fn build_compact_markdown_style_with_scroll(
         .with_paragraph_gap(rems(0.55))
         .with_heading(move |level| match level {
             1 => StyleRefinement::default()
-                .text_size(px(15.0))
-                .line_height(px(22.0))
+                .text_size(scale::BODY.font_size)
+                .line_height(scale::BODY.line_height)
                 .font_weight(FontWeight::SEMIBOLD)
                 .pb(px(6.0))
                 .border_b_1()
                 .border_color(border_subtle),
             2 => StyleRefinement::default()
                 .text_size(scale::UI.font_size)
-                .line_height(px(21.0))
+                .line_height(scale::UI.line_height)
                 .font_weight(FontWeight::SEMIBOLD)
                 .pt(px(4.0)),
             3..=5 => StyleRefinement::default()
@@ -716,8 +717,8 @@ fn build_compact_markdown_style_with_scroll(
                 .line_height(scale::UI.line_height)
                 .font_weight(FontWeight::SEMIBOLD),
             _ => StyleRefinement::default()
-                .text_size(px(13.0))
-                .line_height(px(18.0))
+                .text_size(scale::CAPTION.font_size)
+                .line_height(scale::CAPTION.line_height)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(text_secondary),
         })
@@ -1004,13 +1005,13 @@ fn render_markdown_surface(
                 .w_full()
                 .h(px(36.0))
                 .pl(px(14.0))
-                .pr(space::SM)
+                .pr(space::INLINE)
                 .border_b_1()
                 .border_color(palette_copy.border_subtle)
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     div()
                         .font_family(mono_family.clone())
@@ -1207,13 +1208,13 @@ fn render_markdown_surface_inert(
                 .w_full()
                 .h(px(36.0))
                 .pl(px(14.0))
-                .pr(space::SM)
+                .pr(space::INLINE)
                 .border_b_1()
                 .border_color(palette_copy.border_subtle)
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     div()
                         .font_family(mono_family.clone())
@@ -1307,7 +1308,7 @@ pub fn render_copyable_text_block<V: 'static>(
         .w_full()
         .min_w_0()
         .min_h(px(36.0))
-        .pl(space::MD)
+        .pl(space::COMPONENT)
         .pr(px(40.0))
         .py(px(10.0))
         .rounded(radius::CONTROL)
@@ -1324,8 +1325,8 @@ pub fn render_copyable_text_block<V: 'static>(
                 .test_support()
                 .a11y_button(copy_btn_id, "复制文本内容")
                 .absolute()
-                .top(space::XS)
-                .right(space::SM)
+                .top(space::TIGHT)
+                .right(space::INLINE)
                 .w(px(28.0))
                 .h(px(28.0))
                 .rounded(radius::CONTROL)
@@ -1371,7 +1372,7 @@ pub fn render_copyable_text_block_inert(
         .w_full()
         .min_w_0()
         .min_h(px(36.0))
-        .pl(space::MD)
+        .pl(space::COMPONENT)
         .pr(px(40.0))
         .py(px(10.0))
         .rounded(radius::CONTROL)

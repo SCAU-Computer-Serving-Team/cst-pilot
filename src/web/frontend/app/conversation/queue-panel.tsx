@@ -1,5 +1,5 @@
 import { Button } from "@heroui/react";
-import { ArrowUp, CornerDownRight, GripVertical, Pause, Pencil, Trash2 } from "lucide-react";
+import { ArrowUp, ChevronDown, ChevronUp, CornerDownRight, GripVertical, Pause, Pencil, Trash2 } from "lucide-react";
 import {
 	type KeyboardEvent as ReactKeyboardEvent,
 	useCallback,
@@ -539,9 +539,8 @@ export function QueuePanel({
 					<output className="queue-status queue-status--paused">
 						<span className="queue-status-left">
 							<Pause size={14} className="queue-status-icon" aria-hidden="true" />
-							<span>排队已暂停 · 发送新消息后继续（{displayItems.length} 条待发）</span>
+							<span>排队已暂停（{displayItems.length} 条）· 发送新消息后继续</span>
 						</span>
-						<span className="queue-status-tag">paused</span>
 					</output>
 				) : (
 					<div className="queue-status">
@@ -571,8 +570,14 @@ export function QueuePanel({
 						const isSteering = isSteeringQueueItem(item);
 						const isFailed = item.status === "failed";
 						const draggable = !isExiting && !isSteering && item.status === "pending" && item.delivery === "queue";
+						const queuePos = draggable ? queuedIds.indexOf(item.id) : -1;
+						const canMoveUp = draggable && queuedIds.length > 1 && queuePos > 0;
+						const canMoveDown =
+							draggable && queuedIds.length > 1 && queuePos >= 0 && queuePos + 1 < queuedIds.length;
 						const encodedId = encodeURIComponent(item.id);
 						const rowKey = `row:${item.id}`;
+						const moveUpKey = `act:${item.id}:up`;
+						const moveDownKey = `act:${item.id}:down`;
 						const steerKey = `act:${item.id}:steer`;
 						const editKey = `act:${item.id}:edit`;
 						const deleteKey = `act:${item.id}:delete`;
@@ -714,6 +719,74 @@ export function QueuePanel({
 								) : (
 									<span className="queue-item-actions queue-item-actions-morph">
 										<span className="queue-action-btns" aria-hidden={isSteering}>
+											{canMoveUp && (
+												<span className="queue-action-slot">
+													<ActionTooltip label="上移" isDisabled={isSteering || !!shell?.appActive}>
+														<Button
+															ref={(node) => {
+																if (node && !isSteering) itemRefs.current.set(moveUpKey, node);
+																else itemRefs.current.delete(moveUpKey);
+															}}
+															variant="ghost"
+															isIconOnly
+															isDisabled={locked || isSteering}
+															className="btn-icon xs-24"
+															aria-label="上移排队消息"
+															onFocus={(event) => {
+																setActiveRowId(item.id);
+																setActiveTargetId(moveUpKey);
+																setActiveTone("accent");
+																if (event.currentTarget.matches(":focus-visible")) setKbdActive(true);
+															}}
+															onPress={() => {
+																itemRefs.current.get(rowKey)?.focus({ preventScroll: true });
+																const ids = [...queuedIds];
+																[ids[queuePos - 1], ids[queuePos]] = [
+																	ids[queuePos]!,
+																	ids[queuePos - 1]!,
+																];
+																void flushReorder(ids);
+															}}
+														>
+															<ChevronUp size={14} aria-hidden="true" />
+														</Button>
+													</ActionTooltip>
+												</span>
+											)}
+											{canMoveDown && (
+												<span className="queue-action-slot">
+													<ActionTooltip label="下移" isDisabled={isSteering || !!shell?.appActive}>
+														<Button
+															ref={(node) => {
+																if (node && !isSteering) itemRefs.current.set(moveDownKey, node);
+																else itemRefs.current.delete(moveDownKey);
+															}}
+															variant="ghost"
+															isIconOnly
+															isDisabled={locked || isSteering}
+															className="btn-icon xs-24"
+															aria-label="下移排队消息"
+															onFocus={(event) => {
+																setActiveRowId(item.id);
+																setActiveTargetId(moveDownKey);
+																setActiveTone("accent");
+																if (event.currentTarget.matches(":focus-visible")) setKbdActive(true);
+															}}
+															onPress={() => {
+																itemRefs.current.get(rowKey)?.focus({ preventScroll: true });
+																const ids = [...queuedIds];
+																[ids[queuePos], ids[queuePos + 1]] = [
+																	ids[queuePos + 1]!,
+																	ids[queuePos]!,
+																];
+																void flushReorder(ids);
+															}}
+														>
+															<ChevronDown size={14} aria-hidden="true" />
+														</Button>
+													</ActionTooltip>
+												</span>
+											)}
 											<span className="queue-action-slot">
 												<ActionTooltip label="立即发送" isDisabled={isSteering || !!shell?.appActive}>
 													<Button
@@ -734,7 +807,7 @@ export function QueuePanel({
 														}}
 														onPress={() => void change(`queue/${encodedId}/steer`, "POST", {}, item.id)}
 													>
-														<ArrowUp size={16} aria-hidden="true" />
+														<ArrowUp size={18} aria-hidden="true" />
 													</Button>
 												</ActionTooltip>
 											</span>

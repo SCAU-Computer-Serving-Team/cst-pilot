@@ -17,8 +17,9 @@ use crate::branding::{
     BrandingArtRow, BrandingHeaderInput, branding_art_span, render_branding_header,
     truncate_to_width_ellipsis,
 };
+use crate::commands::{ContextBarSegment, ContextReadout, ContextSegmentKind};
 use crate::editor::TuiSecretBuffer;
-use crate::engine::CardBorderRow;
+use crate::engine::{CardBorderRow, ContextBarMeta, ContextBarPaintSeg};
 use crate::layout_cache::BlockLayoutCache;
 use crate::markdown::{CopySlice, render_markdown_lines, wrap_mapped, wrap_plain_text};
 use crate::selection::HitAction;
@@ -72,6 +73,25 @@ pub struct LineHit {
     pub action: HitAction,
 }
 
+fn markdown_line_height_units(
+    heading_level: Option<u8>,
+    is_blank_separator: bool,
+    is_compact_rule: bool,
+) -> u8 {
+    if is_blank_separator || is_compact_rule {
+        // Reserve 0.5x base cell height (`12px` at 16px font) for blank paragraph separators,
+        // Markdown thematic breaks (`---`, `T-26`), and table border rows (`┌─`/`├─`/`└─`, `T-25`)
+        // so horizontal rules stay compact and table cells gain exact 6px top/bottom padding.
+        1
+    } else if matches!(heading_level, Some(1..=3)) {
+        // Reserve 1.5x base cell height (`36px` at 16px font) so H1 (24px * 1.35 = 32.4px),
+        // H2 (20px * 1.4 = 28px), and H3 (18px * 1.45 = 26.1px) never clip or crowd neighbors.
+        3
+    } else {
+        2
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ConvLine {
     pub block_id: String,
@@ -81,12 +101,15 @@ pub struct ConvLine {
     pub copy_slice: Option<CopySlice>,
     pub logical_offset: usize,
     pub heading_level: Option<u8>,
+    pub table_header: bool,
+    pub compact_text: bool,
     pub compact_spacer: bool,
     pub height_units: u8,
     pub quote_rail_col: Option<u16>,
     pub guide_rail_col: Option<u16>,
     pub bottom_rule: Option<(u16, u16, Rgb)>,
     pub card_border: Option<CardBorderRow>,
+    pub context_bar: Option<ContextBarMeta>,
     pub branding_art: Option<BrandingArtRow>,
     spinner_span: Option<usize>,
     active_elapsed: Option<(u64, String)>,
@@ -102,12 +125,15 @@ impl ConvLine {
             copy_slice: None,
             logical_offset: block_line_idx,
             heading_level: None,
+            table_header: false,
+            compact_text: false,
             compact_spacer: false,
             height_units: 2,
             quote_rail_col: None,
             guide_rail_col: None,
             bottom_rule: None,
             card_border: None,
+            context_bar: None,
             branding_art: None,
             spinner_span: None,
             active_elapsed: None,
@@ -118,6 +144,15 @@ impl ConvLine {
         let mut cl = Self::plain(block_id, block_line_idx, Line::default());
         cl.compact_spacer = true;
         cl.height_units = 1;
+        cl
+    }
+
+    /// Full-row (`24px` at `16px` base font = `2` half-row units) blank breathing spacer
+    /// aligned with `$space-group` (`IoYJe > gtr7w > PfoGK`).
+    pub fn full_spacer(block_id: impl Into<String>, block_line_idx: usize) -> Self {
+        let mut cl = Self::plain(block_id, block_line_idx, Line::default());
+        cl.compact_spacer = true;
+        cl.height_units = 2;
         cl
     }
 
@@ -202,19 +237,21 @@ enum ProcessEntry {
         result: Option<Box<ToolResultInput>>,
         entry_id: Option<String>,
         live: bool,
-        pending_bitlocker: bool,
+        pending_bitlocker: Option<BitLockerRequestKind>,
     },
 }
 
 /// Builds the full logical-to-wrapped conversation line list with stable block anchors
 /// and hit targets for mouse clicks, single-layer Process folding, runbook export, and BitLocker.
 pub fn build_conversation_lines(input: &ConversationBuildInput<'_>) -> ConversationBuildOutput {
-    build_with_cache(input, None)
+    let empty_ctx = BTreeMap::new();
+    build_with_cache(input, None, &empty_ctx)
 }
 
 pub(crate) fn build_with_cache(
     input: &ConversationBuildInput<'_>,
     mut cache: Option<&mut BlockLayoutCache>,
+    context_readouts: &BTreeMap<usize, ContextReadout>,
 ) -> ConversationBuildOutput {
     let width = input.width.max(20);
     let inset = content_inset(width);
@@ -511,7 +548,8 @@ pub(crate) fn build_with_cache(
                                     } else {
                                         None
                                     };
-                                    let is_pending_bl = request.is_some_and(|r| !r.is_expired());
+                                    let pending_bl_kind =
+                                        request.filter(|r| !r.is_expired()).map(|r| r.kind);
                                     if pending_bitlocker.is_none()
                                         && let Some(request) = request.filter(|r| {
                                             r.kind == BitLockerRequestKind::Password
@@ -525,7 +563,7 @@ pub(crate) fn build_with_cache(
                                         result: res.map(Box::new),
                                         entry_id: owner_entry,
                                         live,
-                                        pending_bitlocker: is_pending_bl,
+                                        pending_bitlocker: pending_bl_kind,
                                     });
                                 }
                             }
@@ -556,6 +594,7 @@ pub(crate) fn build_with_cache(
                                     let mut logical_offset = 0usize;
                                     for (li, mdl) in md_lines.iter().cloned().enumerate() {
                                         let is_blank_separator = mdl.heading_level.is_none()
+                                            && !mdl.compact_rule
                                             && mdl.quote_rail_col.is_none()
                                             && mdl.copy_tag.is_none()
                                             && mdl.copy_slice.is_none()
@@ -572,8 +611,13 @@ pub(crate) fn build_with_cache(
                                             },
                                         );
                                         cl.heading_level = mdl.heading_level;
+                                        cl.table_header = mdl.table_header;
                                         cl.compact_spacer = is_blank_separator;
-                                        cl.height_units = if is_blank_separator { 1 } else { 2 };
+                                        cl.height_units = markdown_line_height_units(
+                                            mdl.heading_level,
+                                            is_blank_separator,
+                                            mdl.compact_rule,
+                                        );
                                         cl.quote_rail_col =
                                             mdl.quote_rail_col.map(|c| c + inset as u16);
                                         cl.logical_offset = logical_offset;
@@ -847,53 +891,46 @@ pub(crate) fn build_with_cache(
         );
     }
 
-    // 4. Local ephemeral notices (e.g. `/help` quick reference, `/context` fixed 2-row readout)
+    // 4. Local ephemeral notices (e.g. `/help` quick reference, `/context` `FJvL8` 2-row card)
     for (idx, note) in input.local_notices.iter().enumerate() {
         let bid = format!("local-notice-{idx}");
+        if let Some(readout) = context_readouts.get(&idx) {
+            push_context_card_lines(&bid, readout, width, inset, palette, &mut lines);
+            continue;
+        }
         if note.starts_with("当前上下文 ") && note.lines().count() == 2 {
-            let max_cols = width.max(1);
-            for (li, raw_line) in note.lines().enumerate() {
-                let mut fitted = String::new();
-                let mut col = 0usize;
-                for ch in raw_line.chars() {
-                    let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-                    if col + w > max_cols {
-                        if max_cols >= 1 {
-                            while !fitted.is_empty() && col + 1 > max_cols {
-                                if let Some(popped) = fitted.pop() {
-                                    col = col.saturating_sub(
-                                        unicode_width::UnicodeWidthChar::width(popped).unwrap_or(0),
-                                    );
-                                }
-                            }
-                            if col < max_cols {
-                                fitted.push('…');
-                            }
-                        }
-                        break;
-                    }
-                    fitted.push(ch);
-                    col += w;
-                }
-                let style = if li == 0 {
-                    Style::default().fg(palette.text_primary.to_ratatui())
-                } else {
-                    Style::default().fg(palette.text_muted.to_ratatui())
-                };
-                lines.push(ConvLine::plain(
-                    bid.clone(),
-                    li,
-                    Line::from(Span::styled(fitted, style)),
-                ));
-            }
+            let parsed = parse_plain_context_notice(note);
+            push_context_card_lines(&bid, &parsed, width, inset, palette, &mut lines);
             continue;
         }
         for (li, mdl) in render_markdown_lines(note, width, palette)
             .into_iter()
             .enumerate()
         {
-            let mut cl = ConvLine::plain(bid.clone(), li, mdl.line);
+            let is_blank_separator = mdl.heading_level.is_none()
+                && !mdl.compact_rule
+                && mdl.quote_rail_col.is_none()
+                && mdl.copy_tag.is_none()
+                && mdl.copy_slice.is_none()
+                && mdl
+                    .line
+                    .spans
+                    .iter()
+                    .all(|s| s.content.trim().is_empty() && s.style.bg.is_none());
+            let mut cl = ConvLine::plain(
+                bid.clone(),
+                li,
+                if is_blank_separator {
+                    Line::default()
+                } else {
+                    mdl.line
+                },
+            );
             cl.heading_level = mdl.heading_level;
+            cl.table_header = mdl.table_header;
+            cl.compact_spacer = is_blank_separator;
+            cl.height_units =
+                markdown_line_height_units(mdl.heading_level, is_blank_separator, mdl.compact_rule);
             cl.quote_rail_col = mdl.quote_rail_col;
             cl.copy_slice = mdl.copy_slice;
             lines.push(cl);
@@ -905,6 +942,140 @@ pub(crate) fn build_with_cache(
         pending_bitlocker,
         has_history_messages: has_messages,
     }
+}
+
+fn parse_plain_context_notice(note: &str) -> ContextReadout {
+    let mut it = note.lines();
+    let raw0 = it.next().unwrap_or("");
+    let raw1 = it.next().unwrap_or("");
+    let prefix = "当前上下文 ";
+    let rest = raw0.strip_prefix(prefix).unwrap_or(raw0);
+    let bar_end_byte = rest
+        .char_indices()
+        .find(|&(_, ch)| ch != '█' && ch != '░')
+        .map(|(i, _)| i)
+        .unwrap_or(rest.len());
+    let bar_str = &rest[..bar_end_byte];
+    let suffix = rest[bar_end_byte..].to_owned();
+    let occ_cnt = bar_str.chars().filter(|&c| c == '█').count() as u64;
+    let free_cnt = bar_str.chars().filter(|&c| c == '░').count() as u64;
+    let segments = if occ_cnt == 0 && free_cnt == 0 {
+        vec![ContextBarSegment {
+            kind: ContextSegmentKind::Free,
+            cols: 0,
+            tokens: 1,
+        }]
+    } else {
+        vec![
+            ContextBarSegment {
+                kind: ContextSegmentKind::Tools,
+                cols: 0,
+                tokens: occ_cnt,
+            },
+            ContextBarSegment {
+                kind: ContextSegmentKind::Free,
+                cols: 0,
+                tokens: free_cnt,
+            },
+        ]
+    };
+    ContextReadout {
+        prefix_label: prefix.to_owned(),
+        suffix_label: suffix,
+        segments,
+        total_bar_cols: 0,
+        line2_full: raw1.to_owned(),
+        line2_compact: raw1.to_owned(),
+        line2: raw1.to_owned(),
+    }
+}
+
+fn push_context_card_lines(
+    bid: &str,
+    readout: &ContextReadout,
+    width: usize,
+    inset: usize,
+    palette: TuiPalette,
+    lines: &mut Vec<ConvLine>,
+) {
+    let card_left = inset.min(width.saturating_sub(1));
+    let card_w = width.saturating_sub(card_left * 2).max(20).min(width);
+    let card_right = (card_left + card_w).min(width);
+    let pad_x = if card_w >= 40 { 2 } else { 1 };
+    let content_start = card_left + pad_x;
+    let content_w = card_w.saturating_sub(pad_x * 2).max(16);
+    let fitted = readout.fit_to_width(content_w);
+
+    let secondary = Style::default().fg(palette.text_secondary.to_ratatui());
+    let primary = Style::default().fg(palette.text_primary.to_ratatui());
+
+    let mut row0_spans = Vec::new();
+    if content_start > 0 {
+        row0_spans.push(Span::raw(" ".repeat(content_start)));
+    }
+    row0_spans.push(Span::styled(fitted.prefix_label.clone(), secondary));
+    let bar_start_col = (content_start + fitted.prefix_label.width()) as u16;
+    let mut paint_segs = [ContextBarPaintSeg::default(); 8];
+    let mut paint_count = 0u8;
+    for seg in &fitted.segments {
+        let color = seg.kind.color(palette);
+        if seg.cols > 0 {
+            row0_spans.push(Span::styled(
+                "█".repeat(seg.cols),
+                Style::default().fg(color.to_ratatui()),
+            ));
+        }
+        if seg.tokens > 0 && (paint_count as usize) < 8 {
+            paint_segs[paint_count as usize] = ContextBarPaintSeg {
+                color,
+                weight: seg.tokens,
+            };
+            paint_count += 1;
+        }
+    }
+    let bar_end_col = bar_start_col.saturating_add(fitted.total_bar_cols as u16);
+    row0_spans.push(Span::styled(fitted.suffix_label.clone(), primary));
+
+    let mut row0 = ConvLine::plain(bid.to_owned(), 0, Line::from(row0_spans));
+    row0.compact_text = true;
+    row0.height_units = 3;
+    row0.card_border = Some(CardBorderRow {
+        left_col: card_left as u16,
+        right_col: card_right as u16,
+        color: palette.border_strong,
+        fill: Some(palette.bg_shell),
+        corner_radius_px: 8,
+        top: true,
+        bottom: false,
+    });
+    if bar_end_col > bar_start_col && paint_count > 0 {
+        row0.context_bar = Some(ContextBarMeta {
+            start_col: bar_start_col,
+            end_col: bar_end_col,
+            count: paint_count,
+            segments: paint_segs,
+        });
+    }
+    lines.push(row0);
+
+    let mut row1_spans = Vec::new();
+    if content_start > 0 {
+        row1_spans.push(Span::raw(" ".repeat(content_start)));
+    }
+    row1_spans.push(Span::styled(fitted.line2, secondary));
+    let mut row1 = ConvLine::plain(bid.to_owned(), 1, Line::from(row1_spans));
+    row1.compact_text = true;
+    row1.height_units = 3;
+    row1.card_border = Some(CardBorderRow {
+        left_col: card_left as u16,
+        right_col: card_right as u16,
+        color: palette.border_strong,
+        fill: Some(palette.bg_shell),
+        corner_radius_px: 8,
+        top: false,
+        bottom: true,
+    });
+    lines.push(row1);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1078,7 +1249,7 @@ fn render_process_group(
         return;
     }
 
-    lines.push(ConvLine::spacer(format!("{first_id}-head-gap"), 0));
+    lines.push(ConvLine::full_spacer(format!("{first_id}-head-gap"), 0));
 
     let entry_count = batch.len();
     for (entry_idx, entry) in batch.into_iter().enumerate() {
@@ -1134,7 +1305,7 @@ fn render_process_group(
             }
         }
         if entry_idx + 1 < entry_count {
-            lines.push(ConvLine::spacer(
+            lines.push(ConvLine::full_spacer(
                 format!("{first_id}-entry-gap-{entry_idx}"),
                 0,
             ));
@@ -1220,7 +1391,7 @@ fn render_active_compacting_fold(
         return;
     }
 
-    lines.push(ConvLine::spacer(format!("{fold_id}-head-gap"), 0));
+    lines.push(ConvLine::full_spacer(format!("{fold_id}-head-gap"), 0));
 
     let sig_spans = vec![
         Span::raw(format!("{}  ", " ".repeat(inset))),
@@ -1245,7 +1416,7 @@ fn render_active_compacting_fold(
         inset,
         palette,
         &[(
-            "Running · 正在将较早对话整理为摘要…".to_owned(),
+            "运行中 · 正在将较早对话整理为摘要…".to_owned(),
             Style::default().fg(palette.text_secondary.to_ratatui()),
         )],
         lines,
@@ -1313,7 +1484,7 @@ fn render_compaction_summary_fold(
         return;
     }
 
-    lines.push(ConvLine::spacer(format!("{fold_id}-head-gap"), 0));
+    lines.push(ConvLine::full_spacer(format!("{fold_id}-head-gap"), 0));
 
     let tool_bid = format!("{fold_id}-tool");
     let sig_raw = match &tok_label {
@@ -1365,7 +1536,7 @@ fn render_compaction_summary_fold(
         inset,
         palette,
         &[(
-            "Done · 较早对话已整理为摘要".to_owned(),
+            "已完成 · 较早对话已整理为摘要".to_owned(),
             Style::default().fg(palette.text_secondary.to_ratatui()),
         )],
         lines,
@@ -1378,10 +1549,37 @@ fn render_compaction_summary_fold(
         Some(c) => c.markdown(session_id, &body_bid, summary_text, body_w, palette),
         None => render_markdown_lines(summary_text, body_w, palette).into(),
     };
+    if !md_lines.is_empty() {
+        let mut detail_gap = ConvLine::spacer(format!("{fold_id}-detail-gap"), 0);
+        detail_gap.guide_rail_col = Some(inset as u16);
+        lines.push(detail_gap);
+    }
     let mut logical_offset = 0usize;
     for (li, mdl) in md_lines.iter().cloned().enumerate() {
-        let mut cl = ConvLine::plain(body_bid.clone(), li, prepend_indent(mdl.line, body_indent));
+        let is_blank_separator = mdl.heading_level.is_none()
+            && !mdl.compact_rule
+            && mdl.quote_rail_col.is_none()
+            && mdl.copy_tag.is_none()
+            && mdl.copy_slice.is_none()
+            && mdl
+                .line
+                .spans
+                .iter()
+                .all(|s| s.content.trim().is_empty() && s.style.bg.is_none());
+        let mut cl = ConvLine::plain(
+            body_bid.clone(),
+            li,
+            if is_blank_separator {
+                Line::default()
+            } else {
+                prepend_indent(mdl.line, body_indent)
+            },
+        );
         cl.heading_level = mdl.heading_level;
+        cl.table_header = mdl.table_header;
+        cl.compact_spacer = is_blank_separator;
+        cl.height_units =
+            markdown_line_height_units(mdl.heading_level, is_blank_separator, mdl.compact_rule);
         cl.quote_rail_col = mdl.quote_rail_col.map(|c| c + body_indent as u16);
         cl.guide_rail_col = Some(inset as u16);
         cl.logical_offset = logical_offset;
@@ -1428,7 +1626,7 @@ fn render_flat_tool_entry(
     result: Option<&ToolResultInput>,
     entry_id: Option<&str>,
     live: bool,
-    pending_bitlocker: bool,
+    pending_bitlocker: Option<BitLockerRequestKind>,
     width: usize,
     inset: usize,
     palette: TuiPalette,
@@ -1457,20 +1655,21 @@ fn render_flat_tool_entry(
         Some(c) => c.tool_card(session_id, call, r),
         None => std::sync::Arc::new(map_tool(call, r)),
     });
-    let (status_glyph, status_color, status_label) = if pending_bitlocker && result.is_none() {
-        ("●", palette.accent_ink, "Pending")
-    } else {
-        match (&card, result) {
-            (Some(c), _) => match c.status {
-                CardStatus::Success => (icons::COD_CHECK, palette.status_success, "Done"),
-                CardStatus::Degraded => (icons::COD_WARN, palette.status_warning, "Degraded"),
-                CardStatus::Error => (icons::COD_CLOSE, palette.status_danger, "Error"),
-            },
-            (None, Some(r)) if r.is_error => (icons::COD_CLOSE, palette.status_danger, "Error"),
-            (None, Some(_)) => (icons::COD_CHECK, palette.status_success, "Done"),
-            (None, None) => ("", palette.accent_ink, "Running"),
-        }
-    };
+    let (status_glyph, status_color, status_label) =
+        if pending_bitlocker.is_some() && result.is_none() {
+            ("●", palette.accent_ink, "待确认")
+        } else {
+            match (&card, result) {
+                (Some(c), _) => match c.status {
+                    CardStatus::Success => (icons::COD_CHECK, palette.status_success, "已完成"),
+                    CardStatus::Degraded => (icons::COD_WARN, palette.status_warning, "已降级"),
+                    CardStatus::Error => (icons::COD_CLOSE, palette.status_danger, "失败"),
+                },
+                (None, Some(r)) if r.is_error => (icons::COD_CLOSE, palette.status_danger, "失败"),
+                (None, Some(_)) => (icons::COD_CHECK, palette.status_success, "已完成"),
+                (None, None) => ("", palette.accent_ink, "运行中"),
+            }
+        };
     let icon_owned = if status_glyph.is_empty() {
         format!(
             "{} ",
@@ -1545,8 +1744,12 @@ fn render_flat_tool_entry(
         .map(|ms| format!(" · {:.1}s", (ms as f64) / 1000.0))
         .unwrap_or_default();
 
-    let summary_snippet = if pending_bitlocker && result.is_none() {
-        "等待在安全窗口输入 48 位恢复密码".to_owned()
+    let summary_snippet = if let Some(kind) = pending_bitlocker.filter(|_| result.is_none()) {
+        match kind {
+            BitLockerRequestKind::Password => "等待在安全窗口输入 48 位恢复密码".to_owned(),
+            BitLockerRequestKind::Parameter => "等待在确认窗口核对已提供参数并解锁".to_owned(),
+            BitLockerRequestKind::Decrypt => "等待在确认窗口确认完整解密".to_owned(),
+        }
     } else if let Some(img_note) = extract_image_read_notice(call, result, card.as_deref()) {
         img_note
     } else {
@@ -1567,13 +1770,13 @@ fn render_flat_tool_entry(
             .unwrap_or_default()
     };
 
-    let sub_text = if pending_bitlocker && result.is_none() {
-        format!("Pending · {summary_snippet}")
+    let sub_text = if pending_bitlocker.is_some() && result.is_none() {
+        format!("{status_label} · {summary_snippet}")
     } else if live && result.is_none() {
         if summary_snippet.is_empty() {
-            "Running…".to_owned()
+            "运行中…".to_owned()
         } else {
-            format!("Running · {summary_snippet}")
+            format!("运行中 · {summary_snippet}")
         }
     } else if summary_snippet.is_empty() {
         format!("{status_label}{elapsed}")
@@ -1606,6 +1809,7 @@ fn render_flat_tool_entry(
     }
 
     if detail_expanded {
+        let detail_start = lines.len();
         if let Some(ref c) = card {
             let before = lines.len();
             push_aligned_tool_details(block_id, &mut line_idx, inner_w, inset, palette, c, lines);
@@ -1634,6 +1838,11 @@ fn render_flat_tool_entry(
                 call,
                 lines,
             );
+        }
+        if lines.len() > detail_start {
+            let mut detail_gap = ConvLine::spacer(format!("{block_id}-detail-gap"), 0);
+            detail_gap.guide_rail_col = Some(inset as u16);
+            lines.insert(detail_start, detail_gap);
         }
     }
 }
@@ -1677,6 +1886,11 @@ fn push_connected_tree_siblings(
     line_idx
 }
 
+/// Fixed key column width (`6 cols ≈ 57.6px` at `16px` monospace, matching `.pen` `svQJd` `56px`
+/// key slot + `1` col gap `≈ 67.2px` vs `56 + 12 = 68px`) so expanded tool details never drift.
+const TOOL_DETAIL_KEY_COLS: usize = 6;
+const TOOL_DETAIL_KEY_GAP_COLS: usize = 1;
+
 /// Renders aligned key-value and structured details under an expanded tool entry (`W9FAp` `svQJd`).
 fn push_aligned_tool_details(
     block_id: &str,
@@ -1695,19 +1909,7 @@ fn push_aligned_tool_details(
     let warn_st = Style::default().fg(palette.status_warning.to_ratatui());
     let detail_indent = format!("{}    ", " ".repeat(inset));
     let avail = inner_w.saturating_sub(4).max(8);
-
-    let card_max_key = card
-        .blocks
-        .iter()
-        .filter_map(|b| match b {
-            ToolBlock::Fields { rows, .. } => Some(rows.iter().take(12)),
-            _ => None,
-        })
-        .flatten()
-        .map(|r| r.label.width())
-        .max()
-        .unwrap_or(0)
-        .min(avail / 2);
+    let fixed_key_cols = TOOL_DETAIL_KEY_COLS.min(avail / 2);
 
     for b in &card.blocks {
         match b {
@@ -1726,10 +1928,10 @@ fn push_aligned_tool_details(
                     lines.push(cl);
                     *line_idx += 1;
                 }
-                let max_key = card_max_key;
                 for row in rows.iter().take(12) {
-                    let key_cut = truncate_to_width_ellipsis(&row.label, max_key);
-                    let key_pad = max_key.saturating_sub(key_cut.width()) + 2;
+                    let key_cut = truncate_to_width_ellipsis(&row.label, fixed_key_cols);
+                    let key_pad =
+                        fixed_key_cols.saturating_sub(key_cut.width()) + TOOL_DETAIL_KEY_GAP_COLS;
                     let val_avail = avail.saturating_sub(key_cut.width() + key_pad).max(6);
                     let wrapped = wrap_plain_text(&row.value, val_avail, val_st);
                     let cont_pad = " ".repeat(key_cut.width() + key_pad);
@@ -1874,21 +2076,14 @@ fn push_tool_arguments_detail(
     let val_st = Style::default().fg(palette.text_primary.to_ratatui());
     let detail_indent = format!("{}    ", " ".repeat(inset));
     let avail = inner_w.saturating_sub(4).max(8);
-    let max_key = call
-        .arguments
-        .keys()
-        .take(12)
-        .map(|k| k.width())
-        .max()
-        .unwrap_or(0)
-        .min(avail / 2);
+    let fixed_key_cols = TOOL_DETAIL_KEY_COLS.min(avail / 2);
     for (k, v) in call.arguments.iter().take(12) {
         let val_str = match v {
             Value::String(s) => s.clone(),
             other => other.to_string(),
         };
-        let key_cut = truncate_to_width_ellipsis(k, max_key);
-        let key_pad = max_key.saturating_sub(key_cut.width()) + 2;
+        let key_cut = truncate_to_width_ellipsis(k, fixed_key_cols);
+        let key_pad = fixed_key_cols.saturating_sub(key_cut.width()) + TOOL_DETAIL_KEY_GAP_COLS;
         let val_avail = avail.saturating_sub(key_cut.width() + key_pad).max(6);
         let wrapped = wrap_plain_text(&val_str, val_avail, val_st);
         let cont_pad = " ".repeat(key_cut.width() + key_pad);
@@ -1998,7 +2193,19 @@ fn render_user_message(
         let used: usize = wl.spans.iter().map(|s| s.content.width()).sum();
         let mut spans = Vec::new();
         if inset > 0 {
-            spans.push(Span::styled(" ".repeat(inset), Style::default().bg(bg)));
+            if !palette.mode.is_dark() {
+                spans.push(Span::styled(
+                    "▌",
+                    Style::default()
+                        .fg(palette.accent_solid.to_ratatui())
+                        .bg(bg),
+                ));
+                if inset > 1 {
+                    spans.push(Span::styled(" ".repeat(inset - 1), Style::default().bg(bg)));
+                }
+            } else {
+                spans.push(Span::styled(" ".repeat(inset), Style::default().bg(bg)));
+            }
         }
         spans.extend(wl.spans);
         let mut cl = ConvLine::plain(block_id.to_owned(), li, Line::default());
@@ -2162,7 +2369,7 @@ fn render_codemode_flat_tool_entry(
         SpecialStatus::Pending | SpecialStatus::Running => {
             ("", palette.accent_ink, summary.as_str())
         }
-        SpecialStatus::Success => (icons::COD_CHECK, palette.status_success, "Done"),
+        SpecialStatus::Success => (icons::COD_CHECK, palette.status_success, "已完成"),
         SpecialStatus::Degraded => (icons::COD_WARN, palette.status_warning, summary.as_str()),
         SpecialStatus::Error => (icons::COD_CLOSE, palette.status_danger, summary.as_str()),
         SpecialStatus::Interrupted | SpecialStatus::Cancelled => {
@@ -2269,6 +2476,7 @@ fn render_codemode_flat_tool_entry(
         return;
     }
 
+    let detail_start = lines.len();
     let pad_inset = " ".repeat(inset);
     let body_indent = format!("{pad_inset}    ");
     let body_w = inner_w.saturating_sub(4).max(8);
@@ -2451,6 +2659,11 @@ fn render_codemode_flat_tool_entry(
             line_idx += 1;
         }
     }
+    if lines.len() > detail_start {
+        let mut detail_gap = ConvLine::spacer(format!("{block_id}-detail-gap"), 0);
+        detail_gap.guide_rail_col = Some(inset as u16);
+        lines.insert(detail_start, detail_gap);
+    }
 }
 
 fn style_codemode_js_line(
@@ -2625,41 +2838,32 @@ fn render_pending_bitlocker_prompt(
         } else {
             bl.volumes.join(", ")
         };
-        let (operation, confirm_lbl) = match bl.kind {
-            BitLockerRequestKind::Parameter => ("使用已提供参数解锁", "[确认解锁]"),
-            _ => ("完整解密", "[确认解密]"),
+        let operation = match bl.kind {
+            BitLockerRequestKind::Parameter => "使用已提供参数解锁",
+            _ => "完整解密",
         };
-        let desc = format!("[BitLocker {operation}] 目标：{vols}");
-        let mut count = 0;
-        for line in wrap_plain_text(
+        let desc = format!("  [BitLocker {operation}] 目标：{vols}（按 Tab 或点击打开确认窗口）");
+        for (count, line) in wrap_plain_text(
             &desc,
             width,
-            Style::default().fg(palette.status_warning.to_ratatui()),
-        ) {
-            lines.push(ConvLine::plain(bid.clone(), count, line));
-            count += 1;
+            Style::default()
+                .fg(palette.status_warning.to_ratatui())
+                .add_modifier(Modifier::BOLD),
+        )
+        .into_iter()
+        .enumerate()
+        {
+            let line_w = line.width().min(width).max(1) as u16;
+            let mut cl = ConvLine::plain(bid.clone(), count, line);
+            cl.hits.push(LineHit {
+                col_start: 0,
+                col_end: line_w,
+                action: HitAction::FocusBitlockerInput {
+                    request_id: bl.request_id.clone(),
+                },
+            });
+            lines.push(cl);
         }
-        push_action_rows(
-            &bid,
-            count,
-            width,
-            palette,
-            lines,
-            [
-                (
-                    confirm_lbl,
-                    HitAction::ConfirmBitlockerDecrypt {
-                        request_id: bl.request_id.clone(),
-                    },
-                ),
-                (
-                    "[取消]",
-                    HitAction::CancelBitlocker {
-                        request_id: bl.request_id.clone(),
-                    },
-                ),
-            ],
-        );
     }
 }
 
@@ -2698,7 +2902,19 @@ fn render_optimistic_user_body(
         let used: usize = wl.spans.iter().map(|s| s.content.width()).sum();
         let mut spans = Vec::new();
         if inset > 0 {
-            spans.push(Span::styled(" ".repeat(inset), Style::default().bg(bg)));
+            if !palette.mode.is_dark() {
+                spans.push(Span::styled(
+                    "▌",
+                    Style::default()
+                        .fg(palette.accent_solid.to_ratatui())
+                        .bg(bg),
+                ));
+                if inset > 1 {
+                    spans.push(Span::styled(" ".repeat(inset - 1), Style::default().bg(bg)));
+                }
+            } else {
+                spans.push(Span::styled(" ".repeat(inset), Style::default().bg(bg)));
+            }
         }
         spans.extend(wl.spans);
         let mut cl = ConvLine::plain(block_id.to_owned(), li, Line::default());
@@ -2979,8 +3195,8 @@ fn build_real_turn_summary(
 
     if aborted {
         let ab = match elapsed {
-            Some(el) => format!("{} aborted {el}", icons::COD_CLOSE),
-            None => format!("{} aborted", icons::COD_CLOSE),
+            Some(el) => format!("{} 已中止 {el}", icons::COD_CLOSE),
+            None => format!("{} 已中止", icons::COD_CLOSE),
         };
         let ab_cut = truncate_to_width_ellipsis(&ab, budget);
         used_w += ab_cut.width();
@@ -3091,13 +3307,13 @@ impl RunbookSafetyTier {
 fn runbook_legacy_identity_does_not_recommend_the_bundled_engine() {
     assert!(format_runbook_shell_name("powershell", true).contains("重新生成"));
     assert_eq!(format_runbook_shell_name("cmd", true), "cmd");
-    assert_eq!(format_runbook_shell_name("pwsh", false), "内置Pwsh7");
+    assert_eq!(format_runbook_shell_name("pwsh", false), "内置 Pwsh 7");
 }
 
 fn format_runbook_shell_name(shell: &str, legacy: bool) -> String {
     match shell.trim().to_ascii_lowercase().as_str() {
         "" | "powershell" | "pwsh" if legacy => "历史 5.1 清单 · 请重新生成后运行".to_owned(),
-        "" | "powershell" | "pwsh" => "内置Pwsh7".to_owned(),
+        "" | "powershell" | "pwsh" => "内置 Pwsh 7".to_owned(),
         "cmd" => "cmd".to_owned(),
         _ => shell.trim().to_owned(),
     }
@@ -3281,7 +3497,7 @@ fn render_standalone_runbook_block(
     local_delivery: Option<&RunbookDeliveryView>,
     active_copied_key: Option<&str>,
     width: usize,
-    _inset: usize,
+    inset: usize,
     palette: TuiPalette,
     spinner_frame: usize,
     lines: &mut Vec<ConvLine>,
@@ -3326,17 +3542,23 @@ fn render_standalone_runbook_block(
     } else {
         format!("runbook-{}", call.id)
     };
-    let card_pad = if width >= 36 { 2 } else { 1 };
-    let inner_w = width.saturating_sub(card_pad * 2).max(12);
+    let card_left = inset.min(width.saturating_sub(16) / 2);
+    let card_right = width.saturating_sub(card_left);
+    let card_w = card_right.saturating_sub(card_left).max(16);
+    let outer_pad = " ".repeat(card_left);
+    let card_pad = if card_w >= 36 { 2 } else { 1 };
+    let inner_w = card_w.saturating_sub(card_pad * 2).max(12);
     let pad_str = " ".repeat(card_pad);
     let card_bg = palette.bg_special.to_ratatui();
     let card_bg_st = Style::default().bg(card_bg);
 
     let make_border = |top: bool, bottom: bool| {
         Some(CardBorderRow {
-            left_col: 0,
-            right_col: width as u16,
+            left_col: card_left as u16,
+            right_col: card_right as u16,
             color: border_color,
+            fill: None,
+            corner_radius_px: 0,
             top,
             bottom,
         })
@@ -3344,10 +3566,15 @@ fn render_standalone_runbook_block(
 
     let make_card_spacer = |line_idx: usize, bottom: bool, divider: bool| {
         let mut cl = ConvLine::spacer(block_id.clone(), line_idx);
-        cl.line = Line::from(Span::styled(" ".repeat(width), card_bg_st));
+        let mut spans = Vec::with_capacity(2);
+        if card_left > 0 {
+            spans.push(Span::raw(outer_pad.clone()));
+        }
+        spans.push(Span::styled(" ".repeat(card_w), card_bg_st));
+        cl.line = Line::from(spans);
         cl.card_border = make_border(false, bottom);
         if divider {
-            cl.bottom_rule = Some((0, width as u16, palette.border_subtle));
+            cl.bottom_rule = Some((card_left as u16, card_right as u16, palette.border_subtle));
         }
         cl
     };
@@ -3441,35 +3668,44 @@ fn render_standalone_runbook_block(
     let left_used = 2 + title_cut.width();
     let head_gap = inner_w.saturating_sub(left_used + right_w).max(1);
 
-    let mut head_spans = vec![
-        Span::styled(pad_str.clone(), card_bg_st),
-        Span::styled(
-            format!("{} ", icons::COD_FILE),
-            Style::default()
-                .fg(palette.text_secondary.to_ratatui())
-                .bg(card_bg),
-        ),
-        Span::styled(
-            title_cut,
-            Style::default()
-                .fg(palette.text_primary.to_ratatui())
-                .bg(card_bg)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(" ".repeat(head_gap), card_bg_st),
-    ];
+    let mut head_spans = Vec::with_capacity(6 + right_spans.len());
+    if card_left > 0 {
+        head_spans.push(Span::raw(outer_pad.clone()));
+    }
+    head_spans.push(Span::styled(pad_str.clone(), card_bg_st));
+    head_spans.push(Span::styled(
+        format!("{} ", icons::COD_FILE),
+        Style::default()
+            .fg(palette.text_secondary.to_ratatui())
+            .bg(card_bg),
+    ));
+    head_spans.push(Span::styled(
+        title_cut,
+        Style::default()
+            .fg(palette.text_primary.to_ratatui())
+            .bg(card_bg)
+            .add_modifier(Modifier::BOLD),
+    ));
+    head_spans.push(Span::styled(" ".repeat(head_gap), card_bg_st));
     let right_base_idx = head_spans.len();
     head_spans.extend(right_spans);
-    let total_head_w: usize = head_spans.iter().map(|s| s.content.width()).sum();
-    if width > total_head_w {
-        head_spans.push(Span::styled(" ".repeat(width - total_head_w), card_bg_st));
+    let total_head_card_w: usize = head_spans
+        .iter()
+        .map(|s| s.content.width())
+        .sum::<usize>()
+        .saturating_sub(card_left);
+    if card_w > total_head_card_w {
+        head_spans.push(Span::styled(
+            " ".repeat(card_w - total_head_card_w),
+            card_bg_st,
+        ));
     }
 
     let mut head_line = ConvLine::plain(block_id.clone(), 0, Line::from(head_spans));
     head_line.height_units = 4;
     head_line.card_border = make_border(true, !has_body_below_header);
     if has_body_below_header {
-        head_line.bottom_rule = Some((0, width as u16, palette.border_subtle));
+        head_line.bottom_rule = Some((card_left as u16, card_right as u16, palette.border_subtle));
     }
     head_line.spinner_span = right_spinner_offset.map(|off| right_base_idx + off);
     lines.push(head_line);
@@ -3479,21 +3715,20 @@ fn render_standalone_runbook_block(
     // 2A. Running skeleton body (`oas44`, 48px = 4 half-row units)
     if has_running_only_body {
         let hint = truncate_to_width_ellipsis("正在整理修复步骤与命令…", inner_w);
-        let right_pad = width.saturating_sub(card_pad + hint.width());
-        let mut body_line = ConvLine::plain(
-            block_id.clone(),
-            line_idx,
-            Line::from(vec![
-                Span::styled(pad_str, card_bg_st),
-                Span::styled(
-                    hint,
-                    Style::default()
-                        .fg(palette.text_muted.to_ratatui())
-                        .bg(card_bg),
-                ),
-                Span::styled(" ".repeat(right_pad), card_bg_st),
-            ]),
-        );
+        let right_pad = card_w.saturating_sub(card_pad + hint.width());
+        let mut body_spans = Vec::with_capacity(4);
+        if card_left > 0 {
+            body_spans.push(Span::raw(outer_pad.clone()));
+        }
+        body_spans.push(Span::styled(pad_str, card_bg_st));
+        body_spans.push(Span::styled(
+            hint,
+            Style::default()
+                .fg(palette.text_muted.to_ratatui())
+                .bg(card_bg),
+        ));
+        body_spans.push(Span::styled(" ".repeat(right_pad), card_bg_st));
+        let mut body_line = ConvLine::plain(block_id.clone(), line_idx, Line::from(body_spans));
         body_line.height_units = 4;
         body_line.card_border = make_border(false, true);
         lines.push(body_line);
@@ -3534,6 +3769,9 @@ fn render_standalone_runbook_block(
             {
                 let used: usize = wl.spans.iter().map(|s| s.content.width()).sum();
                 let mut row_spans = Vec::new();
+                if card_left > 0 {
+                    row_spans.push(Span::raw(outer_pad.clone()));
+                }
                 if wi == 0 {
                     row_spans.push(Span::styled(pad_str.clone(), card_bg_st));
                     row_spans.push(Span::styled(
@@ -3547,25 +3785,20 @@ fn render_standalone_runbook_block(
                     row_spans.push(Span::styled(body_indent_str.clone(), card_bg_st));
                 }
                 row_spans.extend(wl.spans);
-                let tail = width.saturating_sub(body_indent_cols + used);
+                let tail = card_w.saturating_sub(body_indent_cols + used);
                 if tail > 0 {
                     row_spans.push(Span::styled(" ".repeat(tail), card_bg_st));
                 }
                 let mut dl = ConvLine::plain(block_id.clone(), line_idx, Line::from(row_spans));
                 dl.card_border = make_border(false, false);
-                copy.start_col += body_indent_cols;
+                copy.start_col += card_left + body_indent_cols;
                 dl.copy_slice = Some(copy);
                 lines.push(dl);
                 line_idx += 1;
             }
 
-            // Environment + per-step icon-only copy action (`环境与动作行`)
+            // Environment + per-step icon-only copy action (`环境与动作行`, aligned with `LIloj`)
             let shell_name = format_runbook_shell_name(&cmd.shell, legacy_engine);
-            let is_ps_step = !legacy_engine
-                && matches!(
-                    cmd.shell.trim().to_ascii_lowercase().as_str(),
-                    "" | "powershell" | "pwsh"
-                );
             let copy_key = format!("{block_id}-cmd-{ci}");
             let (copy_glyph, copy_fg) = copy_icon_for(
                 active_copied_key,
@@ -3573,17 +3806,19 @@ fn render_standalone_runbook_block(
                 palette.text_secondary,
                 palette,
             );
-            let mut env_spans = vec![Span::styled(body_indent_str.clone(), card_bg_st)];
-            let mut env_w = 0usize;
+            let mut env_spans = Vec::with_capacity(6);
+            if card_left > 0 {
+                env_spans.push(Span::raw(outer_pad.clone()));
+            }
+            env_spans.push(Span::styled(body_indent_str.clone(), card_bg_st));
             let env_budget = body_avail.saturating_sub(copy_glyph.width() + 2).max(4);
-            let raw_env = match (cmd.admin, is_ps_step) {
-                (true, true) => format!("{shell_name} · 管理员 · 复制后 /shell 运行"),
-                (false, true) => format!("{shell_name} · 复制后 /shell 运行"),
-                (true, false) => format!("{shell_name} · 管理员"),
-                (false, false) => shell_name,
+            let raw_env = if cmd.admin {
+                format!("{shell_name} · 管理员")
+            } else {
+                shell_name
             };
             let env_cut = truncate_to_width_ellipsis(&raw_env, env_budget);
-            env_w += env_cut.width();
+            let env_w = env_cut.width();
             env_spans.push(Span::styled(
                 env_cut,
                 Style::default()
@@ -3591,19 +3826,21 @@ fn render_standalone_runbook_block(
                     .bg(card_bg),
             ));
             let env_gap = body_avail.saturating_sub(env_w + copy_glyph.width()).max(1);
-            let copy_col = body_indent_cols + env_w + env_gap;
+            let copy_col_in_card = body_indent_cols + env_w + env_gap;
+            let copy_col_screen = card_left + copy_col_in_card;
             env_spans.push(Span::styled(" ".repeat(env_gap), card_bg_st));
             env_spans.push(Span::styled(
                 copy_glyph.to_owned(),
                 Style::default().fg(copy_fg.to_ratatui()).bg(card_bg),
             ));
-            let env_tail = width.saturating_sub(copy_col + copy_glyph.width());
+            let env_tail = card_w.saturating_sub(copy_col_in_card + copy_glyph.width());
             if env_tail > 0 {
                 env_spans.push(Span::styled(" ".repeat(env_tail), card_bg_st));
             }
             let mut env_line = ConvLine::plain(block_id.clone(), line_idx, Line::from(env_spans));
             env_line.card_border = make_border(false, false);
-            let (hit_start, hit_end) = icon_hit_cols(copy_col, body_indent_cols, width);
+            let (hit_start, hit_end) =
+                icon_hit_cols(copy_col_screen, card_left + body_indent_cols, card_right);
             env_line.hits.push(LineHit {
                 col_start: hit_start,
                 col_end: hit_end,
@@ -3623,16 +3860,18 @@ fn render_standalone_runbook_block(
             {
                 let used: usize = wl.spans.iter().map(|s| s.content.width()).sum();
                 let right_pad = cmd_inner_w.saturating_sub(used);
-                let mut row_spans = vec![
-                    Span::styled(body_indent_str.clone(), card_bg_st),
-                    Span::styled(" ".to_owned(), surface_bg_st),
-                ];
+                let mut row_spans = Vec::with_capacity(wl.spans.len() + 5);
+                if card_left > 0 {
+                    row_spans.push(Span::raw(outer_pad.clone()));
+                }
+                row_spans.push(Span::styled(body_indent_str.clone(), card_bg_st));
+                row_spans.push(Span::styled(" ".to_owned(), surface_bg_st));
                 row_spans.extend(wl.spans);
                 row_spans.push(Span::styled(
                     format!("{} ", " ".repeat(right_pad)),
                     surface_bg_st,
                 ));
-                let trailing_bg = width.saturating_sub(body_indent_cols + 2 + cmd_inner_w);
+                let trailing_bg = card_w.saturating_sub(body_indent_cols + 2 + cmd_inner_w);
                 if trailing_bg > 0 {
                     row_spans.push(Span::styled(" ".repeat(trailing_bg), card_bg_st));
                 }
@@ -3641,7 +3880,7 @@ fn render_standalone_runbook_block(
                     cl.height_units = 3;
                 }
                 cl.card_border = make_border(false, false);
-                copy.start_col += body_indent_cols + 1;
+                copy.start_col += card_left + body_indent_cols + 1;
                 cl.copy_slice = Some(copy);
                 lines.push(cl);
                 line_idx += 1;
@@ -3685,7 +3924,11 @@ fn render_standalone_runbook_block(
             }
             for (wi, wl) in wrapped.into_iter().enumerate() {
                 let used: usize = wl.spans.iter().map(|s| s.content.width()).sum();
-                let mut spans = vec![Span::styled(pad_str.clone(), card_bg_st)];
+                let mut spans = Vec::with_capacity(wl.spans.len() + 4);
+                if card_left > 0 {
+                    spans.push(Span::raw(outer_pad.clone()));
+                }
+                spans.push(Span::styled(pad_str.clone(), card_bg_st));
                 if wi == 0 {
                     spans.push(Span::styled(
                         format!("{} ", icons::COD_WARN),
@@ -3697,7 +3940,7 @@ fn render_standalone_runbook_block(
                     spans.push(Span::styled("  ".to_owned(), card_bg_st));
                 }
                 spans.extend(wl.spans);
-                let tail = width.saturating_sub(card_pad + 2 + used);
+                let tail = card_w.saturating_sub(card_pad + 2 + used);
                 if tail > 0 {
                     spans.push(Span::styled(" ".repeat(tail), card_bg_st));
                 }
@@ -3728,27 +3971,29 @@ fn render_standalone_runbook_block(
                 lines.push(make_card_spacer(line_idx, false, false));
                 line_idx += 1;
 
-                let mut row1_spans = vec![
-                    Span::styled(pad_str.clone(), card_bg_st),
-                    Span::styled(
-                        format!("{} ", icons::COD_FILE),
-                        Style::default()
-                            .fg(palette.text_muted.to_ratatui())
-                            .bg(card_bg),
-                    ),
-                    Span::styled(
-                        name_cut.clone(),
-                        Style::default()
-                            .fg(palette.text_primary.to_ratatui())
-                            .bg(card_bg),
-                    ),
-                ];
+                let mut row1_spans = Vec::with_capacity(7);
+                if card_left > 0 {
+                    row1_spans.push(Span::raw(outer_pad.clone()));
+                }
+                row1_spans.push(Span::styled(pad_str.clone(), card_bg_st));
+                row1_spans.push(Span::styled(
+                    format!("{} ", icons::COD_FILE),
+                    Style::default()
+                        .fg(palette.text_muted.to_ratatui())
+                        .bg(card_bg),
+                ));
+                row1_spans.push(Span::styled(
+                    name_cut.clone(),
+                    Style::default()
+                        .fg(palette.text_primary.to_ratatui())
+                        .bg(card_bg),
+                ));
                 let used1 = 2 + name_cut.width();
                 let mut open_hit_range = None;
                 if open_action.is_some() {
                     let icon_w = icons::COD_EXTERNAL_LINK.width();
                     let gap = inner_w.saturating_sub(used1 + icon_w).max(1);
-                    let icon_col = card_pad + used1 + gap;
+                    let icon_col_in_card = card_pad + used1 + gap;
                     row1_spans.push(Span::styled(" ".repeat(gap), card_bg_st));
                     row1_spans.push(Span::styled(
                         icons::COD_EXTERNAL_LINK.to_owned(),
@@ -3756,13 +4001,17 @@ fn render_standalone_runbook_block(
                             .fg(palette.text_secondary.to_ratatui())
                             .bg(card_bg),
                     ));
-                    let tail = width.saturating_sub(icon_col + icon_w);
+                    let tail = card_w.saturating_sub(icon_col_in_card + icon_w);
                     if tail > 0 {
                         row1_spans.push(Span::styled(" ".repeat(tail), card_bg_st));
                     }
-                    open_hit_range = Some(icon_hit_cols(icon_col, card_pad, width));
+                    open_hit_range = Some(icon_hit_cols(
+                        card_left + icon_col_in_card,
+                        card_left + card_pad,
+                        card_right,
+                    ));
                 } else {
-                    let tail = width.saturating_sub(card_pad + used1);
+                    let tail = card_w.saturating_sub(card_pad + used1);
                     if tail > 0 {
                         row1_spans.push(Span::styled(" ".repeat(tail), card_bg_st));
                     }
@@ -3780,21 +4029,20 @@ fn render_standalone_runbook_block(
                 line_idx += 1;
 
                 let dir_cut = truncate_to_width_ellipsis(&dir_str, name_budget);
-                let tail2 = width.saturating_sub(card_pad + 2 + dir_cut.width());
-                let mut l2 = ConvLine::plain(
-                    block_id.clone(),
-                    line_idx,
-                    Line::from(vec![
-                        Span::styled(format!("{pad_str}  "), card_bg_st),
-                        Span::styled(
-                            dir_cut,
-                            Style::default()
-                                .fg(palette.text_muted.to_ratatui())
-                                .bg(card_bg),
-                        ),
-                        Span::styled(" ".repeat(tail2), card_bg_st),
-                    ]),
-                );
+                let tail2 = card_w.saturating_sub(card_pad + 2 + dir_cut.width());
+                let mut row2_spans = Vec::with_capacity(4);
+                if card_left > 0 {
+                    row2_spans.push(Span::raw(outer_pad.clone()));
+                }
+                row2_spans.push(Span::styled(format!("{pad_str}  "), card_bg_st));
+                row2_spans.push(Span::styled(
+                    dir_cut,
+                    Style::default()
+                        .fg(palette.text_muted.to_ratatui())
+                        .bg(card_bg),
+                ));
+                row2_spans.push(Span::styled(" ".repeat(tail2), card_bg_st));
+                let mut l2 = ConvLine::plain(block_id.clone(), line_idx, Line::from(row2_spans));
                 l2.card_border = make_border(false, false);
                 if let (Some((hs, he)), Some(act)) = (open_hit_range, open_action) {
                     l2.hits.push(LineHit {
@@ -3808,27 +4056,29 @@ fn render_standalone_runbook_block(
 
                 lines.push(make_card_spacer(line_idx, true, false));
             } else {
-                let mut spans = vec![
-                    Span::styled(pad_str.clone(), card_bg_st),
-                    Span::styled(
-                        format!("{} ", icons::COD_FILE),
-                        Style::default()
-                            .fg(palette.text_muted.to_ratatui())
-                            .bg(card_bg),
-                    ),
-                    Span::styled(
-                        name_cut.clone(),
-                        Style::default()
-                            .fg(palette.text_primary.to_ratatui())
-                            .bg(card_bg),
-                    ),
-                ];
+                let mut spans = Vec::with_capacity(7);
+                if card_left > 0 {
+                    spans.push(Span::raw(outer_pad.clone()));
+                }
+                spans.push(Span::styled(pad_str.clone(), card_bg_st));
+                spans.push(Span::styled(
+                    format!("{} ", icons::COD_FILE),
+                    Style::default()
+                        .fg(palette.text_muted.to_ratatui())
+                        .bg(card_bg),
+                ));
+                spans.push(Span::styled(
+                    name_cut.clone(),
+                    Style::default()
+                        .fg(palette.text_primary.to_ratatui())
+                        .bg(card_bg),
+                ));
                 let used = 2 + name_cut.width();
                 let mut open_hit_range = None;
                 if open_action.is_some() {
                     let icon_w = icons::COD_EXTERNAL_LINK.width();
                     let gap = inner_w.saturating_sub(used + icon_w).max(1);
-                    let icon_col = card_pad + used + gap;
+                    let icon_col_in_card = card_pad + used + gap;
                     spans.push(Span::styled(" ".repeat(gap), card_bg_st));
                     spans.push(Span::styled(
                         icons::COD_EXTERNAL_LINK.to_owned(),
@@ -3836,13 +4086,17 @@ fn render_standalone_runbook_block(
                             .fg(palette.text_secondary.to_ratatui())
                             .bg(card_bg),
                     ));
-                    let tail = width.saturating_sub(icon_col + icon_w);
+                    let tail = card_w.saturating_sub(icon_col_in_card + icon_w);
                     if tail > 0 {
                         spans.push(Span::styled(" ".repeat(tail), card_bg_st));
                     }
-                    open_hit_range = Some(icon_hit_cols(icon_col, card_pad, width));
+                    open_hit_range = Some(icon_hit_cols(
+                        card_left + icon_col_in_card,
+                        card_left + card_pad,
+                        card_right,
+                    ));
                 } else {
-                    let tail = width.saturating_sub(card_pad + used);
+                    let tail = card_w.saturating_sub(card_pad + used);
                     if tail > 0 {
                         spans.push(Span::styled(" ".repeat(tail), card_bg_st));
                     }
@@ -3861,21 +4115,20 @@ fn render_standalone_runbook_block(
             }
         } else if is_running {
             let hint = truncate_to_width_ellipsis("正在整理修复步骤与命令…", inner_w);
-            let tail = width.saturating_sub(card_pad + hint.width());
-            let mut fl = ConvLine::plain(
-                block_id.clone(),
-                line_idx,
-                Line::from(vec![
-                    Span::styled(pad_str, card_bg_st),
-                    Span::styled(
-                        hint,
-                        Style::default()
-                            .fg(palette.text_muted.to_ratatui())
-                            .bg(card_bg),
-                    ),
-                    Span::styled(" ".repeat(tail), card_bg_st),
-                ]),
-            );
+            let tail = card_w.saturating_sub(card_pad + hint.width());
+            let mut spans = Vec::with_capacity(4);
+            if card_left > 0 {
+                spans.push(Span::raw(outer_pad.clone()));
+            }
+            spans.push(Span::styled(pad_str, card_bg_st));
+            spans.push(Span::styled(
+                hint,
+                Style::default()
+                    .fg(palette.text_muted.to_ratatui())
+                    .bg(card_bg),
+            ));
+            spans.push(Span::styled(" ".repeat(tail), card_bg_st));
+            let mut fl = ConvLine::plain(block_id.clone(), line_idx, Line::from(spans));
             fl.height_units = 4;
             fl.card_border = make_border(false, true);
             lines.push(fl);
@@ -3896,19 +4149,21 @@ fn render_standalone_runbook_block(
                 &format!("{} 执行前须经机主知情同意", icons::COD_WARN),
                 notice_budget,
             );
-            let mut spans = vec![
-                Span::styled(pad_str.clone(), card_bg_st),
-                Span::styled(
-                    notice.clone(),
-                    Style::default()
-                        .fg(palette.text_muted.to_ratatui())
-                        .bg(card_bg),
-                ),
-            ];
+            let mut spans = Vec::with_capacity(6);
+            if card_left > 0 {
+                spans.push(Span::raw(outer_pad.clone()));
+            }
+            spans.push(Span::styled(pad_str.clone(), card_bg_st));
+            spans.push(Span::styled(
+                notice.clone(),
+                Style::default()
+                    .fg(palette.text_muted.to_ratatui())
+                    .bg(card_bg),
+            ));
             let mut hit_range = None;
             if export_action.is_some() {
                 let gap = inner_w.saturating_sub(notice.width() + icon_w).max(1);
-                let icon_col = card_pad + notice.width() + gap;
+                let icon_col_in_card = card_pad + notice.width() + gap;
                 spans.push(Span::styled(" ".repeat(gap), card_bg_st));
                 spans.push(Span::styled(
                     icons::COD_DOWNLOAD.to_owned(),
@@ -3916,13 +4171,17 @@ fn render_standalone_runbook_block(
                         .fg(palette.text_secondary.to_ratatui())
                         .bg(card_bg),
                 ));
-                let tail = width.saturating_sub(icon_col + icon_w);
+                let tail = card_w.saturating_sub(icon_col_in_card + icon_w);
                 if tail > 0 {
                     spans.push(Span::styled(" ".repeat(tail), card_bg_st));
                 }
-                hit_range = Some(icon_hit_cols(icon_col, card_pad, width));
+                hit_range = Some(icon_hit_cols(
+                    card_left + icon_col_in_card,
+                    card_left + card_pad,
+                    card_right,
+                ));
             } else {
-                let tail = width.saturating_sub(card_pad + notice.width());
+                let tail = card_w.saturating_sub(card_pad + notice.width());
                 if tail > 0 {
                     spans.push(Span::styled(" ".repeat(tail), card_bg_st));
                 }
@@ -3941,24 +4200,30 @@ fn render_standalone_runbook_block(
         } else if let Some(eid) = entry_id {
             // Safe / Low pending footer: right-aligned download icon only (36px = 3 half-row units, Pen = 35px)
             let icon_w = icons::COD_DOWNLOAD.width();
-            let left_pad = card_pad + inner_w.saturating_sub(icon_w);
-            let tail = width.saturating_sub(left_pad + icon_w);
-            let mut spans = vec![
-                Span::styled(" ".repeat(left_pad), card_bg_st),
-                Span::styled(
-                    icons::COD_DOWNLOAD.to_owned(),
-                    Style::default()
-                        .fg(palette.text_secondary.to_ratatui())
-                        .bg(card_bg),
-                ),
-            ];
+            let left_pad_in_card = card_pad + inner_w.saturating_sub(icon_w);
+            let tail = card_w.saturating_sub(left_pad_in_card + icon_w);
+            let mut spans = Vec::with_capacity(4);
+            if card_left > 0 {
+                spans.push(Span::raw(outer_pad.clone()));
+            }
+            spans.push(Span::styled(" ".repeat(left_pad_in_card), card_bg_st));
+            spans.push(Span::styled(
+                icons::COD_DOWNLOAD.to_owned(),
+                Style::default()
+                    .fg(palette.text_secondary.to_ratatui())
+                    .bg(card_bg),
+            ));
             if tail > 0 {
                 spans.push(Span::styled(" ".repeat(tail), card_bg_st));
             }
             let mut fl = ConvLine::plain(block_id.clone(), line_idx, Line::from(spans));
             fl.height_units = 3;
             fl.card_border = make_border(false, true);
-            let (hs, he) = icon_hit_cols(left_pad, card_pad, width);
+            let (hs, he) = icon_hit_cols(
+                card_left + left_pad_in_card,
+                card_left + card_pad,
+                card_right,
+            );
             fl.hits.push(LineHit {
                 col_start: hs,
                 col_end: he,

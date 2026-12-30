@@ -7,14 +7,14 @@ use gpui_kit::component::{ElementExt as _, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, FocusHandle, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, TestSupportExt, Window, div, px,
+    StatefulInteractiveElement, Styled, TestSupportExt, Window, div,
 };
 
 use crate::accessibility::A11yElementExt as _;
-use crate::background::{FrostedGlassSpec, render_frosted_scrim, render_frosted_surface};
+use crate::shell::modal_view::{ModalShell, ModalWidth};
 use crate::theme::kbd_focus::{DialogActionNav, KbdTone};
 use crate::theme::{
-    DesktopPalette, apply_scale, cjk_inline_label, height, layout, motion, radius, scale, space,
+    DesktopPalette, apply_scale, cjk_inline_label, height, icon, motion, radius, scale, space,
 };
 
 #[derive(Debug, Clone)]
@@ -67,36 +67,21 @@ pub fn render_missing_key_dialog(
 
     let clean_prov = state.provider_label.as_deref().filter(|s| !s.is_empty());
     let title_text = match clean_prov {
-        Some(prov) => SharedString::from(format!("缺少 {prov} 凭据")),
-        None => SharedString::from("缺少提供商凭据"),
+        Some(prov) => SharedString::from(format!("未配置 {prov} 密钥")),
+        None => SharedString::from("未配置提供商密钥"),
     };
-    let body_text = match clean_prov {
-        Some(prov) => SharedString::from(format!(
-            "当前所选模型所属的 {prov} 尚未配置有效凭据。已保留输入框内的草稿与附图，配置完成后可返回原会话继续发送。"
-        )),
-        None => SharedString::from(
-            "当前尚未配置任何可用的提供商凭据。前往「设置 · 提供商」或登录页完成配置即可开始诊断。",
-        ),
-    };
+    let body_text = SharedString::from("配置 API Key 后即可发送当前草稿。");
 
     let click_cancel = Rc::clone(&on_cancel);
     let click_cfg = Rc::clone(&on_configure);
-    render_frosted_scrim(
+    ModalShell::scrim(
         "missing-key-scrim-ywnbk",
-        FrostedGlassSpec::scrim(palette).with_opacity(scrim_progress),
-        palette.bg_scrim,
+        scrim_progress,
+        palette,
         transparency_enabled,
         scale_factor,
     )
     .test_support()
-    .absolute()
-    .top_0()
-    .left_0()
-    .right_0()
-    .bottom_0()
-    .flex()
-    .items_center()
-    .justify_center()
     .occlude()
     .on_mouse_move(move |ev, window, cx| nav_move.handle_mouse_move(ev, window, cx))
     .child(
@@ -117,32 +102,25 @@ pub fn render_missing_key_dialog(
                 }
             })
             .child(motion::apply_modal_motion(
-                render_frosted_surface(
+                ModalShell::surface(
                     "missing-key-dialog-e7fety",
-                    FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
-                    palette.bg_modal,
+                    ModalWidth::Standard,
+                    scrim_progress,
+                    palette,
                     transparency_enabled,
                     scale_factor,
                 )
                 .test_support()
                 .a11y_dialog("missing-key-dialog", title_text.clone())
-                .w(layout::MODAL_STANDARD_WIDTH)
-                .p(px(20.0))
-                .rounded(radius::ROW)
-                .border_1()
-                .border_color(palette.border_subtle)
-                .flex()
-                .flex_col()
-                .gap(space::MD)
                 .child(
                     div()
                         .relative()
                         .flex()
                         .items_center()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .child(
-                            Icon::new(IconName::TriangleAlert)
-                                .size(px(16.0))
+                            Icon::new(IconName::KeyRound)
+                                .size(icon::MD)
                                 .text_color(palette.status_warning),
                         )
                         .child(
@@ -164,16 +142,16 @@ pub fn render_missing_key_dialog(
                         .relative()
                         .flex()
                         .justify_end()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .child(
-                            apply_scale(div(), scale::UI_MEDIUM)
+                            apply_scale(div(), scale::UI)
                                 .id("missing-key-cancel-btn")
                                 .test_support()
                                 .tab_index(0)
                                 .track_focus(cancel_focus)
                                 .a11y_button("missing-key-cancel-btn", "取消")
                                 .h(height::CONTROL)
-                                .px(space::MD)
+                                .px(space::COMPONENT)
                                 .rounded(radius::CONTROL)
                                 .border_1()
                                 .border_color(palette.border_strong)
@@ -181,7 +159,7 @@ pub fn render_missing_key_dialog(
                                 .text_color(palette.text_primary)
                                 .flex()
                                 .items_center()
-                                .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_hover)))
+                                .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_surface)))
                                 .on_click(move |_, w, cx| {
                                     nav_click_cancel.clear_keyboard(w, cx);
                                     click_cancel(w, cx);
@@ -197,7 +175,7 @@ pub fn render_missing_key_dialog(
                                 .track_focus(&configure_focus)
                                 .a11y_button("missing-key-configure-btn", "去配置")
                                 .h(height::CONTROL)
-                                .px(space::LG)
+                                .px(space::SECTION)
                                 .rounded(radius::CONTROL)
                                 .bg(palette.accent_solid)
                                 .text_color(palette.text_on_accent)
@@ -230,42 +208,28 @@ pub fn render_missing_key_dialog_inert(
 ) -> impl IntoElement {
     let clean_prov = state.provider_label.as_deref().filter(|s| !s.is_empty());
     let title_text = match clean_prov {
-        Some(prov) => SharedString::from(format!("缺少 {prov} 凭据")),
-        None => SharedString::from("缺少提供商凭据"),
+        Some(prov) => SharedString::from(format!("未配置 {prov} 密钥")),
+        None => SharedString::from("未配置提供商密钥"),
     };
-    let body_text = match clean_prov {
-        Some(prov) => SharedString::from(format!(
-            "当前所选模型所属的 {prov} 尚未配置有效凭据。已保留输入框内的草稿与附图，配置完成后可返回原会话继续发送。"
-        )),
-        None => SharedString::from(
-            "当前尚未配置任何可用的提供商凭据。前往「设置 · 提供商」或登录页完成配置即可开始诊断。",
-        ),
-    };
+    let body_text = SharedString::from("配置 API Key 后即可发送当前草稿。");
 
-    let card = render_frosted_surface(
+    let card = ModalShell::surface(
         "missing-key-dialog-e7fety-exit",
-        FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
-        palette.bg_modal,
+        ModalWidth::Standard,
+        scrim_progress,
+        palette,
         transparency_enabled,
         scale_factor,
     )
-    .w(layout::MODAL_STANDARD_WIDTH)
-    .p(px(20.0))
-    .rounded(radius::ROW)
-    .border_1()
-    .border_color(palette.border_subtle)
-    .flex()
-    .flex_col()
-    .gap(space::MD)
     .child(
         div()
             .relative()
             .flex()
             .items_center()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .child(
-                Icon::new(IconName::TriangleAlert)
-                    .size(px(16.0))
+                Icon::new(IconName::KeyRound)
+                    .size(icon::MD)
                     .text_color(palette.status_warning),
             )
             .child(
@@ -287,11 +251,11 @@ pub fn render_missing_key_dialog_inert(
             .relative()
             .flex()
             .justify_end()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .child(
-                apply_scale(div(), scale::UI_MEDIUM)
+                apply_scale(div(), scale::UI)
                     .h(height::CONTROL)
-                    .px(space::MD)
+                    .px(space::COMPONENT)
                     .rounded(radius::CONTROL)
                     .border_1()
                     .border_color(palette.border_strong)
@@ -304,7 +268,7 @@ pub fn render_missing_key_dialog_inert(
             .child(
                 apply_scale(div(), scale::UI_MEDIUM)
                     .h(height::CONTROL)
-                    .px(space::LG)
+                    .px(space::SECTION)
                     .rounded(radius::CONTROL)
                     .bg(palette.accent_solid)
                     .text_color(palette.text_on_accent)
@@ -314,21 +278,13 @@ pub fn render_missing_key_dialog_inert(
             ),
     );
 
-    render_frosted_scrim(
+    ModalShell::scrim(
         "missing-key-scrim-ywnbk-exit",
-        FrostedGlassSpec::scrim(palette).with_opacity(scrim_progress),
-        palette.bg_scrim,
+        scrim_progress,
+        palette,
         transparency_enabled,
         scale_factor,
     )
-    .absolute()
-    .top_0()
-    .left_0()
-    .right_0()
-    .bottom_0()
-    .flex()
-    .items_center()
-    .justify_center()
     .child(motion::apply_modal_motion(
         card,
         scrim_progress,

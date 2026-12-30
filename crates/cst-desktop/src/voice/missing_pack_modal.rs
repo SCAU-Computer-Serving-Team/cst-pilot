@@ -7,14 +7,14 @@ use gpui_kit::component::{ElementExt as _, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, FocusHandle, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, TestSupportExt, Window, div, px,
+    StatefulInteractiveElement, Styled, TestSupportExt, Window, div,
 };
 
 use crate::accessibility::A11yElementExt as _;
-use crate::background::{FrostedGlassSpec, render_frosted_scrim, render_frosted_surface};
+use crate::shell::modal_view::{ModalShell, ModalWidth};
 use crate::theme::kbd_focus::{DialogActionNav, KbdTone};
 use crate::theme::{
-    DesktopPalette, apply_scale, cjk_inline_label, height, motion, radius, scale, space,
+    DesktopPalette, apply_scale, cjk_inline_label, height, icon, motion, radius, scale, space,
 };
 
 #[derive(Debug, Clone)]
@@ -22,7 +22,7 @@ pub struct MissingVoicePackModalState {
     pub prior_focus: Option<FocusHandle>,
 }
 
-/// Renders the `440px` Missing Voice Pack guidance modal (`cst-pilot-desktop.pen` 「01 · 工作台」 `bmY2O`).
+/// Renders the `384px` Missing Voice Pack guidance modal (`cst-pilot-desktop.pen` 「01 · 工作台」 `bmY2O` -> `nr3mF`).
 /// Preserves the current composer draft and offers direct navigation to `设置 · 语音输入`.
 #[allow(clippy::too_many_arguments)]
 pub fn render_missing_voice_pack_dialog(
@@ -62,29 +62,20 @@ pub fn render_missing_voice_pack_dialog(
     );
 
     let title_text = SharedString::from("未安装语音输入包");
-    let body_text = SharedString::from(
-        "离线语音识别需要先下载语音输入包（约 140 MB），下载并安全校验通过后即可本地使用。当前输入框内的草稿内容已保留。",
-    );
+    let body_text =
+        SharedString::from("下载离线语音包（约 140 MB）后即可使用语音输入，当前草稿会保留。");
 
     let click_cancel = Rc::clone(&on_cancel);
     let click_go = Rc::clone(&on_open_settings);
 
-    render_frosted_scrim(
+    ModalShell::scrim(
         "missing-voice-pack-scrim",
-        FrostedGlassSpec::scrim(palette).with_opacity(scrim_progress),
-        palette.bg_scrim,
+        scrim_progress,
+        palette,
         transparency_enabled,
         scale_factor,
     )
     .test_support()
-    .absolute()
-    .top_0()
-    .left_0()
-    .right_0()
-    .bottom_0()
-    .flex()
-    .items_center()
-    .justify_center()
     .occlude()
     .on_mouse_move(move |ev, window, cx| nav_move.handle_mouse_move(ev, window, cx))
     .child(
@@ -105,31 +96,24 @@ pub fn render_missing_voice_pack_dialog(
                 }
             })
             .child(motion::apply_modal_motion(
-                render_frosted_surface(
+                ModalShell::surface(
                     "missing-voice-pack-dialog-bmy2o",
-                    FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
-                    palette.bg_modal,
+                    ModalWidth::Standard,
+                    scrim_progress,
+                    palette,
                     transparency_enabled,
                     scale_factor,
                 )
                 .test_support()
                 .a11y_dialog("missing-voice-pack-dialog", title_text.clone())
-                .w(px(440.0))
-                .p(px(20.0))
-                .rounded(radius::ROW)
-                .border_1()
-                .border_color(palette.border_subtle)
-                .flex()
-                .flex_col()
-                .gap(space::MD)
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .child(
                             Icon::new(IconName::Mic)
-                                .size(px(16.0))
+                                .size(icon::MD)
                                 .text_color(palette.status_warning),
                         )
                         .child(
@@ -149,20 +133,19 @@ pub fn render_missing_voice_pack_dialog(
                 .child(
                     div()
                         .relative()
-                        .pt(space::XS)
                         .flex()
                         .items_center()
                         .justify_end()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .child(
-                            apply_scale(div(), scale::UI_MEDIUM)
+                            apply_scale(div(), scale::UI)
                                 .id("missing-voice-pack-cancel-btn")
                                 .test_support()
                                 .a11y_button("missing-voice-pack-cancel-btn", "取消")
                                 .track_focus(cancel_focus)
                                 .tab_index(0)
                                 .h(height::CONTROL)
-                                .px(space::MD)
+                                .px(space::COMPONENT)
                                 .rounded(radius::CONTROL)
                                 .border_1()
                                 .border_color(palette.border_strong)
@@ -170,7 +153,7 @@ pub fn render_missing_voice_pack_dialog(
                                 .text_color(palette.text_primary)
                                 .flex()
                                 .items_center()
-                                .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_hover)))
+                                .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_surface)))
                                 .active(|s| s.bg(palette.bg_active_press))
                                 .on_prepaint(move |bounds, _, _| {
                                     tracker_cancel.set(0, bounds);
@@ -189,7 +172,7 @@ pub fn render_missing_voice_pack_dialog(
                                 .track_focus(&settings_focus)
                                 .tab_index(0)
                                 .h(height::CONTROL)
-                                .px(space::LG)
+                                .px(space::SECTION)
                                 .rounded(radius::CONTROL)
                                 .bg(palette.accent_solid)
                                 .text_color(palette.text_on_accent)
@@ -220,30 +203,23 @@ pub fn render_missing_voice_pack_dialog_inert(
     transparency_enabled: bool,
     scale_factor: f32,
 ) -> impl IntoElement {
-    let card = render_frosted_surface(
+    let card = ModalShell::surface(
         "missing-voice-pack-dialog-inert",
-        FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
-        palette.bg_modal,
+        ModalWidth::Standard,
+        scrim_progress,
+        palette,
         transparency_enabled,
         scale_factor,
     )
-    .w(px(440.0))
-    .p(px(20.0))
-    .rounded(radius::ROW)
-    .border_1()
-    .border_color(palette.border_subtle)
-    .flex()
-    .flex_col()
-    .gap(space::MD)
     .child(
         div()
             .relative()
             .flex()
             .items_center()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .child(
                 Icon::new(IconName::Mic)
-                    .size(px(16.0))
+                    .size(icon::MD)
                     .text_color(palette.status_warning),
             )
             .child(
@@ -256,20 +232,19 @@ pub fn render_missing_voice_pack_dialog_inert(
         apply_scale(div(), scale::UI)
             .relative()
             .text_color(palette.text_secondary)
-            .child("离线语音识别需要先下载语音输入包（约 140 MB），下载并安全校验通过后即可本地使用。当前输入框内的草稿内容已保留。"),
+            .child("下载离线语音包（约 140 MB）后即可使用语音输入，当前草稿会保留。"),
     )
     .child(
         div()
             .relative()
-            .pt(space::XS)
             .flex()
             .items_center()
             .justify_end()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .child(
-                apply_scale(div(), scale::UI_MEDIUM)
+                apply_scale(div(), scale::UI)
                     .h(height::CONTROL)
-                    .px(space::MD)
+                    .px(space::COMPONENT)
                     .rounded(radius::CONTROL)
                     .border_1()
                     .border_color(palette.border_strong)
@@ -282,7 +257,7 @@ pub fn render_missing_voice_pack_dialog_inert(
             .child(
                 apply_scale(div(), scale::UI_MEDIUM)
                     .h(height::CONTROL)
-                    .px(space::LG)
+                    .px(space::SECTION)
                     .rounded(radius::CONTROL)
                     .bg(palette.accent_solid)
                     .text_color(palette.text_on_accent)
@@ -292,21 +267,13 @@ pub fn render_missing_voice_pack_dialog_inert(
             ),
     );
 
-    render_frosted_scrim(
+    ModalShell::scrim(
         "missing-voice-pack-scrim-inert",
-        FrostedGlassSpec::scrim(palette).with_opacity(scrim_progress),
-        palette.bg_scrim,
+        scrim_progress,
+        palette,
         transparency_enabled,
         scale_factor,
     )
-    .absolute()
-    .top_0()
-    .left_0()
-    .right_0()
-    .bottom_0()
-    .flex()
-    .items_center()
-    .justify_center()
     .child(motion::apply_modal_motion(
         card,
         scrim_progress,

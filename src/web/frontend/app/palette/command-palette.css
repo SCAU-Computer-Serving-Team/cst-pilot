@@ -11,7 +11,7 @@
 
 .palette-modal {
   width: min(540px, 100%);
-  max-height: min(460px, calc(100vh - 128px));
+  max-height: min(480px, calc(100vh - 128px));
   padding: 0;
   overflow: hidden;
   display: flex;
@@ -20,7 +20,7 @@
 }
 @supports (height: 100dvh) {
   .palette-modal {
-    max-height: min(460px, calc(100dvh - 128px));
+    max-height: min(480px, calc(100dvh - 128px));
   }
 }
 
@@ -51,8 +51,8 @@
   background: transparent;
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: var(--font-body);
-  line-height: var(--line-body);
+  font-size: var(--font-ui);
+  line-height: var(--line-ui);
 }
 
 .palette-input::placeholder {
@@ -72,9 +72,10 @@
   background: var(--bg-surface);
   color: var(--text-secondary);
   font-family: var(--font-sans);
-  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--font-caption);
   font-weight: 400;
-  line-height: 16px;
+  line-height: var(--line-caption);
 }
 
 .palette-list {
@@ -119,8 +120,8 @@
   margin: 0;
   background: transparent;
   width: 100%;
-  height: 36px;
-  min-height: 36px;
+  height: var(--h-control);
+  min-height: var(--h-control);
   flex-shrink: 0;
   padding: 0 var(--space-component);
   border-radius: var(--radius-control);
@@ -155,7 +156,7 @@
 
 .palette-row[aria-disabled="true"] {
   opacity: 0.45;
-  cursor: not-allowed;
+  cursor: default;
 }
 
 .palette-row:focus-visible {

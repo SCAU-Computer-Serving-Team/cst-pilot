@@ -21,12 +21,12 @@ MACHINE-READABLE JSON SPEC:
   - Script element: script#cst-agent-spec [type="application/json"] (anchor: @section:agent-spec:start)
   - Runtime global: window.__CST_STORYBOOK_SPEC__
   - Parse via JSON to read all tokens, motion primitives, frequency tiers, surface craft layers,
-    47 .pen master dimensions, taxonomy, per-component specs, and per-story motion bindings.
+    56 .pen master dimensions, taxonomy, per-component specs, and per-story motion bindings.
 
 SECTION GREP ANCHORS:
   - @section:tokens:start          CSS variables (A: static .pen | B: interactive/motion/craft)
   - @section:shell-css:start       Storybook shell, canvas stage, shader-fill & material stage CSS
-  - @section:components-css:start  47 master component styles, states & transitions
+  - @section:components-css:start  56 master component styles, states & transitions
   - @section:agent-spec:start      Canonical JSON specification manifest (single source of truth)
   - @section:stories:start         38 static .pen stories + 13 interactive motion specs (grep "@story:<id>")
   - @section:runtime:start         Auto-zoom, blueprint/ruler/grid, spec panel, navigation engine
@@ -43,6 +43,8 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     search-input      | 搜索框           | gVNCA              | 280 × 32      | focus, ime
     select            | 下拉选择器       | PHFud              | 200 × 32      | popover, chevron
     checkbox          | 复选框           | XtKij, i3VjFz      | 16 × 16       | press, checkStroke
+    switch            | 开关             | IdtQv              | 36 × 20       | press, hover
+    segmented-control | 凹槽分段器       | WEA1K              | auto × 32     | segPill, press
   [motion · 动效曲线 (交互侧规范，非 .pen 静态母版)]
     motion-ease-out       | 减速缓出         | (interactive spec) | motion-stage  | --ease-out (0.22,1,0.36,1)
     motion-ease-in-out    | 双端缓动         | (interactive spec) | motion-stage  | --ease-in-out (0.45,0,0.55,1)
@@ -65,14 +67,14 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     menu-item         | 菜单项           | UyJBj              | 208 × 32      | hover
   [app · 窗口与对话]
     sidebar           | 左侧边栏         | L081M1, h5AY3, r01Oq | 248 × 760     | flip, sidebarShift, popover, modal
-    topbar            | 窗口顶栏         | GElS8, MKlBE       | 1048/1280×40  | segPill, modal
+    topbar            | 窗口顶栏         | GElS8, MKlBE       | 1032/1280×40  | segPill, modal
     caption-buttons   | 窗口控制钮       | T1U1Xf             | 120 × 40      | hover, modal
-    chat-header       | 对话标题栏       | HUkqs              | 1040 × 44     | popover
-    subpage-header    | 子页标题栏       | xWJOf              | 1040 × 44     | dirtyGuard
+    chat-header       | 对话标题栏       | HUkqs              | 1024 × 44     | popover
+    subpage-header    | 子页标题栏       | xWJOf              | 1024 × 44     | dirtyGuard
     settings-tabs     | 设置分类栏       | VPWAF              | 816 × 40      | tabIndicator
     composer          | 消息输入框       | ZWAs1, G3s2US, DY3zB               | 600 × 88      | focus, flip, popover, pageSlide, ime, voiceRailSwap
     user-message      | 用户消息气泡     | CpxAu, sZwTX       | 816 × auto    | focus, hover, iconSwap
-    message-actions   | 消息操作栏       | b0aK5, VS7mw       | auto × 24     | runningLight, iconSwap, hover
+    message-actions   | 消息操作栏       | VS7mw              | auto × 24     | runningLight, iconSwap, hover
     compaction-summary| 上下文压缩消息   | ln9GA, l6foNm      | 816 × auto    | collapse, chevron, iconSwap, runningLight
     session-row       | 会话列表行       | lzrMn              | 768 × 44      | hover
     info-row          | 信息展示行       | c4PWw              | 816 × 56      | static
@@ -140,7 +142,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   }
 
   /* ==========================================================================
-     1. 静态基础令牌（严格对应 cst-pilot-desktop.pen 50 项变量）与交互侧瞬态/动效/渲染适配变量
+     1. 静态基础令牌（严格对应 design/tokens.json 58 项静态变量）与交互侧瞬态/动效/渲染适配变量
      (@section:tokens:start) (@tokens:start)
      ========================================================================== */
   :root,
@@ -153,14 +155,14 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     --bg-elevated: #FFFFFF;
     --bg-item-active: #EAEAEB;
     --bg-special: #FCFCFC;
-    --bg-glass: #FFFFFF;
+    --bg-glass: #FFFFFFEB;
     --bg-modal: #FFFFFFF2;
     --bg-scrim: #111114;
     --bg-track-recess: #1111110D;
 
     --text-primary: #111111;
     --text-secondary: #6B6B6B;
-    --text-muted: #8A8A8E;
+    --text-muted: #6E6E73;
     --text-welcome: #FFFFFF;
     --text-on-accent: #FFFFFF;
 
@@ -172,9 +174,10 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     --accent-ink: #1A4BE0;
     --accent-tint: #EEF2FF;
 
-    --status-success: #16A34A;
+    --status-success: #15803D;
     --status-warning: #8C5A00;
     --status-danger: #DC2626;
+    --status-danger-solid: #DC2626;
 
     --shadow-panel-sm: #1111110F;
     --shadow-panel-lg: #11111117;
@@ -187,7 +190,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     --bg-active-press: rgba(17, 17, 17, 0.08);
     --border-focus: #C2C2C8;
     --accent-solid-hover: #1640C2;
-    --status-success-tint: rgba(22, 163, 74, 0.12);
+    --status-success-tint: rgba(21, 128, 61, 0.10);
     --status-warning-tint: rgba(140, 90, 0, 0.12);
     --status-danger-hover: #B91C1C;
     --status-danger-active: #991B1B;
@@ -196,6 +199,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
 
     /* CSS 表面质感与聚焦阴影适配参数 */
     --craft-glass-rgb: 255, 255, 255;
+    --craft-modal-rgb: 255, 255, 255;
     --craft-bg-recess: rgba(17, 17, 17, 0.055);
     --craft-bg-thumb: #FFFFFF;
     --craft-scrim: rgba(17, 17, 20, 0.18);
@@ -242,17 +246,17 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     --bg-shell: #101016;
     --bg-workspace: #16161D;
     --bg-surface: #21212C;
-    --bg-elevated: #292936;
+    --bg-elevated: #313140;
     --bg-item-active: #292936;
     --bg-special: #1B1B24;
-    --bg-glass: #1E1E28;
-    --bg-modal: #1E1E28F2;
+    --bg-glass: #262634EB;
+    --bg-modal: #282836F2;
     --bg-scrim: #09090D;
     --bg-track-recess: #00000066;
 
     --text-primary: #F2F2F6;
     --text-secondary: #9898A6;
-    --text-muted: #727280;
+    --text-muted: #8B8B9C;
     --text-welcome: #FFFFFF;
     --text-on-accent: #FFFFFF;
 
@@ -264,9 +268,10 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     --accent-ink: #688FF8;
     --accent-tint: #1D284B;
 
-    --status-success: #4CC38A;
+    --status-success: #22C55E;
     --status-warning: #E4A247;
     --status-danger: #E5484D;
+    --status-danger-solid: #C93237;
 
     --shadow-panel-sm: #00000066;
     --shadow-panel-lg: #00000080;
@@ -279,16 +284,17 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     --bg-active-press: rgba(242, 242, 246, 0.10);
     --border-focus: #505064;
     --accent-solid-hover: #4E7AF7;
-    --status-success-tint: rgba(76, 195, 138, 0.16);
+    --status-success-tint: rgba(34, 197, 94, 0.16);
     --status-warning-tint: rgba(228, 162, 71, 0.16);
     --status-danger-hover: #CF363B;
     --status-danger-active: #B52B30;
     --status-danger-tint: rgba(229, 72, 77, 0.22);
     --status-danger-border: rgba(229, 72, 77, 0.44);
 
-    --craft-glass-rgb: 30, 30, 40;
+    --craft-glass-rgb: 38, 38, 52;
+    --craft-modal-rgb: 40, 40, 54;
     --craft-bg-recess: rgba(0, 0, 0, 0.46);
-    --craft-bg-thumb: #323241;
+    --craft-bg-thumb: #313140;
     --craft-scrim: rgba(9, 9, 13, 0.42);
     --craft-lift: 0 2px 4px rgba(0, 0, 0, 0.45), 0 6px 14px rgba(0, 0, 0, 0.32);
     --craft-stack: 0 2px 4px rgba(0, 0, 0, 0.50), 0 10px 22px -2px rgba(0, 0, 0, 0.56), 0 26px 52px -8px rgba(0, 0, 0, 0.72);
@@ -327,12 +333,6 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
 
   :root {
     /* --- A. 静态字号、圆角、间距与固定盒高（严格对应 cst-pilot-desktop.pen） --- */
-    --font-caption: 12px;
-    --font-ui: 14px;
-    --font-body: 16px;
-    --font-title: 20px;
-    --font-hero: 40px;
-
     --radius-control: 4px;
     --radius-row: 8px;
     --radius-special: 12px;
@@ -351,6 +351,20 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     --h-control: 32px;
     --h-field: 40px;
     --h-header: 44px;
+
+    --icon-xs: 12px;
+    --icon-sm: 14px;
+    --icon-md: 16px;
+    --icon-lg: 18px;
+
+    --font-caption: 12px;
+    --font-ui: 14px;
+    --font-body: 16px;
+    --font-heading: 18px;
+    --font-title: 20px;
+    --font-display: 24px;
+    --font-kpi: 28px;
+    --font-hero: 40px;
 
     /* --- B. 交互侧动效时长、曲线、字体栈与缩放变量（交互侧与 CSS 渲染适配，不属于 .pen 静态范围） --- */
     --font-sans: "Source Han Sans CN", -apple-system, BlinkMacSystemFont, "Noto Sans SC", system-ui, sans-serif;
@@ -587,7 +601,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     flex-shrink: 0;
   }
   .sb-brand-name {
-    font-size: 17px;
+    font-size: 18px;
     font-weight: 600;
     color: var(--text-primary);
     border-radius: 5px;
@@ -620,7 +634,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .sb-sidebar-search input {
     flex: 1;
     min-width: 0;
-    font-size: 15px;
+    font-size: 16px;
     line-height: 22px;
   }
   .sb-sidebar-search input::placeholder {
@@ -686,7 +700,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     transition: color var(--fast) var(--ease-out);
   }
   .sb-nav-sec-en {
-    font-size: 13px;
+    font-size: 14px;
     color: var(--text-muted);
     font-weight: 400;
     white-space: nowrap;
@@ -712,7 +726,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .sb-nav-section-count {
     font-family: var(--font-sans);
     font-variant-numeric: tabular-nums;
-    font-size: 12.5px;
+    font-size: 12px;
     color: var(--text-muted);
     opacity: 0.78;
     flex-shrink: 0;
@@ -761,7 +775,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     font-weight: 500;
   }
   .sb-nav-primary {
-    font-size: 15.5px;
+    font-size: 16px;
     line-height: 22px;
     white-space: nowrap;
     overflow: hidden;
@@ -769,7 +783,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     min-width: 0;
   }
   .sb-nav-secondary {
-    font-size: 13.5px;
+    font-size: 14px;
     line-height: 20px;
     color: var(--text-muted);
     white-space: nowrap;
@@ -811,7 +825,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   }
   .sb-settings-sec {
     padding: 6px 10px 4px 10px;
-    font-size: 12.5px;
+    font-size: 12px;
     font-weight: 600;
     color: var(--text-muted);
     letter-spacing: 0.02em;
@@ -841,7 +855,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     height: 26px;
     padding: 0 9px;
     border-radius: 4px;
-    font-size: 12.5px;
+    font-size: 12px;
     color: var(--text-secondary);
     transition: background var(--fast) var(--ease-out), color var(--fast) var(--ease-out);
   }
@@ -931,7 +945,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     white-space: nowrap;
   }
   .sb-header-en {
-    font-size: 14.5px;
+    font-size: 14px;
     color: var(--text-secondary);
     white-space: nowrap;
   }
@@ -958,21 +972,21 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   /* 内凹槽分段器 (.craft-well + .craft-well-thumb) */
   .seg-track {
     position: relative;
-    height: 32px;
-    padding: 3px;
-    border-radius: 7px;
+    height: var(--h-control);
+    padding: var(--space-tight);
+    border-radius: var(--radius-row);
     background: var(--craft-bg-recess);
     box-shadow: var(--craft-recess-shadow);
     display: inline-flex;
     align-items: center;
-    gap: 2px;
+    gap: var(--space-micro);
   }
   .seg-pill {
     position: absolute;
-    top: 3px;
+    top: var(--space-tight);
     left: 0;
-    height: 26px;
-    border-radius: 5px;
+    height: var(--h-inline);
+    border-radius: var(--radius-control);
     background: var(--craft-bg-thumb);
     box-shadow: var(--craft-thumb-shadow);
     pointer-events: none;
@@ -982,10 +996,10 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .seg-item {
     position: relative;
     z-index: 1;
-    height: 26px;
+    height: var(--h-inline);
     padding: 0 12px;
-    border-radius: 5px;
-    font-size: 13.5px;
+    border-radius: var(--radius-control);
+    font-size: 14px;
     color: var(--text-secondary);
     display: inline-flex;
     align-items: center;
@@ -1004,25 +1018,25 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .seg-track.seg-wide {
     width: 342px;
     max-width: 44vw;
-    height: 38px;
-    padding: 3px;
-    border-radius: 8px;
+    height: var(--h-field);
+    padding: var(--space-tight);
+    border-radius: var(--radius-row);
     border: 1px solid var(--border-subtle);
     display: grid;
     grid-template-columns: repeat(3, 1fr);
-    gap: 2px;
+    gap: var(--space-micro);
     flex-shrink: 0;
   }
   .seg-track.seg-wide .seg-pill {
-    top: 3px;
+    top: var(--space-tight);
     height: 30px;
-    border-radius: 5px;
+    border-radius: var(--radius-control);
     box-shadow: var(--craft-thumb-shadow), 0 1px 3px rgba(0, 0, 0, 0.08);
   }
   .seg-track.seg-wide .seg-item {
     height: 30px;
     padding: 0 10px;
-    font-size: 14.5px;
+    font-size: 14px;
     font-weight: 500;
   }
   .seg-track.seg-wide .seg-item[data-active="true"] {
@@ -1030,22 +1044,22 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     font-weight: 600;
   }
 
-  /* 顶栏显式浅色/夜间双模切换器 */
+  /* 顶栏显式浅色/深色双模切换器 */
   .seg-track.seg-theme {
     width: 168px;
-    height: 34px;
+    height: var(--h-control);
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 2px;
+    gap: var(--space-micro);
   }
   .seg-track.seg-theme .seg-pill {
-    top: 3px;
-    height: 28px;
+    top: var(--space-tight);
+    height: var(--h-inline);
   }
   .seg-track.seg-theme .seg-item {
-    height: 28px;
+    height: var(--h-inline);
     padding: 0 8px;
-    font-size: 13.5px;
+    font-size: 14px;
   }
 
   /* 顶栏「调试」收纳菜单 (全局模拟开关 + 重置) */
@@ -1058,7 +1072,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     height: 34px;
     padding: 0 11px;
     border-radius: 7px;
-    font-size: 13.5px;
+    font-size: 14px;
     font-weight: 500;
     color: var(--text-secondary);
     display: inline-flex;
@@ -1143,7 +1157,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 9.5px;
+    font-size: 12px;
     color: var(--text-muted);
     user-select: none;
     z-index: 5;
@@ -1265,7 +1279,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     color: var(--cad-pill-fg);
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
-    font-size: 12.5px;
+    font-size: 12px;
     font-weight: 500;
     line-height: 24px;
     white-space: nowrap;
@@ -1286,7 +1300,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     border-radius: 4px;
     background: var(--accent-solid);
     color: var(--text-on-accent);
-    font-size: 11px;
+    font-size: 12px;
     line-height: 16px;
   }
 
@@ -1329,7 +1343,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     color: var(--cad-pill-fg);
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
-    font-size: 11.5px;
+    font-size: 12px;
     font-weight: 500;
     line-height: 19px;
     white-space: nowrap;
@@ -1500,7 +1514,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     align-items: center;
     gap: 12px;
     font-family: var(--font-mono);
-    font-size: 13px;
+    font-size: 14px;
     font-variant-numeric: tabular-nums;
     color: var(--text-muted);
     white-space: nowrap;
@@ -1663,7 +1677,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     display: inline-flex;
     align-items: center;
     gap: 10px;
-    font-size: 13px;
+    font-size: 14px;
     color: var(--text-secondary);
   }
   .kbd-hud-mode {
@@ -1738,7 +1752,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   }
   .kbd-dir-hint {
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: 12px;
     color: var(--text-muted);
     opacity: 0;
     transition: opacity var(--fast) var(--ease-out);
@@ -1758,14 +1772,20 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     min-height: 336px;
   }
   .kbd-export-preview[data-doc-theme="light"] {
-    background: #FFFFFF;
-    color: #111111;
-    border-color: #E4E4E7;
+    --bg-workspace: #FFFFFF;
+    --text-primary: #111111;
+    --border-subtle: #E4E4E7;
+    background: var(--bg-workspace);
+    color: var(--text-primary);
+    border-color: var(--border-subtle);
   }
   .kbd-export-preview[data-doc-theme="dark"] {
-    background: #0D0D0F;
-    color: #F2F2F4;
-    border-color: #26262B;
+    --bg-workspace: #16161D;
+    --text-primary: #F2F2F6;
+    --border-subtle: #2A2A36;
+    background: var(--bg-workspace);
+    color: var(--text-primary);
+    border-color: var(--border-subtle);
   }
   .kbd-preview-meta {
     display: flex;
@@ -1780,7 +1800,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .kbd-preview-block {
     padding: 10px 12px;
     border-radius: 6px;
-    font-size: 13px;
+    font-size: 14px;
     line-height: 20px;
     border: 1px solid rgba(133, 133, 139, 0.22);
   }
@@ -1865,13 +1885,13 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-size: 13px;
+    font-size: 14px;
     font-weight: 600;
     color: var(--text-primary);
   }
   .kbd-matrix-sub {
     font-family: var(--font-mono);
-    font-size: 11.5px;
+    font-size: 12px;
     font-weight: 400;
     color: var(--text-muted);
   }
@@ -1900,7 +1920,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     border: 1px solid transparent;
     background: transparent;
     color: var(--text-secondary);
-    font-size: 12.5px;
+    font-size: 12px;
     font-weight: 500;
     display: inline-flex;
     align-items: center;
@@ -1919,11 +1939,11 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   }
   .kbd-style-pill kbd {
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: 12px;
     color: var(--text-muted);
   }
   .kbd-style-note {
-    font-size: 12.5px;
+    font-size: 12px;
     color: var(--text-secondary);
   }
   .kbd-stage-body {
@@ -2283,7 +2303,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     padding: 12px 18px;
     border-radius: 6px;
     background: var(--bg-surface);
-    font-size: 15px;
+    font-size: 16px;
     color: var(--text-primary);
     opacity: 0;
     transform: translateY(6px);
@@ -2404,11 +2424,11 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     flex-wrap: wrap;
     align-items: center;
     gap: 12px;
-    font-size: 13.5px;
+    font-size: 14px;
     color: var(--text-secondary);
     padding: 6px 14px;
     border-radius: 8px;
-    background: rgba(var(--craft-glass-rgb), 0.90);
+    background: rgba(var(--craft-glass-rgb), 0.92);
     -webkit-backdrop-filter: blur(12px);
     backdrop-filter: blur(12px);
     box-shadow: inset 0 1px 0 var(--highlight-top), inset 0 0 0 1px var(--border-hairline), var(--craft-lift);
@@ -2418,7 +2438,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .sb-floating-controls .tier-1-btn-danger,
   .sb-floating-controls .btn-ghost {
     height: 30px !important;
-    font-size: 13px !important;
+    font-size: 14px !important;
     padding: 0 11px !important;
   }
   .sb-floating-controls:empty {
@@ -2484,7 +2504,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     border-radius: 5px;
     font-family: var(--font-sans);
     font-variant-numeric: tabular-nums;
-    font-size: 13px;
+    font-size: 14px;
     font-weight: 500;
     color: var(--text-primary);
     display: inline-flex;
@@ -2506,7 +2526,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     height: 28px;
     padding: 0 9px;
     border-radius: 5px;
-    font-size: 13px;
+    font-size: 14px;
     color: var(--text-muted);
     display: inline-flex;
     align-items: center;
@@ -2527,7 +2547,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     height: 28px;
     padding: 0 9px;
     border-radius: 5px;
-    font-size: 12.5px;
+    font-size: 12px;
     font-family: var(--font-sans);
     font-variant-numeric: tabular-nums;
     color: var(--accent-ink);
@@ -2569,7 +2589,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     height: 28px;
     padding: 0 9px;
     border-radius: 5px;
-    font-size: 13px;
+    font-size: 14px;
     color: var(--text-primary);
     display: inline-flex;
     align-items: center;
@@ -2615,7 +2635,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     color: var(--text-primary);
   }
   .sb-ruler-opt-desc {
-    font-size: 12.5px;
+    font-size: 12px;
     line-height: 17px;
     color: var(--text-muted);
   }
@@ -2646,7 +2666,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     align-items: center;
   }
   .sb-state-caption {
-    font-size: 13.5px;
+    font-size: 14px;
     color: var(--text-muted);
     white-space: nowrap;
   }
@@ -2671,7 +2691,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     height: 30px;
     padding: 0 10px;
     border-radius: 6px;
-    font-size: 13px;
+    font-size: 14px;
     font-weight: 500;
     color: var(--text-secondary);
     display: inline-flex;
@@ -2701,7 +2721,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .sb-visual-opt-menu .menu-row {
     height: 34px;
     padding: 0 10px;
-    font-size: 13.5px;
+    font-size: 14px;
   }
 
   /* 浮层材质与分层展示台 (glass-surfaces: 全幅展示，与 blue-hour-shaders 统一 visual-fill 心智模型) */
@@ -2798,23 +2818,23 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     display: flex;
     align-items: center;
     gap: 12px;
-    font-size: 13px;
+    font-size: 14px;
     color: var(--text-secondary);
   }
   .mat-chat-h2 {
-    font-size: 15px;
+    font-size: 16px;
     font-weight: 600;
     color: var(--text-primary);
     line-height: 22px;
   }
   .mat-chat-p {
-    font-size: 13.5px;
+    font-size: 14px;
     line-height: 21px;
     color: var(--text-secondary);
   }
   .mat-chat-p code {
     font-family: var(--font-mono);
-    font-size: 12.5px;
+    font-size: 12px;
     color: var(--text-primary);
     background: var(--bg-surface);
     padding: 1px 5px;
@@ -2823,7 +2843,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .mat-chat-table {
     width: 100%;
     border-collapse: collapse;
-    font-size: 13px;
+    font-size: 14px;
   }
   .mat-chat-table th,
   .mat-chat-table td {
@@ -2846,7 +2866,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     align-items: center;
     justify-content: space-between;
     font-family: var(--font-mono);
-    font-size: 13px;
+    font-size: 14px;
     color: var(--text-primary);
   }
   .mat-chat-composer-bar {
@@ -2861,7 +2881,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-size: 13.5px;
+    font-size: 14px;
     color: var(--text-muted);
   }
   .mat-scrim-zone {
@@ -2897,7 +2917,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     gap: 8px;
   }
   .mat-card-title {
-    font-size: 15px;
+    font-size: 16px;
     font-weight: 600;
     color: var(--text-primary);
     display: inline-flex;
@@ -2916,7 +2936,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     display: grid;
     grid-template-columns: 68px minmax(0, 1fr);
     gap: 7px 12px;
-    font-size: 12.5px;
+    font-size: 12px;
     line-height: 19px;
   }
   .mat-recipe-k {
@@ -2988,7 +3008,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     justify-content: space-between;
     padding: 10px 12px;
     font-family: var(--font-sans);
-    font-size: 11.5px;
+    font-size: 12px;
     transition: transform var(--normal) var(--ease-out), opacity var(--fast) var(--ease-out), box-shadow var(--fast) var(--ease-out);
     cursor: default;
   }
@@ -3019,7 +3039,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     color: var(--text-muted);
   }
   .mat-plate-l3 {
-    background: rgba(var(--craft-glass-rgb), 0.90);
+    background: rgba(var(--craft-glass-rgb), 0.92);
     -webkit-backdrop-filter: blur(10px) saturate(1.10);
     backdrop-filter: blur(10px) saturate(1.10);
     border: 1px solid var(--border-hairline);
@@ -3068,13 +3088,13 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    font-size: 13.5px;
+    font-size: 14px;
     font-weight: 500;
     color: var(--text-primary);
   }
   .mat-layer-sub {
     font-family: var(--font-sans);
-    font-size: 11.5px;
+    font-size: 12px;
     color: var(--text-secondary);
     line-height: 17px;
   }
@@ -3101,7 +3121,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     gap: 5px;
   }
   .sb-host-title {
-    font-size: 16.5px;
+    font-size: 16px;
     font-weight: 500;
     color: var(--text-primary);
     display: inline-flex;
@@ -3121,7 +3141,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     min-width: 0;
   }
   .sb-host-brief {
-    font-size: 15.5px;
+    font-size: 16px;
     line-height: 24px;
     color: var(--text-secondary);
   }
@@ -3203,7 +3223,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     gap: 10px;
   }
   .sb-ov-zh {
-    font-size: 14.5px;
+    font-size: 14px;
     font-weight: 500;
     color: var(--text-primary);
     white-space: nowrap;
@@ -3211,7 +3231,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     text-overflow: ellipsis;
   }
   .sb-ov-en {
-    font-size: 13px;
+    font-size: 14px;
     color: var(--text-muted);
     white-space: nowrap;
   }
@@ -3333,7 +3353,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     }
   }
   .sb-spec-col-head {
-    font-size: 15px;
+    font-size: 16px;
     font-weight: 600;
     color: var(--text-muted);
     margin-bottom: 13px;
@@ -3351,12 +3371,12 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     grid-template-columns: 102px minmax(0, 1fr);
     gap: 14px;
     align-items: baseline;
-    font-size: 15.5px;
+    font-size: 16px;
     line-height: 24px;
   }
   .sb-kv-label {
     color: var(--text-muted);
-    font-size: 14.5px;
+    font-size: 14px;
     white-space: nowrap;
   }
   .sb-kv-val {
@@ -3385,7 +3405,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     background: var(--bg-surface);
     border: 1px solid var(--border-subtle);
     font-family: var(--font-mono);
-    font-size: 13.5px;
+    font-size: 14px;
     line-height: 24px;
     color: var(--text-secondary);
     cursor: pointer;
@@ -3428,12 +3448,12 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     line-height: 23px;
   }
   .sb-rule-body {
-    font-size: 15.5px;
+    font-size: 16px;
     line-height: 24px;
     color: var(--text-secondary);
   }
   .sb-rule-bound {
-    font-size: 14.5px;
+    font-size: 14px;
     line-height: 22px;
     color: var(--text-muted);
     margin-top: 2px;
@@ -3479,7 +3499,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     color: var(--text-primary);
   }
   .sb-tok-group-en {
-    font-size: 15.5px;
+    font-size: 16px;
     color: var(--text-muted);
   }
   .sb-tok-list {
@@ -3493,14 +3513,14 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     align-items: center;
     padding: 15px 6px;
     border-bottom: 1px solid var(--border-hairline);
-    font-size: 15.5px;
+    font-size: 16px;
     line-height: 24px;
     transition: background var(--normal) var(--ease-out);
   }
   .sb-tok-row.is-head {
     padding: 0 6px 12px 6px;
     border-bottom: 1px solid var(--border-subtle);
-    font-size: 14.5px;
+    font-size: 14px;
     font-weight: 500;
     color: var(--text-muted);
   }
@@ -3522,14 +3542,14 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   }
   .sb-tok-name {
     font-family: var(--font-mono);
-    font-size: 15px;
+    font-size: 16px;
     font-weight: 500;
     color: var(--text-primary);
     text-align: left;
   }
   .sb-tok-val {
     font-family: var(--font-mono);
-    font-size: 14.5px;
+    font-size: 14px;
     color: var(--text-secondary);
   }
 
@@ -3550,7 +3570,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 15px;
+    font-size: 16px;
     color: var(--text-muted);
     white-space: nowrap;
     padding: 4px 0;
@@ -3583,7 +3603,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   }
   .sb-tok-usage-inner {
     min-width: 280px;
-    font-size: 15.5px;
+    font-size: 16px;
     line-height: 24px;
     color: var(--text-secondary);
     opacity: 0;
@@ -3622,6 +3642,41 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .tier-1-btn-primary[data-force="active"] { transform: scale(var(--scale-press)); background: var(--accent-solid-hover); }
   .tier-1-btn-primary[data-force="focus"] { box-shadow: inset 0 1px 0 rgba(255,255,255,0.22), var(--focus-shadow); }
   .tier-1-btn-primary:disabled { opacity: 0.45; pointer-events: none; }
+
+  .tier-1-btn-primary.h-24, .tier-1-btn-outline.h-24 { height: var(--h-inline); padding: 0 8px; font-size: var(--font-caption); gap: 4px; }
+  .tier-1-btn-primary.h-28, .tier-1-btn-outline.h-28 { height: var(--h-compact); padding: 0 10px; font-size: var(--font-ui); gap: 6px; }
+  .tier-1-btn-primary.h-32, .tier-1-btn-outline.h-32 { height: var(--h-control); }
+  .tier-1-btn-primary.h-40, .tier-1-btn-outline.h-40 { height: var(--h-field); padding: 0 20px; font-size: var(--font-body); }
+
+  .sb-switch {
+    position: relative;
+    width: 36px;
+    height: 20px;
+    border-radius: var(--radius-full);
+    padding: 2px;
+    display: inline-flex;
+    align-items: center;
+    background: var(--bg-track-recess);
+    border: 1px solid var(--border-strong);
+    transition: background var(--fast) var(--ease-out), border-color var(--fast) var(--ease-out), transform var(--duration-press) var(--ease-out);
+  }
+  .sb-switch[data-checked="true"] {
+    background: var(--accent-solid);
+    border-color: transparent;
+  }
+  .sb-switch-thumb {
+    width: 16px;
+    height: 16px;
+    border-radius: var(--radius-full);
+    background: var(--text-on-accent);
+    box-shadow: var(--craft-thumb-shadow);
+    transform: translateX(0);
+    transition: transform var(--normal) var(--ease-spring);
+  }
+  .sb-switch[data-checked="true"] .sb-switch-thumb {
+    transform: translateX(15px);
+  }
+  .sb-switch:active { transform: scale(0.95); }
 
   .tier-1-btn-outline {
     height: var(--h-control);
@@ -3668,7 +3723,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .tier-1-btn-danger:active:not(:disabled),
   .tier-1-btn-danger[data-force="active"] { transform: scale(var(--scale-press)); }
   .tier-1-btn-danger.solid-danger {
-    background: var(--status-danger);
+    background: var(--status-danger-solid);
     border-color: transparent;
     color: var(--text-on-accent);
     font-weight: 500;
@@ -3870,7 +3925,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     border: 1px solid var(--border-subtle);
     background: var(--bg-workspace);
     color: var(--text-secondary);
-    font-size: 13px;
+    font-size: 14px;
     font-weight: 500;
     display: inline-flex;
     align-items: center;
@@ -3888,7 +3943,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
 
   /* 浮层玻璃 (对齐 timdesignize glass-popover: 顶光在发丝内边之上 + 叠栈投影) */
   .tier-2-glass {
-    background-color: rgba(var(--craft-glass-rgb), 0.90);
+    background-color: rgba(var(--craft-glass-rgb), 0.92);
     -webkit-backdrop-filter: blur(14px) saturate(1.10);
     backdrop-filter: blur(14px) saturate(1.10);
     border-radius: var(--radius-row);
@@ -3975,7 +4030,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .tier-3-scrim[data-instant="true"] { transition: none !important; }
 
   .tier-3-dialog {
-    background-color: rgba(var(--craft-glass-rgb), 0.95);
+    background-color: rgba(var(--craft-modal-rgb), 0.95);
     -webkit-backdrop-filter: blur(14px) saturate(1.05);
     backdrop-filter: blur(14px) saturate(1.05);
     border-radius: var(--radius-row);
@@ -4092,7 +4147,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     overflow: hidden;
   }
   .cmdk-row-en {
-    font-size: 15.5px;
+    font-size: 16px;
     font-weight: 500;
     color: var(--text-primary);
     white-space: nowrap;
@@ -4100,14 +4155,14 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     text-overflow: ellipsis;
   }
   .cmdk-row-zh {
-    font-size: 13.5px;
+    font-size: 14px;
     color: var(--text-secondary);
     white-space: nowrap;
     flex-shrink: 0;
   }
   .cmdk-row-meta {
     font-family: var(--font-sans);
-    font-size: 12.5px;
+    font-size: 12px;
     color: var(--text-muted);
     white-space: nowrap;
     flex-shrink: 0;
@@ -4119,7 +4174,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-size: 12.5px;
+    font-size: 12px;
     color: var(--text-muted);
     flex-shrink: 0;
   }
@@ -4234,7 +4289,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    font-size: 13px;
+    font-size: 14px;
     color: var(--text-secondary);
     transition: color var(--fast) var(--ease-out);
   }
@@ -5028,8 +5083,9 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     width: 100%;
     max-width: 816px;
     background: var(--bg-special);
+    border: 1px solid var(--border-subtle);
     border-radius: var(--radius-special);
-    box-shadow: inset 0 1px 0 0 var(--highlight-top), inset 0 0 0 1px var(--border-hairline), var(--craft-stack);
+    box-shadow: none;
     padding: 16px;
     display: flex;
     flex-direction: column;
@@ -5038,7 +5094,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .special-card.compact-search {
     padding: 12px 16px;
     gap: 12px;
-    box-shadow: inset 0 1px 0 0 var(--highlight-top), inset 0 0 0 1px var(--border-hairline), var(--craft-lift);
+    box-shadow: none;
   }
 
   .collapse-box {
@@ -5157,10 +5213,10 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   }
   .md-prose h1 { font-size: 24px; line-height: 32px; padding-bottom: 10px; border-bottom: 1px solid var(--border-subtle); }
   .md-prose h2 { font-size: var(--font-title); line-height: 28px; padding-top: 6px; }
-  .md-prose h3 { font-size: 17px; line-height: 25px; }
-  .md-prose h4, .md-prose h5 { font-size: 15px; line-height: 24px; }
+  .md-prose h3 { font-size: 18px; line-height: 25px; }
+  .md-prose h4, .md-prose h5 { font-size: 16px; line-height: 24px; }
   .md-prose h6 { font-size: var(--font-ui); line-height: 22px; color: var(--text-secondary); }
-  .md-prose strong { font-weight: 700; }
+  .md-prose strong { font-weight: 600; }
   .md-prose del { color: var(--text-secondary); }
   .md-prose a {
     color: var(--accent-ink);
@@ -5173,7 +5229,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .md-prose a:hover { opacity: 0.8; }
   .md-prose code {
     font-family: "JetBrainsMonoNL Nerd Font Mono", ui-monospace, monospace;
-    font-size: 13px;
+    font-size: 14px;
     line-height: 1.4;
     background: var(--bg-surface);
     border: 1px solid var(--border-subtle);
@@ -5206,7 +5262,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     border-left: 3px solid var(--border-strong);
     border-radius: 0 var(--radius-control) var(--radius-control) 0;
     background: var(--bg-surface);
-    font-size: 15px;
+    font-size: 16px;
     line-height: 1.6;
     color: var(--text-secondary);
   }
@@ -5233,7 +5289,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .md-table th {
     background: var(--bg-surface);
     color: var(--text-secondary);
-    font-size: 13px;
+    font-size: 14px;
     font-weight: 500;
     text-align: left;
     padding: 9px 14px;
@@ -5247,8 +5303,8 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .md-table tbody tr:last-child td { border-bottom: 0; }
   .md-table tbody tr { transition: background var(--fast) var(--ease-out); }
   .md-table tbody tr:hover { background: var(--bg-hover); }
-  .md-table .md-num { text-align: right; font-family: var(--font-sans); font-size: 13px; font-variant-numeric: tabular-nums; }
-  .md-table .md-path { font-family: "JetBrainsMonoNL Nerd Font Mono", ui-monospace, monospace; font-size: 13px; }
+  .md-table .md-num { text-align: right; font-family: var(--font-sans); font-size: 14px; font-variant-numeric: tabular-nums; }
+  .md-table .md-path { font-family: "JetBrainsMonoNL Nerd Font Mono", ui-monospace, monospace; font-size: 14px; }
   .md-code-block {
     background: var(--bg-surface);
     border: 1px solid var(--border-subtle);
@@ -5268,7 +5324,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     margin: 0;
     padding: 12px 14px;
     font-family: "JetBrainsMonoNL Nerd Font Mono", ui-monospace, monospace;
-    font-size: 13px;
+    font-size: 14px;
     line-height: 1.615;
     color: var(--text-primary);
     white-space: pre;
@@ -5407,7 +5463,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   }
   .md-spec-code {
     font-family: "JetBrainsMonoNL Nerd Font Mono", ui-monospace, monospace;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 600;
     line-height: 16px;
     color: var(--text-primary);
@@ -5439,13 +5495,13 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   }
   .md-spec-tag {
     font-family: "Source Han Sans CN", "Microsoft YaHei", sans-serif;
-    font-size: 11px;
+    font-size: 12px;
     line-height: 16px;
     color: var(--text-muted);
   }
   .md-spec-params {
     font-family: "JetBrainsMonoNL Nerd Font Mono", ui-monospace, monospace;
-    font-size: 11px;
+    font-size: 12px;
     line-height: 17px;
     color: var(--text-secondary);
     word-break: break-word;
@@ -5985,7 +6041,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     transform: rotate(90deg);
   }
   .rw-disc-body {
-    font-size: 12.5px;
+    font-size: 12px;
     line-height: 19px;
     color: var(--text-muted);
     padding: 2px 0 4px 10px;
@@ -6011,21 +6067,21 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .ci-wrap {
     /* 专属 26 项色板令牌（仅对 tKT2C / 上下文洞察作用域生效，取自 Idn2E） */
     --insight-cat-tool-result: #1A4BE0;
-    --insight-cat-tool-call: #3493FB;
-    --insight-cat-tool-def: #7F888C;
-    --insight-cat-sys: #5F676C;
-    --insight-cat-skill: #20A655;
-    --insight-cat-dialog: #688FF8;
-    --insight-cat-thinking: #7785DE;
-    --insight-cat-inject: #9776E5;
-    --insight-cat-summary: #DF9520;
-    --insight-reserve-compact: #F1D8BB;
-    --insight-reserve-output: #E4E4E7;
+    --insight-cat-tool-call: #2563EB;
+    --insight-cat-tool-def: #6E6E73;
+    --insight-cat-sys: #52525B;
+    --insight-cat-skill: #0F766E;
+    --insight-cat-dialog: #4F46E5;
+    --insight-cat-thinking: #6366F1;
+    --insight-cat-inject: #7C3AED;
+    --insight-cat-summary: #B45309;
     --insight-bar-0: #F4F4F5;
     --insight-bar-1: #DDECFF;
     --insight-bar-2: #A9D0FF;
     --insight-bar-3: #688FF8;
     --insight-bar-4: #1A4BE0;
+    --insight-reserve-compact: #F1D8BB;
+    --insight-reserve-output: #E4E4E7;
     --insight-signal-danger-soft: #FF8A80;
     --insight-tint-warning: #FAEEDF;
     --insight-tint-danger: #FFEAE8;
@@ -6034,7 +6090,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     --insight-time-think: #3B4EA8;
     --insight-time-reply: #137BE1;
     --insight-time-args: #0665BE;
-    --insight-time-exec: #189A4E;
+    --insight-time-exec: #15803D;
     --insight-time-other: #C5CED2;
 
     width: 100%;
@@ -6052,18 +6108,18 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     --insight-cat-tool-call: #3493FB;
     --insight-cat-tool-def: #7F888C;
     --insight-cat-sys: #AAB3B7;
-    --insight-cat-skill: #3CB264;
+    --insight-cat-skill: #2DD4BF;
     --insight-cat-dialog: #77B4FF;
     --insight-cat-thinking: #7785DE;
     --insight-cat-inject: #9776E5;
     --insight-cat-summary: #E4A247;
+    --insight-bar-0: #1C1C26;
+    --insight-bar-1: #1D3557;
+    --insight-bar-2: #264B80;
+    --insight-bar-3: #305FC0;
+    --insight-bar-4: #4B7BF5;
     --insight-reserve-compact: #6F4E1F;
     --insight-reserve-output: #393948;
-    --insight-bar-0: #21212C;
-    --insight-bar-1: #162434;
-    --insight-bar-2: #1D344F;
-    --insight-bar-3: #2E5787;
-    --insight-bar-4: #3B6BF5;
     --insight-signal-danger-soft: #8B3531;
     --insight-tint-warning: #2C2012;
     --insight-tint-danger: #361917;
@@ -6072,7 +6128,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     --insight-time-think: #3B4EA8;
     --insight-time-reply: #137BE1;
     --insight-time-args: #1B85F2;
-    --insight-time-exec: #189A4E;
+    --insight-time-exec: #22C55E;
     --insight-time-other: #4F575B;
   }
 
@@ -6141,7 +6197,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     position: relative;
     display: flex;
     align-items: stretch;
-    height: 36px;
+    height: var(--h-field);
     gap: 28px;
   }
   .ci-topic-tab {
@@ -6274,12 +6330,12 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .ci-date-presets { display: grid; grid-template-columns: repeat(6, 1fr); gap: 3px; }
   .ci-preset-btn {
     height: 24px; border-radius: var(--radius-control); border: 1px solid transparent; background: transparent;
-    color: var(--text-secondary); font-size: 13px;
+    color: var(--text-secondary); font-size: 14px;
     transition: background-color var(--fast) var(--ease-out), border-color var(--fast) var(--ease-out), color var(--fast) ease, transform var(--duration-press) var(--ease-out);
   }
   .ci-preset-btn[data-active="true"] { background: var(--accent-tint); border-color: var(--border-subtle); color: var(--accent-ink); font-weight: 500; }
   .ci-preset-btn:active { transform: scale(0.96); }
-  .ci-cal-head { display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 500; }
+  .ci-cal-head { display: flex; align-items: center; justify-content: space-between; font-size: 14px; font-weight: 500; }
   .ci-month-btn {
     border: 0; background: transparent; width: 24px; height: 24px; border-radius: var(--radius-control);
     display: inline-flex; align-items: center; justify-content: center; color: var(--text-secondary);
@@ -6287,10 +6343,10 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   }
   .ci-month-btn:active { transform: scale(0.92); }
   .ci-cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; }
-  .ci-cal-wd { height: 22px; display: flex; align-items: center; justify-content: center; font-size: 13px; color: var(--text-muted); }
+  .ci-cal-wd { height: 22px; display: flex; align-items: center; justify-content: center; font-size: 14px; color: var(--text-muted); }
   .ci-cal-day {
     height: 26px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-primary);
-    font-size: 13px; font-variant-numeric: tabular-nums;
+    font-size: 14px; font-variant-numeric: tabular-nums;
     transition: background-color calc(100ms * var(--motion-scale)) ease, color calc(100ms * var(--motion-scale)) ease, transform var(--duration-press) var(--ease-out);
   }
   .ci-cal-day:active { transform: scale(0.92); }
@@ -6340,7 +6396,8 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   }
   .ci-x-hover[data-snap="true"] { transition: opacity calc(110ms * var(--motion-scale)) var(--ease-out); }
   .ci-x-hover[data-show="true"] { opacity: 1; }
-  .ci-x-hover[data-danger="true"] { color: var(--status-danger); }
+  .ci-x-hover[data-danger="true"] { color: var(--insight-cat-summary); }
+  .ci-x-hover[data-warn="true"] { color: var(--status-warning); }
 
   /* 上下文演进 19 步图（rPv6H — clip-path 连续过渡总量 ↔ Delta + 连续扫掠无框读数） */
   .ci-evo-wrap { display: flex; height: 176px; gap: 10px; }
@@ -6349,7 +6406,8 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .ci-evo-bars { position: relative; display: flex; align-items: flex-end; height: 145px; padding: 24px 4px 0; gap: 6px; }
   .ci-evo-col { flex: 1; height: 121px; display: flex; align-items: flex-end; position: relative; transition: opacity calc(120ms * var(--motion-scale)) ease; }
   .ci-evo-val { position: absolute; left: 50%; top: 0; font-size: var(--font-ui); line-height: 1.4286; color: var(--accent-ink); font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity calc(110ms * var(--motion-scale)) var(--ease-out); }
-  .ci-evo-val[data-danger="true"] { color: var(--status-danger); }
+  .ci-evo-val[data-danger="true"] { color: var(--insight-cat-summary); }
+  .ci-evo-val[data-warn="true"] { color: var(--status-warning); }
   .ci-evo-col[data-hot="true"] .ci-evo-val { opacity: 1; }
   .ci-evo-bars[data-scrub="true"] .ci-evo-val { transition: none; }
   .ci-evo-bar { width: 100%; height: 121px; transition: clip-path var(--normal) var(--ease-out), background-color var(--fast) ease; }
@@ -6357,6 +6415,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .ci-zero-line[data-show="true"] { opacity: 1; }
   .ci-x-evo { display: flex; justify-content: space-between; padding: 0 4px; font-size: var(--font-ui); line-height: 1.4286; color: var(--text-muted); font-variant-numeric: tabular-nums; }
   .ci-x-evo-danger { color: var(--status-danger); font-weight: 500; }
+  .ci-x-evo-warn { color: var(--status-warning); font-weight: 500; }
   .ci-evo-right .ci-x-hover::before { top: -8px; }
 
   .ci-bars-daily[data-has-hover="true"] .ci-daily-col:not([data-hot="true"]),
@@ -6539,10 +6598,10 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .ci-dd-btn-outline { background: transparent; padding: 0 10px; gap: 6px; font-size: var(--font-ui); }
   .ci-dd-btn:active { transform: scale(0.97); }
   .ci-primary-btn {
-    display: inline-flex; align-items: center; height: 36px; padding: 0 12px; gap: 5px;
-    border-radius: var(--radius-control); border: 0; background: var(--accent-solid); color: var(--text-on-accent);
+    display: inline-flex; align-items: center; height: var(--h-control); padding: 0 12px; gap: 6px;
+    border-radius: var(--radius-control); border: 1px solid var(--border-strong); background: var(--bg-surface); color: var(--text-primary);
     font-size: var(--font-ui); font-weight: 500; line-height: 1.4286; font-family: var(--font-sans);
-    transition: background-color var(--fast) ease, transform var(--duration-press) var(--ease-out);
+    transition: background-color var(--fast) ease, border-color var(--fast) ease, transform var(--duration-press) var(--ease-out);
   }
   .ci-primary-btn:active { transform: scale(0.97); }
   .ci-expand-all {
@@ -6576,7 +6635,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .ci-float-tip {
     position: fixed; left: 0; top: 0; pointer-events: none; z-index: 90; padding: 4px 8px; border-radius: var(--radius-control);
     background: var(--bg-modal); border: 1px solid var(--border-hairline); box-shadow: var(--craft-lift);
-    color: var(--text-primary); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap;
+    color: var(--text-primary); font-size: 14px; font-variant-numeric: tabular-nums; white-space: nowrap;
     transform-origin: bottom center;
     opacity: 0;
     transition: opacity calc(110ms * var(--motion-scale)) var(--ease-out), transform calc(125ms * var(--motion-scale)) var(--ease-out);
@@ -6584,7 +6643,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .ci-float-tip[data-open="true"] { opacity: 1; }
   .ci-float-tip[data-glide="true"] { transition: transform calc(120ms * var(--motion-scale)) var(--ease-out), opacity calc(110ms * var(--motion-scale)) var(--ease-out); }
   .ci-float-tip[data-instant="true"] { transition-duration: 0ms; }
-  .ci-ctrl-ro { font-family: var(--font-mono); font-size: 13px; color: var(--text-muted); padding-left: 8px; border-left: 1px solid var(--border-subtle); white-space: nowrap; }
+  .ci-ctrl-ro { font-family: var(--font-mono); font-size: 14px; color: var(--text-muted); padding-left: 8px; border-left: 1px solid var(--border-subtle); white-space: nowrap; }
 
   /* 会话标尺图例（qCiSw / XKhdg · 4 列 × 2 行对齐网格） */
   .ci-cap-leg { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); row-gap: 8px; column-gap: 16px; width: 100%; font-size: var(--font-ui); line-height: 1.4286; font-variant-numeric: tabular-nums; }
@@ -6652,7 +6711,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     .ci-light-opt[data-active="false"]:hover { color: var(--text-primary); background: var(--bg-hover); }
     .ci-date-btn:hover, .ci-dd-btn:hover { background: var(--bg-hover); }
     .ci-dd-opt:hover { background: var(--bg-hover); }
-    .ci-primary-btn:hover { background: var(--accent-solid-hover); }
+    .ci-primary-btn:hover { background: var(--bg-hover); border-color: var(--border-focus); }
     .ci-preset-btn[data-active="false"]:hover, .ci-month-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
     .ci-cal-day:not([data-edge="true"]):hover { background: var(--bg-hover); }
     .ci-hcell:hover { border-color: var(--text-secondary); }
@@ -6698,7 +6757,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
         <span id="sb-search-ico" style="color:var(--text-secondary);display:inline-flex;"></span>
         <input type="text" id="sb-search-input" placeholder="筛选组件…" autocomplete="off" />
         <button type="button" class="btn-icon xs-24" id="sb-search-clear" style="display:none;" aria-label="清空"></button>
-        <button type="button" id="sb-cmdk-btn" style="font-size:13px;color:var(--text-muted);flex-shrink:0;" title="打开全局快速跳转 (Ctrl+K)">Ctrl+K</button>
+        <button type="button" id="sb-cmdk-btn" style="font-size:14px;color:var(--text-muted);flex-shrink:0;" title="打开全局快速跳转 (Ctrl+K)">Ctrl+K</button>
       </div>
 
       <nav class="sb-nav-scroll quiet-scroll" id="sb-nav-scroll" aria-label="母版导航"></nav>
@@ -6707,8 +6766,8 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     <!-- 底部账户栏: 24×24 T 圆头像 + Tim2354 + 设置图标 -->
     <div class="sb-sidebar-footer">
       <span style="display:inline-flex;align-items:center;gap:9px;">
-        <span style="width:24px;height:24px;border-radius:999px;background:var(--bg-item-active);display:inline-flex;align-items:center;justify-content:center;font-size:13px;font-weight:600;color:var(--text-primary);">T</span>
-        <span style="font-size:15px;font-weight:500;color:var(--text-primary);">Tim2354</span>
+        <span style="width:24px;height:24px;border-radius:999px;background:var(--bg-item-active);display:inline-flex;align-items:center;justify-content:center;font-size:14px;font-weight:600;color:var(--text-primary);">T</span>
+        <span style="font-size:16px;font-weight:500;color:var(--text-primary);">Tim2354</span>
       </span>
       <button type="button" class="btn-icon" id="sb-side-gear-btn" data-open="false" aria-haspopup="menu" aria-expanded="false" title="Storybook 设置" aria-label="Storybook 设置"></button>
     </div>
@@ -6725,11 +6784,11 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
       </div>
 
       <div class="sb-topbar-right">
-        <!-- 显式浅色 / 夜间双模切换 -->
+        <!-- 显式浅色 / 深色双模切换 -->
         <div class="seg-track seg-theme" id="sb-theme-seg" role="radiogroup" aria-label="主题切换">
           <span class="seg-pill"></span>
           <button type="button" class="seg-item" data-theme-pick="light" data-active="true"><span id="sb-ico-sun" style="display:inline-flex;"></span><span>浅色</span></button>
-          <button type="button" class="seg-item" data-theme-pick="dark" data-active="false"><span id="sb-ico-moon" style="display:inline-flex;"></span><span>夜间</span></button>
+          <button type="button" class="seg-item" data-theme-pick="dark" data-active="false"><span id="sb-ico-moon" style="display:inline-flex;"></span><span>深色</span></button>
         </div>
 
         <!-- 全局调试收纳菜单：慢放 / 减少动态 / 输入法模拟 / 重置 -->
@@ -6828,7 +6887,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
                       <button type="button" data-snap-step="10" data-active="false">10px</button>
                     </div>
                   </div>
-                  <div style="padding:3px 10px 7px 10px;font-size:12.5px;line-height:18px;color:var(--text-muted);">
+                  <div style="padding:3px 10px 7px 10px;font-size:12px;line-height:18px;color:var(--text-muted);">
                     拖拽组件吸附至网格与原点；拖空白处或按住 Space 平移画布；按住 Alt 临时释放磁吸。
                   </div>
                   <div class="menu-sep"></div>
@@ -6939,7 +6998,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     <span class="sb-settings-label">主题外观</span>
     <div class="sb-mini-seg" id="sb-set-theme-seg" role="radiogroup" aria-label="主题外观">
       <button type="button" class="cjk" data-set-theme="light" data-active="true">浅色</button>
-      <button type="button" class="cjk" data-set-theme="dark" data-active="false">夜间</button>
+      <button type="button" class="cjk" data-set-theme="dark" data-active="false">深色</button>
     </div>
   </div>
   <button type="button" class="menu-row" id="sb-set-slow-btn" data-checked="false" role="menuitemcheckbox">
@@ -7116,7 +7175,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
       { "id": "L0", "name": "底层工作区实底", "penId": "workspace", "light": "#FFFFFF (100%)", "dark": "#16161D (100%, Eigengrau)", "rule": "主工作区与表单底板永不使用毛玻璃" },
       { "id": "L1", "name": "模糊遮罩层", "penId": "DZ0Fp", "light": "rgba(17,17,20,0.18) + blur(14px)", "dark": "rgba(9,9,13,0.42) + blur(14px)", "rule": "仅模态弹窗启用，收敛底层视觉焦点" },
       { "id": "L2", "name": "三层叠栈投影", "penId": "craft-stack", "light": "接触 1-2px + 中距 6-14px + 负扩散漫射 20-38px", "dark": "深色中性三层漫射投影", "rule": "无彩色投影，提供空间抬升深度" },
-      { "id": "L3", "name": "毛玻璃材质基底", "penId": "H2p2z / K3x72", "light": "H2p2z 90-92% / K3x72 95% + blur(14px) saturate(1.10/1.05)", "dark": "rgb(30,30,40) 90-92% / 95% + blur(14px)", "glsl": "design/asset/frosted-glass.glsl (13x13 Gaussian, step<=1.35px)", "rule": "降透明模式自动回退 100% 实底" },
+      { "id": "L3", "name": "毛玻璃材质基底", "penId": "H2p2z / K3x72", "light": "H2p2z 92% / K3x72 95% + blur(14px) saturate(1.10/1.05)", "dark": "rgb(30,30,40) 92% / 95% + blur(14px)", "glsl": "design/asset/frosted-glass.glsl (13x13 Gaussian, step<=1.35px)", "rule": "降透明模式自动回退 100% 实底" },
       { "id": "L4", "name": "顶光与发丝内边", "penId": "highlight + rim", "light": "y=1px #FFFFFF 顶光 + 1px rgba(17,17,17,0.09) 内边", "dark": "y=1px rgba(255,255,255,0.20) 顶光 + 1px rgba(242,242,246,0.10) 内边", "rule": "box-shadow 中顶光排在发丝内边之前，避免压暗顶沿" }
     ]
   },
@@ -7125,10 +7184,10 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "h5AY3":  "248 × 760 px",
     "r01Oq":  "216 × 36 px",
     "T1U1Xf": "120 × 40 px",
-    "GElS8":  "1048 × 40 px",
+    "GElS8":  "1032 × 40 px",
     "MKlBE":  "1280 × 40 px",
-    "HUkqs":  "1040 × 44 px",
-    "xWJOf":  "1040 × 44 px",
+    "HUkqs":  "1024 × 44 px",
+    "xWJOf":  "1024 × 44 px",
     "VPWAF":  "816 × 40 px",
     "ZWAs1":  "600 × 88 px",
     "G3s2US": "792 × 28 px",
@@ -7141,6 +7200,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "XtKij":  "16 × 16 px",
     "i3VjFz": "16 × 16 px",
     "ZCGS3":  "自适应 × 28 px",
+    "WEA1K":  "自适应 × 32 px",
     "VngaB":  "320 × 40 px",
     "gVNCA":  "280 × 32 px",
     "PHFud":  "200 × 32 px",
@@ -7156,7 +7216,6 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "c4PWw":  "816 × 56 px",
     "CpxAu":  "816 × 自适应",
     "sZwTX":  "816 × 自适应",
-    "b0aK5":  "自适应 × 24 px",
     "VS7mw":  "自适应 × 24 px",
     "ln9GA":  "816 × 自适应",
     "l6foNm": "816 × 自适应",
@@ -7171,6 +7230,11 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "UEf7g":  "816 × 自适应",
     "jzHSt":  "864 × 800 px",
     "k6JMV":  "864 × 800 px",
+    "e0ZoH":  "自适应 × 28 px",
+    "WqGVV":  "自适应 × 28 px",
+    "FsRN4":  "自适应 × 24 px",
+    "iElXu":  "自适应 × 24 px",
+    "y66bl":  "240 × 240 px",
     "HmEJM":  "816 × 自适应"
   },
   "categories": [
@@ -7193,6 +7257,8 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "search-input":         { "category": "basic",    "order": 8 },
     "select":               { "category": "basic",    "order": 9 },
     "checkbox":             { "category": "basic",    "order": 10 },
+    "switch":               { "category": "basic",    "order": 11 },
+    "segmented-control":    { "category": "basic",    "order": 12 },
     "motion-ease-out":      { "category": "motion",   "order": 1, "kind": "motion" },
     "motion-ease-in-out":   { "category": "motion",   "order": 2, "kind": "motion" },
     "motion-ease-spring":   { "category": "motion",   "order": 3, "kind": "motion" },
@@ -7247,6 +7313,8 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "search-input":         ["focus", "kbdNav"],
     "select":               ["popover", "chevron", "hover", "kbdNav"],
     "checkbox":             ["press", "checkStroke", "kbdNav"],
+    "switch":               ["press", "hover", "kbdNav"],
+    "segmented-control":    ["segPill", "press", "hover"],
     "motion-ease-out":      ["press", "hover", "popover", "modal"],
     "motion-ease-in-out":   ["segPill", "tabIndicator", "flip"],
     "motion-ease-spring":   ["iconSwap", "checkStroke"],
@@ -7318,7 +7386,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     ],
     "kbd": [
       ["内边距与圆角", "独立母版左右 8px（行内紧凑款左右 6px），圆角 4px"],
-      ["外观与排版", "次级浅底 $bg-surface 配 1px 浅边 $border-subtle，12px/500 等宽字体"],
+      ["外观与排版", "次级浅底 $bg-surface 配 1px 浅边 $border-subtle，12px/500 Source Han Sans CN"],
       ["交互属性", "纯只读展示标签，不设悬停变色，不接收键盘焦点"]
     ],
     "text-input": [
@@ -7339,6 +7407,14 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "checkbox": [
       ["外观与圆角", "圆角 4px，未选态为 1px 清晰边框 $border-strong，选中铺满品牌蓝 $accent-solid"],
       ["勾选与按压", "白色对勾沿路径描边绘制（340ms）；按压轻微缩至 0.92，支持整行联动点击"]
+    ],
+    "switch": [
+      ["尺寸与轨道", "固定 36 × 20px 全圆胶囊，内置 16 × 16px 白色圆形滑块（内距 2px）"],
+      ["开闭反馈", "关闭态铺凹槽底色 $bg-track-recess 配 1px $border-strong；开启态铺 $accent-solid，滑块沿 --ease-spring 平滑右移"]
+    ],
+    "segmented-control": [
+      ["凹槽尺寸", "外槽高 32px（$h-control）、圆角 8px（$radius-row）、内距 4px（$space-tight），滑块高 24px（$h-inline）、圆角 4px（$radius-control）"],
+      ["动效规范", "滑块采用 --ease-in-out 240ms 平滑位移并带轻微顶高光，支持中途反向点击折返"]
     ],
     "sidebar": [
       ["布局与行高", "内边距上 0 左右 16 下 12，导航行与会话行统一 32px 高、圆角 4px"],
@@ -7492,7 +7568,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
       ["键鼠互斥", "按下方向键显现指示器；鼠标发生位移后平滑淡出并交回悬停态，避免界面同时出现两处高亮"]
     ],
     "motion-first-turn": [
-      ["首轮衔接", "欢迎页 150ms 淡出，输入框 250ms FLIP 落底；气泡 240ms ease-out 微缩上浮（translateY(14px) scale(0.985)）"],
+      ["首轮衔接", "仅限在欢迎开屏输入框发送首条消息开启新话题：欢迎页 150ms 淡出，输入框 250ms FLIP 落底；气泡 240ms ease-out 微缩上浮（translateY(14px) scale(0.985)）。从欢迎开屏跳转已有会话走常规页面切换（不触发输入框落底）"],
       ["工作中入场", "气泡后 +60ms 错位，220ms ease-out 展开，衔接 2000ms 单字扫光与计时"],
       ["首字保护", "首字 <300ms 跳过等待态；单条消息仅播一次"]
     ],
@@ -7514,7 +7590,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "motion-context-insights": [
       ["合成层图表与连续悬停扫掠", "每日趋势用裁切轨 translateY（240ms --ease-out），演进柱图用 clip-path 连续变形总量 ↔ Delta；两处柱图按容器级 pointermove 连续扫掠（零柱间缝隙闪烁），0ms 显示柱顶无框读数，轴底日期/步号配 4px 细标沿 GPU translate3d 140ms 滑移并仅避让邻近刻度；模型汇总行沿单节点竖向直滑 41px"],
       ["浮层方向感、热力图滑移与图例防闪回", "日历与会话/分支下拉按触发器锚点开 220ms / 关 150ms（Esc 归还焦点）；热力图与 DNA 条采用 80ms 轻驻留 GPU translate3d 滑移胶囊（120ms --ease-out，零格间闪烁，显示 YYYY/MM/DD 完整日期）；6 处分段图例内置 48ms 间隙桥接消除移格闪回"],
-      ["桌面光标与全图标反馈", "应用内控件统一系统箭头光标且键盘聚焦关闭悬停蓝线；折叠箭头 0→90°（开 240ms / 关 150ms，按压 scale 0.92）；展开全部双箭标双向对翻（--ease-spring）并带悬停微距；更多 →、打开对话 ↗ 等图标反馈全链路连续"]
+      ["桌面光标与全图标反馈", "应用内控件统一系统箭头光标且键盘聚焦关闭悬停蓝线；折叠箭头 0→90°（开 240ms / 关 150ms，按压 scale 0.92）；展开全部双箭标双向对翻（--ease-spring）并带悬停微距；更多 →、打开对话等交互反馈全链路连续"]
     ]
   }
 }
@@ -7613,7 +7689,7 @@ const LUCIDE_PATHS = {
   "wifi-off": '<path d="M12 20h.01"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/><path d="M5 12.859a10 10 0 0 1 5.17-2.69"/><path d="M19 12.859a10 10 0 0 0-2.007-1.523"/><path d="M2 8.82a15 15 0 0 1 4.177-2.643"/><path d="M22 8.82a15 15 0 0 0-11.288-3.764"/><path d="m2 2 20 20"/>'
 };
 
-/* cst-pilot-desktop.pen 43 个可复用母版原始参考尺寸 (单一数据源：AGENT_SPEC.penMasters) */
+/* cst-pilot-desktop.pen 56 个可复用母版原始参考尺寸 (单一数据源：AGENT_SPEC.penMasters) */
 const PEN_MASTER_SPECS = AGENT_SPEC.penMasters;
 
 function icon(name, size = 16, extraClass = "") {
@@ -8766,11 +8842,11 @@ const STORIES = [
 
               <!-- WKJAy 主功能导航 · 上下文洞察 / 全部会话 -->
               <div style="display:flex;flex-direction:column;gap:6px;">
-                <button type="button" class="sidebar-row-item" id="sb00a-nav-dash" data-selected="false" style="gap:12px;">
+                <button type="button" class="sidebar-row-item" id="sb00a-nav-dash" data-selected="false" style="justify-content:flex-start;gap:12px;">
                   <span style="color:var(--text-secondary);display:inline-flex;">${icon("layout-dashboard", 18)}</span>
                   <span style="font-size:16px;color:var(--text-primary);">上下文洞察</span>
                 </button>
-                <button type="button" class="sidebar-row-item" id="sb00a-nav-all" data-selected="false" style="gap:12px;">
+                <button type="button" class="sidebar-row-item" id="sb00a-nav-all" data-selected="false" style="justify-content:flex-start;gap:12px;">
                   <span style="color:var(--text-secondary);display:inline-flex;">${icon("history", 18)}</span>
                   <span style="font-size:16px;color:var(--text-primary);">全部会话</span>
                 </button>
@@ -9030,7 +9106,7 @@ const STORIES = [
     en: "Window Topbar",
     penIds: ["GElS8", "MKlBE"],
     meta: [
-      ["展开态母版", "GElS8 · 1048 × 40px"],
+      ["展开态母版", "GElS8 · 1032 × 40px"],
       ["收起态母版", "MKlBE · 1280 × 40px"]
     ],
     thumb: `
@@ -9145,12 +9221,12 @@ const STORIES = [
       renderBar();
     },
     states: [
-      { name: "展开态右栏", sub: "GElS8", html: `<div style="height:28px;padding:2px;border-radius:6px;background:var(--bg-surface);display:inline-flex;gap:2px;font-size:13px;"><span style="height:24px;padding:0 8px;border-radius:4px;background:var(--bg-elevated);border:1px solid var(--border-subtle);display:inline-flex;align-items:center;gap:4px;font-weight:500;">${icon("monitor",13)}图形</span><span style="height:24px;padding:0 8px;color:var(--text-secondary);display:inline-flex;align-items:center;gap:4px;">${icon("square-terminal",13)}终端</span></div>` },
+      { name: "展开态右栏", sub: "GElS8", html: `<div style="height:32px;padding:4px;border-radius:var(--radius-row);background:var(--bg-surface);display:inline-flex;gap:2px;font-size:12px;"><span style="height:24px;padding:0 8px;border-radius:var(--radius-control);background:var(--bg-elevated);border:1px solid var(--border-subtle);display:inline-flex;align-items:center;gap:4px;font-weight:500;">${icon("monitor",14)}图形</span><span style="height:24px;padding:0 8px;color:var(--text-secondary);display:inline-flex;align-items:center;gap:4px;">${icon("square-terminal",14)}终端</span></div>` },
       { name: "网页入口", sub: "w8L6zJ", html: `<span class="btn-ghost" style="height:28px;padding:0 8px;gap:4px;">${icon("globe",14)}<span>网页</span>${icon("arrow-up-right",12)}</span>` },
       { name: "收起态会话钮", sub: "MKlBE · G3Ro9", html: `<span class="btn-ghost" style="height:28px;padding:0 6px 0 8px;gap:6px;color:var(--text-primary);font-weight:500;">${icon("message-square",16)}<span>最近会话</span>${icon("chevron-down",12)}</span>` }
     ],
     hosts: {
-      gpui: { note: "桌面端无边框窗口顶部 40px 栏，收起侧栏时自动切换为 MKlBE；处于对话工作区时隐藏 HUkqs 并将当前会话标题移入 G3Ro9（限 5 字且第 5 字右半区羽化渐变），紧右侧显示会话更多操作钮（oCuU3，ellipsis-vertical），左侧所有工具图标统一 16px 与 $text-secondary 光学观感。", html: `<span class="mono" style="font-size:12px;">GElS8 (1048×40) ↔ MKlBE (1280×40)</span>` },
+      gpui: { note: "桌面端无边框窗口顶部 40px 栏，收起侧栏时自动切换为 MKlBE；处于对话工作区时隐藏 HUkqs 并将当前会话标题移入 G3Ro9（限 5 字且第 5 字右半区羽化渐变），紧右侧显示会话更多操作钮（oCuU3，ellipsis-vertical），左侧所有工具图标统一 16px 与 $text-secondary 光学观感。", html: `<span class="mono" style="font-size:12px;">GElS8 (1032×40) ↔ MKlBE (1280×40)</span>` },
       web: { note: "浏览器环境不渲染右侧 T1U1Xf 窗口三键与「网页 ↗」跳转钮。", html: `<span class="mono" style="font-size:12px;">省略窗口控制三键与网页自跳入口</span>` }
     },
     contracts: [
@@ -9237,7 +9313,7 @@ const STORIES = [
     en: "Chat Header",
     penIds: ["HUkqs"],
     meta: [
-      ["母版尺寸", "1040 × 44px · 内边距 0 16 0 24"],
+      ["母版尺寸", "1024 × 44px · 内边距 0 16 0 24"],
       ["触发图标", "gChG5 (AxUEZ 28×28 · ellipsis-vertical)"]
     ],
     thumb: `
@@ -9251,7 +9327,7 @@ const STORIES = [
       controlsEl.innerHTML = "";
       stageEl.classList.add("stretch");
       stageEl.innerHTML = `
-        <div data-pen-id="HUkqs" style="width:100%;max-width:1040px;margin:0 auto;height:44px;background:var(--bg-workspace);border-bottom:1px solid var(--border-subtle);padding:0 16px 0 24px;display:flex;align-items:center;justify-content:space-between;position:relative;">
+        <div data-pen-id="HUkqs" style="width:100%;max-width:1024px;margin:0 auto;height:44px;background:var(--bg-workspace);border-bottom:1px solid var(--border-subtle);padding:0 16px 0 24px;display:flex;align-items:center;justify-content:space-between;position:relative;">
           <div style="display:flex;align-items:center;gap:12px;min-width:0;">
             <span style="color:var(--text-secondary);display:inline-flex;">${icon("hard-drive", 16)}</span>
             <span class="cjk" style="font-size:16px;font-weight:500;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">C 盘空间与硬盘信息</span>
@@ -9291,7 +9367,7 @@ const STORIES = [
       { name: "触发器展开", sub: "gChG5 Open", html: `<span class="btn-icon sm-28" data-open="true">${icon("ellipsis-vertical",16)}</span>` }
     ],
     hosts: {
-      gpui: { note: "工作区顶部 44px 底边 1px 分割线，右侧固定使用纵向三点图标 (ellipsis-vertical)。", html: `<span class="mono" style="font-size:12px;">HUkqs · 1040 × 44px</span>` },
+      gpui: { note: "工作区顶部 44px 底边 1px 分割线，右侧固定使用纵向三点图标 (ellipsis-vertical)。", html: `<span class="mono" style="font-size:12px;">HUkqs · 1024 × 44px</span>` },
       web: { note: "同构渲染，窄屏左侧补齐呼出侧栏抽屉图标。", html: `<span class="mono" style="font-size:12px;">同构 44px 底边细线</span>` }
     },
     contracts: [
@@ -9307,7 +9383,7 @@ const STORIES = [
     en: "Subpage Header",
     penIds: ["xWJOf"],
     meta: [
-      ["母版尺寸", "1040 × 44px · 底边 1px $border-subtle"],
+      ["母版尺寸", "1024 × 44px · 底边 1px $border-subtle"],
       ["标题排版", "16px 图标 + 16px/600 主标题 (gap 12px)"]
     ],
     thumb: `
@@ -9326,7 +9402,7 @@ const STORIES = [
         <button type="button" class="tier-1-btn-outline" id="sub-switch" style="height:28px;font-size:12px;">切换子页实例</button>
       `;
       stageEl.classList.add("stretch");
-      stageEl.innerHTML = `<div id="sub-host" style="width:100%;max-width:1040px;margin:0 auto;"></div>`;
+      stageEl.innerHTML = `<div id="sub-host" style="width:100%;max-width:1024px;margin:0 auto;"></div>`;
       const host = stageEl.querySelector("#sub-host");
       function render() {
         const v = variants[idx];
@@ -9354,7 +9430,7 @@ const STORIES = [
       { name: "全部会话实例", sub: "Sessions", html: `<div style="display:flex;align-items:center;gap:10px;"><span style="color:var(--text-secondary);">${icon("history",16)}</span><span style="font-size:15px;font-weight:600;">全部会话</span></div>` }
     ],
     hosts: {
-      gpui: { note: "子页面统一使用 44px xWJOf 标题栏，左侧 16px 线性图标配 16px/600 页面名。", html: `<span class="mono" style="font-size:12px;">xWJOf · 1040 × 44px</span>` },
+      gpui: { note: "子页面统一使用 44px xWJOf 标题栏，左侧 16px 线性图标配 16px/600 页面名。", html: `<span class="mono" style="font-size:12px;">xWJOf · 1024 × 44px</span>` },
       web: { note: "与桌面端一致，通过侧边栏或 Esc 切回主工作台时校验未保存表单。", html: `<span class="mono" style="font-size:12px;">路由离开前执行脏表单检查</span>` }
     },
     contracts: [
@@ -9480,11 +9556,11 @@ const STORIES = [
           </div>
           <div class="settings-hairline-row" style="min-height:52px;padding-block:0;">
             <span style="font-size:15px;color:var(--text-primary);">图像质量</span>
-            <span style="display:inline-flex;align-items:center;height:32px;padding:0 3px;gap:2px;border-radius:6px;background:var(--bg-track-recess);">
-              <span style="display:inline-flex;align-items:center;height:26px;padding:0 10px;border-radius:4px;font-size:12px;color:var(--text-secondary);">低</span>
-              <span style="display:inline-flex;align-items:center;height:26px;padding:0 10px;border-radius:4px;background:var(--bg-elevated);font-size:12px;font-weight:500;color:var(--text-primary);box-shadow:0 1px 3px var(--shadow-thumb);">中</span>
-              <span style="display:inline-flex;align-items:center;height:26px;padding:0 10px;border-radius:4px;font-size:12px;color:var(--text-secondary);">高</span>
-              <span style="display:inline-flex;align-items:center;height:26px;padding:0 10px;border-radius:4px;font-size:12px;color:var(--text-secondary);">无损</span>
+            <span style="display:inline-flex;align-items:center;gap:var(--space-tight);">
+              <span style="display:inline-flex;align-items:center;height:28px;padding:0 10px;border-radius:var(--radius-control);font-size:14px;color:var(--text-secondary);">低</span>
+              <span style="display:inline-flex;align-items:center;height:28px;padding:0 10px;border-radius:var(--radius-control);background:var(--bg-surface);border:1px solid var(--border-subtle);font-size:14px;font-weight:500;color:var(--text-primary);">中</span>
+              <span style="display:inline-flex;align-items:center;height:28px;padding:0 10px;border-radius:var(--radius-control);font-size:14px;color:var(--text-secondary);">高</span>
+              <span style="display:inline-flex;align-items:center;height:28px;padding:0 10px;border-radius:var(--radius-control);font-size:14px;color:var(--text-secondary);">无损</span>
             </span>
           </div>
           <div class="settings-hairline-row" style="min-height:52px;padding-block:0;">
@@ -9510,9 +9586,9 @@ const STORIES = [
           </div>
           <div class="settings-hairline-row" style="min-height:52px;padding-block:0;">
             <span style="font-size:15px;color:var(--text-primary);">触发方式</span>
-            <span style="display:inline-flex;align-items:center;height:32px;padding:0 3px;gap:2px;border-radius:6px;background:var(--bg-track-recess);">
-              <span style="display:inline-flex;align-items:center;height:26px;padding:0 10px;border-radius:4px;background:var(--bg-elevated);font-size:12px;font-weight:500;color:var(--text-primary);box-shadow:0 1px 3px var(--shadow-thumb);">点击切换</span>
-              <span style="display:inline-flex;align-items:center;height:26px;padding:0 10px;border-radius:4px;font-size:12px;color:var(--text-secondary);">按住说话</span>
+            <span style="display:inline-flex;align-items:center;gap:var(--space-tight);">
+              <span style="display:inline-flex;align-items:center;height:28px;padding:0 10px;border-radius:var(--radius-control);background:var(--bg-surface);border:1px solid var(--border-subtle);font-size:14px;font-weight:500;color:var(--text-primary);">点击切换</span>
+              <span style="display:inline-flex;align-items:center;height:28px;padding:0 10px;border-radius:var(--radius-control);font-size:14px;color:var(--text-secondary);">按住说话</span>
             </span>
           </div>
           <div class="settings-hairline-row" style="min-height:52px;padding-block:0;">
@@ -10689,7 +10765,8 @@ const STORIES = [
       { name: "悬停态", sub: "Hover", html: `<button class="tier-1-btn-primary" data-force="hover">${icon("check",16)}<span>确认操作</span></button>` },
       { name: "按下态", sub: "Active (0.97)", html: `<button class="tier-1-btn-primary" data-force="active">${icon("check",16)}<span>确认操作</span></button>` },
       { name: "方向键选中", sub: "Kbd Focus · Enter 按下", html: `<button class="tier-1-btn-primary" data-kbd-focus="true">${icon("check",16)}<span>确认操作</span></button>` },
-      { name: "禁用态", sub: "Disabled (45%)", html: `<button class="tier-1-btn-primary" disabled>${icon("check",16)}<span>确认操作</span></button>` }
+      { name: "禁用态", sub: "Disabled (45%)", html: `<button class="tier-1-btn-primary" disabled>${icon("check",16)}<span>确认操作</span></button>` },
+      { name: "四档盒高样张", sub: "24 / 28 / 32 / 40px", html: `<div style="display:inline-flex;align-items:center;gap:6px;"><button class="tier-1-btn-outline h-24">24px</button><button class="tier-1-btn-outline h-28">28px</button><button class="tier-1-btn-primary h-32">32px</button><button class="tier-1-btn-primary h-40">40px</button></div>` }
     ],
     hosts: {
       gpui: { note: "系统默认箭头光标，同一表面最多只保留一枚主按钮。", html: `<button class="tier-1-btn-primary">${icon("check",16)}<span>确认操作</span></button>` },
@@ -10924,6 +11001,98 @@ const STORIES = [
     ]
   },
 
+  /* @story:switch | pen:IdtQv | cat:input */
+  {
+    id: "switch",
+    category: "00B",
+    zh: "开关",
+    en: "Switch",
+    penIds: ["IdtQv"],
+    meta: [
+      ["母版尺寸", "36 × 20px · 全圆胶囊 ($radius-full) · 滑块 16 × 16px"],
+      ["状态色阶", "开 $accent-solid · 关 $bg-track-recess + 1px $border-strong"]
+    ],
+    mount(stageEl, controlsEl) {
+      let on = true;
+      controlsEl.innerHTML = "";
+      stageEl.innerHTML = `
+        <div style="display:flex;align-items:center;gap:24px;">
+          <button type="button" class="sb-switch" id="sw-demo" role="switch" aria-checked="true" data-checked="true" data-pen-id="IdtQv" aria-label="启用开关">
+            <span class="sb-switch-thumb"></span>
+          </button>
+          <span id="sw-lbl" style="font-size:14px;color:var(--text-primary);">已开启</span>
+        </div>
+      `;
+      const btn = stageEl.querySelector("#sw-demo");
+      const lbl = stageEl.querySelector("#sw-lbl");
+      btn.addEventListener("click", () => {
+        on = !on;
+        btn.dataset.checked = String(on);
+        btn.setAttribute("aria-checked", String(on));
+        lbl.textContent = on ? "已开启" : "已关闭";
+        logAction("开关 IdtQv", on ? "切换为开" : "切换为关");
+      });
+    },
+    states: [
+      { name: "开启态", sub: "t5JlDS (36×20)", html: `<span class="sb-switch" data-checked="true"><span class="sb-switch-thumb"></span></span>` },
+      { name: "关闭态", sub: "DCO62 (36×20)", html: `<span class="sb-switch" data-checked="false"><span class="sb-switch-thumb"></span></span>` }
+    ],
+    hosts: {
+      gpui: { note: "设置行内布尔开关统一使用 36×20px Switch，禁止用复选框替代。", html: `<div style="display:flex;gap:12px;"><span class="sb-switch" data-checked="false"><span class="sb-switch-thumb"></span></span><span class="sb-switch" data-checked="true"><span class="sb-switch-thumb"></span></span></div>` },
+      web: { note: "role=switch + aria-checked 同步状态，支持 Space / Enter 切换。", html: `<span class="sb-switch" data-checked="true"><span class="sb-switch-thumb"></span></span>` }
+    },
+    contracts: [
+      ["布尔开关唯一规范", "所有布尔开关统一 36 × 20px Switch，不混用 16 × 16 复选框", "开启态滑块右移 15px"]
+    ]
+  },
+
+  /* @story:segmented-control | pen:WEA1K | cat:input */
+  {
+    id: "segmented-control",
+    category: "00B",
+    zh: "凹槽分段器",
+    en: "Segmented Control",
+    penIds: ["WEA1K"],
+    meta: [
+      ["凹槽规格", "外槽高 32px · r=8px ($radius-row) · 内距 4px ($space-tight) · $bg-track-recess"],
+      ["滑块规格", "内块高 24px ($h-inline) · r=4px ($radius-control) · $bg-elevated"]
+    ],
+    mount(stageEl, controlsEl) {
+      let cur = "png";
+      controlsEl.innerHTML = "";
+      stageEl.innerHTML = `
+        <div class="seg-track" id="sc-demo" role="radiogroup" aria-label="导出格式">
+          <div class="seg-pill"></div>
+          <button type="button" class="seg-item" data-val="png" data-active="true">PNG</button>
+          <button type="button" class="seg-item" data-val="webp" data-active="false">WebP</button>
+          <button type="button" class="seg-item" data-val="jpeg" data-active="false">JPEG</button>
+          <button type="button" class="seg-item" data-val="html" data-active="false">HTML</button>
+        </div>
+      `;
+      const track = stageEl.querySelector("#sc-demo");
+      track.querySelectorAll(".seg-item").forEach((b) => {
+        b.addEventListener("click", () => {
+          cur = b.dataset.val;
+          track.querySelectorAll(".seg-item").forEach((x) => { x.dataset.active = String(x === b); });
+          updateSegPill(track);
+          logAction("凹槽分段器", `切换至 ${cur.toUpperCase()}`);
+        });
+      });
+      requestAnimationFrame(() => updateSegPill(track));
+    },
+    states: [
+      { name: "凹槽分段", sub: "32px / r=8 / pad=4", html: `<div class="seg-track"><div class="seg-pill" style="width:52px;transform:translateX(4px);"></div><span class="seg-item" data-active="true">PNG</span><span class="seg-item" data-active="false">HTML</span></div>` },
+      { name: "四档盒高对照", sub: "24 / 28 / 32 / 40px", html: `<div style="display:inline-flex;align-items:center;gap:6px;"><button class="tier-1-btn-outline h-24">24</button><button class="tier-1-btn-outline h-28">28</button><button class="tier-1-btn-primary h-32">32</button><button class="tier-1-btn-primary h-40">40</button></div>` }
+    ],
+    hosts: {
+      gpui: { note: "导出面板与主题分段统一采用 32px 凹槽配 24px 实底滑块，设置行内单选采用 28px 无槽轻块。", html: `<span class="mono" style="font-size:12px;">32px / r=8 / pad=4</span>` },
+      web: { note: "滑块宽度与偏移量按当前选项实时插值，240ms --ease-in-out 支持中途折返。", html: `<span class="mono" style="font-size:12px;">--ease-in-out 240ms</span>` }
+    },
+    contracts: [
+      ["盒高与圆角同心", "外层 r=8px 内距 4px 配内块 r=4px，消除奇数圆角与内距错位", "禁用纯黑下划线替代分段"]
+    ]
+  },
+
   /* @story:kbd | pen:ZCGS3 | cat:general */
   {
     id: "kbd",
@@ -10952,7 +11121,7 @@ const STORIES = [
     ],
     hosts: {
       gpui: { note: "用于「设置 · 快捷键」只读映射表展示，不响应点击。", html: `<span class="kbd-master">Enter</span>` },
-      web: { note: "等宽字体居中排布，只读非聚焦元素。", html: `<span class="kbd-master">Enter</span>` }
+      web: { note: "Source Han Sans CN 居中排布，只读非聚焦元素。", html: `<span class="kbd-master">Enter</span>` }
     },
     contracts: [
       ["只读属性", "纯展示标签，不设 hover 变色或 tabindex 焦点", "与可点按钮严格区分"]
@@ -11377,7 +11546,7 @@ const STORIES = [
     penIds: ["DZ0Fp", "H2p2z", "K3x72"],
     meta: [
       ["H2p2z", "无遮罩浮层 92% · blur(14px)"],
-      ["K3x72 / DZ0Fp", "有遮罩弹窗 95% · 遮罩 18% / 38%"]
+      ["K3x72 / DZ0Fp", "有遮罩弹窗 95% · 遮罩 18% / 42%"]
     ],
     mount(stageEl, controlsEl) {
       let variant = "popover";  // popover (H2p2z) | modal (DZ0Fp + K3x72)
@@ -11518,7 +11687,7 @@ const STORIES = [
       function renderMaterialStage() {
         const isDark = AppState.theme === "dark";
         const isModal = variant === "modal";
-        const scrimOpacity = isDark ? "38%" : "18%";
+        const scrimOpacity = isDark ? "42%" : "18%";
 
         statusTag.textContent = reducedTrans
           ? "100% 实底"
@@ -11593,7 +11762,7 @@ const STORIES = [
         } else {
           const plateOrder = ["L0", "L1", "L2", "L3", "L4"];
           const compactSub = {
-            L0: isDark ? "#0D0D0F" : "#FFFFFF",
+            L0: isDark ? "#16161D" : "#FFFFFF",
             L1: isModal ? `${scrimOpacity} + blur(14px)` : "未启用",
             L2: "--craft-stack",
             L3: isModal ? "95% · blur(14px)" : "92% · blur(14px)",
@@ -11760,9 +11929,19 @@ const STORIES = [
       controlsEl.innerHTML = "";
       stageEl.classList.add("stretch");
       stageEl.innerHTML = `
-        <div class="info-row-master is-interactive" data-pen-id="c4PWw" style="max-width:816px;margin:0 auto;font-size:16px;">
-          <span style="color:var(--text-secondary);">字段名称</span>
-          <span style="color:var(--text-primary);">字段内容</span>
+        <div style="width:100%;max-width:816px;margin:0 auto;display:flex;flex-direction:column;">
+          <div class="info-row-master" data-pen-id="c4PWw" style="height:52px;padding:0;font-size:14px;">
+            <span style="color:var(--text-secondary);">用户名</span>
+            <span style="color:var(--text-primary);">Tim2354</span>
+          </div>
+          <div class="info-row-master" style="height:52px;padding:0;font-size:14px;">
+            <span style="color:var(--text-secondary);">账号标识</span>
+            <span class="mono" style="color:var(--text-primary);">2024011354</span>
+          </div>
+          <div class="info-row-master is-interactive" style="height:52px;padding:0;font-size:14px;">
+            <span style="color:var(--text-secondary);">登录方式</span>
+            <span style="color:var(--accent-ink);">CSTOA 账号授权</span>
+          </div>
         </div>
       `;
     },
@@ -11816,7 +11995,7 @@ const STORIES = [
       const IMG_GAP = 8;
 
       controlsEl.innerHTML = `
-        <div class="seg-track" id="um-img-seg" role="radiogroup" aria-label="气泡附图数量" style="height:28px;">
+        <div class="seg-track" id="um-img-seg" role="radiogroup" aria-label="气泡附图数量">
           <div class="seg-pill"></div>
           <button type="button" class="seg-item" data-img-cnt="0" data-active="true" style="height:24px;font-size:12px;">无附图</button>
           <button type="button" class="seg-item" data-img-cnt="1" data-active="false" style="height:24px;font-size:12px;">1 张附图</button>
@@ -12108,15 +12287,14 @@ const STORIES = [
     ]
   },
 
-  /* @story:message-actions | pen:b0aK5,VS7mw | cat:chat */
+  /* @story:message-actions | pen:VS7mw | cat:chat */
   {
     id: "message-actions",
     category: "00D",
     zh: "气泡与助手操作栏",
     en: "Message Action Bars",
-    penIds: ["b0aK5", "VS7mw"],
+    penIds: ["VS7mw"],
     meta: [
-      ["b0aK5 (3 键)", "24px 高 · 修改消息 (pencil) / 分支会话 (git-fork) / 重新生成 (rotate-ccw)"],
       ["VS7mw (3 键)", "24px 高 · 复制回答 (copy) / 分支会话 (git-fork) / 重新生成 (rotate-ccw)"]
     ],
     mount(stageEl, controlsEl) {
@@ -12168,7 +12346,6 @@ const STORIES = [
       syncState();
     },
     states: [
-      { name: "气泡操作栏", sub: "b0aK5", html: `<div style="display:inline-flex;gap:4px;"><span class="btn-icon xs-24">${icon("pencil",14)}</span><span class="btn-icon xs-24">${icon("git-fork",14)}</span><span class="btn-icon xs-24">${icon("rotate-ccw",14)}</span></div>` },
       { name: "助手操作栏", sub: "VS7mw", html: `<div style="display:inline-flex;gap:4px;"><span class="btn-icon xs-24">${icon("copy",14)}</span><span class="btn-icon xs-24">${icon("git-fork",14)}</span><span class="btn-icon xs-24">${icon("rotate-ccw",14)}</span></div>` }
     ],
     hosts: {
@@ -14836,7 +15013,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
         chkChecked: true,
         segVal: "html",       // png | html
         selectIdx: 0,
-        selectOpts: ["跟随系统", "浅色", "夜间"],
+        selectOpts: ["跟随系统", "浅色", "深色"],
         sessionSelected: false
       };
 
@@ -15036,7 +15213,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
         const isKbd = inputMode === "keyboard";
         const f = idx => isKbd && exp.focusIdx === idx;
         const fmtLabel = exp.format === "png" ? "PNG 长图" : "HTML 离线文档";
-        const thLabel = exp.docTheme === "light" ? "日间" : "夜间";
+        const thLabel = exp.docTheme === "light" ? "日间" : "深色";
         paneExport.innerHTML = `
           <div class="kbd-export-grid">
             <div class="kbd-export-panel">
@@ -15060,7 +15237,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
                 </div>
                 <div class="choice-seg-group" data-kbd-focus="${f(1)}" role="radiogroup" aria-label="文档主题">
                   <button type="button" class="choice-seg-btn" data-exp-theme="light" data-active="${exp.docTheme === "light"}">日间</button>
-                  <button type="button" class="choice-seg-btn" data-exp-theme="dark" data-active="${exp.docTheme === "dark"}">夜间</button>
+                  <button type="button" class="choice-seg-btn" data-exp-theme="dark" data-active="${exp.docTheme === "dark"}">深色</button>
                 </div>
               </div>
 
@@ -15503,7 +15680,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
             else if (exp.focusIdx === 4) {
               exp.saved = true;
               const fmtLabel = exp.format === "png" ? "PNG 长图" : "HTML 离线文档";
-              const thLabel = exp.docTheme === "light" ? "日间" : "夜间";
+              const thLabel = exp.docTheme === "light" ? "日间" : "深色";
               showToast({ text: `已导出 ${fmtLabel}（${thLabel}主题）`, ignoreSlow: true });
             } else if (exp.focusIdx === 5 && exp.saved) {
               showToast({ text: "已在文件管理器中定位导出的文件", ignoreSlow: true });
@@ -15765,7 +15942,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
       const ringSvg = `<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--border-strong)" stroke-width="2"/><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--accent-solid)" stroke-width="2" stroke-dasharray="34.5" stroke-dashoffset="24" stroke-linecap="round" transform="rotate(-90 7 7)"/></svg>`;
 
       controlsEl.innerHTML = `
-        <div class="seg-track" id="ft-mode-seg" role="tablist" style="height:28px;">
+        <div class="seg-track" id="ft-mode-seg" role="tablist">
           <span class="seg-pill"></span>
           <button type="button" class="seg-item" data-ft-mode="first" data-active="true" style="height:24px;font-size:12px;">首轮</button>
           <button type="button" class="seg-item" data-ft-mode="followup" data-active="false" style="height:24px;font-size:12px;">续轮</button>
@@ -16062,10 +16239,11 @@ Next: 核对开机自启项与后台高负载进程。</div>
       requestAnimationFrame(() => updateSegPill(modeSeg));
     },
     hosts: {
-      gpui: { note: "首轮欢迎页切入对话时，Blue Hour 着色器淡出，ZWAs1 输入框按 250ms ease-in-out 从 600px 居中落底至 816px；用户气泡与「工作中」行各自绑定一次性 message_id 入场（240ms / +60ms 220ms），切换会话与重渲染不重播。", html: "" },
-      web: { note: "仅使用 GPU transform/opacity 入场（translateY + scale 0.985，严禁 scale(0)），「工作中」行入场后无缝接管 RunningLight 单字扫光与计时，完成后展示 VS7mw 操作栏。", html: "" }
+      gpui: { note: "仅在欢迎开屏输入框提交首条消息开启新话题时（HomeFirstTurn）执行：Blue Hour 着色器在背后淡出，ZWAs1 输入框按 250ms ease-in-out 从 600px 居中落底至 816px；用户气泡与「工作中」行各自绑定一次性 message_id 入场（240ms / +60ms 220ms）。从欢迎开屏点击或跳转已有会话时走常规 HomeToWorkspace 过场（幕布前景淡出 + 底部输入框轻上浮，不触发居中落底）。", html: "" },
+      web: { note: "仅在欢迎开屏提交新话题触发 captureFirstTurnHandoff 时执行 FLIP 落底与背后淡出，仅使用 GPU transform/opacity 入场（translateY + scale 0.985，严禁 scale(0)），「工作中」行入场后无缝接管 RunningLight 单字扫光与计时，完成后展示 VS7mw 操作栏。从欢迎开屏跳转已有会话沿用常规 View Transition（底部输入框 composer-in 入场）。", html: "" }
     },
     contracts: [
+      ["首轮作用域", "仅限欢迎开屏输入框开启新话题触发 250ms FLIP 落底", "跳转已有会话走常规页面切换，不触发居中落底"],
       ["首轮无瞬移", "欢迎页淡出，输入框 250ms FLIP 落底，气泡 240ms 微缩上浮", "单条消息仅播一次"],
       ["工作中错位", "气泡后 +60ms 触发 220ms 淡入并衔接扫光；首字 <300ms 跳过等待", "减少动态回退瞬显或轻淡入"]
     ]
@@ -16172,11 +16350,11 @@ Next: 核对开机自启项与后台高负载进程。</div>
       const ringSvg = `<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--border-strong)" stroke-width="2"/><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--accent-solid)" stroke-width="2" stroke-dasharray="34.5" stroke-dashoffset="24" stroke-linecap="round" transform="rotate(-90 7 7)"/></svg>`;
 
       controlsEl.innerHTML = `
-        <div class="seg-track" id="sr-mode-seg" role="tablist" style="height:28px;">
+        <div class="seg-track" id="sr-mode-seg" role="tablist">
           <span class="seg-pill"></span>
           ${EFFECTS.map(f => `<button type="button" class="seg-item" data-sr-mode="${f.id}" data-active="${f.id === curFx.id}" style="height:24px;font-size:12px;padding:0 9px;">${f.name}</button>`).join("")}
         </div>
-        <div class="seg-track" id="sr-unit-seg" role="tablist" style="height:28px;">
+        <div class="seg-track" id="sr-unit-seg" role="tablist">
           <span class="seg-pill"></span>
           <button type="button" class="seg-item" data-sr-unit="char" data-active="false" style="height:24px;font-size:12px;padding:0 7px;">字</button>
           <button type="button" class="seg-item" data-sr-unit="word" data-active="true" style="height:24px;font-size:12px;padding:0 7px;">词</button>
@@ -16853,7 +17031,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
       const ringSvg = `<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--border-strong)" stroke-width="2"/><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--accent-solid)" stroke-width="2" stroke-dasharray="34.5" stroke-dashoffset="24" stroke-linecap="round" transform="rotate(-90 7 7)"/></svg>`;
 
       controlsEl.innerHTML = `
-        <div class="seg-track" id="sp-region-seg" role="tablist" style="height:28px;">
+        <div class="seg-track" id="sp-region-seg" role="tablist">
           <span class="seg-pill"></span>
           <button type="button" class="seg-item" data-sp-tab="chat" data-active="true" style="height:24px;font-size:12px;">对话</button>
           <button type="button" class="seg-item" data-sp-tab="composer" data-active="false" style="height:24px;font-size:12px;">输入框</button>
@@ -17447,7 +17625,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
         { id: "17", num: "#17", cat: "ok", title: "deepseek-v4.1-flash · read, codemode", badge: "工具调用", bcls: "ci-badge-neutral", dur: "10.5s", kv: [["TTFT","0.8s"],["工具执行","2.1s"],["终态","toolUse"]] },
         { id: "16", num: "#16", cat: "ok", title: "deepseek-v4.1-flash · C 盘容量占用汇总与建议", badge: "成功", bcls: "ci-badge-neutral", dur: "15.3s", kv: [["TTFT","1.1s"],["输出","780"],["终态","stop"]] },
         { id: "15", num: "#15", cat: "ok", title: "deepseek-v4.1-flash · codemode", badge: "工具调用", bcls: "ci-badge-neutral", dur: "10.1s", kv: [["TTFT","0.9s"],["工具执行","3.8s"],["终态","toolUse"]] },
-        { id: "14", num: "#14", cat: "comp", title: "自动压缩", badge: "压缩", bcls: "ci-badge-danger", meta: "182k → 34k (-148k)", mcls: "ci-danger", dur: "3.1s", kv: [["压缩前","182k"],["压缩后","34k"],["回收","-148k"],["耗时","3.1s"]] },
+        { id: "14", num: "#14", cat: "comp", title: "自动压缩", badge: "压缩", bcls: "ci-badge-warn", meta: "182k → 34k (-148k)", mcls: "ci-warn", dur: "3.1s", kv: [["压缩前","182k"],["压缩后","34k"],["回收","-148k"],["耗时","3.1s"]] },
         { id: "13", num: "#13", cat: "ok", title: "deepseek-v4.1-flash · codemode, pwsh", badge: "工具调用", bcls: "ci-badge-neutral", dur: "13.1s", kv: [["TTFT","0.9s"],["工具执行","5.4s"],["终态","toolUse"]] },
         { id: "12", num: "#12", cat: "err", title: "pwsh · Get-Content C:\\Windows\\Logs\\CBS\\CBS.log", badge: "拦截", bcls: "ci-badge-danger", meta: "blocked · rule A2", mcls: "ci-danger", dur: "18ms", kv: [["状态","blocked"],["命中规则","A2（受限系统日志路径）"],["耗时","18ms"]] },
         { id: "11", num: "#11", cat: "ok", title: "deepseek-v4.1-flash · codemode, pwsh", badge: "工具调用", bcls: "ci-badge-neutral", dur: "8.7s", kv: [["TTFT","0.8s"],["工具执行","2.9s"],["终态","toolUse"]] },
@@ -17490,7 +17668,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
       const spinSvg = `<svg width="12" height="12" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="none" stroke="var(--border-strong)" stroke-width="1.8"/><circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-dasharray="31.4" stroke-dashoffset="22" stroke-linecap="round" transform="rotate(-90 7 7)"/></svg>`;
 
       controlsEl.innerHTML = `
-        <div class="seg-track" id="ci-page-seg" role="tablist" style="height:28px;">
+        <div class="seg-track" id="ci-page-seg" role="tablist">
           <span class="seg-pill"></span>
           ${PAGES.map((p, i) => `<button type="button" class="seg-item" data-ci-page="${p.id}" data-active="${i === 0}" style="height:24px;font-size:14px;padding:0 10px;">${p.label}</button>`).join("")}
         </div>
@@ -17883,6 +18061,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
           const cx = Math.round(Math.max(cfg.edgePad, Math.min(barsWrap.clientWidth - cfg.edgePad, rawCx)));
           xHoverEl.textContent = cfg.axisLabel(idx);
           if (cfg.isDanger) xHoverEl.dataset.danger = String(cfg.isDanger(idx));
+          if (cfg.isWarn) xHoverEl.dataset.warn = String(cfg.isWarn(idx));
           if (!wasActive || AppState.reducedMotion) {
             xHoverEl.dataset.snap = "true";
             xHoverEl.style.transform = `translate3d(${cx}px, 0, 0) translateX(-50%)`;
@@ -18052,7 +18231,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
             <div class="ci-kpi-4">
               <div class="ci-kpi-c"><span class="ci-kpi-lbl">计费 Token</span><span class="ci-kpi-val">7.93M</span></div>
               <div class="ci-kpi-vdiv-54"></div>
-              <div class="ci-kpi-c"><span class="ci-kpi-lbl">API计费</span><span class="ci-kpi-val"><span>¥3.81</span><span class="ci-kpi-usd">$0.34</span></span></div>
+              <div class="ci-kpi-c"><span class="ci-kpi-lbl">API 计费</span><span class="ci-kpi-val"><span>¥3.81</span><span class="ci-kpi-usd">$0.34</span></span></div>
               <div class="ci-kpi-vdiv-54"></div>
               <div class="ci-kpi-c"><span class="ci-kpi-lbl">平均缓存命中</span><span class="ci-kpi-val">89.6%</span></div>
               <div class="ci-kpi-vdiv-54"></div>
@@ -18142,7 +18321,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
                   <span class="ci-l" style="width:128px;flex-shrink:0;">轮次</span>
                   <span class="ci-l" style="width:124px;flex-shrink:0;">Tokens</span>
                   <span class="ci-l" style="width:100px;flex-shrink:0;">缓存命中</span>
-                  <span class="ci-r" style="width:88px;flex-shrink:0;">API计费</span>
+                  <span class="ci-r" style="width:88px;flex-shrink:0;">API 计费</span>
                 </div>
                 <div class="ci-div-x6"></div>
                 ${MODELS.map((m, idx) => renderModelItem(m, idx, idx === MODELS.length - 1)).join("")}
@@ -18181,7 +18360,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
                   <span style="flex:1;">标题 / 模型</span>
                   <span class="ci-r" style="width:172px;flex-shrink:0;">当前 Context</span>
                   <span class="ci-r" style="width:100px;flex-shrink:0;">Tokens</span>
-                  <span class="ci-r" style="width:92px;flex-shrink:0;">API计费</span>
+                  <span class="ci-r" style="width:92px;flex-shrink:0;">API 计费</span>
                   <span class="ci-r" style="width:84px;flex-shrink:0;">最近更新</span>
                 </div>
                 <div class="ci-div-full"></div>
@@ -18568,8 +18747,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
                     </div>
                   </div>
                   <button type="button" class="ci-primary-btn" id="ci-open-chat">
-                    <span class="ci-opt-txt">打开对话</span>
-                    <span class="ci-ext-ico">${icon("arrow-up-right", 12)}</span>
+                    <span class="ci-opt-txt cjk">打开对话</span>
                   </button>
                 </div>
               </div>
@@ -18615,7 +18793,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
                   <div class="ci-kpi-vdiv-41"></div>
                   <div class="ci-kpi-c"><span class="ci-kpi-lbl-muted">工具调用</span><span class="ci-kpi-val-20">29</span></div>
                   <div class="ci-kpi-vdiv-41"></div>
-                  <div class="ci-kpi-c"><span class="ci-kpi-lbl-muted">API计费</span><span class="ci-kpi-val-20">¥1.72</span></div>
+                  <div class="ci-kpi-c"><span class="ci-kpi-lbl-muted">API 计费</span><span class="ci-kpi-val-20">¥1.72</span></div>
                 </div>
                 <div>
                   <div class="ci-div-full"></div>
@@ -18655,7 +18833,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
                       <div class="ci-axis-x"></div>
                     </div>
                     <div class="ci-x-axis-wrap">
-                      <div class="ci-x-evo" id="ci-evo-x"><span>第 1 轮</span><span>第 2 轮</span><span>第 3 轮</span><span>第 4 轮</span><span class="ci-x-evo-danger">第 5 轮</span><span>第 6 轮</span></div>
+                      <div class="ci-x-evo" id="ci-evo-x"><span>第 1 轮</span><span>第 2 轮</span><span>第 3 轮</span><span>第 4 轮</span><span class="ci-x-evo-warn">第 5 轮</span><span>第 6 轮</span></div>
                       <span class="ci-x-hover" id="ci-evo-x-hover"></span>
                     </div>
                   </div>
@@ -18754,7 +18932,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
 
         wireLinkBox(pageBody.querySelector("#ci-sess-cap"));
         wireLinkBox(pageBody.querySelector("#ci-s-time"));
-        pageBody.querySelector("#ci-open-chat").addEventListener("click", () => logPrim("insightIconFeedback · 打开对话 ↗ (2,-2)px"));
+        pageBody.querySelector("#ci-open-chat").addEventListener("click", () => logPrim("insightIconFeedback · 打开对话"));
 
         // 会话 & 分支下拉菜单（锚点展开 + Esc 焦点栈归还 + 切页自动清理）
         const sessBtn = pageBody.querySelector("#ci-sess-pick");
@@ -18831,7 +19009,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
               const topPx = 121 - EVO_H[i];
               evoBarTops[i] = topPx;
               bar.style.clipPath = `inset(${topPx}px 0px 0px 0px round 2px 2px 0px 0px)`;
-              bar.style.background = i === 12 ? "var(--insight-bar-3)" : i === 13 ? "var(--status-danger)" : i === 18 ? "var(--accent-solid)" : "var(--insight-bar-2)";
+              bar.style.background = i === 12 ? "var(--insight-bar-3)" : i === 13 ? "var(--insight-cat-summary)" : i === 18 ? "var(--accent-solid)" : "var(--insight-bar-2)";
               val.textContent = `${EVO_V[i]}k`;
               val.style.transform = `translate3d(-50%, ${topPx - 24}px, 0)`;
               val.dataset.danger = String(i === 13);
@@ -18842,7 +19020,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
               if (neg) {
                 evoBarTops[i] = 60.5;
                 bar.style.clipPath = `inset(60.5px 0px ${60.5 - px}px 0px round 0px 0px 2px 2px)`;
-                bar.style.background = "var(--status-danger)";
+                bar.style.background = "var(--insight-cat-summary)";
                 val.textContent = `${v}k`;
                 val.style.transform = "translate3d(-50%, 36.5px, 0)";
                 val.dataset.danger = "true";
@@ -18862,7 +19040,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
           clearRadius: 52,
           axisLabel: (i) => `步 #${i + 1}`,
           valLabel: (i) => evoCols[i].querySelector(".ci-evo-val").textContent,
-          isDanger: (i) => i === 13
+          isWarn: (i) => i === 13
         });
         paintEvo();
         bindLightSeg(pageBody, "#ci-evo-seg", "data-e", (e) => {
@@ -19124,7 +19302,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
       ];
 
       controlsEl.innerHTML = `
-        <div class="seg-track" id="vi-phase-seg" role="tablist" style="height:28px;">
+        <div class="seg-track" id="vi-phase-seg" role="tablist">
           <span class="seg-pill"></span>
           ${PHASES.map((p) => `<button type="button" class="seg-item" data-vi-phase="${p.id}" data-active="${p.id === "idle"}" style="height:24px;font-size:12px;padding:0 9px;">${p.label}</button>`).join("")}
         </div>
@@ -20193,7 +20371,8 @@ const DESIGN_TOKEN_GROUPS = [
       { token: "$accent-tint",        cssVar: "--accent-tint",        type: "bg", zh: "主色浅底",     desc: "激活态图标按钮、技能胶囊图标槽与高亮提示底色。" },
       { token: "$status-success",     cssVar: "--status-success",     type: "bg", zh: "成功状态色",   desc: "顶部通知成功图标、工具完成小图标与复制成功回执。" },
       { token: "$status-warning",     cssVar: "--status-warning",     type: "bg", zh: "警告状态色",   desc: "风险提示与待确认警告图标。" },
-      { token: "$status-danger",      cssVar: "--status-danger",      type: "bg", zh: "危险/报错色",  desc: "危险操作文字、实心删除钮、输入校验报错框与顶部报错图标。" }
+      { token: "$status-danger",       cssVar: "--status-danger",       type: "bg", zh: "危险/报错色",  desc: "危险操作文字、输入校验报错框与顶部报错图标。" },
+      { token: "$status-danger-solid", cssVar: "--status-danger-solid", type: "bg", zh: "实心危险钮底", desc: "L1 实心危险确认按钮（确认删除/确认关闭加密）的实心背景，深色模式下做深红 AA 补偿。" }
     ]
   },
   {
@@ -21468,7 +21647,7 @@ function renderTokensPage(viewport) {
   renderSpecPanel(null);
 
   const cs = getComputedStyle(document.documentElement);
-  const themeLabel = AppState.theme === "dark" ? "夜间 Dark" : "浅色 Light";
+  const themeLabel = AppState.theme === "dark" ? "深色 Dark" : "浅色 Light";
 
   viewport.innerHTML = `
     <div class="sb-tokens-wrap">
@@ -21854,11 +22033,11 @@ function renderSingleStory(story, viewport, preserveManualZoom = false) {
       const tempHostCtrls = document.createElement("div");
       story.mount(viewport, tempHostCtrls);
       const hostSegHtml = `
-        <div class="seg-track seg-wide" data-host-subseg="true" style="width:288px;height:28px;padding:2px;">
-          <span class="seg-pill" style="top:2px;height:22px;"></span>
-          <button type="button" class="seg-item" style="height:22px;font-size:12px;" data-hs="all" data-active="false">双端同屏</button>
-          <button type="button" class="seg-item" style="height:22px;font-size:12px;" data-hs="gpui" data-active="${AppState.hostSubTab === "gpui"}">${icon("monitor", 12)}<span>桌面端</span></button>
-          <button type="button" class="seg-item" style="height:22px;font-size:12px;" data-hs="web" data-active="${AppState.hostSubTab === "web"}">${icon("globe", 12)}<span>网页端</span></button>
+        <div class="seg-track seg-wide" data-host-subseg="true" style="width:288px;height:32px;padding:var(--space-tight);border-radius:var(--radius-row);">
+          <span class="seg-pill" style="top:var(--space-tight);height:var(--h-inline);border-radius:var(--radius-control);"></span>
+          <button type="button" class="seg-item" style="height:var(--h-inline);font-size:12px;border-radius:var(--radius-control);" data-hs="all" data-active="false">双端同屏</button>
+          <button type="button" class="seg-item" style="height:var(--h-inline);font-size:12px;border-radius:var(--radius-control);" data-hs="gpui" data-active="${AppState.hostSubTab === "gpui"}">${icon("monitor", 12)}<span>桌面端</span></button>
+          <button type="button" class="seg-item" style="height:var(--h-inline);font-size:12px;border-radius:var(--radius-control);" data-hs="web" data-active="${AppState.hostSubTab === "web"}">${icon("globe", 12)}<span>网页端</span></button>
         </div>
       `;
       controlsSlot.innerHTML = `
@@ -21914,11 +22093,11 @@ function renderSingleStory(story, viewport, preserveManualZoom = false) {
     const webHtml = isPlainTextBadge(story.hosts.web.html) ? getStoryVisualFallback(story) : story.hosts.web.html;
 
     const hostSegHtml = `
-      <div class="seg-track seg-wide" data-host-subseg="true" style="width:288px;height:28px;padding:2px;">
-        <span class="seg-pill" style="top:2px;height:22px;"></span>
-        <button type="button" class="seg-item" style="height:22px;font-size:12px;" data-hs="all" data-active="${AppState.hostSubTab === "all"}">双端同屏</button>
-        <button type="button" class="seg-item" style="height:22px;font-size:12px;" data-hs="gpui" data-active="${AppState.hostSubTab === "gpui"}">${icon("monitor", 12)}<span>桌面端</span></button>
-        <button type="button" class="seg-item" style="height:22px;font-size:12px;" data-hs="web" data-active="${AppState.hostSubTab === "web"}">${icon("globe", 12)}<span>网页端</span></button>
+      <div class="seg-track seg-wide" data-host-subseg="true" style="width:288px;height:32px;padding:var(--space-tight);border-radius:var(--radius-row);">
+        <span class="seg-pill" style="top:var(--space-tight);height:var(--h-inline);border-radius:var(--radius-control);"></span>
+        <button type="button" class="seg-item" style="height:var(--h-inline);font-size:12px;border-radius:var(--radius-control);" data-hs="all" data-active="${AppState.hostSubTab === "all"}">双端同屏</button>
+        <button type="button" class="seg-item" style="height:var(--h-inline);font-size:12px;border-radius:var(--radius-control);" data-hs="gpui" data-active="${AppState.hostSubTab === "gpui"}">${icon("monitor", 12)}<span>桌面端</span></button>
+        <button type="button" class="seg-item" style="height:var(--h-inline);font-size:12px;border-radius:var(--radius-control);" data-hs="web" data-active="${AppState.hostSubTab === "web"}">${icon("globe", 12)}<span>网页端</span></button>
       </div>
     `;
 
@@ -22371,7 +22550,7 @@ function initStorybookApp() {
     });
   });
 
-  // 顶栏浅色 / 夜间模式切换器
+  // 顶栏浅色 / 深色模式切换器
   const themeSeg = document.getElementById("sb-theme-seg");
   themeSeg.querySelectorAll("[data-theme-pick]").forEach(btn => {
     btn.addEventListener("click", () => applyTheme(btn.dataset.themePick));

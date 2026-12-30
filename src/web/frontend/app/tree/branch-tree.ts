@@ -3,6 +3,10 @@
 //   flattenTree / recalculateVisualStructure 决定 indent、showConnector、gutters；
 //   isFoldable 决定可折叠行。规则说明见 doc/web/SPEC.md 与 doc/web/ARCHITECTURE.md。
 
+import { stripMarkdownSummary } from "../data/markdown-plain.ts";
+
+export { stripMarkdownSummary };
+
 type TreeMessage = {
 	role: string;
 	content?: unknown;
@@ -149,6 +153,9 @@ function activePath(nodes: TreeNode[], leafId: string | null, includeMarked = fa
 	return active;
 }
 
+/** 节点标记最大字符数，与服务端契约保持一致。 */
+export const LABEL_MAX_LENGTH = 120;
+
 /** 过滤不可见条目；被隐藏条目的子条目挂到最近的可见祖先（TUI 的 findVisibleAncestor）。 */
 export function buildVisibleTree(roots: TreeNode[], leafId: string | null, filter: ViewFilter = "default"): TreeNode[] {
 	const nodes = preorder(roots);
@@ -207,6 +214,62 @@ export function visibleTreeCursor(
 		row = allRows[row.parentIndex];
 	}
 	return -1;
+}
+
+/**
+ * 将当前叶节点映射到可见行集合：若 `leafId` 指向被默认过滤或折叠隐藏的节点（如模型切换/设置记录），
+ * 沿原始树父链回溯到最近的可见祖先，用于高亮「当前位置」与计算 `x / N 条`。
+ */
+export function resolveVisibleLeafId(
+	rawRoots: readonly TreeNode[],
+	visibleRows: readonly TreeRow[],
+	leafId: string | null,
+): string | null {
+	if (!leafId || visibleRows.length === 0) return null;
+	const visibleIds = new Set(visibleRows.map((row) => row.node.entry.id));
+	if (visibleIds.has(leafId)) return leafId;
+
+	const parentById = new Map<string, string | null>();
+	const stack: { node: TreeNode; parentId: string | null }[] = [];
+	for (let i = rawRoots.length - 1; i >= 0; i--) {
+		stack.push({ node: rawRoots[i]!, parentId: null });
+	}
+	while (stack.length > 0) {
+		const { node, parentId } = stack.pop()!;
+		const id = node.entry.id;
+		parentById.set(id, parentId ?? node.entry.parentId ?? null);
+		for (let i = node.children.length - 1; i >= 0; i--) {
+			stack.push({ node: node.children[i]!, parentId: id });
+		}
+	}
+
+	const visited = new Set<string>([leafId]);
+	let current = parentById.get(leafId) ?? null;
+	while (current !== null) {
+		if (visibleIds.has(current)) return current;
+		if (visited.has(current)) break;
+		visited.add(current);
+		current = parentById.get(current) ?? null;
+	}
+	return null;
+}
+
+/** 递归应用本地已保存的节点标记覆盖（不修改原始树对象），保持过滤与搜索一致。 */
+export function applyTreeLabelOverrides(
+	roots: readonly TreeNode[],
+	overrides: ReadonlyMap<string, string | null>,
+): TreeNode[] {
+	if (overrides.size === 0) return roots as TreeNode[];
+	const clone = (list: readonly TreeNode[]): TreeNode[] =>
+		list.map((node) => {
+			const children = node.children.length ? clone(node.children) : [];
+			if (!overrides.has(node.entry.id)) {
+				return children === node.children ? node : { ...node, children };
+			}
+			const nextLabel = overrides.get(node.entry.id);
+			return { ...node, label: nextLabel ?? undefined, children };
+		});
+	return clone(roots);
 }
 
 const byTimestamp = (a: TreeNode, b: TreeNode) =>
@@ -339,11 +402,31 @@ export function applyFold(
 	};
 }
 
-const shorten = (text: string, max = 200) =>
-	text
-		.replace(/[\n\t]/g, " ")
-		.trim()
-		.slice(0, max);
+const shorten = (text: string, max = 200) => stripMarkdownSummary(text).slice(0, max);
+
+/** 提取分支树条目供「复制」按钮使用的完整原文。 */
+export function entryCopyText(
+	node: TreeNode,
+	toolCalls: Map<string, { name: string; arguments: Record<string, unknown> }>,
+): string {
+	const entry = node.entry;
+	if (entry.type === "message" && entry.message) {
+		const raw = textContent(entry.message.content).trim();
+		if (raw) return raw;
+		if (entry.message.role === "bashExecution" && entry.message.command?.trim()) {
+			return entry.message.command.trim();
+		}
+		if (entry.message.errorMessage?.trim()) return entry.message.errorMessage.trim();
+	}
+	if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.summary?.trim()) {
+		return entry.summary.trim();
+	}
+	if (entry.type === "custom_message") {
+		const raw = textContent(entry.content).trim();
+		if (raw) return raw;
+	}
+	return rowText(node, toolCalls).text;
+}
 
 /** 工具调用的参数摘要（结果为空时作为回退）。 */
 function toolSummary(args: Record<string, unknown>): string {

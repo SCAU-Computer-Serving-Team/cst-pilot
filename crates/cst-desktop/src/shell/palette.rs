@@ -94,7 +94,6 @@ impl AppShell {
             || self.update_dialog.open
             || self.missing_key_modal.is_some()
             || self.missing_voice_pack_modal.is_some()
-            || self.title_failure_modal.is_some()
             || self.web_switch_confirm.is_some()
             || self.snapshot.channel_mode == ChannelModeDto::WebActive
         {

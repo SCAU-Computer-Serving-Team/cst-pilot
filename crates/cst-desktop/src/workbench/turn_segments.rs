@@ -1106,8 +1106,8 @@ pub fn render_running_light_label_with_scale(
             .font_features(tabular)
             .pb(crate::theme::space::MICRO)
             .relative()
-            .flex()
-            .items_center()
+            .min_w_0()
+            .truncate()
             .text_color(base)
             .child(SharedString::from(text.to_owned()));
     }
@@ -1140,8 +1140,8 @@ pub fn render_running_light_label_with_scale(
         .font_features(tabular)
         .pb(crate::theme::space::MICRO)
         .relative()
-        .flex()
-        .items_center()
+        .min_w_0()
+        .truncate()
         .text_color(base)
         .child(
             gpui_kit::canvas(
@@ -1158,6 +1158,156 @@ pub fn render_running_light_label_with_scale(
             .size_full(),
         )
         .child(StyledText::new(SharedString::from(text.to_owned())).with_highlights(highlights))
+}
+
+const STREAMING_TITLE_FADE_MS: f32 = 260.0;
+
+/// Segments `text` into UTF-8 byte ranges for word-by-word title streaming reveal
+/// using [`crate::workbench::markdown_view::word_boundary_at_or_before`].
+/// Whitespace runs are attached to the adjacent word so every step reveals visible ink.
+pub fn streaming_title_word_ranges(text: &str) -> Vec<Range<usize>> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut raw: Vec<Range<usize>> = Vec::new();
+    let mut offset = 0usize;
+    while offset < text.len() {
+        let rest = &text[offset..];
+        let rest_chars = rest.chars().count();
+        let mut next_end = 0usize;
+        for target in 1..=rest_chars {
+            let end = crate::workbench::markdown_view::word_boundary_at_or_before(rest, target);
+            if end > 0 {
+                next_end = end;
+                break;
+            }
+        }
+        if next_end == 0 {
+            next_end = rest.len();
+        }
+        raw.push(offset..(offset + next_end));
+        offset += next_end;
+    }
+
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(raw.len());
+    let mut pending_ws_start: Option<usize> = None;
+    for range in raw {
+        let slice = &text[range.clone()];
+        if slice.chars().all(char::is_whitespace) {
+            if let Some(prev) = merged.last_mut() {
+                prev.end = range.end;
+            } else {
+                pending_ws_start.get_or_insert(range.start);
+            }
+        } else if let Some(ws_start) = pending_ws_start.take() {
+            merged.push(ws_start..range.end);
+        } else {
+            merged.push(range);
+        }
+    }
+    if let Some(ws_start) = pending_ws_start {
+        merged.push(ws_start..text.len());
+    }
+    merged
+}
+
+pub fn streaming_title_step_ms(word_count: usize) -> f32 {
+    (420.0 / word_count.max(1) as f32).clamp(26.0, 48.0)
+}
+
+/// Returns total streaming reveal duration in milliseconds (`0.0` when `word_count == 0`).
+pub fn streaming_title_duration_ms(word_count: usize) -> f32 {
+    if word_count == 0 {
+        return 0.0;
+    }
+    let step_ms = streaming_title_step_ms(word_count);
+    word_count.saturating_sub(1) as f32 * step_ms + STREAMING_TITLE_FADE_MS
+}
+
+/// Renders a newly generated session title with a word-by-word cubic `ease_out` streaming fade-in.
+/// Stops requesting animation frames (`0 FPS`) once `elapsed_ms >= finish_ms`, on `reduce_motion`,
+/// or when the window is inactive/hidden/minimized.
+#[allow(clippy::too_many_arguments)]
+pub fn render_streaming_title_label(
+    text: &str,
+    animate_allowed: bool,
+    started_at: Instant,
+    base_color: Hsla,
+    typography: TypographyScale,
+    window: &mut Window,
+    cx: &gpui_kit::App,
+) -> impl IntoElement {
+    let vp = window.viewport_size();
+    let minimized = f32::from(vp.width) <= 1.0 || f32::from(vp.height) <= 1.0;
+    let should_animate =
+        animate_allowed && window.is_window_active() && window.is_visible() && !minimized;
+
+    let ranges = streaming_title_word_ranges(text);
+    let word_count = ranges.len();
+    let finish_ms = streaming_title_duration_ms(word_count);
+    let elapsed_ms = cx
+        .background_executor()
+        .now()
+        .saturating_duration_since(started_at)
+        .as_secs_f32()
+        * 1000.0;
+
+    let tabular = crate::theme::motion::tabular_nums_features();
+    if !should_animate || word_count == 0 || elapsed_ms >= finish_ms {
+        return apply_scale(div(), typography)
+            .font_features(tabular)
+            .pb(crate::theme::space::MICRO)
+            .relative()
+            .min_w_0()
+            .truncate()
+            .text_color(base_color)
+            .child(SharedString::from(text.to_owned()));
+    }
+
+    let step_ms = streaming_title_step_ms(word_count);
+    let born = ((elapsed_ms / step_ms).floor() as usize + 1).min(word_count);
+    let visible_end = ranges[born - 1].end;
+    let highlights: Vec<(Range<usize>, HighlightStyle)> = ranges[..born]
+        .iter()
+        .enumerate()
+        .map(|(idx, range)| {
+            let born_at_ms = idx as f32 * step_ms;
+            let t = ((elapsed_ms - born_at_ms) / STREAMING_TITLE_FADE_MS).clamp(0.0, 1.0);
+            let inv = 1.0 - t;
+            let alpha = (1.0 - inv * inv * inv).clamp(0.0, 1.0);
+            (
+                range.clone(),
+                HighlightStyle {
+                    color: Some(base_color.opacity(alpha)),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+
+    apply_scale(div(), typography)
+        .font_features(tabular)
+        .pb(crate::theme::space::MICRO)
+        .relative()
+        .min_w_0()
+        .truncate()
+        .text_color(base_color)
+        .child(
+            gpui_kit::canvas(
+                |bounds, window, _| {
+                    if bounds.intersects(&window.content_mask().bounds) {
+                        window.request_animation_frame();
+                    }
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        )
+        .child(
+            StyledText::new(SharedString::from(text[..visible_end].to_owned()))
+                .with_highlights(highlights),
+        )
 }
 
 #[cfg(test)]
@@ -1435,5 +1585,56 @@ mod tests {
         assert!(!split.was_aborted);
         assert!(split.assistant_error.is_none());
         assert_eq!(split.final_text, "已开始扫描");
+    }
+
+    #[test]
+    fn streaming_title_word_ranges_split_utf8_cjk_english_and_emoji_cleanly() {
+        assert!(streaming_title_word_ranges("").is_empty());
+
+        let cjk = "你好，世界";
+        let cjk_words: Vec<&str> = streaming_title_word_ranges(cjk)
+            .into_iter()
+            .map(|r| &cjk[r])
+            .collect();
+        assert_eq!(cjk_words, vec!["你", "好，", "世", "界"]);
+
+        let mixed = "AI 重命名 Rust async 排障：v1.2";
+        let mixed_words: Vec<&str> = streaming_title_word_ranges(mixed)
+            .into_iter()
+            .map(|r| &mixed[r])
+            .collect();
+        assert_eq!(
+            mixed_words,
+            vec![
+                "AI ", "重", "命", "名 ", "Rust ", "async ", "排", "障：", "v1.2"
+            ]
+        );
+
+        let emoji_leading = "  🚀 启动服务";
+        let emoji_words: Vec<&str> = streaming_title_word_ranges(emoji_leading)
+            .into_iter()
+            .map(|r| &emoji_leading[r])
+            .collect();
+        assert_eq!(emoji_words, vec!["  🚀 ", "启", "动", "服", "务"]);
+
+        let ws_only = "   ";
+        let ws_words: Vec<&str> = streaming_title_word_ranges(ws_only)
+            .into_iter()
+            .map(|r| &ws_only[r])
+            .collect();
+        assert_eq!(ws_words, vec!["   "]);
+    }
+
+    #[test]
+    fn streaming_title_duration_ms_clamps_step_and_matches_web_cadence() {
+        assert_eq!(streaming_title_duration_ms(0), 0.0);
+        // 1 word: 0 * 48 + 260 = 260ms
+        assert_eq!(streaming_title_duration_ms(1), 260.0);
+        // 2 words: step = (420 / 2).clamp(26, 48) = 48 -> 1 * 48 + 260 = 308ms
+        assert_eq!(streaming_title_duration_ms(2), 308.0);
+        // 10 words: step = 420 / 10 = 42 -> 9 * 42 + 260 = 638ms
+        assert_eq!(streaming_title_duration_ms(10), 638.0);
+        // 20 words: step = (420 / 20).clamp(26, 48) = 26 -> 19 * 26 + 260 = 754ms
+        assert_eq!(streaming_title_duration_ms(20), 754.0);
     }
 }

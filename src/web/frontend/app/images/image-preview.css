@@ -17,13 +17,13 @@
 	display: inline-flex;
 	align-items: center;
 	gap: 3px;
-	height: 18px;
-	padding: 0 5px;
+	height: 20px;
+	padding: 0 6px;
 	border-radius: var(--radius-control);
 	background: var(--bg-modal);
 	border: 1px solid var(--border-subtle);
 	color: var(--accent-ink);
-	font-size: 10px;
+	font-size: var(--font-caption);
 	font-weight: 500;
 	line-height: 1;
 	pointer-events: none;
@@ -31,7 +31,7 @@
 }
 .image-env-badge > svg { color: var(--accent-ink); flex: none; }
 
-/* 灯箱全屏容器（Esc 或点击背景退出，无右上角关闭钮） */
+/* 灯箱全屏容器（Esc、点击背景或右上角 × 退出） */
 .image-preview {
 	position: fixed;
 	inset: 0;
@@ -53,6 +53,24 @@
 .image-preview[data-exiting="true"] { z-index: 60; pointer-events: none; }
 .image-preview::backdrop { background: transparent; }
 .image-preview-scrim { position: absolute; inset: 0; pointer-events: none; }
+.btn-icon.image-preview-close {
+	position: fixed;
+	top: var(--space-group);
+	right: var(--space-group);
+	z-index: 3;
+	width: var(--h-field);
+	height: var(--h-field);
+	min-width: var(--h-field);
+	min-height: var(--h-field);
+	border-radius: var(--radius-full);
+	border: 1px solid var(--border-subtle);
+	background: var(--bg-elevated);
+	box-shadow: var(--craft-lift);
+	color: var(--text-primary);
+}
+.btn-icon.image-preview-close > svg { width: 18px; height: 18px; }
+.btn-icon.image-preview-close:hover { background: var(--bg-surface); }
+.btn-icon.image-preview-close:active { transform: scale(var(--scale-press)); }
 
 /* 居中堆叠容器：紧贴卡片上方 10px 放置 i / N 计数胶囊（对齐 lSY1f / Cd59u） */
 .image-preview-stack {
@@ -70,18 +88,17 @@
 .image-preview-counter {
 	display: inline-flex;
 	align-items: center;
-	height: 28px;
+	height: var(--h-compact);
 	padding: 0 12px;
 	border-radius: var(--radius-full);
 	border: 1px solid var(--border-subtle);
-	background: var(--bg-modal);
+	background: var(--bg-elevated);
 	box-shadow: var(--craft-lift);
 	color: var(--text-primary);
-	font-family: var(--font-mono);
+	font-family: var(--font-sans);
 	font-size: var(--font-caption);
 	font-weight: 500;
 	font-variant-numeric: tabular-nums;
-	backdrop-filter: blur(12px);
 	cursor: default;
 }
 
@@ -111,12 +128,13 @@
 	min-height: 0;
 	display: flex;
 	flex-direction: column;
-	border-radius: var(--radius-special);
+	gap: var(--space-section);
+	padding: var(--space-section);
+	border-radius: var(--radius-row);
 	border: 1px solid var(--border-subtle);
-	background: var(--bg-modal);
+	background: var(--bg-workspace);
 	box-shadow: var(--glass-shadow);
 	overflow: hidden;
-	backdrop-filter: blur(14px);
 }
 .image-preview-canvas {
 	position: relative;
@@ -127,6 +145,7 @@
 	align-items: center;
 	justify-content: center;
 	padding: 16px;
+	border-radius: var(--radius-control);
 	background: var(--bg-surface);
 	overflow: hidden;
 	user-select: none;
@@ -180,15 +199,15 @@
 	z-index: 2;
 	display: grid;
 	place-items: center;
-	width: 34px;
-	height: 34px;
+	width: var(--h-control);
+	height: var(--h-control);
 	padding: 0;
 	border: 1px solid var(--border-subtle);
 	border-radius: var(--radius-full);
 	background: var(--bg-modal);
 	box-shadow: var(--craft-lift);
 	color: var(--text-primary);
-	cursor: pointer;
+	cursor: default;
 	backdrop-filter: blur(10px);
 	transition: background-color var(--fast) var(--ease-out), opacity var(--fast) var(--ease-out), transform var(--duration-press) var(--ease-out);
 }
@@ -224,21 +243,17 @@
 	pointer-events: none;
 }
 
-/* 左侧图片底栏（对齐 zTG0b / LVBGX / gLTv9 / APLUA：四个按钮统一 bg-surface + 1px border-subtle + 28px） */
+/* 左侧图片底栏（文件大小改回纯次级文字，操作钮统一 28px） */
 .image-preview-size-badge {
 	display: inline-flex;
 	align-items: center;
-	height: 28px;
-	padding: 0 10px;
-	border: 1px solid var(--border-subtle);
-	border-radius: var(--radius-control);
-	background: var(--bg-surface);
-	color: var(--text-primary);
-	font-family: var(--font-mono);
+	padding: 0 4px 0 2px;
+	color: var(--text-secondary);
+	font-family: var(--font-sans);
 	font-size: var(--font-caption);
-	font-weight: 500;
+	font-weight: 400;
 	font-variant-numeric: tabular-nums;
-	line-height: 1;
+	line-height: var(--line-caption);
 	white-space: nowrap;
 }
 .image-preview-toolbar {
@@ -247,9 +262,11 @@
 	align-items: center;
 	justify-content: space-between;
 	gap: 8px;
-	padding: 8px 12px;
-	border-top: 1px solid var(--border-subtle);
-	background: var(--bg-modal);
+	height: var(--h-control);
+	min-height: var(--h-control);
+	padding: 0;
+	border-top: 0;
+	background: transparent;
 }
 .image-preview-toolbar-left {
 	display: flex;
@@ -271,7 +288,7 @@
 	font-weight: 500;
 	line-height: 1;
 	white-space: nowrap;
-	cursor: pointer;
+	cursor: default;
 	transition: background-color var(--fast) var(--ease-out), border-color var(--fast) var(--ease-out), color var(--fast) var(--ease-out), transform var(--duration-press) var(--ease-out);
 }
 .image-preview-tool-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
@@ -308,7 +325,7 @@
 	height: 100%;
 	display: flex;
 	flex-direction: column;
-	border-radius: var(--radius-special);
+	border-radius: var(--radius-row);
 	border: 1px solid var(--border-subtle);
 	background: var(--bg-modal);
 	box-shadow: var(--glass-shadow);
@@ -332,53 +349,49 @@
 .image-env-copy-btn {
 	display: grid;
 	place-items: center;
-	width: 26px;
-	height: 26px;
+	width: var(--h-compact);
+	height: var(--h-compact);
 	padding: 0;
 	border: 1px solid var(--border-subtle);
 	border-radius: var(--radius-control);
 	background: var(--bg-surface);
 	color: var(--text-secondary);
-	cursor: pointer;
+	cursor: default;
 	transition: background-color var(--fast) var(--ease-out), color var(--fast) var(--ease-out), transform var(--duration-press) var(--ease-out);
 }
 .image-env-copy-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
 .image-env-copy-btn:active { transform: scale(var(--scale-press)); }
 .image-env-copy-btn[data-copied="true"] { color: var(--status-success); border-color: var(--status-success); }
 .image-env-strip-btn {
-	height: 26px;
+	height: var(--h-compact);
 	padding: 0 8px;
-	border: 1px solid transparent;
+	border: 1px solid var(--border-subtle);
 	border-radius: var(--radius-control);
-	background: transparent;
+	background: var(--bg-surface);
 	color: var(--status-danger);
 	font-size: var(--font-caption);
 	font-weight: 500;
-	cursor: pointer;
+	cursor: default;
 	transition: background-color var(--fast) var(--ease-out), transform var(--duration-press) var(--ease-out);
 }
 .image-env-strip-btn:hover { background: var(--status-danger-tint); }
 .image-env-strip-btn:active { transform: scale(var(--scale-press)); }
-.image-env-readonly-tag {
-	font-size: 11px;
-	color: var(--text-muted);
-	padding: 2px 7px;
-	border-radius: var(--radius-control);
-	background: var(--bg-surface);
-	border: 1px solid var(--border-subtle);
-}
 .image-env-drawer-body {
 	flex: 1 1 auto;
 	overflow-y: auto;
 	padding: 14px;
 	display: flex;
 	flex-direction: column;
-	gap: 16px;
+	gap: 12px;
 }
 .image-env-blank { margin: 28px 0; text-align: center; font-size: var(--font-caption); color: var(--text-muted); }
+.image-env-group:not(:last-child) {
+	padding-bottom: 10px;
+	border-bottom: 1px solid var(--border-subtle);
+}
 .image-env-group h4 {
 	margin: 0 0 8px;
-	font-size: 11px;
+	font-size: var(--font-caption);
 	font-weight: 600;
 	color: var(--text-muted);
 	letter-spacing: 0.02em;
@@ -387,11 +400,12 @@
 .image-env-kv > div { display: grid; grid-template-columns: 44px 1fr; align-items: baseline; gap: 8px; }
 .image-env-kv dt { font-size: var(--font-caption); color: var(--text-secondary); }
 .image-env-kv dd { margin: 0; font-size: var(--font-caption); color: var(--text-primary); overflow-wrap: anywhere; line-height: 1.45; }
-.image-env-mono { font-family: var(--font-mono); font-size: 11px; font-variant-numeric: tabular-nums; }
+.image-env-mono { font-family: var(--font-mono); font-size: var(--font-caption); font-variant-numeric: tabular-nums; }
+.image-env-num { font-family: var(--font-sans); font-size: var(--font-caption); font-variant-numeric: tabular-nums; }
 .image-env-summary-box {
 	padding: 10px 12px;
-	border-radius: var(--radius-row);
-	border: 1px solid var(--border-subtle);
+	border-radius: var(--radius-control);
+	border: 0;
 	background: var(--bg-surface);
 	display: flex;
 	flex-direction: column;

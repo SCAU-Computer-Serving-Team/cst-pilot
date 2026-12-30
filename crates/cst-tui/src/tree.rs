@@ -16,6 +16,8 @@ use crate::theme::{Rgb, TuiPalette};
 
 const BRAILLE_SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
+pub const TREE_NAVIGATE_OPTIONS: [&str; 3] = ["直接回退", "总结后回退", "自定义提示词总结"];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TuiTreeFilter {
     #[default]
@@ -152,7 +154,6 @@ pub struct TuiTreePanel {
     entry_idx_by_id: BTreeMap<String, usize>,
     tool_calls: BTreeMap<String, ToolCallMeta>,
     leaf_id: Option<String>,
-    active_path_ids: BTreeSet<String>,
     flat_nodes: Vec<FlatNode>,
     filtered_nodes: Vec<FlatNode>,
     visible_parent: BTreeMap<String, Option<String>>,
@@ -183,7 +184,6 @@ impl TuiTreePanel {
             entry_idx_by_id: BTreeMap::new(),
             tool_calls: BTreeMap::new(),
             leaf_id: None,
-            active_path_ids: BTreeSet::new(),
             flat_nodes: Vec::new(),
             filtered_nodes: Vec::new(),
             visible_parent: BTreeMap::new(),
@@ -209,7 +209,6 @@ impl TuiTreePanel {
         self.entries.clear();
         self.entry_idx_by_id.clear();
         self.tool_calls.clear();
-        self.active_path_ids.clear();
         self.flat_nodes.clear();
         self.filtered_nodes.clear();
         self.visible_parent.clear();
@@ -252,7 +251,6 @@ impl TuiTreePanel {
         }
 
         self.rebuild_flat_tree();
-        self.build_active_path();
         self.apply_filter();
 
         let target = self
@@ -862,20 +860,6 @@ impl TuiTreePanel {
         }
     }
 
-    fn build_active_path(&mut self) {
-        self.active_path_ids.clear();
-        let mut cur = self.leaf_id.clone();
-        while let Some(id) = cur {
-            if !self.active_path_ids.insert(id.clone()) {
-                break;
-            }
-            cur = self
-                .entry_idx_by_id
-                .get(&id)
-                .and_then(|&i| self.entries[i].parent_id.clone());
-        }
-    }
-
     fn apply_filter(&mut self) {
         if !self.filtered_nodes.is_empty()
             && let Some(id) = self.selected_entry_id()
@@ -1254,19 +1238,19 @@ impl TuiTreePanel {
                 }
             }
             "model_change" => {
-                parts.push("model".to_owned());
+                parts.push("model 模型".to_owned());
                 if let Some(m) = entry.raw.get("modelId").and_then(Value::as_str) {
                     parts.push(m.to_owned());
                 }
             }
             "thinking_level_change" => {
-                parts.push("thinking".to_owned());
+                parts.push("thinking 思考强度".to_owned());
                 if let Some(lv) = entry.raw.get("thinkingLevel").and_then(Value::as_str) {
                     parts.push(lv.to_owned());
                 }
             }
             "session_info" => {
-                parts.push("title".to_owned());
+                parts.push("title 标题".to_owned());
                 if let Some(n) = entry.raw.get("name").and_then(Value::as_str) {
                     parts.push(n.to_owned());
                 }
@@ -1428,10 +1412,7 @@ impl TuiTreePanel {
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
                 out.push((
-                    format!(
-                        "[compaction: {}k tokens]",
-                        (u128::from(tokens) + 500) / 1000
-                    ),
+                    format!("压缩 · {}k tokens", (u128::from(tokens) + 500) / 1000),
                     palette.accent_ink,
                     false,
                 ));
@@ -1454,7 +1435,7 @@ impl TuiTreePanel {
                     .get("modelId")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                out.push((format!("[model: {mid}]"), palette.text_muted, false));
+                out.push((format!("[模型: {mid}]"), palette.text_muted, false));
             }
             "thinking_level_change" => {
                 let lv = entry
@@ -1463,14 +1444,14 @@ impl TuiTreePanel {
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 out.push((
-                    format!("[thinking: {lv}]"),
+                    format!("[思考强度: {lv}]"),
                     palette.thinking_level_color(lv),
                     false,
                 ));
             }
             "session_info" => {
                 let name = entry.raw.get("name").and_then(Value::as_str).unwrap_or("");
-                out.push((format!("[title: {name}]"), palette.text_muted, false));
+                out.push((format!("[标题: {name}]"), palette.text_muted, false));
             }
             "label" => {
                 let lbl = entry
@@ -1478,7 +1459,7 @@ impl TuiTreePanel {
                     .get("label")
                     .and_then(Value::as_str)
                     .unwrap_or("(已清除)");
-                out.push((format!("[label: {lbl}]"), palette.text_muted, false));
+                out.push((format!("[标记: {lbl}]"), palette.text_muted, false));
             }
             other => {
                 out.push((format!("[{other}]"), palette.text_muted, false));
@@ -1496,7 +1477,7 @@ impl TuiTreePanel {
         spinner_frame: usize,
         palette: TuiPalette,
         hits: &mut Vec<HitRegion>,
-        left_rails: &mut Vec<(Rect, Rgb)>,
+        _left_rails: &mut Vec<(Rect, Rgb)>,
         outer_boxes: &mut Vec<OverlayBoxRect>,
         row_meta: &mut [RowRenderMeta],
     ) -> Option<(Rect, usize)> {
@@ -1510,10 +1491,12 @@ impl TuiTreePanel {
             dock_rect,
         );
 
-        // Compact text size across the entire tree dock so rows read tighter than chat body
+        // Normative 5-tier scale inside tree dock (`T-16`/`T-20`, zero 11/13px):
+        // Row 0 header & filter tabs -> 14px (`compact_text`), body/search/hints -> 12px (`caption_text`).
         for y in dock_rect.y..dock_rect.bottom() {
             if let Some(meta) = row_meta.get_mut(y as usize) {
                 meta.compact_text = true;
+                meta.caption_text = y > dock_rect.y;
             }
         }
         // Top separator above tree dock
@@ -1565,6 +1548,10 @@ impl TuiTreePanel {
             let mut fx = dock_rect.x + (left_w + pad) as u16;
             for (f, text, active) in filter_spans {
                 let tw = text.width() as u16;
+                if active && let Some(meta) = row_meta.get_mut(cursor_y as usize) {
+                    meta.active_tab_underline =
+                        Some((fx, fx.saturating_add(tw), palette.accent_ink));
+                }
                 let st = if active {
                     Style::default()
                         .fg(palette.accent_ink.to_ratatui())
@@ -1598,11 +1585,7 @@ impl TuiTreePanel {
         } else {
             &self.search_query
         };
-        let right_hint = if self.search_query.is_empty() {
-            "任意输入过滤 · Esc 关闭 "
-        } else {
-            "Esc 清空搜索 "
-        };
+        let right_hint = "任意输入过滤 · Esc 清空 ";
         let prefix_w = search_prefix.width();
         let hint_w = right_hint.width();
         let query_budget = w.saturating_sub(prefix_w + hint_w + 2).max(4);
@@ -1709,7 +1692,6 @@ impl TuiTreePanel {
                     let entry = &self.entries[flat.entry_idx];
                     let is_sel = idx == self.selected_index;
                     let is_leaf = self.leaf_id.as_deref() == Some(entry.id.as_str());
-                    let is_on_active = self.active_path_ids.contains(&entry.id);
                     let is_folded = self.folded_ids.contains(&entry.id);
                     let foldable = self.is_foldable(&entry.id);
 
@@ -1773,9 +1755,15 @@ impl TuiTreePanel {
                         fold_col_in_body = Some(col_now);
                         prefix_spans.push(("⊞ ".to_owned(), palette.accent_ink, false));
                     }
-                    if is_on_active {
-                        prefix_spans.push(("• ".to_owned(), palette.accent_ink, false));
-                    }
+                    // Every expanded non-summary node gets a geometric `5×5px` `$accent-ink` dot
+                    // (`IoYJe > SYWJO > kJ1TG > conn_dot`), painted via `row_meta.tree_dot`.
+                    let dot_col_in_body = if !is_folded && entry.entry_type != "branch_summary" {
+                        let col_now: usize = prefix_spans.iter().map(|(t, _, _)| t.width()).sum();
+                        prefix_spans.push(("  ".to_owned(), palette.accent_ink, false));
+                        Some(col_now)
+                    } else {
+                        None
+                    };
 
                     let anchor_col: usize = prefix_spans.iter().map(|(t, _, _)| t.width()).sum();
                     let mut body_spans = prefix_spans;
@@ -1802,6 +1790,7 @@ impl TuiTreePanel {
                         body_spans,
                         badge,
                         fold_col_in_body,
+                        dot_col_in_body,
                     ));
                 }
 
@@ -1816,7 +1805,7 @@ impl TuiTreePanel {
                 }
 
                 let mut rendered_lines = Vec::with_capacity(rows_built.len());
-                for (rel_y, (idx, entry_id, is_sel, body_spans, badge, fold_col)) in
+                for (rel_y, (idx, entry_id, is_sel, body_spans, badge, fold_col, dot_col)) in
                     rows_built.into_iter().enumerate()
                 {
                     let screen_y = list_rect.y + rel_y as u16;
@@ -1825,13 +1814,19 @@ impl TuiTreePanel {
                     } else {
                         palette.bg_workspace
                     };
-                    if is_sel {
-                        left_rails
-                            .push((Rect::new(list_rect.x, screen_y, 1, 1), palette.accent_ink));
-                    }
 
                     let badge_w = badge.as_ref().map_or(0, |(b, _)| b.width() + 2);
                     let body_budget = viewport_w.saturating_sub(badge_w);
+                    if let Some(dc) = dot_col
+                        && dc >= hscroll
+                        && dc - hscroll < body_budget
+                        && let Some(meta) = row_meta.get_mut(screen_y as usize)
+                    {
+                        meta.tree_dot = Some((
+                            list_rect.x + (gutter_w + (dc - hscroll)) as u16,
+                            palette.accent_ink,
+                        ));
+                    }
                     let sliced = slice_styled_spans(&body_spans, hscroll, body_budget);
                     let sliced_w: usize = sliced.iter().map(|(t, _, _)| t.width()).sum();
 
@@ -1921,7 +1916,7 @@ impl TuiTreePanel {
             let spin = BRAILLE_SPINNER[spinner_frame % BRAILLE_SPINNER.len()];
             let secs = started_at.elapsed().as_secs_f32();
             let left = if *summarize {
-                format!(" {spin} 正在总结离开分支… {secs:.1}s")
+                format!(" {spin} 正在总结后回退… {secs:.1}s")
             } else {
                 format!(" {spin} 正在切换分支…")
             };
@@ -1949,7 +1944,7 @@ impl TuiTreePanel {
                 hint_rect,
             );
         } else {
-            let hint_text = " ↑↓ 移动 · ←→ 翻页 · Ctrl+←/→ 折展 · Enter 回退 · Ctrl+C 复制 · Tab 过滤 · Esc 返回";
+            let hint_text = " ↑↓ 移动 · ←→ 翻页 · Ctrl+←/→ 折展 · Enter 切换分支 · Ctrl+C 复制 · Tab 过滤 · Esc 返回";
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(
                     truncate_to_width_ellipsis(hint_text, w),
@@ -2113,6 +2108,6 @@ fn compaction_tokens_round_without_overflow() {
     );
     assert_eq!(
         panel.display_segments(&panel.entries[0], TuiPalette::light())[0].0,
-        "[compaction: 18446744073709552k tokens]"
+        "压缩 · 18446744073709552k tokens"
     );
 }

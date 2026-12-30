@@ -65,7 +65,6 @@ impl AppShell {
         let sidebar_all_sessions_focus = cx.focus_handle().tab_stop(true);
         let topbar_expand_focus = cx.focus_handle().tab_stop(true);
         let topbar_recent_focus = cx.focus_handle().tab_stop(true);
-        let topbar_session_more_focus = cx.focus_handle().tab_stop(true);
         let sidebar_account_focus = cx.focus_handle();
         let sidebar_settings_focus = cx.focus_handle().tab_stop(true);
         let topbar_account_focus = cx.focus_handle().tab_stop(true);
@@ -193,6 +192,28 @@ impl AppShell {
         });
 
         let tooltip_overlay = motion::DesktopTooltips::install(window, cx);
+        let error_banner_focus = cx.focus_handle();
+        let notice_banner_focus = cx.focus_handle();
+        subscriptions.push(cx.on_focus_in(&error_banner_focus, window, |this, _, cx| {
+            let banner_gen = this.error_banner_timer.generation();
+            this.set_banner_focused(true, banner_gen, true, cx);
+        }));
+        subscriptions.push(
+            cx.on_focus_out(&error_banner_focus, window, |this, _, _, cx| {
+                let banner_gen = this.error_banner_timer.generation();
+                this.set_banner_focused(true, banner_gen, false, cx);
+            }),
+        );
+        subscriptions.push(cx.on_focus_in(&notice_banner_focus, window, |this, _, cx| {
+            let banner_gen = this.notice_banner_timer.generation();
+            this.set_banner_focused(false, banner_gen, true, cx);
+        }));
+        subscriptions.push(
+            cx.on_focus_out(&notice_banner_focus, window, |this, _, _, cx| {
+                let banner_gen = this.notice_banner_timer.generation();
+                this.set_banner_focused(false, banner_gen, false, cx);
+            }),
+        );
 
         let initial_capture_rev = initial_snapshot.capture_revision;
         let initial_title_failure_seq = initial_snapshot.title_failure_revision;
@@ -228,7 +249,6 @@ impl AppShell {
             recent_exports_task: None,
             missing_key_modal: None,
             missing_voice_pack_modal: None,
-            title_failure_modal: None,
             pending_return_session_id: None,
             startup_missing_key_checked: false,
             update_dialog: UpdateDialogState::default(),
@@ -259,13 +279,6 @@ impl AppShell {
             recent_drawer_open: false,
             recent_drawer_prior_focus: None,
             recent_btn_anchor_x: Rc::new(std::cell::Cell::new(134.0)),
-            topbar_session_more_open: false,
-            topbar_session_more_prior_focus: None,
-            topbar_session_more_anchor_x: Rc::new(std::cell::Cell::new(220.0)),
-            topbar_session_more_idx: 0,
-            topbar_session_more_kbd_active: false,
-            topbar_session_more_last_pointer: None,
-            topbar_session_more_tracker: crate::theme::kbd_focus::KbdDynamicBoundsTracker::new(),
             account_menu_open: false,
             account_menu_prior_focus: None,
             account_menu_idx: 0,
@@ -285,9 +298,6 @@ impl AppShell {
             missing_key_cancel_focus: cx.focus_handle().tab_stop(true),
             missing_voice_pack_trap_focus: cx.focus_handle(),
             missing_voice_pack_cancel_focus: cx.focus_handle().tab_stop(true),
-            title_failure_trap_focus: cx.focus_handle(),
-            title_failure_ok_focus: cx.focus_handle().tab_stop(true),
-            title_failure_list_scroll: gpui::ScrollHandle::new(),
             last_title_failure_seq: initial_title_failure_seq,
             voice_settings: cst_client::VoiceSettingsDto::default(),
             observed_voice_settings_rev: None,
@@ -316,6 +326,9 @@ impl AppShell {
             floating_lightbox_close_focus: cx.focus_handle().tab_stop(true),
             error_banner_timer: BannerCountdownState::new(),
             notice_banner_timer: BannerCountdownState::new(),
+            error_banner_focus,
+            notice_banner_focus,
+            notice_action_focuses: Vec::new(),
             shader_scheduler: ShaderFrameScheduler::new(),
             bounds_tracker: NormalBoundsTracker::from_resolved(resolved_geometry),
             cached_display_hint: resolved_geometry
@@ -334,7 +347,6 @@ impl AppShell {
             sidebar_all_sessions_focus,
             topbar_expand_focus,
             topbar_recent_focus,
-            topbar_session_more_focus,
             sidebar_account_focus,
             sidebar_settings_focus,
             topbar_account_focus,
@@ -354,13 +366,16 @@ impl AppShell {
             account_presence: TransitionState::default(),
             sidebar_menu_presence: TransitionState::default(),
             last_sidebar_menu: None,
-            last_topbar_session_more_id: None,
             last_rename_title: None,
+            last_sidebar_batch_delete_count: None,
             last_missing_key: None,
             last_missing_voice_pack: None,
-            last_title_failure: None,
-            last_title_failure_scroll_y: px(0.0),
-            ai_rename_in_flight: BTreeSet::new(),
+            ai_rename_in_flight: HashMap::new(),
+            ai_rename_in_flight_tokens: HashMap::new(),
+            ai_rename_next_token: 1,
+            ai_rename_reveals: HashMap::new(),
+            ai_rename_optimistic_titles: HashMap::new(),
+            ai_rename_optimistic_prev_titles: HashMap::new(),
             ai_rename_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 title_failure_modal::AI_RENAME_BATCH_CONCURRENCY,
             )),
@@ -663,9 +678,8 @@ impl AppShell {
                         != latest_snap.channel_mode_revision
                         || prev_snap.channel_mode != latest_snap.channel_mode;
                     if channel_changed {
-                        this.title_failure_modal = None;
-                        this.last_title_failure = None;
                         this.sidebar_batch_delete_confirm = None;
+                        this.last_sidebar_batch_delete_count = None;
                     }
 
                     let pending_title_failures = consume_pending_title_failures(
@@ -675,12 +689,17 @@ impl AppShell {
                         &latest_snap.title_generation_failures,
                     );
                     if !pending_title_failures.is_empty()
-                        && let Some(modal) = TitleFailureModalState::from_automatic_events(
-                            &pending_title_failures,
-                            window.focused(cx),
-                        )
+                        && let Some(msg) =
+                            super::title_failure_modal::format_automatic_title_failure_notice(
+                                &pending_title_failures,
+                            )
                     {
-                        this.show_title_failure_modal(modal, window, cx);
+                        this.show_top_warning_with_actions(
+                            msg,
+                            Vec::new(),
+                            std::time::Duration::from_millis(4500),
+                            cx,
+                        );
                     }
 
                     let prev_mode = prev_snap.channel_mode;
@@ -793,9 +812,13 @@ impl AppShell {
                             .send_modify(|e| *e = e.wrapping_add(1));
                         if this.snapshot.channel_mode == ChannelModeDto::WebActive {
                             this.last_title_failure_seq = this.snapshot.title_failure_revision;
-                            this.title_failure_modal = None;
-                            this.last_title_failure = None;
+                            this.ai_rename_in_flight.clear();
+                            this.ai_rename_in_flight_tokens.clear();
+                            this.ai_rename_reveals.clear();
+                            this.ai_rename_optimistic_titles.clear();
+                            this.ai_rename_optimistic_prev_titles.clear();
                             this.sidebar_batch_delete_confirm = None;
+                            this.last_sidebar_batch_delete_count = None;
                             this.client
                                 .with_workspace_mut(|ws| ws.invalidate_activation_intent());
                             this.clear_workspace_secrets(cx);
@@ -808,7 +831,19 @@ impl AppShell {
                                 false,
                                 cx,
                             );
+                            this.set_banner_focused(
+                                true,
+                                this.error_banner_timer.generation(),
+                                false,
+                                cx,
+                            );
                             this.set_banner_hovered(
+                                false,
+                                this.notice_banner_timer.generation(),
+                                false,
+                                cx,
+                            );
+                            this.set_banner_focused(
                                 false,
                                 this.notice_banner_timer.generation(),
                                 false,
@@ -853,6 +888,50 @@ impl AppShell {
                     let sessions_changed =
                         !std::sync::Arc::ptr_eq(&prev_snap.sessions, &this.snapshot.sessions);
                     if sessions_changed {
+                        this.ai_rename_optimistic_titles.retain(|sid, opt_title| {
+                            let keep = this
+                                .snapshot
+                                .sessions
+                                .iter()
+                                .find(|s| &s.id == sid)
+                                .is_some_and(|s| {
+                                    let current = s.title.trim();
+                                    let prev = this
+                                        .ai_rename_optimistic_prev_titles
+                                        .get(sid)
+                                        .map(String::as_str)
+                                        .unwrap_or("");
+                                    current != opt_title.trim()
+                                        && (current.is_empty() || current == prev)
+                                });
+                            if !keep {
+                                this.ai_rename_optimistic_prev_titles.remove(sid);
+                            }
+                            keep
+                        });
+                        if (prev_snap.connected || !prev_snap.sessions.is_empty())
+                            && this.snapshot.channel_mode != ChannelModeDto::WebActive
+                        {
+                            let now = cx.background_executor().now();
+                            for new_sess in this.snapshot.sessions.iter() {
+                                let Some(prev_sess) =
+                                    prev_snap.sessions.iter().find(|s| s.id == new_sess.id)
+                                else {
+                                    continue;
+                                };
+                                let old_title = prev_sess.title.trim();
+                                let new_title = new_sess.title.trim();
+                                if (old_title.is_empty() || old_title == "新对话")
+                                    && !new_title.is_empty()
+                                    && new_title != "新对话"
+                                    && !this.ai_rename_in_flight.contains_key(&new_sess.id)
+                                    && !this.ai_rename_reveals.contains_key(&new_sess.id)
+                                {
+                                    this.ai_rename_reveals
+                                        .insert(new_sess.id.clone(), (new_sess.title.clone(), now));
+                                }
+                            }
+                        }
                         let active_chat_sid = this.active_chat_session_id();
                         this.completed_unread
                             .reconcile(&this.snapshot.sessions, active_chat_sid.as_deref());

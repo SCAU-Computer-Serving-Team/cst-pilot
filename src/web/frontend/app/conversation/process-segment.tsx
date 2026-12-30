@@ -1,4 +1,4 @@
-import { Brain, ChevronDown } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { AnimatedCollapse } from "../cards/animated-collapse";
 import { ToolGroup } from "../cards/tool-card";
@@ -52,10 +52,9 @@ function Thinking({
 				if (value) setOpened(true);
 			}}
 			heading={
-				<>
-					<Brain size={16} aria-hidden="true" />
-					<RunningLight active={live}>{`已思考${part.redacted ? " · 内容不可用" : ""}`}</RunningLight>
-				</>
+				<RunningLight active={live}>
+					{part.redacted ? "思考内容已按模型策略省略。" : live ? "正在思考" : "已思考"}
+				</RunningLight>
 			}
 		>
 			{opened && !part.redacted && (
@@ -78,6 +77,7 @@ export function ProcessSegment({
 	live,
 	label,
 	waiting,
+	workingEnter = false,
 	results,
 	format,
 	forceOpen = false,
@@ -87,6 +87,7 @@ export function ProcessSegment({
 	live: boolean;
 	label: string;
 	waiting: boolean;
+	workingEnter?: boolean;
 	results: Map<string, Map<string, Message>>;
 	format?: TranscriptFormat;
 	forceOpen?: boolean;
@@ -127,8 +128,8 @@ export function ProcessSegment({
 				return <Markdown key={item.key} text={item.text} />;
 			})}
 			{waiting && (
-				<span className="t-shimmer" data-text="......">
-					......
+				<span className="t-shimmer" data-text="…">
+					…
 				</span>
 			)}
 		</div>
@@ -163,7 +164,11 @@ export function ProcessSegment({
 	// 交互模式保持同一 `.turn-process` 根容器与 `<RunningLight>` 实例，避免首次到达思考/工具时卸载重挂并重放 part-in 闪烁。
 	const bodyOpen = expandable ? open : waiting;
 	return (
-		<div className="turn-process" data-expanded={expandable && open ? "true" : undefined}>
+		<div
+			className="turn-process"
+			data-expanded={expandable && open ? "true" : undefined}
+			data-working-enter={workingEnter ? "true" : undefined}
+		>
 			<button
 				type="button"
 				className={`turn-process-head${expandable ? "" : " turn-process-head--static"}`}

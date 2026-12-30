@@ -636,7 +636,7 @@ impl ProvidersTabView {
                     .mr(px(-4.0))
                     .flex()
                     .items_center()
-                    .gap(space::XS)
+                    .gap(space::TIGHT)
                     .child(
                         div()
                             .id("providers-hdr-search-btn")
@@ -789,12 +789,12 @@ impl ProvidersTabView {
         let mut cell = div()
             .relative()
             .w(col_width)
-            .h(height::FIELD)
+            .h(layout::SETTINGS_TABLE_ROW)
             .flex()
             .items_center()
             .border_b_1()
             .border_color(if is_editing {
-                palette.accent_solid
+                palette.border_focus
             } else {
                 gpui_kit::transparent_black()
             });
@@ -1005,9 +1005,14 @@ impl ProvidersTabView {
                 });
                 let row = apply_scale(div(), scale::UI)
                     .id(proto_id.clone())
-                    .h(px(34.0))
+                    .h(height::CONTROL)
                     .px(px(10.0))
                     .rounded(radius::CONTROL)
+                    .bg(if is_selected {
+                        palette.bg_item_active
+                    } else {
+                        gpui_kit::transparent_black()
+                    })
                     .text_color(if is_selected {
                         palette.text_primary
                     } else {
@@ -1016,11 +1021,11 @@ impl ProvidersTabView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(SharedString::from(proto.label()))
                     .children(is_selected.then(|| {
                         Icon::new(IconName::Check)
-                            .size(px(13.0))
+                            .size(icon::SM)
                             .text_color(palette.accent_ink)
                     }));
                 items = items.child(if proto_open {
@@ -1064,7 +1069,7 @@ impl ProvidersTabView {
                 .rounded(radius::ROW)
                 .bg(palette.bg_glass)
                 .border_1()
-                .border_color(palette.border_subtle);
+                .border_color(palette.border_hairline);
             if proto_open {
                 pop_card = pop_card
                     .a11y_dialog("custom-protocol-popover", "选择接口协议")
@@ -1174,7 +1179,7 @@ impl ProvidersTabView {
                 proto_p,
                 -6.0,
                 window.scale_factor(),
-                palette.flat_popover_shadows(),
+                palette.craft_stack_shadows(),
             );
             let pop_el = if proto_open {
                 animated_pop.test_support().into_any_element()
@@ -1191,7 +1196,7 @@ impl ProvidersTabView {
             .w_full()
             .flex()
             .flex_col()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .child(
                 apply_scale(div(), scale::BODY_SEMIBOLD)
                     .text_color(palette.text_primary)
@@ -1206,25 +1211,25 @@ impl ProvidersTabView {
                     .child(
                         div()
                             .w_full()
-                            .h(height::FIELD)
+                            .h(layout::SETTINGS_ROW_SINGLE)
                             .border_b_1()
                             .border_color(if name_empty {
                                 palette.status_danger
                             } else if name_focused {
-                                palette.accent_solid
+                                palette.border_focus
                             } else {
                                 palette.border_subtle
                             })
                             .flex()
                             .items_center()
-                            .gap(space::LG)
+                            .gap(space::SECTION)
                             .on_prepaint(move |bounds, _, _| tr_name_row.set("ed-name-row", bounds))
                             .child(
                                 apply_scale(div(), scale::UI)
                                     .w(px(184.0))
                                     .flex_shrink_0()
                                     .text_color(if name_focused {
-                                        palette.accent_ink
+                                        palette.text_primary
                                     } else {
                                         palette.text_secondary
                                     })
@@ -1251,25 +1256,25 @@ impl ProvidersTabView {
                     .child(
                         div()
                             .w_full()
-                            .h(height::FIELD)
+                            .h(layout::SETTINGS_ROW_SINGLE)
                             .border_b_1()
                             .border_color(if pid_empty {
                                 palette.status_danger
                             } else if pid_focused {
-                                palette.accent_solid
+                                palette.border_focus
                             } else {
                                 palette.border_subtle
                             })
                             .flex()
                             .items_center()
-                            .gap(space::LG)
+                            .gap(space::SECTION)
                             .on_prepaint(move |bounds, _, _| tr_id_row.set("ed-id-row", bounds))
                             .child(
                                 apply_scale(div(), scale::UI)
                                     .w(px(184.0))
                                     .flex_shrink_0()
                                     .text_color(if pid_focused {
-                                        palette.accent_ink
+                                        palette.text_primary
                                     } else {
                                         palette.text_secondary
                                     })
@@ -1301,22 +1306,22 @@ impl ProvidersTabView {
                         div()
                             .relative()
                             .w_full()
-                            .h(height::FIELD)
+                            .h(layout::SETTINGS_ROW_SINGLE)
                             .border_b_1()
                             .border_color(if self.protocol_dropdown_open {
-                                palette.accent_solid
+                                palette.border_focus
                             } else {
                                 palette.border_subtle
                             })
                             .flex()
                             .items_center()
-                            .gap(space::LG)
+                            .gap(space::SECTION)
                             .child(
                                 apply_scale(div(), scale::UI)
                                     .w(px(184.0))
                                     .flex_shrink_0()
                                     .text_color(if self.protocol_dropdown_open {
-                                        palette.accent_ink
+                                        palette.text_primary
                                     } else {
                                         palette.text_secondary
                                     })
@@ -1339,7 +1344,7 @@ impl ProvidersTabView {
                                             .track_focus(&self.protocol_trigger_focus)
                                             .tab_index(0)
                                             .mx(px(-10.0))
-                                            .my(px(6.0))
+                                            .my(px(10.0))
                                             .h(height::CONTROL)
                                             .px(px(10.0))
                                             .rounded(radius::CONTROL)
@@ -1352,7 +1357,7 @@ impl ProvidersTabView {
                                             .flex()
                                             .items_center()
                                             .justify_between()
-                                            .gap(space::SM)
+                                            .gap(space::INLINE)
                                             .hover(move |s| {
                                                 if editor_kbd {
                                                     s
@@ -1448,25 +1453,25 @@ impl ProvidersTabView {
                     .child(
                         div()
                             .w_full()
-                            .h(height::FIELD)
+                            .h(layout::SETTINGS_ROW_SINGLE)
                             .border_b_1()
                             .border_color(if url_empty {
                                 palette.status_danger
                             } else if url_focused {
-                                palette.accent_solid
+                                palette.border_focus
                             } else {
                                 palette.border_subtle
                             })
                             .flex()
                             .items_center()
-                            .gap(space::LG)
+                            .gap(space::SECTION)
                             .on_prepaint(move |bounds, _, _| tr_url_row.set("ed-url-row", bounds))
                             .child(
                                 apply_scale(div(), scale::UI)
                                     .w(px(184.0))
                                     .flex_shrink_0()
                                     .text_color(if url_focused {
-                                        palette.accent_ink
+                                        palette.text_primary
                                     } else {
                                         palette.text_secondary
                                     })
@@ -1503,23 +1508,23 @@ impl ProvidersTabView {
                         let tr_edit_key = self.editor_tracker.clone();
                         div()
                             .w_full()
-                            .h(height::FIELD)
+                            .h(layout::SETTINGS_ROW_SINGLE)
                             .border_b_1()
                             .border_color(if key_focused {
-                                palette.accent_solid
+                                palette.border_focus
                             } else {
                                 palette.border_subtle
                             })
                             .flex()
                             .items_center()
-                            .gap(space::LG)
+                            .gap(space::SECTION)
                             .on_prepaint(move |bounds, _, _| tr_key_row.set("ed-key-row", bounds))
                             .child(
                                 apply_scale(div(), scale::UI)
                                     .w(px(184.0))
                                     .flex_shrink_0()
                                     .text_color(if key_focused {
-                                        palette.accent_ink
+                                        palette.text_primary
                                     } else {
                                         palette.text_secondary
                                     })
@@ -1583,7 +1588,7 @@ impl ProvidersTabView {
                                         px(-8.0)
                                     })
                                     .h(height::COMPACT)
-                                    .px(space::SM)
+                                    .px(space::INLINE)
                                     .rounded(radius::CONTROL)
                                     .text_color(palette.text_secondary)
                                     .flex()
@@ -1626,7 +1631,7 @@ impl ProvidersTabView {
                                     .a11y_button("providers-custom-edit-key-btn", label)
                                     .mr(px(-8.0))
                                     .h(height::COMPACT)
-                                    .px(space::SM)
+                                    .px(space::INLINE)
                                     .rounded(radius::CONTROL)
                                     .text_color(if self.editing_key {
                                         palette.text_secondary
@@ -1678,7 +1683,7 @@ impl ProvidersTabView {
                     .border_color(palette.border_strong)
                     .flex()
                     .items_center()
-                    .gap(space::LG)
+                    .gap(space::SECTION)
                     .child(
                         apply_scale(div(), scale::CAPTION)
                             .w(px(184.0))
@@ -1753,12 +1758,12 @@ impl ProvidersTabView {
             hairline_table = hairline_table.child(
                 div()
                     .w_full()
-                    .h(height::FIELD)
+                    .h(layout::SETTINGS_TABLE_ROW)
                     .border_b_1()
                     .border_color(palette.border_subtle)
                     .flex()
                     .items_center()
-                    .gap(space::LG)
+                    .gap(space::SECTION)
                     .child(
                         div()
                             .w(px(184.0))
@@ -1766,7 +1771,7 @@ impl ProvidersTabView {
                             .flex_shrink_0()
                             .border_b_1()
                             .border_color(if id_focused {
-                                palette.accent_solid
+                                palette.border_focus
                             } else {
                                 gpui_kit::transparent_black()
                             })
@@ -1799,7 +1804,7 @@ impl ProvidersTabView {
                             .h_full()
                             .border_b_1()
                             .border_color(if name_focused {
-                                palette.accent_solid
+                                palette.border_focus
                             } else {
                                 gpui_kit::transparent_black()
                             })
@@ -1940,7 +1945,7 @@ impl ProvidersTabView {
                                     })
                                     .child(
                                         Icon::new(IconName::Trash)
-                                            .size(px(16.0))
+                                            .size(icon::MD)
                                             .text_color(palette.text_muted),
                                     )
                             })),
@@ -1967,7 +1972,7 @@ impl ProvidersTabView {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(self.render_model_list_header("模型", palette, cx))
                     .children(self.search_visible.then(|| {
                         let search_focused = self
@@ -1983,13 +1988,13 @@ impl ProvidersTabView {
                             .h(px(40.0))
                             .border_b_1()
                             .border_color(if search_focused {
-                                palette.accent_solid
+                                palette.border_focus
                             } else {
                                 palette.border_subtle
                             })
                             .flex()
                             .items_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .on_prepaint(move |bounds, _, _| {
                                 tr_ed_search.set("ed-search-row", bounds)
                             })
@@ -2019,7 +2024,7 @@ impl ProvidersTabView {
                 div()
                     .flex()
                     .justify_end()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         apply_scale(div(), scale::UI_MEDIUM)
                             .id("providers-inline-cancel-btn")
@@ -2027,7 +2032,7 @@ impl ProvidersTabView {
                             .a11y_button("providers-inline-cancel-btn", "取消")
                             .track_focus(&self.editor_cancel_focus)
                             .h(height::CONTROL)
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .border_1()
                             .border_color(palette.border_strong)
@@ -2078,7 +2083,7 @@ impl ProvidersTabView {
                             )
                             .track_focus(&self.editor_save_focus)
                             .h(height::CONTROL)
-                            .px(space::LG)
+                            .px(space::SECTION)
                             .rounded(radius::CONTROL)
                             .bg(palette.accent_solid)
                             .text_color(palette.text_on_accent)

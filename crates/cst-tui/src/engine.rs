@@ -23,9 +23,8 @@ use crate::branding::{
     BRANDING_FREEZE_AT_SECS, BrandingArtRow, BrandingHeaderInput, truncate_to_width_ellipsis,
 };
 use crate::commands::{
-    ALL_THINKING_LEVELS, FontCommandArg, ParsedSlashCommand, TuiPopup,
-    build_context_command_output_for_width, build_help_text, filter_slash_commands,
-    parse_slash_command,
+    ALL_THINKING_LEVELS, ContextReadout, FontCommandArg, ParsedSlashCommand, TuiPopup,
+    build_context_readout, build_help_text, filter_slash_commands, parse_slash_command,
 };
 use crate::conversation::{
     ConvLine, ConversationBuildInput, PendingBitlockerInfo, PendingUserEcho, ScrollAnchor,
@@ -33,14 +32,17 @@ use crate::conversation::{
 };
 use cst_client::bitlocker::{BitLockerRequestKind, pending_bitlocker_requests};
 
-use crate::editor::{MAX_BITLOCKER_PASSWORD_BYTES, TuiEditor, TuiSecretBuffer};
+use crate::editor::{
+    EditorInlinePrefixSpan, EditorPrefixKind, MAX_BITLOCKER_PASSWORD_BYTES, TuiEditor,
+    TuiSecretBuffer, WrappedEditorLine,
+};
 use crate::layout_cache::BlockLayoutCache;
 use crate::markdown::wrap_plain_text;
 use crate::selection::{
     CellSelection, HitAction, HitRegion, QueueOperation, strip_tui_chrome_glyphs_verbatim,
     strip_tui_chrome_prefixes,
 };
-use crate::status_bar::{StatusBarData, render_status_bar};
+use crate::status_bar::{StatusBarData, StatusCapacityMeta, render_status_bar_with_meta};
 use crate::theme::{ResolvedTuiTheme, Rgb, TuiPalette};
 use crate::tree::{TreeKeyOutcome, TreeModalState, TuiTreeFilter, TuiTreePanel};
 
@@ -98,27 +100,77 @@ pub enum TuiKey {
     FontReset,
 }
 
-/// Per-row outer box border metadata for scrolling conversation cards (e.g. `runbook`).
+/// Per-row outer box border metadata for scrolling conversation cards (e.g. `runbook`, `/context`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CardBorderRow {
     pub left_col: u16,
     pub right_col: u16,
     pub color: Rgb,
+    /// Optional interior fill overriding default `$bg-special` (e.g. `$bg-shell` for `FJvL8`).
+    pub fill: Option<Rgb>,
+    /// Corner radius in logical px (`0` for sharp cards, `8` for `FJvL8` `/context` card).
+    pub corner_radius_px: u8,
     pub top: bool,
     pub bottom: bool,
+}
+
+/// One proportional color slice inside the `/context` 8-segment capacity bar (`FJvL8 > nKRmy`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ContextBarPaintSeg {
+    pub color: Rgb,
+    pub weight: u64,
+}
+
+/// Native GPU geometry hint for painting the `10px`-tall 8-segment `/context` bar with `1px` gaps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContextBarMeta {
+    pub start_col: u16,
+    pub end_col: u16,
+    pub count: u8,
+    pub segments: [ContextBarPaintSeg; 8],
 }
 
 /// Per-row visual metadata emitted alongside the Ratatui cell grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RowRenderMeta {
     pub heading_level: Option<u8>,
+    pub table_header: bool,
     pub compact_text: bool,
+    pub caption_text: bool,
+    pub compact_text_from_col: Option<u16>,
     pub compact_spacer: bool,
     pub quote_rail_col: Option<u16>,
     pub guide_rail_col: Option<u16>,
     pub bottom_rule: Option<(u16, u16, Rgb)>,
+    /// Optional upward pixel lift for `bottom_rule` (e.g. `10px` top padding above `r5xMNz`
+    /// footer rows when `/tree` is active, `T-33`).
+    pub bottom_rule_inset_px: u8,
+    pub active_tab_underline: Option<(u16, u16, Rgb)>,
+    pub tree_dot: Option<(u16, Rgb)>,
     pub card_border: Option<CardBorderRow>,
+    pub context_bar: Option<ContextBarMeta>,
     pub branding_art: Option<BrandingArtRow>,
+    pub status_capacity: Option<StatusCapacityMeta>,
+}
+
+/// Unified Level 2 BitLocker modal state rendered over the TUI frosted scrim (`IoYJe > oJKiY`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TuiBitlockerModal {
+    Password {
+        request_id: String,
+        drive: String,
+        recovery_key_id: Option<String>,
+        masked_display: String,
+        error_message: Option<String>,
+    },
+    Confirm {
+        request_id: String,
+        kind: BitLockerRequestKind,
+        volumes: Vec<String>,
+        prompt: String,
+        /// `0` = primary confirm action, `1` = cancel action.
+        selected: usize,
+    },
 }
 
 /// Physical 1px border rectangle around logical grid regions (e.g. composer/queue dock).
@@ -445,6 +497,14 @@ struct PendingSentEcho {
     started_at: Instant,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BitlockerConfirmModalState {
+    session_id: String,
+    tool_call_id: String,
+    request_id: String,
+    selected: usize,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PopupInputKind {
     Rename,
@@ -472,6 +532,8 @@ pub struct TuiEngine {
     bitlocker_requests: Vec<PendingBitlockerInfo>,
     secret_target: Option<SecretTarget>,
     password_submissions: BTreeSet<SecretTarget>,
+    bitlocker_confirm_modal: Option<BitlockerConfirmModalState>,
+    dismissed_bitlocker_modals: BTreeSet<String>,
     rendered_session_id: Option<String>,
     pending_sent_echo: Option<PendingSentEcho>,
     pub scroll_mode: TuiScrollMode,
@@ -491,12 +553,14 @@ pub struct TuiEngine {
     last_editor_rect: Rect,
     last_editor_inner: Rect,
     last_completion_rect: Rect,
+    last_footer_rect: Rect,
     last_popup_rect: Option<Rect>,
     last_popup_input: Option<(Rect, usize)>,
     last_rendered_grid: (u16, u16),
     last_rendered_font_size: u16,
     last_editor_scroll: usize,
     last_editor_wrap_width: usize,
+    last_editor_inline_prefix: String,
     last_branch_tip: Option<String>,
     pub selection: Option<CellSelection>,
     conv_selection: Option<ConvLineSelection>,
@@ -507,6 +571,7 @@ pub struct TuiEngine {
     copied_feedback: Option<(String, Instant)>,
     fold_rev: u64,
     local_notices: Vec<String>,
+    context_notice_readouts: BTreeMap<usize, ContextReadout>,
     local_rev: u64,
     branding_started_at: Instant,
     branding_scroll_frozen: bool,
@@ -556,6 +621,8 @@ impl TuiEngine {
             bitlocker_requests: Vec::new(),
             secret_target: None,
             password_submissions: BTreeSet::new(),
+            bitlocker_confirm_modal: None,
+            dismissed_bitlocker_modals: BTreeSet::new(),
             rendered_session_id: None,
             pending_sent_echo: None,
             scroll_mode: TuiScrollMode::FollowBottom,
@@ -575,12 +642,14 @@ impl TuiEngine {
             last_editor_rect: Rect::default(),
             last_editor_inner: Rect::default(),
             last_completion_rect: Rect::default(),
+            last_footer_rect: Rect::default(),
             last_popup_rect: None,
             last_popup_input: None,
             last_rendered_grid: (0, 0),
             last_rendered_font_size: 0,
             last_editor_scroll: 0,
             last_editor_wrap_width: 80,
+            last_editor_inline_prefix: String::new(),
             last_branch_tip: None,
             selection: None,
             conv_selection: None,
@@ -591,6 +660,7 @@ impl TuiEngine {
             copied_feedback: None,
             fold_rev: 0,
             local_notices: Vec::new(),
+            context_notice_readouts: BTreeMap::new(),
             local_rev: 0,
             branding_started_at: Instant::now(),
             branding_scroll_frozen: false,
@@ -632,6 +702,100 @@ impl TuiEngine {
         ))
     }
 
+    pub fn active_bitlocker_modal(&self) -> Option<TuiBitlockerModal> {
+        if let Some((info, buf)) = self.active_bitlocker_password_prompt() {
+            let drive = if info.drive.is_empty() {
+                "目标卷".to_owned()
+            } else {
+                info.drive.clone()
+            };
+            return Some(TuiBitlockerModal::Password {
+                request_id: info.request_id.clone(),
+                drive,
+                recovery_key_id: info.recovery_key_id.clone(),
+                masked_display: buf.masked_display(),
+                error_message: buf.error_message.clone(),
+            });
+        }
+        let modal = self.bitlocker_confirm_modal.as_ref()?;
+        let req = self.bitlocker_requests.iter().find(|r| {
+            r.request_id == modal.request_id
+                && r.tool_call_id == modal.tool_call_id
+                && r.kind != BitLockerRequestKind::Password
+                && !r.is_expired()
+        })?;
+        Some(TuiBitlockerModal::Confirm {
+            request_id: req.request_id.clone(),
+            kind: req.kind,
+            volumes: req.volumes.clone(),
+            prompt: req.prompt.clone(),
+            selected: modal.selected.min(1),
+        })
+    }
+
+    pub fn is_bitlocker_confirm_modal_active(&self) -> bool {
+        self.bitlocker_confirm_modal.is_some()
+    }
+
+    pub fn is_bitlocker_modal_active(&self) -> bool {
+        self.is_secret_input_active() || self.bitlocker_confirm_modal.is_some()
+    }
+
+    pub fn select_bitlocker_confirm_option(&mut self, index: usize) -> bool {
+        let clamped = index.min(1);
+        if let Some(ref mut modal) = self.bitlocker_confirm_modal
+            && modal.selected != clamped
+        {
+            modal.selected = clamped;
+            self.bump_local_rev();
+            return true;
+        }
+        false
+    }
+
+    pub fn confirm_bitlocker_modal(&mut self) -> Vec<TuiAction> {
+        let Some(modal) = self.bitlocker_confirm_modal.take() else {
+            return Vec::new();
+        };
+        self.dismissed_bitlocker_modals
+            .insert(modal.request_id.clone());
+        self.bump_local_rev();
+        vec![TuiAction::ConfirmBitlockerDecrypt {
+            request_id: modal.request_id,
+        }]
+    }
+
+    pub fn cancel_bitlocker_modal(&mut self) -> Vec<TuiAction> {
+        if let Some(target) = self.secret_target.clone() {
+            self.zeroize_secret_input();
+            return vec![TuiAction::CancelBitlocker {
+                request_id: target.request_id,
+            }];
+        }
+        if let Some(modal) = self.bitlocker_confirm_modal.take() {
+            self.dismissed_bitlocker_modals
+                .insert(modal.request_id.clone());
+            self.bump_local_rev();
+            return vec![TuiAction::CancelBitlocker {
+                request_id: modal.request_id,
+            }];
+        }
+        Vec::new()
+    }
+
+    pub fn dismiss_bitlocker_modal(&mut self) -> bool {
+        if self.is_secret_input_active() {
+            self.zeroize_secret_input();
+            return true;
+        }
+        if let Some(modal) = self.bitlocker_confirm_modal.take() {
+            self.dismissed_bitlocker_modals.insert(modal.request_id);
+            self.bump_local_rev();
+            return true;
+        }
+        false
+    }
+
     pub fn row_meta(&self, y: u16) -> RowRenderMeta {
         self.row_meta.get(y as usize).copied().unwrap_or_default()
     }
@@ -670,6 +834,10 @@ impl TuiEngine {
 
     pub fn completion_rect(&self) -> Rect {
         self.last_completion_rect
+    }
+
+    pub fn footer_rect(&self) -> Rect {
+        self.last_footer_rect
     }
 
     pub fn conv_visible_rows(&self) -> &[ConvVisibleRow] {
@@ -835,9 +1003,11 @@ impl TuiEngine {
         if rect.is_empty() {
             return None;
         }
-        let (col, row) = self
-            .editor
-            .visual_location_for_utf16(self.last_editor_wrap_width, offset);
+        let (col, row) = self.editor.visual_location_for_utf16_with_prefix(
+            self.last_editor_wrap_width,
+            &self.last_editor_inline_prefix,
+            offset,
+        );
         Some(Position::new(
             rect.x + col.min(usize::from(rect.width.saturating_sub(1))) as u16,
             rect.y
@@ -862,8 +1032,9 @@ impl TuiEngine {
         if !rect_contains(rect, col, row) {
             return None;
         }
-        self.editor.utf16_at_visual_location(
+        self.editor.utf16_at_visual_location_with_prefix(
             self.last_editor_wrap_width,
+            &self.last_editor_inline_prefix,
             usize::from(col - rect.x),
             self.last_editor_scroll + usize::from(row - rect.y),
         )
@@ -924,6 +1095,7 @@ impl TuiEngine {
         self.popup_input.clear();
         self.popup_input_kind = None;
         self.zeroize_secret_input();
+        self.bitlocker_confirm_modal = None;
         self.popup = None;
         self.tree_panel = None;
         self.last_tree_rect = None;
@@ -945,6 +1117,8 @@ impl TuiEngine {
         self.popup_input.clear();
         self.popup_input_kind = None;
         self.zeroize_secret_input();
+        self.bitlocker_confirm_modal = None;
+        self.dismissed_bitlocker_modals.clear();
         self.pending_bitlocker = None;
         self.bitlocker_requests.clear();
         self.rendered_session_id = None;
@@ -969,6 +1143,7 @@ impl TuiEngine {
         self.selected_queue_id = None;
         self.cached_conv_key = None;
         self.local_notices.clear();
+        self.context_notice_readouts.clear();
         self.local_rev = self.local_rev.wrapping_add(1);
         self.scroll_mode = TuiScrollMode::FollowBottom;
         self.scroll_sub_row = 0.0;
@@ -1260,7 +1435,7 @@ impl TuiEngine {
     }
 
     pub fn accepts_ime(&self) -> bool {
-        if self.is_secret_input_active() {
+        if self.is_bitlocker_modal_active() {
             return false;
         }
         if let Some(ref panel) = self.tree_panel {
@@ -1396,13 +1571,16 @@ impl TuiEngine {
                 self.pending_bitlocker
                     .as_ref()
                     .is_some_and(|r| !r.is_expired())
-                    || self.is_secret_input_active()
+                    || self.is_bitlocker_modal_active()
             }
         }
     }
 
     pub fn wants_shift_tab(&self) -> bool {
-        if self.is_secret_input_active() {
+        if self.is_bitlocker_confirm_modal_active() {
+            return true;
+        }
+        if self.is_bitlocker_modal_active() {
             return false;
         }
         if self.tree_panel.is_some() {
@@ -1437,6 +1615,7 @@ impl TuiEngine {
         self.branding_started_at = Instant::now();
         self.branding_scroll_frozen = false;
         self.local_notices.clear();
+        self.context_notice_readouts.clear();
         self.local_rev = self.local_rev.wrapping_add(1);
         self.scroll_mode = TuiScrollMode::FollowBottom;
         self.scroll_sub_row = 0.0;
@@ -1625,7 +1804,7 @@ impl TuiEngine {
     }
 
     pub fn mouse_down_conv(&mut self, col: u16, line_idx: usize) -> Vec<TuiAction> {
-        if self.is_secret_input_active() {
+        if self.is_bitlocker_modal_active() {
             return Vec::new();
         }
         self.pressed_popup_item = None;
@@ -1655,7 +1834,7 @@ impl TuiEngine {
     }
 
     pub fn mouse_move_conv(&mut self, col: u16, line_idx: usize) {
-        if self.is_secret_input_active() {
+        if self.is_bitlocker_modal_active() {
             return;
         }
         if let Some((start_col, start_line, _)) = &self.pending_conv_fold_click
@@ -1672,7 +1851,7 @@ impl TuiEngine {
     }
 
     pub fn release_mouse_conv(&mut self, target: Option<(u16, usize)>) -> Vec<TuiAction> {
-        if self.is_secret_input_active() {
+        if self.is_bitlocker_modal_active() {
             return Vec::new();
         }
         if let Some((start_col, start_line, action)) = self.pending_conv_fold_click.take()
@@ -1753,7 +1932,7 @@ impl TuiEngine {
     }
 
     pub fn mouse_down(&mut self, col: u16, row: u16) -> Vec<TuiAction> {
-        if self.is_secret_input_active() {
+        if self.is_bitlocker_modal_active() {
             return Vec::new();
         }
         self.pressed_popup_item = None;
@@ -1804,8 +1983,9 @@ impl TuiEngine {
             self.selection = None;
             self.bump_local_rev();
             if rect_contains(self.last_editor_inner, col, row)
-                && self.editor.click_visual_caret(
+                && self.editor.click_visual_caret_with_prefix(
                     self.last_editor_wrap_width,
+                    &self.last_editor_inline_prefix,
                     self.last_editor_scroll + usize::from(row - self.last_editor_inner.y),
                     usize::from(col - self.last_editor_inner.x),
                 )
@@ -1820,7 +2000,7 @@ impl TuiEngine {
     }
 
     pub fn mouse_move(&mut self, col: u16, row: u16) {
-        if self.is_secret_input_active() {
+        if self.is_bitlocker_modal_active() {
             return;
         }
         if let Some((start_pos, _)) = &self.pending_fold_click
@@ -1913,7 +2093,7 @@ impl TuiEngine {
     }
 
     pub fn release_mouse(&mut self, cell: Option<(u16, u16)>) -> Vec<TuiAction> {
-        if self.is_secret_input_active() {
+        if self.is_bitlocker_modal_active() {
             return Vec::new();
         }
         if let Some((start_pos, action)) = self.pending_fold_click.take()
@@ -2121,24 +2301,41 @@ impl TuiEngine {
     }
 
     fn focus_secret_request(&mut self, request_id: &str) {
-        let Some(sid) = self.rendered_session_id.as_deref() else {
+        let Some(sid) = self.rendered_session_id.clone() else {
             return;
         };
-        let Some(request) = self.bitlocker_requests.iter().find(|r| {
-            r.request_id == request_id
-                && r.kind == BitLockerRequestKind::Password
-                && !r.is_expired()
-        }) else {
+        let Some(request) = self
+            .bitlocker_requests
+            .iter()
+            .find(|r| r.request_id == request_id && !r.is_expired())
+            .cloned()
+        else {
             return;
         };
+        if request.kind != BitLockerRequestKind::Password {
+            self.zeroize_secret_input();
+            self.dismissed_bitlocker_modals.remove(&request.request_id);
+            self.bitlocker_confirm_modal = Some(BitlockerConfirmModalState {
+                session_id: sid.clone(),
+                tool_call_id: request.tool_call_id,
+                request_id: request.request_id,
+                selected: 0,
+            });
+            self.selection = None;
+            self.conv_selection = None;
+            self.pending_fold_click = None;
+            self.bump_local_rev();
+            return;
+        }
         let target = SecretTarget {
-            session_id: sid.to_owned(),
-            tool_call_id: request.tool_call_id.clone(),
-            request_id: request.request_id.clone(),
+            session_id: sid,
+            tool_call_id: request.tool_call_id,
+            request_id: request.request_id,
         };
         if self.password_submissions.contains(&target) {
             return;
         }
+        self.bitlocker_confirm_modal = None;
         if self.secret_target.as_ref() != Some(&target) {
             self.zeroize_secret_input();
             self.secret_buffer = Some(TuiSecretBuffer::new(request_id));
@@ -2178,6 +2375,9 @@ impl TuiEngine {
                 sb.try_paste_str(text);
                 self.cached_conv_key = None;
             }
+            return Vec::new();
+        }
+        if self.is_bitlocker_confirm_modal_active() {
             return Vec::new();
         }
         self.sync_ime_target();
@@ -2240,7 +2440,7 @@ impl TuiEngine {
             }
             TuiKey::CtrlC | TuiKey::CtrlShiftC => {
                 let allow_abort = matches!(key, TuiKey::CtrlC);
-                if self.is_secret_input_active() {
+                if self.is_bitlocker_modal_active() {
                     return Vec::new();
                 }
                 if let Some(csel) = self.conv_selection.take() {
@@ -2290,7 +2490,7 @@ impl TuiEngine {
                 return Vec::new();
             }
             TuiKey::CtrlX => {
-                if self.is_secret_input_active() {
+                if self.is_bitlocker_modal_active() {
                     return Vec::new();
                 }
                 if self.tree_panel.is_some() {
@@ -2352,6 +2552,9 @@ impl TuiEngine {
             }
             if self.secret_focused {
                 self.zeroize_secret_input();
+                return Vec::new();
+            }
+            if self.dismiss_bitlocker_modal() {
                 return Vec::new();
             }
             if self.selected_queue_id.take().is_some() {
@@ -2418,6 +2621,51 @@ impl TuiEngine {
                     if let Some(ref mut sb) = self.secret_buffer {
                         sb.push_ascii_byte(ch as u8);
                     }
+                }
+                _ => {}
+            }
+            return Vec::new();
+        }
+
+        // BitLocker non-password confirmation/parameter modal mode (`T-14`)
+        if self.is_bitlocker_confirm_modal_active() {
+            let live_still = self.bitlocker_confirm_modal.as_ref().is_some_and(|modal| {
+                active_sid == Some(modal.session_id.as_str())
+                    && self.bitlocker_requests.iter().any(|r| {
+                        r.request_id == modal.request_id
+                            && r.tool_call_id == modal.tool_call_id
+                            && r.kind != BitLockerRequestKind::Password
+                            && !r.is_expired()
+                    })
+            });
+            if !live_still {
+                self.bitlocker_confirm_modal = None;
+                return Vec::new();
+            }
+            match key {
+                TuiKey::Left | TuiKey::Up => {
+                    self.select_bitlocker_confirm_option(0);
+                }
+                TuiKey::Right | TuiKey::Down => {
+                    self.select_bitlocker_confirm_option(1);
+                }
+                TuiKey::Tab | TuiKey::ShiftTab => {
+                    let next = self
+                        .bitlocker_confirm_modal
+                        .as_ref()
+                        .map_or(0, |m| if m.selected == 0 { 1 } else { 0 });
+                    self.select_bitlocker_confirm_option(next);
+                }
+                TuiKey::Enter => {
+                    let selected = self
+                        .bitlocker_confirm_modal
+                        .as_ref()
+                        .map_or(0, |m| m.selected);
+                    return if selected == 0 {
+                        self.confirm_bitlocker_modal()
+                    } else {
+                        self.cancel_bitlocker_modal()
+                    };
                 }
                 _ => {}
             }
@@ -2753,10 +3001,11 @@ impl TuiEngine {
             TuiKey::Home => self.editor.move_home(),
             TuiKey::End => self.editor.move_end(),
             TuiKey::Up => {
-                if !self
-                    .editor
-                    .move_visual_row(self.last_editor_wrap_width, false)
-                {
+                if !self.editor.move_visual_row_with_prefix(
+                    self.last_editor_wrap_width,
+                    &self.last_editor_inline_prefix,
+                    false,
+                ) {
                     if self.editor.is_empty() {
                         self.scroll_lines(-3);
                     } else {
@@ -2765,10 +3014,11 @@ impl TuiEngine {
                 }
             }
             TuiKey::Down => {
-                if !self
-                    .editor
-                    .move_visual_row(self.last_editor_wrap_width, true)
-                {
+                if !self.editor.move_visual_row_with_prefix(
+                    self.last_editor_wrap_width,
+                    &self.last_editor_inline_prefix,
+                    true,
+                ) {
                     if self.editor.is_empty() {
                         self.scroll_lines(3);
                     } else {
@@ -3394,9 +3644,18 @@ impl TuiEngine {
                 } else {
                     80
                 };
-                let notice =
-                    build_context_command_output_for_width(active_session.map(|v| &**v), cols);
+                let model_max_tokens = snapshot.models.as_ref().and_then(|m| {
+                    m.selected
+                        .as_ref()
+                        .or(m.default_model.as_ref())
+                        .and_then(|model| model.max_tokens)
+                });
+                let readout =
+                    build_context_readout(active_session.map(|v| &**v), model_max_tokens, cols);
+                let notice = readout.to_plain_text();
+                let notice_idx = self.local_notices.len();
                 self.local_notices.push(notice);
+                self.context_notice_readouts.insert(notice_idx, readout);
                 self.local_rev = self.local_rev.wrapping_add(1);
                 self.scroll_mode = TuiScrollMode::FollowBottom;
                 self.scroll_sub_row = 0.0;
@@ -3633,7 +3892,8 @@ impl TuiEngine {
                 vec![
                     TuiAction::DraftMutated,
                     TuiAction::ShowError(
-                        "`/shell` 不接受参数，请直接输入 `/shell` 打开内置Pwsh7 终端。".to_owned(),
+                        "`/shell` 不接受参数，请直接输入 `/shell` 打开内置 Pwsh 7 终端。"
+                            .to_owned(),
                     ),
                 ]
             }
@@ -3933,12 +4193,49 @@ impl TuiEngine {
                     spinner_frame,
                 },
                 Some(&mut self.block_layout_cache),
+                &self.context_notice_readouts,
             );
             self.cached_conv_lines = build_out.lines;
             self.conv_row_raster_cache.clear();
             self.rebuild_conv_line_offsets();
             self.pending_bitlocker = build_out.pending_bitlocker;
             self.cached_conv_key = Some(next_key);
+        }
+
+        // Synchronize unified Level 2 BitLocker confirm/parameter modal (`T-14`):
+        // prune dismissed IDs, drop stale modals, and auto-present fresh non-password prompts.
+        self.dismissed_bitlocker_modals.retain(|id| {
+            self.bitlocker_requests
+                .iter()
+                .any(|r| r.request_id == *id && !r.is_expired())
+        });
+        let confirm_still_live = self.bitlocker_confirm_modal.as_ref().is_some_and(|modal| {
+            ctx.active_session_id == Some(modal.session_id.as_str())
+                && self.bitlocker_requests.iter().any(|r| {
+                    r.request_id == modal.request_id
+                        && r.tool_call_id == modal.tool_call_id
+                        && r.kind != BitLockerRequestKind::Password
+                        && !r.is_expired()
+                })
+        });
+        if !confirm_still_live {
+            self.bitlocker_confirm_modal = None;
+        }
+        if !self.is_bitlocker_modal_active()
+            && self.tree_panel.is_none()
+            && self.popup.is_none()
+            && let Some(sid) = ctx.active_session_id
+            && let Some(ref req) = self.pending_bitlocker
+            && req.kind != BitLockerRequestKind::Password
+            && !req.is_expired()
+            && !self.dismissed_bitlocker_modals.contains(&req.request_id)
+        {
+            self.bitlocker_confirm_modal = Some(BitlockerConfirmModalState {
+                session_id: sid.to_owned(),
+                tool_call_id: req.tool_call_id.clone(),
+                request_id: req.request_id.clone(),
+                selected: 0,
+            });
         }
 
         // 2. Measure attached queue dock, editor & below-composer completion slot
@@ -3955,7 +4252,6 @@ impl TuiEngine {
             self.selected_queue_id = None;
         }
         let inner_editor_w = width_usize.saturating_sub(4).max(8);
-        let (wrapped_editor, (caret_col, caret_row)) = self.editor.layout_wrapped(inner_editor_w);
         let extra_image_paths: Vec<String> = ctx
             .draft
             .images
@@ -3975,12 +4271,39 @@ impl TuiEngine {
                     .has_compact_token()
                     .then(|| "/compact".to_owned())
             });
-        let badge_rows = u16::from(skill_badge.is_some());
-        let editor_content_h =
-            (wrapped_editor.len() + usize::from(!extra_image_paths.is_empty())).clamp(1, 6) as u16;
+        // Compose `[skill]` badge + attachment image paths inline ahead of body text (`a5CiT`).
+        let mut inline_prefix_spans: Vec<EditorInlinePrefixSpan> = Vec::new();
+        if let Some(ref sk) = skill_badge {
+            inline_prefix_spans.push(EditorInlinePrefixSpan {
+                text: format!("[{sk}]"),
+                kind: EditorPrefixKind::SkillBadge,
+            });
+            inline_prefix_spans.push(EditorInlinePrefixSpan {
+                text: " ".to_owned(),
+                kind: EditorPrefixKind::Space,
+            });
+        }
+        for path in &extra_image_paths {
+            inline_prefix_spans.push(EditorInlinePrefixSpan {
+                text: path.clone(),
+                kind: EditorPrefixKind::ImagePath,
+            });
+            inline_prefix_spans.push(EditorInlinePrefixSpan {
+                text: " ".to_owned(),
+                kind: EditorPrefixKind::Space,
+            });
+        }
+        let inline_prefix_text: String = inline_prefix_spans
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect();
+        let (wrapped_editor, (caret_col, caret_row)) = self
+            .editor
+            .layout_wrapped_with_prefix(inner_editor_w, &inline_prefix_spans);
+        let editor_content_h = wrapped_editor.len().clamp(1, 6) as u16;
         // Allocate `content + 1` grid rows so GPUI centers the inner lines vertically with exact
         // `0.5 * cell_h` (`12px` at 16px font -> `48px` total for 1 line, matching `.pen` `V18mZa`).
-        let editor_box_h = badge_rows + editor_content_h + 1;
+        let editor_box_h = editor_content_h + 1;
         let status_h = 2u16;
         let footer_gap_h = u16::from(h >= 12);
         let tree_active = self.tree_panel.is_some();
@@ -4028,7 +4351,7 @@ impl TuiEngine {
                 self.popup,
                 Some(TuiPopup::SlashCompletion { .. } | TuiPopup::FileCompletion { .. })
             );
-        // Keep completion directly adjacent to composer border (GPUI adds a crisp 6px pixel gap)
+        // Keep completion directly adjacent to composer border (GPUI adds a crisp 16px pixel gap)
         let comp_top_gap_h = 0u16;
         let comp_h = if is_below_comp {
             let item_count = match self.popup.as_ref() {
@@ -4052,7 +4375,8 @@ impl TuiEngine {
             &thinking_level,
             spinner_frame,
         );
-        let footer_lines = render_status_bar(width_usize, &status_data, palette);
+        let (footer_lines, status_capacity_meta) =
+            render_status_bar_with_meta(width_usize, &status_data, palette);
 
         let mut new_hits: Vec<HitRegion> = Vec::new();
         let mut new_row_meta: Vec<RowRenderMeta> = vec![RowRenderMeta::default(); h as usize];
@@ -4065,6 +4389,7 @@ impl TuiEngine {
         let mut editor_rect_out = Rect::default();
         let mut editor_inner_out = Rect::default();
         let mut comp_rect_out = Rect::default();
+        let mut footer_rect_out = Rect::default();
         let mut popup_rect_out: Option<Rect> = None;
         let mut popup_input_out = None;
         let mut tree_rect_out: Option<Rect> = None;
@@ -4082,7 +4407,7 @@ impl TuiEngine {
             .then(|| self.popup_input.virtual_text());
         let popup_caret_col = self.popup_input.caret_display_width();
         let selection_ref = self.selection;
-        let secret_active = self.is_secret_input_active();
+        let bitlocker_modal_active = self.is_bitlocker_modal_active();
         let focused = ctx.focused;
         let cursor_blink = ctx.cursor_blink_on;
         let selected_queue_ref = self.selected_queue_id.as_deref();
@@ -4125,6 +4450,7 @@ impl TuiEngine {
             conv_rect_out = conv_rect;
             editor_rect_out = editor_rect;
             comp_rect_out = comp_rect;
+            footer_rect_out = footer_rect;
             conv_view_rows = conv_rect.height.max(1) as usize;
 
             // Resolve scroll top: keep visual-unit anchor unclamped by logical line count so
@@ -4179,11 +4505,14 @@ impl TuiEngine {
                     let screen_y = conv_rect.y + (rel_y as u16);
                     if let Some(meta) = new_row_meta.get_mut(screen_y as usize) {
                         meta.heading_level = cl.heading_level;
+                        meta.table_header = cl.table_header;
+                        meta.compact_text = cl.compact_text;
                         meta.compact_spacer = cl.compact_spacer;
                         meta.quote_rail_col = cl.quote_rail_col;
                         meta.guide_rail_col = cl.guide_rail_col;
                         meta.bottom_rule = cl.bottom_rule;
                         meta.card_border = cl.card_border;
+                        meta.context_bar = cl.context_bar;
                         meta.branding_art = cl.branding_art;
                     }
                     for h in &cl.hits {
@@ -4259,7 +4588,7 @@ impl TuiEngine {
                         input_row.y,
                     );
                     cursor_visible = focused && cursor_blink;
-                    cursor_thin_bar = false;
+                    cursor_thin_bar = true;
                     if cursor_visible {
                         frame.set_cursor_position(cursor_pos);
                     }
@@ -4282,13 +4611,13 @@ impl TuiEngine {
                         });
                         let (right_hdr, right_color) = if selected_editable {
                             (
-                                "Alt+Q 取回 · Alt+↑↓ 排序 · Ctrl+Enter 发送  ",
+                                "Alt+Q 覆盖编辑 · Alt+↑↓ 排序 · Ctrl+Enter 发送  ",
                                 palette.accent_ink,
                             )
                         } else if has_steering {
                             ("打断中 · 待工具完成后切入  ", palette.accent_ink)
                         } else {
-                            ("消息队列 · Ctrl+↑ 选中  ", palette.text_muted)
+                            ("Ctrl+↑ 选中排队项  ", palette.text_muted)
                         };
                         let right_cut = truncate_to_width_ellipsis(
                             right_hdr,
@@ -4364,12 +4693,12 @@ impl TuiEngine {
                             let tag = if is_failed {
                                 "[投递失败]"
                             } else {
-                                "↪ [打断中]"
+                                "[steering]"
                             };
                             let tag_fg = if is_failed {
                                 palette.status_danger
                             } else {
-                                palette.accent_ink
+                                palette.steering_tag_fg
                             };
                             used_w += tag.width() + 2;
                             spans.push(Span::styled(
@@ -4388,7 +4717,7 @@ impl TuiEngine {
                             } else {
                                 palette.text_muted
                             };
-                            let tag = "[queue]";
+                            let tag = "[排队中]";
                             let tag_fg = if is_sel {
                                 palette.user_msg_fg
                             } else {
@@ -4442,7 +4771,8 @@ impl TuiEngine {
                 }
 
                 // Main composer surface (mutually elevated 1 tone when composer selected)
-                let composer_selected = selected_queue_ref.is_none() && focused && !secret_active;
+                let composer_selected =
+                    selected_queue_ref.is_none() && focused && !bitlocker_modal_active;
                 let editor_bg = if composer_selected {
                     palette.bg_surface
                 } else {
@@ -4452,29 +4782,12 @@ impl TuiEngine {
                     Block::default().style(Style::default().bg(editor_bg.to_ratatui())),
                     editor_rect,
                 );
-                if let Some(ref sk) = skill_badge
-                    && editor_rect.width > 4
-                {
-                    let badge_line = Line::from(vec![
-                        Span::styled("  ", Style::default().bg(editor_bg.to_ratatui())),
-                        Span::styled(
-                            format!("[{sk}]"),
-                            Style::default()
-                                .fg(palette.accent_ink.to_ratatui())
-                                .bg(editor_bg.to_ratatui()),
-                        ),
-                    ]);
-                    frame.render_widget(
-                        Paragraph::new(vec![badge_line]),
-                        Rect::new(editor_rect.x, editor_rect.y, editor_rect.width, 1),
-                    );
-                }
 
                 let inner_ed = Rect::new(
                     editor_rect.x.saturating_add(2),
-                    editor_rect.y.saturating_add(badge_rows),
+                    editor_rect.y,
                     editor_rect.width.saturating_sub(4),
-                    editor_content_h.min(editor_rect.height.saturating_sub(badge_rows)),
+                    editor_content_h.min(editor_rect.height),
                 );
                 let ed_scroll =
                     caret_row.saturating_sub(inner_ed.height.saturating_sub(1) as usize);
@@ -4505,31 +4818,19 @@ impl TuiEngine {
                         .take(inner_ed.height as usize)
                         .enumerate()
                     {
-                        if let Some((ps, pe)) = wl.preedit_cols {
-                            ed_lines.push(style_preedit_line(&wl.text, ps, pe, palette, editor_bg));
-                        } else {
-                            ed_lines.push(style_composer_line(
-                                &wl.text,
-                                ed_scroll + line_idx == 0,
-                                palette,
-                                editor_line_bg,
-                            ));
-                        }
-                    }
-                    if !extra_image_paths.is_empty() && ed_lines.len() < inner_ed.height as usize {
-                        let joined = extra_image_paths.join(" ");
-                        ed_lines.push(Line::from(Span::styled(
-                            truncate_to_width_ellipsis(&joined, inner_ed.width as usize),
-                            Style::default()
-                                .fg(palette.text_secondary.to_ratatui())
-                                .bg(editor_bg.to_ratatui()),
-                        )));
+                        ed_lines.push(style_wrapped_editor_line(
+                            wl,
+                            ed_scroll + line_idx == 0,
+                            palette,
+                            editor_bg,
+                            editor_line_bg,
+                        ));
                     }
                 }
                 frame.render_widget(Paragraph::new(ed_lines), inner_ed);
 
                 // Unified 1px physical outer border around queue + composer dock (`0px` corners)
-                let dock_border = if focused && !secret_active {
+                let dock_border = if focused && !bitlocker_modal_active {
                     palette.border_strong
                 } else {
                     palette.border_subtle
@@ -4544,7 +4845,7 @@ impl TuiEngine {
                     divider_color: None,
                 });
 
-                if !secret_active
+                if !bitlocker_modal_active
                     && selected_queue_ref.is_none()
                     && inner_ed.width > 0
                     && inner_ed.height > 0
@@ -4581,7 +4882,25 @@ impl TuiEngine {
                 );
             }
 
-            // Footer 2-line Nerd Font status bar
+            // Footer 2-line Nerd Font status bar (`T-27`, `T-33`)
+            if tree_active
+                && footer_rect.y > 0
+                && let Some(meta) = new_row_meta.get_mut((footer_rect.y - 1) as usize)
+            {
+                meta.bottom_rule =
+                    Some((footer_rect.x, footer_rect.right(), palette.border_subtle));
+                meta.bottom_rule_inset_px = if footer_gap_h > 0 { 10 } else { 0 };
+            }
+            if let Some(mut cap) = status_capacity_meta
+                && let Some(meta) = new_row_meta.get_mut(footer_rect.y as usize)
+            {
+                cap.icon_col = cap.icon_col.saturating_add(footer_rect.x);
+                cap.rail_start_col = cap.rail_start_col.saturating_add(footer_rect.x);
+                cap.rail_end_col = cap.rail_end_col.saturating_add(footer_rect.x);
+                cap.metrics_start_col = cap.metrics_start_col.saturating_add(footer_rect.x);
+                cap.metrics_end_col = cap.metrics_end_col.saturating_add(footer_rect.x);
+                meta.status_capacity = Some(cap);
+            }
             frame.render_widget(Paragraph::new(footer_lines.to_vec()), footer_rect);
 
             // Modal popups (`/resume`, `/model`, `/thinking`, `/logout`, `/name`) anchored over conv
@@ -4784,13 +5103,16 @@ impl TuiEngine {
                     height_units: cl.height_units.max(1),
                     meta: RowRenderMeta {
                         heading_level: cl.heading_level,
-                        compact_text: false,
+                        table_header: cl.table_header,
+                        compact_text: cl.compact_text,
                         compact_spacer: cl.compact_spacer,
                         quote_rail_col: cl.quote_rail_col,
                         guide_rail_col: cl.guide_rail_col,
                         bottom_rule: cl.bottom_rule,
                         card_border: cl.card_border,
+                        context_bar: cl.context_bar,
                         branding_art: cl.branding_art,
+                        ..RowRenderMeta::default()
                     },
                     buffer: rbuf_arc,
                 });
@@ -4827,13 +5149,16 @@ impl TuiEngine {
             self.conv_overflow_buf = obuf_arc;
             self.conv_overflow_meta = RowRenderMeta {
                 heading_level: cl.heading_level,
-                compact_text: false,
+                table_header: cl.table_header,
+                compact_text: cl.compact_text,
                 compact_spacer: cl.compact_spacer,
                 quote_rail_col: cl.quote_rail_col,
                 guide_rail_col: cl.guide_rail_col,
                 bottom_rule: cl.bottom_rule,
                 card_border: cl.card_border,
+                context_bar: cl.context_bar,
                 branding_art: cl.branding_art,
+                ..RowRenderMeta::default()
             };
             self.conv_overflow_present = true;
         } else {
@@ -4845,11 +5170,13 @@ impl TuiEngine {
         self.last_editor_rect = editor_rect_out;
         self.last_editor_inner = editor_inner_out;
         self.last_completion_rect = comp_rect_out;
+        self.last_footer_rect = footer_rect_out;
         self.last_popup_rect = popup_rect_out;
         self.last_popup_input = popup_input_out;
         self.last_tree_rect = tree_rect_out;
         self.last_editor_scroll = editor_scroll_out;
         self.last_editor_wrap_width = inner_editor_w;
+        self.last_editor_inline_prefix = inline_prefix_text;
         self.hit_regions = new_hits;
         self.row_meta = new_row_meta;
         self.left_rails = new_left_rails;
@@ -4896,13 +5223,69 @@ fn extract_conv_line_fallback(
     (!cleaned.is_empty()).then_some(cleaned)
 }
 
+/// Renders one wrapped composer line, styling inline `[skill]` badges and attachment image paths
+/// ahead of editable body text (`IoYJe > ojg3K > a5CiT`) without shifting column coordinates.
+fn style_wrapped_editor_line(
+    wl: &WrappedEditorLine,
+    is_first_line: bool,
+    palette: TuiPalette,
+    editor_bg: Rgb,
+    body_bg: Rgb,
+) -> Line<'static> {
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    for &(start, end, kind) in &wl.prefix_ranges {
+        if start >= end || end > wl.text.len() {
+            continue;
+        }
+        let st = match kind {
+            EditorPrefixKind::SkillBadge => Style::default()
+                .fg(palette.accent_ink.to_ratatui())
+                .bg(editor_bg.to_ratatui()),
+            EditorPrefixKind::ImagePath => Style::default()
+                .fg(palette.text_secondary.to_ratatui())
+                .bg(editor_bg.to_ratatui()),
+            EditorPrefixKind::Space => Style::default().bg(editor_bg.to_ratatui()),
+        };
+        spans.push(Span::styled(wl.text[start..end].to_owned(), st));
+    }
+
+    let body_start = wl.body_byte_start.min(wl.text.len());
+    let body_text = &wl.text[body_start..];
+    let prefix_cols = wl.text[..body_start].width();
+    if let Some((ps, pe)) = wl.preedit_cols {
+        let body_ps = ps.saturating_sub(prefix_cols);
+        let body_pe = pe.saturating_sub(prefix_cols);
+        spans.extend(style_preedit_spans(
+            body_text, body_ps, body_pe, palette, editor_bg,
+        ));
+    } else if !body_text.is_empty() {
+        let body_is_leading_cmd = is_first_line && body_start == 0;
+        spans.extend(style_composer_spans(
+            body_text,
+            body_is_leading_cmd,
+            palette,
+            body_bg,
+        ));
+    }
+
+    if spans.is_empty() {
+        spans.push(Span::styled(
+            String::new(),
+            Style::default()
+                .fg(palette.text_primary.to_ratatui())
+                .bg(body_bg.to_ratatui()),
+        ));
+    }
+    Line::from(spans)
+}
+
 /// Highlights leading `/command` and `@file` tokens in `$accent-ink` without shifting column widths.
-fn style_composer_line(
+fn style_composer_spans(
     text: &str,
     is_first_line: bool,
     palette: TuiPalette,
     bg: Rgb,
-) -> Line<'static> {
+) -> Vec<Span<'static>> {
     let normal = Style::default()
         .fg(palette.text_primary.to_ratatui())
         .bg(bg.to_ratatui());
@@ -4953,7 +5336,7 @@ fn style_composer_line(
     if spans.is_empty() {
         spans.push(Span::styled(String::new(), normal));
     }
-    Line::from(spans)
+    spans
 }
 
 /// Renders `/` and `@` completion inside the auto-expanded blank area between the
@@ -5017,7 +5400,8 @@ fn render_below_composer_completion(
                 } else {
                     palette.text_secondary
                 };
-                let cmd_col = format!("  {:<18} ", spec.command);
+                // Follow command name with a compact 2-col gap (~16–19px, `IoYJe > c09V6 > LHRQT`, `T-28`).
+                let cmd_col = format!("  {}  ", spec.command);
                 let desc_budget = inner_w.saturating_sub(cmd_col.width());
                 let desc = truncate_to_width_ellipsis(spec.description, desc_budget);
                 let pad = inner_w.saturating_sub(cmd_col.width() + desc.width());
@@ -5102,6 +5486,12 @@ fn render_below_composer_completion(
                     let path_cut = truncate_to_width_ellipsis(path, path_budget);
                     let pad =
                         inner_w.saturating_sub(lead.width() + path_cut.width() + right_lbl.width());
+                    if !right_lbl.is_empty()
+                        && let Some(meta) = row_meta.get_mut(y as usize)
+                    {
+                        meta.compact_text_from_col =
+                            Some(rect.x + (lead.width() + path_cut.width() + pad) as u16);
+                    }
                     lines.push(Line::from(vec![
                         Span::styled(
                             lead,
@@ -5143,6 +5533,7 @@ fn render_below_composer_completion(
     let pad = inner_w.saturating_sub(counter.width() + hint_cut.width());
     let footer_y = rect.y + lines.len() as u16;
     if let Some(meta) = row_meta.get_mut(footer_y as usize) {
+        meta.compact_text = true;
         meta.bottom_rule = Some((rect.x, rect.x + rect.width, palette.border_subtle));
     }
     lines.push(Line::from(vec![
@@ -5304,7 +5695,7 @@ fn render_popup_overlay(
                 .enumerate()
             {
                 let st = if idx == *selected { sel_st } else { normal_st };
-                let row = format!(" {:<18} {}", spec.command, spec.description);
+                let row = format!(" {}  {}", spec.command, spec.description);
                 let cut = truncate_to_width_ellipsis(&row, inner_w);
                 let pad = inner_w.saturating_sub(cut.width());
                 lines.push(Line::from(Span::styled(
@@ -5575,13 +5966,23 @@ fn format_compact_file_size(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = 1024.0 * 1024.0;
     const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let format_trimmed = |value: f64, unit: &str| -> String {
+        let raw = format!("{value:.1}");
+        let clean = raw.trim_end_matches(".0");
+        format!("{clean} {unit}")
+    };
     let b = bytes as f64;
     if b >= GB {
-        format!("{:.1} GB", b / GB)
+        format_trimmed(b / GB, "GB")
     } else if b >= MB {
-        format!("{:.1} MB", b / MB)
+        format_trimmed(b / MB, "MB")
     } else if b >= KB {
-        format!("{:.1} KB", b / KB)
+        let kb_rounded = (b / KB).round() as u64;
+        if kb_rounded >= 1024 {
+            "1 MB".to_owned()
+        } else {
+            format!("{kb_rounded} KB")
+        }
     } else {
         format!("{bytes} B")
     }
@@ -5608,13 +6009,13 @@ fn tail_slice_to_width(text: &str, max_width: usize) -> String {
     format!("…{}", &text[start_byte..])
 }
 
-fn style_preedit_line(
+fn style_preedit_spans(
     text: &str,
     ps: usize,
     pe: usize,
     palette: TuiPalette,
     bg: Rgb,
-) -> Line<'static> {
+) -> Vec<Span<'static>> {
     let mut pre = String::new();
     let mut mid = String::new();
     let mut post = String::new();
@@ -5637,11 +6038,11 @@ fn style_preedit_line(
         .fg(palette.accent_ink.to_ratatui())
         .bg(bg.to_ratatui())
         .add_modifier(Modifier::UNDERLINED);
-    Line::from(vec![
+    vec![
         Span::styled(pre, normal),
         Span::styled(mid, ime_st),
         Span::styled(post, normal),
-    ])
+    ]
 }
 
 pub fn default_thinking_level_for_levels(levels: &[String]) -> String {
@@ -6081,5 +6482,19 @@ mod tests {
             reused >= 5,
             "expected overlapping visible rows to hit cache, got {reused}"
         );
+    }
+
+    #[test]
+    fn t19_compact_file_size_drops_redundant_zero_decimals() {
+        assert_eq!(format_compact_file_size(0), "0 B");
+        assert_eq!(format_compact_file_size(512), "512 B");
+        assert_eq!(format_compact_file_size(74 * 1024), "74 KB");
+        assert_eq!(format_compact_file_size(75_900), "74 KB");
+        assert_eq!(format_compact_file_size(7 * 1024), "7 KB");
+        assert_eq!(format_compact_file_size(1_048_166), "1 MB");
+        assert_eq!(format_compact_file_size(2 * 1024 * 1024), "2 MB");
+        assert_eq!(format_compact_file_size(1_258_291), "1.2 MB");
+        assert_eq!(format_compact_file_size(1024 * 1024 * 1024), "1 GB");
+        assert_eq!(format_compact_file_size(1_610_612_736), "1.5 GB");
     }
 }

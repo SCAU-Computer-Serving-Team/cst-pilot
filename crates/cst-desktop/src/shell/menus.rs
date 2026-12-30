@@ -14,21 +14,78 @@ use gpui_kit::{
 };
 
 use crate::accessibility::A11yElementExt as _;
+use crate::background::{FrostedGlassSpec, render_frosted_surface};
 use crate::sessions::resolve_batch_context_targets;
 use crate::theme::kbd_focus::{
     KbdDynamicSpec, KbdTone, pointer_moved_past_threshold, render_gliding_dynamic_indicator,
 };
 use crate::theme::{
-    DesktopPalette, apply_scale, cjk_inline_label, height, layout, motion, radius, scale, space,
+    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, icon, layout,
+    motion, radius, scale, space,
 };
 
 use super::sidebar::{MAX_RECENT_SIDEBAR_SESSIONS, ShellRoute, filter_recent_sidebar_sessions};
 use super::title_failure_modal::{
-    AI_RENAME_BATCH_CONCURRENCY, TitleFailureItem, TitleFailureModalState,
+    AI_RENAME_BATCH_CONCURRENCY, TitleFailureItem, TitleFailureKind, format_title_failure_notice,
 };
 use super::{AppShell, RenameSessionModalState};
 
 impl AppShell {
+    fn clear_ai_rename_in_flight(&mut self, sid: &str, task_token: u64) {
+        if self.ai_rename_in_flight_tokens.get(sid) == Some(&task_token) {
+            self.ai_rename_in_flight_tokens.remove(sid);
+            self.ai_rename_in_flight.remove(sid);
+        }
+    }
+
+    pub(super) fn clear_ai_rename_optimistic_override(&mut self, sid: &str) {
+        self.ai_rename_optimistic_titles.remove(sid);
+        self.ai_rename_optimistic_prev_titles.remove(sid);
+    }
+
+    fn apply_ai_rename_result(
+        &mut self,
+        sid: &str,
+        prev_title: &str,
+        task_token: u64,
+        res: Result<cst_client::ResetSessionTitleResultDto, cst_client::ClientError>,
+        run_epoch: u64,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.clear_ai_rename_in_flight(sid, task_token);
+        match res {
+            Ok(dto) => {
+                if *self.ai_rename_epoch_tx.borrow() == run_epoch
+                    && let Some(new_name) =
+                        dto.name.as_deref().map(str::trim).filter(|n| !n.is_empty())
+                {
+                    let already_synced = self
+                        .snapshot
+                        .sessions
+                        .iter()
+                        .any(|s| s.id == sid && s.title.trim() == new_name);
+                    if !already_synced {
+                        self.ai_rename_optimistic_titles
+                            .insert(sid.to_owned(), new_name.to_owned());
+                        self.ai_rename_optimistic_prev_titles
+                            .insert(sid.to_owned(), prev_title.trim().to_owned());
+                    }
+                    let keep_existing = self
+                        .ai_rename_reveals
+                        .get(sid)
+                        .is_some_and(|(existing, _)| existing == new_name);
+                    if !keep_existing {
+                        let now = cx.background_executor().now();
+                        self.ai_rename_reveals
+                            .insert(sid.to_owned(), (new_name.to_owned(), now));
+                    }
+                }
+                Ok(())
+            }
+            Err(err) => Err(err.to_string()),
+        }
+    }
+
     fn sidebar_batch_menu_targets(&self, clicked_sid: &str, cx: &App) -> Vec<String> {
         let recent_ids: Vec<String> =
             filter_recent_sidebar_sessions(&self.all_sessions_view.read(cx).visible_sessions(), "")
@@ -49,7 +106,7 @@ impl AppShell {
         let mut targets: Vec<(String, String)> = Vec::new();
         for sid in session_ids {
             if !sid.is_empty()
-                && !self.ai_rename_in_flight.contains(&sid)
+                && !self.ai_rename_in_flight.contains_key(&sid)
                 && seen.insert(sid.clone())
             {
                 let title = visible
@@ -64,9 +121,15 @@ impl AppShell {
         if targets.is_empty() {
             return;
         }
+        let started_at = cx.background_executor().now();
+        let task_token = self.ai_rename_next_token;
+        self.ai_rename_next_token = self.ai_rename_next_token.wrapping_add(1).max(1);
         for (sid, _) in &targets {
-            self.ai_rename_in_flight.insert(sid.clone());
+            self.ai_rename_in_flight.insert(sid.clone(), started_at);
+            self.ai_rename_in_flight_tokens
+                .insert(sid.clone(), task_token);
         }
+        cx.notify();
 
         let client = self.client.clone();
         let sem = Arc::clone(&self.ai_rename_semaphore);
@@ -97,24 +160,37 @@ impl AppShell {
                     })
                     .await;
                 let succeeded = res.as_ref().is_some_and(Result::is_ok);
-                let _ = weak.update_in(cx, |this, window, cx| {
-                    this.ai_rename_in_flight.remove(&done_sid);
-                    if let Some(Err(err)) = res
-                        && *this.ai_rename_epoch_tx.borrow() == run_epoch
-                        && this.snapshot.channel_mode != cst_client::ChannelModeDto::WebActive
-                    {
-                        let prior = window.focused(cx);
-                        this.show_title_failure_modal(
-                            TitleFailureModalState::manual_single(
-                                done_sid,
-                                title,
-                                err.to_string(),
-                                prior,
-                            ),
-                            window,
-                            cx,
-                        );
+                let _ = weak.update_in(cx, |this, _window, cx| {
+                    match res {
+                        Some(outcome) => {
+                            if let Err(reason) = this.apply_ai_rename_result(
+                                &done_sid, &title, task_token, outcome, run_epoch, cx,
+                            ) && *this.ai_rename_epoch_tx.borrow() == run_epoch
+                                && this.snapshot.channel_mode
+                                    != cst_client::ChannelModeDto::WebActive
+                            {
+                                let items = vec![TitleFailureItem {
+                                    session_id: done_sid,
+                                    title,
+                                    reason,
+                                }];
+                                if let Some(msg) = format_title_failure_notice(
+                                    TitleFailureKind::ManualSingle,
+                                    &items,
+                                ) {
+                                    this.show_workspace_error_with_duration(
+                                        msg,
+                                        std::time::Duration::from_millis(4500),
+                                        cx,
+                                    );
+                                }
+                            }
+                        }
+                        None => {
+                            this.clear_ai_rename_in_flight(&done_sid, task_token);
+                        }
                     }
+                    cx.notify();
                 });
                 if succeeded {
                     let _ = client_refresh.refresh_globals().await;
@@ -133,14 +209,15 @@ impl AppShell {
                 .enumerate()
                 .collect::<std::collections::VecDeque<_>>(),
         ));
+        let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel();
         let mut workers = Vec::with_capacity(worker_count);
         for _ in 0..worker_count {
             let queue = Arc::clone(&queue);
             let sem = Arc::clone(&sem);
             let client = client.clone();
+            let done_tx = done_tx.clone();
             let mut epoch_rx = epoch_tx.subscribe();
             workers.push(cx.background_executor().spawn(async move {
-                let mut local = Vec::new();
                 loop {
                     if *epoch_rx.borrow() != run_epoch {
                         break;
@@ -170,49 +247,73 @@ impl AppShell {
                         r = client.reset_session_title(sid.clone()) => r,
                     };
                     drop(permit);
-                    if res.is_ok() {
-                        let _ = client.refresh_globals().await;
-                    }
-                    local.push((idx, sid, title, res));
+                    let _ = done_tx.send((idx, sid, title, res));
                 }
-                local
             }));
         }
+        drop(done_tx);
 
         cx.spawn_in(window, async move |weak, cx| {
             let mut results = Vec::with_capacity(total);
+            let mut any_succeeded = false;
+            while let Some((idx, sid, title, res)) = done_rx.recv().await {
+                if res.is_ok() {
+                    any_succeeded = true;
+                }
+                let sid_clone = sid.clone();
+                let title_clone = title.clone();
+                let mut err_reason = None;
+                let _ = weak.update_in(cx, |this, _window, cx| {
+                    if let Err(reason) =
+                        this.apply_ai_rename_result(&sid, &title, task_token, res, run_epoch, cx)
+                    {
+                        err_reason = Some(reason);
+                    }
+                    cx.notify();
+                });
+                results.push((idx, sid_clone, title_clone, err_reason));
+            }
             for worker in workers {
-                results.extend(worker.await);
+                worker.await;
             }
             results.sort_by_key(|(idx, _, _, _)| *idx);
-            let completed_total = results.len();
+            let succeeded = results
+                .iter()
+                .filter(|(_, _, _, err)| err.is_none())
+                .count();
             let failures: Vec<TitleFailureItem> = results
                 .into_iter()
-                .filter_map(|(_, sid, title, res)| {
-                    res.err().map(|err| TitleFailureItem {
+                .filter_map(|(_, sid, title, err)| {
+                    err.map(|reason| TitleFailureItem {
                         session_id: sid,
                         title,
-                        reason: err.to_string(),
+                        reason,
                     })
                 })
                 .collect();
-            let _ = weak.update_in(cx, |this, window, cx| {
+            let _ = weak.update_in(cx, |this, _window, cx| {
                 for sid in &tracked_ids {
-                    this.ai_rename_in_flight.remove(sid);
+                    this.clear_ai_rename_in_flight(sid, task_token);
                 }
                 if !failures.is_empty()
                     && *this.ai_rename_epoch_tx.borrow() == run_epoch
                     && this.snapshot.channel_mode != cst_client::ChannelModeDto::WebActive
+                    && let Some(msg) = format_title_failure_notice(
+                        TitleFailureKind::ManualBatch { succeeded },
+                        &failures,
+                    )
                 {
-                    let prior = window.focused(cx);
-                    this.show_title_failure_modal(
-                        TitleFailureModalState::manual_batch(completed_total, failures, prior),
-                        window,
+                    this.show_workspace_error_with_duration(
+                        msg,
+                        std::time::Duration::from_millis(4500),
                         cx,
                     );
                 }
+                cx.notify();
             });
-            let _ = client.refresh_globals().await;
+            if any_succeeded {
+                let _ = client.refresh_globals().await;
+            }
         })
         .detach();
     }
@@ -319,19 +420,11 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let logged_in = self.snapshot.account.as_ref().is_some_and(|a| a.signed_in);
         match idx {
             0 => {
                 self.account_menu_open = false;
                 self.account_menu_kbd_active = false;
-                self.set_route(
-                    if logged_in {
-                        ShellRoute::Account
-                    } else {
-                        ShellRoute::Login
-                    },
-                    cx,
-                );
+                self.set_route(ShellRoute::Account, cx);
                 cx.notify();
             }
             1 => {
@@ -356,35 +449,6 @@ impl AppShell {
         }
     }
 
-    pub(super) fn activate_topbar_session_more_item(
-        &mut self,
-        idx: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(sid) = self
-            .client
-            .with_workspace(|ws| ws.active_session_id().map(str::to_owned))
-        else {
-            return;
-        };
-        match idx {
-            0 => {
-                self.topbar_session_more_open = false;
-                self.topbar_session_more_kbd_active = false;
-                self.topbar_session_more_prior_focus = None;
-                self.open_session_tree(sid, true, window, cx);
-            }
-            1 => {
-                self.topbar_session_more_open = false;
-                self.topbar_session_more_kbd_active = false;
-                self.topbar_session_more_prior_focus = None;
-                self.open_session_export(sid, true, window, cx);
-            }
-            _ => {}
-        }
-    }
-
     /// Context menu `UWt8w` (single: `200px` wide, `4px` padding) and `fNUa6` (batch: `164px` wide, `6px` padding).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_sidebar_context_menu(
@@ -395,7 +459,7 @@ impl AppShell {
         anchor_pos: Point<Pixels>,
         viewport_size: gpui_kit::Size<Pixels>,
         palette: &DesktopPalette,
-        _transparency_enabled: bool,
+        transparency_enabled: bool,
         scale_factor: f32,
         entity: &Entity<Self>,
         window: &mut Window,
@@ -444,31 +508,30 @@ impl AppShell {
             raw_y.clamp(8.0, max_y)
         };
 
-        let mut menu_box = div()
-            .id(if interactive {
+        let mut menu_box = render_frosted_surface(
+            if interactive {
                 "sidebar-session-context-menu"
             } else {
                 "sidebar-session-context-menu-exit"
-            })
-            .opacity(0.01 + 0.99 * progress)
-            .relative()
-            .top(px(motion::snap_device_px(
-                -4.0 * (1.0 - progress),
-                scale_factor,
-            )))
-            .shadow(motion::scale_shadows(
-                palette.flat_popover_shadows(),
-                progress * progress,
-            ))
-            .w(px(menu_w))
-            .p(if batch_mode { px(6.0) } else { space::XS })
-            .rounded(radius::ROW)
-            .bg(palette.bg_glass)
-            .border_1()
-            .border_color(palette.border_subtle)
-            .flex()
-            .flex_col()
-            .gap(space::MICRO);
+            },
+            FrostedGlassSpec::popover(palette).with_opacity(progress),
+            palette.bg_glass,
+            transparency_enabled,
+            scale_factor,
+        )
+        .opacity(0.01 + 0.99 * progress)
+        .top(px(motion::snap_device_px(
+            -4.0 * (1.0 - progress),
+            scale_factor,
+        )))
+        .w(px(menu_w))
+        .p(if batch_mode { px(6.0) } else { space::TIGHT })
+        .rounded(radius::ROW)
+        .border_1()
+        .border_color(palette.border_hairline)
+        .flex()
+        .flex_col()
+        .gap(space::MICRO);
 
         if !batch_mode {
             menu_box = menu_box.child(
@@ -480,12 +543,12 @@ impl AppShell {
                     })
                     .relative()
                     .h(height::CONTROL)
-                    .px(space::SM)
+                    .px(space::INLINE)
                     .rounded(radius::CONTROL)
                     .text_color(palette.text_primary)
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         Icon::new(IconName::Pencil)
                             .size(px(16.0))
@@ -496,7 +559,7 @@ impl AppShell {
                         if interactive {
                             el.test_support()
                                 .a11y_menuitem("sidebar-ctx-rename", "重命名")
-                                .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
+                                .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_hover)))
                                 .on_prepaint(move |bounds, _, _| tr_rename.set("ctx-0", bounds))
                                 .on_click(move |_, window, cx| {
                                     ent_rename.update(cx, |this, cx| {
@@ -520,12 +583,12 @@ impl AppShell {
                 })
                 .relative()
                 .h(height::CONTROL)
-                .px(space::SM)
+                .px(space::INLINE)
                 .rounded(radius::CONTROL)
                 .text_color(palette.text_primary)
                 .flex()
                 .items_center()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     Icon::new(IconName::Sparkles)
                         .size(px(16.0))
@@ -536,7 +599,7 @@ impl AppShell {
                     if interactive {
                         el.test_support()
                             .a11y_menuitem("sidebar-ctx-ai-rename", "AI 重命名")
-                            .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
+                            .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_hover)))
                             .on_prepaint(move |bounds, _, _| {
                                 tr_ai_rename.set(format!("ctx-{ai_rename_slot}"), bounds);
                             })
@@ -562,12 +625,12 @@ impl AppShell {
                     })
                     .relative()
                     .h(height::CONTROL)
-                    .px(space::SM)
+                    .px(space::INLINE)
                     .rounded(radius::CONTROL)
                     .text_color(palette.text_primary)
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         Icon::new(IconName::ListChecks)
                             .size(px(16.0))
@@ -578,7 +641,7 @@ impl AppShell {
                         if interactive {
                             el.test_support()
                                 .a11y_menuitem("sidebar-ctx-manage", "管理")
-                                .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
+                                .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_hover)))
                                 .on_prepaint(move |bounds, _, _| tr_manage.set("ctx-2", bounds))
                                 .on_click(move |_, window, cx| {
                                     ent_manage.update(cx, |this, cx| {
@@ -597,12 +660,16 @@ impl AppShell {
             .child(
                 div()
                     .relative()
-                    .px(if batch_mode { space::SM } else { space::XS })
+                    .px(if batch_mode {
+                        space::INLINE
+                    } else {
+                        space::TIGHT
+                    })
                     .py(space::MICRO)
                     .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
             )
             .child(
-                apply_scale(div(), scale::UI)
+                apply_scale(div(), scale::UI_MEDIUM)
                     .id(if interactive {
                         "sidebar-ctx-delete"
                     } else {
@@ -610,15 +677,15 @@ impl AppShell {
                     })
                     .relative()
                     .h(height::CONTROL)
-                    .px(space::SM)
+                    .px(space::INLINE)
                     .rounded(radius::CONTROL)
                     .text_color(palette.status_danger)
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         Icon::new(IconName::Trash)
-                            .size(px(16.0))
+                            .size(icon::MD)
                             .text_color(palette.status_danger),
                     )
                     .child(cjk_inline_label("删除"))
@@ -714,6 +781,7 @@ impl AppShell {
         cx: &mut App,
     ) -> impl IntoElement {
         let scale_factor = window.scale_factor();
+        let transparency_enabled = DesktopThemeGlobal::current(cx).transparency_enabled;
         let mut sorted: Vec<_> = self.snapshot.sessions.as_ref().clone();
         sorted.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         if sorted.len() > MAX_RECENT_SIDEBAR_SESSIONS {
@@ -738,8 +806,8 @@ impl AppShell {
         if sorted.is_empty() {
             rows = rows.child(
                 apply_scale(div(), scale::UI)
-                    .px(space::SM)
-                    .py(space::MD)
+                    .px(space::INLINE)
+                    .py(space::COMPONENT)
                     .text_color(palette.text_muted)
                     .child("暂无历史会话"),
             );
@@ -749,10 +817,15 @@ impl AppShell {
                 let is_active = matches!(self.route, ShellRoute::Session)
                     && active_session_id == Some(sid.as_str());
                 let is_unread = !is_active && self.completed_unread.unread_ids().contains(&sid);
-                let title = if sess.title.trim().is_empty() {
+                let resolved_title = self
+                    .ai_rename_optimistic_titles
+                    .get(&sid)
+                    .map(String::as_str)
+                    .unwrap_or(sess.title.as_str());
+                let title = if resolved_title.trim().is_empty() {
                     SharedString::from("新对话")
                 } else {
-                    SharedString::from(sess.title.clone())
+                    SharedString::from(resolved_title.to_owned())
                 };
                 let drawer_row_label = if is_unread {
                     SharedString::from(format!("{title}（已完成）"))
@@ -772,7 +845,7 @@ impl AppShell {
                     )
                     .id(drawer_row_id.clone())
                     .h(height::CONTROL)
-                    .px(space::SM)
+                    .px(space::INLINE)
                     .rounded(radius::CONTROL)
                     .bg(if is_active {
                         palette.bg_item_active
@@ -787,7 +860,7 @@ impl AppShell {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         div()
                             .flex_1()
@@ -852,100 +925,96 @@ impl AppShell {
             })
             .child(
                 div().absolute().top(px(38.0)).left(px(anchor_x)).child(
-                    div()
-                        .id(if interactive {
+                    render_frosted_surface(
+                        if interactive {
                             "recent-sessions-drawer"
                         } else {
                             "recent-sessions-drawer-exit"
-                        })
-                        .opacity(0.01 + 0.99 * progress)
-                        .relative()
-                        .top(px(motion::snap_device_px(
-                            -8.0 * (1.0 - progress),
-                            scale_factor,
-                        )))
-                        .shadow(motion::scale_shadows(
-                            palette.flat_popover_shadows(),
-                            progress * progress,
-                        ))
-                        .w(width)
-                        .p(space::XS)
-                        .rounded(radius::ROW)
-                        .bg(palette.bg_glass)
-                        .border_1()
-                        .border_color(palette.border_subtle)
-                        .flex()
-                        .flex_col()
-                        .gap(space::MICRO)
-                        .child(if interactive {
-                            crate::theme::smooth_scroll::smooth_wheel_scroll(
-                                &rows_scroll,
-                                &rows_smooth,
-                                cx.reduce_motion(),
-                                rows,
+                        },
+                        FrostedGlassSpec::popover(palette).with_opacity(progress),
+                        palette.bg_glass,
+                        transparency_enabled,
+                        scale_factor,
+                    )
+                    .opacity(0.01 + 0.99 * progress)
+                    .top(px(motion::snap_device_px(
+                        -8.0 * (1.0 - progress),
+                        scale_factor,
+                    )))
+                    .w(width)
+                    .p(space::TIGHT)
+                    .rounded(radius::ROW)
+                    .border_1()
+                    .border_color(palette.border_hairline)
+                    .flex()
+                    .flex_col()
+                    .gap(space::MICRO)
+                    .child(div().relative().w_full().child(if interactive {
+                        crate::theme::smooth_scroll::smooth_wheel_scroll(
+                            &rows_scroll,
+                            &rows_smooth,
+                            cx.reduce_motion(),
+                            rows,
+                        )
+                        .into_any_element()
+                    } else {
+                        rows.into_any_element()
+                    }))
+                    .child(
+                        div()
+                            .relative()
+                            .px(space::TIGHT)
+                            .py(space::MICRO)
+                            .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
+                    )
+                    .child(
+                        apply_scale(div(), scale::UI)
+                            .id("drawer-open-all-sessions-btn")
+                            .relative()
+                            .h(height::CONTROL)
+                            .px(space::INLINE)
+                            .rounded(radius::CONTROL)
+                            .text_color(palette.text_primary)
+                            .flex()
+                            .items_center()
+                            .gap(space::INLINE)
+                            .child(
+                                Icon::new(IconName::RotateCcwClock)
+                                    .size(px(16.0))
+                                    .text_color(palette.text_secondary),
                             )
-                            .into_any_element()
+                            .child(cjk_inline_label("查看全部会话"))
+                            .map(|el| {
+                                if interactive {
+                                    el.test_support()
+                                        .a11y_button("drawer-open-all-sessions-btn", "查看全部会话")
+                                        .hover(|s| s.bg(palette.bg_item_hover))
+                                        .on_click(move |_, window, cx| {
+                                            ent_all.update(cx, |this, cx| {
+                                                this.close_recent_drawer(window, cx);
+                                                this.set_route(ShellRoute::AllSessions, cx);
+                                                this.all_sessions_view
+                                                    .update(cx, |v, cx| v.focus(window, cx));
+                                            });
+                                        })
+                                        .into_any_element()
+                                } else {
+                                    el.into_any_element()
+                                }
+                            }),
+                    )
+                    .map(|el| {
+                        if interactive {
+                            el.test_support()
+                                .a11y_dialog("recent-sessions-drawer", "最近会话抽屉")
+                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation()
+                                })
+                                .into_any_element()
                         } else {
-                            rows.into_any_element()
-                        })
-                        .child(
-                            div()
-                                .relative()
-                                .px(space::XS)
-                                .py(space::MICRO)
-                                .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
-                        )
-                        .child(
-                            apply_scale(div(), scale::UI)
-                                .id("drawer-open-all-sessions-btn")
-                                .relative()
-                                .h(height::CONTROL)
-                                .px(space::SM)
-                                .rounded(radius::CONTROL)
-                                .text_color(palette.text_primary)
-                                .flex()
-                                .items_center()
-                                .gap(space::SM)
-                                .child(
-                                    Icon::new(IconName::RotateCcwClock)
-                                        .size(px(16.0))
-                                        .text_color(palette.text_secondary),
-                                )
-                                .child(cjk_inline_label("查看全部会话"))
-                                .map(|el| {
-                                    if interactive {
-                                        el.test_support()
-                                            .a11y_button(
-                                                "drawer-open-all-sessions-btn",
-                                                "查看全部会话",
-                                            )
-                                            .hover(|s| s.bg(palette.bg_item_active))
-                                            .on_click(move |_, window, cx| {
-                                                ent_all.update(cx, |this, cx| {
-                                                    this.close_recent_drawer(window, cx);
-                                                    this.set_route(ShellRoute::AllSessions, cx);
-                                                    this.all_sessions_view
-                                                        .update(cx, |v, cx| v.focus(window, cx));
-                                                });
-                                            })
-                                            .into_any_element()
-                                    } else {
-                                        el.into_any_element()
-                                    }
-                                }),
-                        )
-                        .map(|el| {
-                            if interactive {
-                                el.test_support()
-                                    .a11y_dialog("recent-sessions-drawer", "最近会话抽屉")
-                                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .into_any_element()
-                            } else {
-                                el.into_any_element()
-                            }
-                        }),
+                            el.into_any_element()
+                        }
+                    }),
                 ),
             )
     }
@@ -956,13 +1025,12 @@ impl AppShell {
         interactive: bool,
         progress: f32,
         palette: &DesktopPalette,
-        _transparency_enabled: bool,
+        transparency_enabled: bool,
         scale_factor: f32,
         entity: &Entity<Self>,
         window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
-        let logged_in = self.snapshot.account.as_ref().is_some_and(|a| a.signed_in);
         let ent_auth = entity.clone();
         let ent_set = entity.clone();
         let ent_theme = entity.clone();
@@ -1032,33 +1100,33 @@ impl AppShell {
             })
             .child(
                 pos_div.child(
-                    div()
-                        .id(if interactive {
+                    render_frosted_surface(
+                        if interactive {
                             "account-popover-menu"
                         } else {
                             "account-popover-menu-exit"
-                        })
-                        .opacity(0.01 + 0.99 * progress)
-                        .relative()
-                        .top(px(motion::snap_device_px(
-                            if self.sidebar_collapsed { -6.0 } else { 6.0 } * (1.0 - progress),
-                            scale_factor,
-                        )))
-                        .shadow(motion::scale_shadows(
-                            palette.flat_popover_shadows(),
-                            progress * progress,
-                        ))
-                        .w(px(224.0))
-                        .p(space::XS)
-                        .rounded(radius::ROW)
-                        .bg(palette.bg_glass)
-                        .border_1()
-                        .border_color(palette.border_subtle)
-                        .flex()
-                        .flex_col()
-                        .gap(space::MICRO)
+                        },
+                        FrostedGlassSpec::popover(palette).with_opacity(progress),
+                        palette.bg_glass,
+                        transparency_enabled,
+                        scale_factor,
+                    )
+                    .opacity(0.01 + 0.99 * progress)
+                    .top(px(motion::snap_device_px(
+                        if self.sidebar_collapsed { -6.0 } else { 6.0 } * (1.0 - progress),
+                        scale_factor,
+                    )))
+                    .w(px(224.0))
+                    .p(space::TIGHT)
+                    .rounded(radius::ROW)
+                    .border_1()
+                    .border_color(palette.border_hairline)
+                    .flex()
+                    .flex_col()
+                    .gap(space::MICRO)
                     .children(account_identity.map(|identity_label| {
                         div()
+                            .relative()
                             .w_full()
                             .flex()
                             .flex_col()
@@ -1070,8 +1138,8 @@ impl AppShell {
                                         "account-menu-identity-header-exit"
                                     })
                                     .w_full()
-                                    .px(space::SM)
-                                    .py(space::SM)
+                                    .px(space::INLINE)
+                                    .py(space::INLINE)
                                     .text_color(palette.text_primary)
                                     .truncate()
                                     .child(cjk_inline_label(identity_label))
@@ -1086,7 +1154,7 @@ impl AppShell {
                             .child(
                                 div()
                                     .relative()
-                                    .px(space::XS)
+                                    .px(space::TIGHT)
                                     .py(space::MICRO)
                                     .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
                             )
@@ -1100,47 +1168,32 @@ impl AppShell {
                             })
                             .relative()
                             .h(height::CONTROL)
-                            .px(space::SM)
+                            .px(space::INLINE)
                             .rounded(radius::CONTROL)
+                            .when(self.route == ShellRoute::Account, |el| {
+                                el.bg(palette.bg_item_active)
+                            })
                             .text_color(palette.text_primary)
                             .flex()
                             .items_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .child(
                                 Icon::new(IconName::User)
-                                    .size(px(15.0))
+                                    .size(icon::MD)
                                     .text_color(palette.text_secondary),
                             )
-                            .child(cjk_inline_label(if logged_in {
-                                "账号信息"
-                            } else {
-                                "登录 CSTOA"
-                            }))
+                            .child(cjk_inline_label("账号信息"))
                             .map(|el| {
                                 if interactive {
                                     el.test_support()
-                                        .a11y_menuitem(
-                                            "account-menu-profile-btn",
-                                            if logged_in {
-                                                "账号信息"
-                                            } else {
-                                                "登录 CSTOA"
-                                            },
-                                        )
-                                        .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
+                                        .a11y_menuitem("account-menu-profile-btn", "账号信息")
+                                        .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_hover)))
                                         .on_prepaint(move |bounds, _, _| tr_auth.set("acc-0", bounds))
                                         .on_click(move |_, _, cx| {
                                             ent_auth.update(cx, |this, cx| {
                                                 this.account_menu_open = false;
                                                 this.account_menu_kbd_active = false;
-                                                this.set_route(
-                                                    if logged_in {
-                                                        ShellRoute::Account
-                                                    } else {
-                                                        ShellRoute::Login
-                                                    },
-                                                    cx,
-                                                );
+                                                this.set_route(ShellRoute::Account, cx);
                                                 cx.notify();
                                             });
                                         })
@@ -1159,15 +1212,18 @@ impl AppShell {
                             })
                             .relative()
                             .h(height::CONTROL)
-                            .px(space::SM)
+                            .px(space::INLINE)
                             .rounded(radius::CONTROL)
+                            .when(self.route == ShellRoute::Settings, |el| {
+                                el.bg(palette.bg_item_active)
+                            })
                             .text_color(palette.text_primary)
                             .flex()
                             .items_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .child(
                                 Icon::new(IconName::Settings)
-                                    .size(px(15.0))
+                                    .size(icon::MD)
                                     .text_color(palette.text_secondary),
                             )
                             .child(cjk_inline_label("设置"))
@@ -1175,7 +1231,7 @@ impl AppShell {
                                 if interactive {
                                     el.test_support()
                                         .a11y_menuitem("account-menu-settings-btn", "设置")
-                                        .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
+                                        .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_hover)))
                                         .on_prepaint(move |bounds, _, _| tr_set.set("acc-1", bounds))
                                         .on_click(move |_, window, cx| {
                                             ent_set.update(cx, |this, cx| {
@@ -1199,21 +1255,21 @@ impl AppShell {
                             })
                             .relative()
                             .h(height::CONTROL)
-                            .px(space::SM)
+                            .px(space::INLINE)
                             .rounded(radius::CONTROL)
                             .text_color(palette.text_primary)
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(space::SM)
+                                    .gap(space::INLINE)
                                     .child(
                                         Icon::new(theme_icon)
-                                            .size(px(15.0))
+                                            .size(icon::MD)
                                             .text_color(palette.text_secondary),
                                     )
                                     .child(cjk_inline_label("主题")),
@@ -1230,7 +1286,7 @@ impl AppShell {
                                             "account-menu-theme-btn",
                                             format!("主题：{theme_label}"),
                                         )
-                                        .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
+                                        .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_hover)))
                                         .on_prepaint(move |bounds, _, _| tr_theme.set("acc-2", bounds))
                                         .on_click(move |_, window, cx| {
                                             ent_theme.update(cx, |this, cx| {
@@ -1253,15 +1309,15 @@ impl AppShell {
                             })
                             .relative()
                             .h(height::CONTROL)
-                            .px(space::SM)
+                            .px(space::INLINE)
                             .rounded(radius::CONTROL)
                             .text_color(palette.text_primary)
                             .flex()
                             .items_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .child(
                                 Icon::new(IconName::MessageSquare)
-                                    .size(px(15.0))
+                                    .size(icon::MD)
                                     .text_color(palette.text_secondary),
                             )
                             .child(cjk_inline_label("反馈问题"))
@@ -1269,7 +1325,7 @@ impl AppShell {
                                 if interactive {
                                     el.test_support()
                                         .a11y_menuitem("account-menu-feedback-btn", "反馈问题")
-                                        .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
+                                        .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_hover)))
                                         .on_prepaint(move |bounds, _, _| tr_feedback.set("acc-3", bounds))
                                         .on_click(move |_, window, cx| {
                                             ent_feedback.update(cx, |this, cx| {
@@ -1288,7 +1344,7 @@ impl AppShell {
                     .child(
                         div()
                             .relative()
-                            .px(space::XS)
+                            .px(space::TIGHT)
                             .py(space::MICRO)
                             .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
                     )
@@ -1301,15 +1357,15 @@ impl AppShell {
                             })
                             .relative()
                             .h(height::CONTROL)
-                            .px(space::SM)
+                            .px(space::INLINE)
                             .rounded(radius::CONTROL)
                             .text_color(palette.status_danger)
                             .flex()
                             .items_center()
-                            .gap(space::SM)
+                            .gap(space::INLINE)
                             .child(
                                 Icon::new(IconName::LogOut)
-                                    .size(px(15.0))
+                                    .size(icon::MD)
                                     .text_color(palette.status_danger),
                             )
                             .child(cjk_inline_label("退出 CST Pilot"))
@@ -1370,236 +1426,6 @@ impl AppShell {
                         }
                     }),
                 ),
-            )
-    }
-
-    /// Collapsed-sidebar session more menu (`分支树`, `导出会话`, `分享`) anchored beneath
-    /// `topbar-session-more-btn` (`MKlBE` top-left).
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn render_topbar_session_more_popover(
-        &self,
-        interactive: bool,
-        progress: f32,
-        session_id: &str,
-        palette: &DesktopPalette,
-        _transparency_enabled: bool,
-        scale_factor: f32,
-        entity: &Entity<Self>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> impl IntoElement {
-        let sid_tree = session_id.to_owned();
-        let sid_export = session_id.to_owned();
-        let ent_tree = entity.clone();
-        let ent_export = entity.clone();
-        let ent_backdrop = entity.clone();
-        let ent_move = entity.clone();
-        let anchor_x = self.topbar_session_more_anchor_x.get().max(16.0);
-        let kbd_active = interactive && self.topbar_session_more_kbd_active;
-        let kbd_style = self.snapshot.desktop_settings.keyboard_focus_style;
-        self.topbar_session_more_tracker.clear();
-        let tr_tree = self.topbar_session_more_tracker.clone();
-        let tr_export = self.topbar_session_more_tracker.clone();
-        let active_spec = kbd_active.then(|| {
-            let idx = self.topbar_session_more_idx.min(1);
-            KbdDynamicSpec::row(format!("more-{idx}"))
-        });
-
-        let menu_card = div()
-            .id(if interactive {
-                "topbar-session-more-menu"
-            } else {
-                "topbar-session-more-menu-exit"
-            })
-            .opacity(0.01 + 0.99 * progress)
-            .relative()
-            .top(px(motion::snap_device_px(
-                -6.0 * (1.0 - progress),
-                scale_factor,
-            )))
-            .shadow(motion::scale_shadows(
-                palette.flat_popover_shadows(),
-                progress * progress,
-            ))
-            .w(px(200.0))
-            .p(space::XS)
-            .rounded(radius::ROW)
-            .bg(palette.bg_glass)
-            .border_1()
-            .border_color(palette.border_subtle)
-            .flex()
-            .flex_col()
-            .gap(space::MICRO)
-            .child(
-                apply_scale(div(), scale::UI)
-                    .id(if interactive {
-                        "topbar-session-more-tree-btn"
-                    } else {
-                        "topbar-session-more-tree-btn-exit"
-                    })
-                    .relative()
-                    .h(height::CONTROL)
-                    .px(space::SM)
-                    .rounded(radius::CONTROL)
-                    .flex()
-                    .items_center()
-                    .gap(space::SM)
-                    .text_color(palette.text_primary)
-                    .child(
-                        Icon::new(IconName::GitBranch)
-                            .size(px(15.0))
-                            .text_color(palette.text_secondary),
-                    )
-                    .child(cjk_inline_label("分支树"))
-                    .map(|el| {
-                        if interactive {
-                            el.test_support()
-                                .a11y_menuitem("topbar-session-more-tree-btn", "分支树")
-                                .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
-                                .on_prepaint(move |bounds, _, _| tr_tree.set("more-0", bounds))
-                                .on_click(move |_, window, cx| {
-                                    let target = sid_tree.clone();
-                                    ent_tree.update(cx, |this, cx| {
-                                        this.topbar_session_more_open = false;
-                                        this.topbar_session_more_kbd_active = false;
-                                        this.topbar_session_more_prior_focus = None;
-                                        this.open_session_tree(target, false, window, cx);
-                                    });
-                                })
-                                .into_any_element()
-                        } else {
-                            el.into_any_element()
-                        }
-                    }),
-            )
-            .child(
-                apply_scale(div(), scale::UI)
-                    .id(if interactive {
-                        "topbar-session-more-export-btn"
-                    } else {
-                        "topbar-session-more-export-btn-exit"
-                    })
-                    .relative()
-                    .h(height::CONTROL)
-                    .px(space::SM)
-                    .rounded(radius::CONTROL)
-                    .flex()
-                    .items_center()
-                    .gap(space::SM)
-                    .text_color(palette.text_primary)
-                    .child(
-                        Icon::new(IconName::FileText)
-                            .size(px(15.0))
-                            .text_color(palette.text_secondary),
-                    )
-                    .child(cjk_inline_label("导出会话"))
-                    .map(|el| {
-                        if interactive {
-                            el.test_support()
-                                .a11y_menuitem("topbar-session-more-export-btn", "导出会话")
-                                .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
-                                .on_prepaint(move |bounds, _, _| tr_export.set("more-1", bounds))
-                                .on_click(move |_, window, cx| {
-                                    let target = sid_export.clone();
-                                    ent_export.update(cx, |this, cx| {
-                                        this.topbar_session_more_open = false;
-                                        this.topbar_session_more_kbd_active = false;
-                                        this.topbar_session_more_prior_focus = None;
-                                        this.open_session_export(target, false, window, cx);
-                                    });
-                                })
-                                .into_any_element()
-                        } else {
-                            el.into_any_element()
-                        }
-                    }),
-            )
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .my(space::MICRO)
-                    .h(px(1.0))
-                    .bg(palette.border_subtle),
-            )
-            .child(
-                apply_scale(div(), scale::UI)
-                    .id(if interactive {
-                        "topbar-session-more-share-disabled"
-                    } else {
-                        "topbar-session-more-share-disabled-exit"
-                    })
-                    .relative()
-                    .h(height::CONTROL)
-                    .px(space::SM)
-                    .rounded(radius::CONTROL)
-                    .opacity(0.45)
-                    .flex()
-                    .items_center()
-                    .gap(space::SM)
-                    .text_color(palette.text_secondary)
-                    .child(
-                        Icon::new(IconName::ExternalLink)
-                            .size(px(15.0))
-                            .text_color(palette.text_secondary),
-                    )
-                    .child(cjk_inline_label("分享")),
-            )
-            .map(|el| {
-                if interactive {
-                    el.test_support()
-                        .role(gpui::Role::Menu)
-                        .accessibility_id("topbar-session-more-menu")
-                        .aria_label("会话更多菜单")
-                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_mouse_move(move |ev: &MouseMoveEvent, _, cx| {
-                            ent_move.update(cx, |this, cx| {
-                                if this.topbar_session_more_kbd_active
-                                    && pointer_moved_past_threshold(
-                                        &mut this.topbar_session_more_last_pointer,
-                                        ev.position,
-                                    )
-                                {
-                                    this.topbar_session_more_kbd_active = false;
-                                    cx.notify();
-                                }
-                            });
-                        })
-                        .child(render_gliding_dynamic_indicator(
-                            "topbar-more-menu-kbd",
-                            kbd_style,
-                            active_spec,
-                            self.topbar_session_more_tracker.clone(),
-                            palette,
-                            window,
-                            cx,
-                        ))
-                        .into_any_element()
-                } else {
-                    el.into_any_element()
-                }
-            });
-
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .when(interactive, |el| {
-                el.occlude()
-                    .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                        ent_backdrop.update(cx, |this, cx| {
-                            this.close_topbar_session_more(window, cx);
-                        });
-                    })
-            })
-            .child(
-                div()
-                    .absolute()
-                    .top(px(38.0))
-                    .left(px(anchor_x))
-                    .child(menu_card),
             )
     }
 }

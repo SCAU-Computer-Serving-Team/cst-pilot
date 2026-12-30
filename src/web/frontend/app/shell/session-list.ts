@@ -33,6 +33,28 @@ export function filterRecentSessions<T extends { title?: string; updatedAt?: str
 	return matched.slice(0, limit);
 }
 
+export function formatSessionRowTime(updatedAt?: string, now = new Date()): string {
+	const time = Date.parse(updatedAt ?? "");
+	if (!Number.isFinite(time)) return "";
+	const date = new Date(time);
+	const startOfToday = new Date(now);
+	startOfToday.setHours(0, 0, 0, 0);
+	const startOfYesterday = new Date(startOfToday);
+	startOfYesterday.setDate(startOfYesterday.getDate() - 1);
+	if (time >= startOfToday.getTime()) {
+		return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+	}
+	if (time >= startOfYesterday.getTime()) {
+		return "昨天";
+	}
+	const month = String(date.getMonth() + 1).padStart(2, "0");
+	const day = String(date.getDate()).padStart(2, "0");
+	if (date.getFullYear() === now.getFullYear()) {
+		return `${month}/${day}`;
+	}
+	return `${date.getFullYear()}/${month}/${day}`;
+}
+
 export function groupSessions<T extends { updatedAt?: string }>(sessions: readonly T[], now = new Date()) {
 	const start = new Date(now);
 	start.setHours(0, 0, 0, 0);

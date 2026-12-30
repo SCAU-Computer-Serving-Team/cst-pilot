@@ -63,7 +63,32 @@ impl AppShell {
         }
         if let Some(deadline) = timer.set_hovered(hovered, cx.background_executor().now()) {
             self.schedule_banner_dismiss(is_error, deadline, cx);
-        } else if timer.is_hovered() {
+        } else if timer.is_paused() {
+            *task = None;
+        }
+    }
+
+    pub(super) fn set_banner_focused(
+        &mut self,
+        is_error: bool,
+        generation: u64,
+        focused: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !is_error && self.workspace_error.is_some() {
+            return;
+        }
+        let (timer, task) = if is_error {
+            (&mut self.error_banner_timer, &mut self.error_dismiss_task)
+        } else {
+            (&mut self.notice_banner_timer, &mut self.notice_dismiss_task)
+        };
+        if timer.generation() != generation || timer.is_focused() == focused {
+            return;
+        }
+        if let Some(deadline) = timer.set_focused(focused, cx.background_executor().now()) {
+            self.schedule_banner_dismiss(is_error, deadline, cx);
+        } else if timer.is_paused() {
             *task = None;
         }
     }
@@ -73,12 +98,23 @@ impl AppShell {
         message: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) {
+        self.show_workspace_error_with_duration(message, motion::BANNER_AUTO_DISMISS, cx);
+    }
+
+    pub fn show_workspace_error_with_duration(
+        &mut self,
+        message: impl Into<SharedString>,
+        duration: std::time::Duration,
+        cx: &mut Context<Self>,
+    ) {
         // The error replaces the notice hitbox. Unmounting it emits no leave.
-        self.set_banner_hovered(false, self.notice_banner_timer.generation(), false, cx);
+        let notice_gen = self.notice_banner_timer.generation();
+        self.set_banner_hovered(false, notice_gen, false, cx);
+        self.set_banner_focused(false, notice_gen, false, cx);
         self.workspace_error = Some(message.into());
         let deadline = self
             .error_banner_timer
-            .start(cx.background_executor().now());
+            .start_with_duration(cx.background_executor().now(), duration);
         self.schedule_banner_dismiss(true, deadline, cx);
         cx.notify();
     }
@@ -191,16 +227,39 @@ impl AppShell {
                 (is_err, is_warn, msg, 0, Some(act_labels))
             }
         };
+        if is_open {
+            if is_error {
+                let focused_now = self.error_banner_focus.contains_focused(window, cx);
+                if self.error_banner_timer.is_focused() != focused_now {
+                    self.set_banner_focused(true, generation, focused_now, cx);
+                }
+            } else {
+                let active_action_count = self
+                    .top_notice_actions
+                    .len()
+                    .min(self.notice_action_focuses.len());
+                let focused_now = self.notice_banner_focus.is_focused(window)
+                    || self.notice_action_focuses[..active_action_count]
+                        .iter()
+                        .any(|fh| fh.is_focused(window));
+                if self.notice_banner_timer.is_focused() != focused_now {
+                    self.set_banner_focused(false, generation, focused_now, cx);
+                }
+            }
+        }
+        let has_subpage_header = !self.route.uses_sky_shader() && !self.shows_tui();
         let ent_hover = entity.clone();
         if is_error {
             Some(
                 render_workspace_error_bar(
                     is_open,
+                    has_subpage_header,
                     progress,
                     msg,
                     palette,
                     transparency_enabled,
                     scale_factor,
+                    is_open.then_some(&self.error_banner_focus),
                     move |hovered, _, cx| {
                         ent_hover.update(cx, |this, cx| {
                             this.set_banner_hovered(true, generation, *hovered, cx)
@@ -210,11 +269,20 @@ impl AppShell {
                 .into_any_element(),
             )
         } else {
-            let actions: Vec<(SharedString, Option<overlays::NoticeActionFn>)> = if is_open {
+            while self.notice_action_focuses.len() < self.top_notice_actions.len() {
+                self.notice_action_focuses
+                    .push(cx.focus_handle().tab_stop(true));
+            }
+            let actions: Vec<(
+                SharedString,
+                Option<overlays::NoticeActionFn>,
+                Option<FocusHandle>,
+            )> = if is_open {
                 self.top_notice_actions
                     .iter()
-                    .cloned()
-                    .map(|act| {
+                    .enumerate()
+                    .map(|(idx, act)| {
+                        let act = act.clone();
                         let ent_act = entity.clone();
                         let cb: overlays::NoticeActionFn = match act.kind {
                             TopNoticeActionKind::UndoBranchSwitch {
@@ -303,19 +371,21 @@ impl AppShell {
                                 })
                             }
                         };
-                        (act.label, Some(cb))
+                        let action_focus = self.notice_action_focuses.get(idx).cloned();
+                        (act.label, Some(cb), action_focus)
                     })
                     .collect()
             } else {
                 cached_action_labels
                     .unwrap_or_default()
                     .into_iter()
-                    .map(|label| (label, None))
+                    .map(|label| (label, None, None))
                     .collect()
             };
             Some(
                 render_top_notice_banner(
                     is_open,
+                    has_subpage_header,
                     is_warning,
                     progress,
                     msg,
@@ -323,6 +393,8 @@ impl AppShell {
                     palette,
                     transparency_enabled,
                     scale_factor,
+                    is_open.then_some(&self.notice_banner_focus),
+                    window,
                     move |hovered, _, cx| {
                         ent_hover.update(cx, |this, cx| {
                             this.set_banner_hovered(false, generation, *hovered, cx)

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -42,7 +42,7 @@ function parseCssBlock(css: string, anchor: string): Map<string, string> {
 	return map;
 }
 
-test("tokens.css 完整且精确同步 design/cst-pilot-web.pen 全部 50 项静态基础令牌", () => {
+test("tokens.css 完整且精确同步 design/cst-pilot-web.pen 全部 58 项静态基础令牌", () => {
 	const pen = JSON.parse(readFileSync(resolve(repoRoot, "design/cst-pilot-web.pen"), "utf8")) as {
 		variables: Record<string, PenVariable>;
 	};
@@ -55,7 +55,7 @@ test("tokens.css 完整且精确同步 design/cst-pilot-web.pen 全部 50 项静
 	const systemDarkVars = parseCssBlock(css.slice(systemDarkBlockStart), ':root[data-theme="system"]');
 
 	const entries = Object.entries(pen.variables);
-	assert.equal(entries.length, 50, "cst-pilot-web.pen 静态变量数应为 50 项");
+	assert.equal(entries.length, 58, "cst-pilot-web.pen 静态变量数应为 58 项");
 
 	for (const [name, spec] of entries) {
 		if (spec.type === "number") {
@@ -100,15 +100,99 @@ test("tokens.css 注册全部 calc() 时长 @property 并包含减少动态与�
 	assert.ok(css.includes("@media (prefers-reduced-transparency: reduce)"), "缺少减少透明度降级媒体查询");
 	assert.ok(css.includes(":root[data-theme] {\n    --motion-scale: 0;"), "缺少高特异性减少动态 --motion-scale 归零");
 
+	const lightVars = parseCssBlock(css, ':root,\n:root[data-theme="light"]');
 	const darkVars = parseCssBlock(css, ':root[data-theme="dark"]');
+	assert.equal(rootVars.get("radius-composer"), "var(--radius-row)", "--radius-composer 应与 ZWAs1 8px 圆角一致");
+	assert.equal(lightVars.get("scrim-blur"), "blur(14px) saturate(1.05)", "--scrim-blur 应为 14px 对齐 storybook.html");
 	assert.equal(darkVars.get("overlay"), "var(--bg-glass)", "深色 --overlay 应使用 --bg-glass 避免与悬停底色冲突");
-	assert.match(
-		darkVars.get("glass-blur-2") ?? "",
-		/brightness\(/,
-		"深色 --glass-blur-2 需抑制高亮度底层透出，保持浮层深于分隔线与悬停底色",
-	);
+	assert.equal(darkVars.get("glass-blur-2"), undefined, "深色 --glass-blur-2 不应叠加多余 brightness() 暗滤镜");
+	assert.equal(darkVars.get("glass-blur-3"), undefined, "深色 --glass-blur-3 不应叠加多余 brightness() 暗滤镜");
 	const reducedTransparencyStart = css.indexOf("@media (prefers-reduced-transparency: reduce)");
 	const reducedTransparencyVars = parseCssBlock(css.slice(reducedTransparencyStart), ":root,\n  :root[data-theme]");
 	assert.equal(reducedTransparencyVars.get("glass-bg-2"), "var(--bg-glass)", "减少透明度降级应回退至 --bg-glass");
 	assert.equal(reducedTransparencyVars.get("glass-bg-3"), "var(--bg-glass)", "减少透明度弹窗降级应回退至 --bg-glass");
+});
+
+test("深色模式瞬态令牌与 storybook.html:237-264 精确对齐", () => {
+	const css = normalizeLf(readFileSync(resolve(appDir, "tokens.css"), "utf8"));
+	const darkVars = parseCssBlock(css, ':root[data-theme="dark"]');
+	assert.equal(darkVars.get("accent-solid-hover"), "#4E7AF7");
+	assert.equal(darkVars.get("border-focus"), "#505064");
+	assert.equal(darkVars.get("bg-hover"), "rgba(242, 242, 246, 0.06)");
+	assert.equal(darkVars.get("bg-active-press"), "rgba(242, 242, 246, 0.10)");
+	assert.equal(darkVars.get("running-glyph-target"), "#0D0D14");
+
+	const kbdCss = normalizeLf(readFileSync(resolve(appDir, "shell/kbd-focus.css"), "utf8"));
+	const kbdDark = parseCssBlock(kbdCss, ':root[data-theme="dark"]');
+	const kbdSystemStart = kbdCss.indexOf("@media (prefers-color-scheme: dark)");
+	const kbdSystemDark = parseCssBlock(kbdCss.slice(kbdSystemStart), ':root[data-theme="system"]');
+	assert.equal(kbdDark.get("kbd-bracket-color"), "rgba(242, 242, 246, 0.80)");
+	assert.equal(kbdSystemDark.get("kbd-bracket-color"), "rgba(242, 242, 246, 0.80)");
+});
+
+function collectCssFiles(dir: string): string[] {
+	const files: string[] = [];
+	for (const entry of readdirSync(dir, { withFileTypes: true })) {
+		const full = join(dir, entry.name);
+		if (entry.isDirectory()) {
+			files.push(...collectCssFiles(full));
+		} else if (entry.isFile() && entry.name.endsWith(".css")) {
+			files.push(full);
+		}
+	}
+	return files;
+}
+
+test("W-39: 字体栈剔除冗余 Microsoft YaHei、清理无引用旧兼容别名并禁绝 transition: all", () => {
+	const tokensCss = normalizeLf(readFileSync(resolve(appDir, "tokens.css"), "utf8"));
+	const rootVars = parseCssBlock(tokensCss, ":root {");
+	assert.equal(
+		rootVars.get("font-sans")?.includes("Microsoft YaHei"),
+		false,
+		"--font-sans 不应包含冗余 Microsoft YaHei",
+	);
+	assert.equal(
+		rootVars.get("font-mono")?.includes("Microsoft YaHei"),
+		false,
+		"--font-mono 不应包含冗余 Microsoft YaHei",
+	);
+
+	for (const removed of [
+		"app-ink",
+		"app-muted",
+		"chat-bg",
+		"chat-muted",
+		"login-card",
+		"settings-surface",
+		"tabs-dur",
+		"duration-slow",
+		"control-inline",
+		"bg-image-badge",
+	]) {
+		assert.equal(
+			new RegExp(`--${removed}\\s*:`).test(tokensCss),
+			false,
+			`tokens.css 不应保留已清理的无引用别名 --${removed}`,
+		);
+	}
+
+	for (const cssFile of collectCssFiles(appDir)) {
+		const content = readFileSync(cssFile, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+		assert.equal(
+			/\btransition(?:-property)?\s*:\s*all\b/i.test(content),
+			false,
+			`${cssFile} 存在禁止的 transition: all`,
+		);
+	}
+
+	const stylesCss = readFileSync(resolve(appDir, "styles.css"), "utf8");
+	for (const selector of [
+		'[data-slot="list-box-item-indicator--checkmark"]',
+		'[data-slot="menu-item-indicator--checkmark"]',
+		'[data-slot="menu-item-indicator--dot"]',
+		".slider .slider__thumb::after",
+		'[data-slot="checkbox-default-indicator--checkmark"]',
+	]) {
+		assert.ok(stylesCss.includes(selector), `styles.css 应显式覆盖 HeroUI 过渡选择器：${selector}`);
+	}
 });

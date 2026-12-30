@@ -7,6 +7,7 @@ pub mod queue_bar;
 pub mod turn_segments;
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -41,7 +42,12 @@ use crate::workbench::queue_bar::VisibleQueueItem;
 
 #[derive(Debug, Clone)]
 pub enum WorkbenchEvent {
-    ActivatedSession(String),
+    ActivatedSession {
+        session_id: String,
+        /// `true` only when a brand-new session was created by submitting from the Home composer
+        /// (`motion-first-turn`); `false` when navigating to an existing session.
+        from_home_submit: bool,
+    },
     MissingCredentials {
         provider: String,
     },
@@ -104,6 +110,9 @@ pub struct WorkbenchView {
     last_lightbox: Option<LightboxImageTarget>,
     lightbox_trap_focus: FocusHandle,
     lightbox_close_focus: FocusHandle,
+    ai_rename_in_flight: HashMap<String, Instant>,
+    ai_rename_reveals: HashMap<String, (String, Instant)>,
+    ai_rename_optimistic_titles: HashMap<String, String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -162,6 +171,9 @@ impl WorkbenchView {
             last_lightbox: None,
             lightbox_trap_focus,
             lightbox_close_focus,
+            ai_rename_in_flight: HashMap::new(),
+            ai_rename_reveals: HashMap::new(),
+            ai_rename_optimistic_titles: HashMap::new(),
             _subscriptions: vec![sub_home, sub_sess, sub_list],
         }
     }
@@ -269,12 +281,25 @@ impl WorkbenchView {
     }
 
     pub fn set_sidebar_collapsed(&mut self, collapsed: bool) {
-        if self.sidebar_collapsed != collapsed {
-            self.sidebar_collapsed = collapsed;
-            if collapsed {
-                self.header_menu_open = false;
-                self.header_menu_prior_focus = None;
-            }
+        self.sidebar_collapsed = collapsed;
+    }
+
+    pub fn sync_ai_rename_state(
+        &mut self,
+        in_flight: &HashMap<String, Instant>,
+        reveals: &HashMap<String, (String, Instant)>,
+        optimistic_titles: &HashMap<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.ai_rename_in_flight != *in_flight
+            || self.ai_rename_reveals != *reveals
+            || self.ai_rename_optimistic_titles != *optimistic_titles
+        {
+            self.ai_rename_in_flight.clone_from(in_flight);
+            self.ai_rename_reveals.clone_from(reveals);
+            self.ai_rename_optimistic_titles
+                .clone_from(optimistic_titles);
+            cx.notify();
         }
     }
 
@@ -587,7 +612,7 @@ impl WorkbenchView {
 
     fn on_composer_event(
         &mut self,
-        _composer: &Entity<ComposerView>,
+        composer: &Entity<ComposerView>,
         event: &ComposerHostEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -598,13 +623,18 @@ impl WorkbenchView {
                     return;
                 }
                 if self.active_session_id.as_deref() != Some(session_id.as_str()) {
-                    if self.active_session_id.is_none() {
+                    let from_home_submit =
+                        composer == &self.home_composer && self.active_session_id.is_none();
+                    if from_home_submit {
                         self.message_list.update(cx, |ml, _| {
                             ml.mark_first_turn_session(session_id.clone());
                         });
                     }
                     self.sync_route_and_sky(Some(session_id.clone()), self.sky_time, window, cx);
-                    cx.emit(WorkbenchEvent::ActivatedSession(session_id.clone()));
+                    cx.emit(WorkbenchEvent::ActivatedSession {
+                        session_id: session_id.clone(),
+                        from_home_submit,
+                    });
                 } else {
                     self.message_list
                         .update(cx, |ml, cx| ml.scroll_to_bottom_and_follow(cx));
@@ -665,7 +695,8 @@ impl WorkbenchView {
                 cx.emit(WorkbenchEvent::OpenAccountPage);
             }
             ComposerHostEvent::OpenSessionInsights(sid) => {
-                cx.emit(WorkbenchEvent::OpenSessionInsights(sid.clone()));
+                let resolved_sid = sid.clone().or_else(|| self.active_session_id.clone());
+                cx.emit(WorkbenchEvent::OpenSessionInsights(resolved_sid));
             }
             ComposerHostEvent::VoicePackNotInstalled => {
                 cx.emit(WorkbenchEvent::VoicePackNotInstalled);
@@ -695,7 +726,10 @@ impl WorkbenchView {
             }
             MessageListEvent::SwitchToSession(sid) => {
                 self.sync_route_and_sky(Some(sid.clone()), self.sky_time, window, cx);
-                cx.emit(WorkbenchEvent::ActivatedSession(sid.clone()));
+                cx.emit(WorkbenchEvent::ActivatedSession {
+                    session_id: sid.clone(),
+                    from_home_submit: false,
+                });
             }
             MessageListEvent::FocusComposer => {
                 self.session_composer.update(cx, |comp, cx| {
@@ -746,63 +780,122 @@ impl Render for WorkbenchView {
         let entity = cx.entity();
 
         let body = if let Some(ref sid) = self.active_session_id {
-            let session_title = snap
-                .sessions
-                .iter()
-                .find(|s| &s.id == sid)
-                .map(|s| {
-                    if s.title.trim().is_empty() {
-                        "新对话".to_owned()
-                    } else {
-                        s.title.clone()
-                    }
+            let session_title = self
+                .ai_rename_optimistic_titles
+                .get(sid)
+                .cloned()
+                .or_else(|| {
+                    snap.sessions.iter().find(|s| &s.id == sid).map(|s| {
+                        if s.title.trim().is_empty() {
+                            "新对话".to_owned()
+                        } else {
+                            s.title.clone()
+                        }
+                    })
                 })
                 .unwrap_or_else(|| "当前对话".to_owned());
+            let clean_title = session_title.replace(['\r', '\n'], " ");
+            let reduce_motion = cx.reduce_motion();
+            let header_title_el = if let Some(&started_at) = self.ai_rename_in_flight.get(sid) {
+                div()
+                    .min_w_0()
+                    .child(
+                        crate::workbench::turn_segments::render_running_light_label_with_scale(
+                            &clean_title,
+                            !reduce_motion,
+                            started_at,
+                            palette.text_secondary,
+                            palette.text_primary,
+                            scale::BODY_MEDIUM,
+                            window,
+                            cx,
+                        ),
+                    )
+                    .into_any_element()
+            } else if let Some((reveal_title, started_at)) = self.ai_rename_reveals.get(sid) {
+                let clean_reveal = reveal_title.replace(['\r', '\n'], " ");
+                div()
+                    .min_w_0()
+                    .child(
+                        crate::workbench::turn_segments::render_streaming_title_label(
+                            &clean_reveal,
+                            !reduce_motion,
+                            *started_at,
+                            palette.text_primary,
+                            scale::BODY_MEDIUM,
+                            window,
+                            cx,
+                        ),
+                    )
+                    .into_any_element()
+            } else {
+                apply_scale(div(), scale::BODY_MEDIUM)
+                    .min_w_0()
+                    .truncate()
+                    .text_color(palette.text_primary)
+                    .child(cjk_inline_label(clean_title))
+                    .into_any_element()
+            };
 
             let ent_more = entity.clone();
             let (title_op, title_dy) = self.title_reveal.sample(window, cx);
             let (hdr_op, hdr_dy, msg_op, msg_dy, cmp_op, cmp_dy, cmp_max_w) = match self.chat_enter
             {
-                Some(sample) => {
-                    let t = sample.composer_dock_progress.clamp(0.0, 1.0);
-                    let home_b = self.home_composer_bounds.get();
-                    let slot_b = self.session_composer_slot_bounds.get();
-                    let vp = window.viewport_size();
-                    let target_w = slot_b
-                        .map(|b| {
-                            (f32::from(b.size.width) - 2.0 * f32::from(space::GROUP))
-                                .min(f32::from(layout::CENTER_COLUMN_MAX_WIDTH))
-                        })
-                        .filter(|w| *w > 120.0)
-                        .unwrap_or_else(|| f32::from(layout::CENTER_COLUMN_MAX_WIDTH));
-                    let start_w = home_b
-                        .map(|b| f32::from(b.size.width))
-                        .filter(|w| *w > 120.0)
-                        .unwrap_or(600.0)
-                        .min(target_w);
-                    let est_slot_y = (f32::from(vp.height) - 104.0).max(120.0);
-                    let slot_y = slot_b
-                        .map(|b| f32::from(b.origin.y))
-                        .filter(|y| *y > 40.0)
-                        .unwrap_or(est_slot_y);
-                    let home_y = home_b
-                        .map(|b| f32::from(b.origin.y))
-                        .filter(|y| *y > 20.0)
-                        .unwrap_or_else(|| (f32::from(vp.height) * 0.5 + 12.0).min(slot_y - 48.0));
-                    let start_dy = (home_y - slot_y).min(-48.0);
-                    let cur_dy = motion::snap_device_px(start_dy * (1.0 - t), scale_factor);
-                    let cur_w =
-                        motion::snap_device_px(start_w + (target_w - start_w) * t, scale_factor);
-                    (
+                Some(sample) => match sample.composer {
+                    motion::ChatComposerEnter::FirstTurnFlip(progress) => {
+                        let t = progress.clamp(0.0, 1.0);
+                        let home_b = self.home_composer_bounds.get();
+                        let slot_b = self.session_composer_slot_bounds.get();
+                        let vp = window.viewport_size();
+                        let target_w = slot_b
+                            .map(|b| {
+                                (f32::from(b.size.width) - 2.0 * f32::from(space::GROUP))
+                                    .min(f32::from(layout::CENTER_COLUMN_MAX_WIDTH))
+                            })
+                            .filter(|w| *w > 120.0)
+                            .unwrap_or_else(|| f32::from(layout::CENTER_COLUMN_MAX_WIDTH));
+                        let start_w = home_b
+                            .map(|b| f32::from(b.size.width))
+                            .filter(|w| *w > 120.0)
+                            .unwrap_or(600.0)
+                            .min(target_w);
+                        let est_slot_y = (f32::from(vp.height) - 104.0).max(120.0);
+                        let slot_y = slot_b
+                            .map(|b| f32::from(b.origin.y))
+                            .filter(|y| *y > 40.0)
+                            .unwrap_or(est_slot_y);
+                        let home_y = home_b
+                            .map(|b| f32::from(b.origin.y))
+                            .filter(|y| *y > 20.0)
+                            .unwrap_or_else(|| {
+                                (f32::from(vp.height) * 0.5 + 12.0).min(slot_y - 48.0)
+                            });
+                        let start_dy = (home_y - slot_y).min(-48.0);
+                        let cur_dy = motion::snap_device_px(start_dy * (1.0 - t), scale_factor);
+                        let cur_w = motion::snap_device_px(
+                            start_w + (target_w - start_w) * t,
+                            scale_factor,
+                        );
+                        (
+                            sample.header_opacity,
+                            sample.header_dy,
+                            sample.messages_opacity,
+                            sample.messages_dy,
+                            1.0,
+                            px(cur_dy),
+                            px(cur_w),
+                        )
+                    }
+                    motion::ChatComposerEnter::SlideUp { opacity, dy } => (
                         sample.header_opacity,
                         sample.header_dy,
                         sample.messages_opacity,
                         sample.messages_dy,
-                        sample.composer_opacity,
-                        px(cur_dy),
-                        px(cur_w),
-                    )
-                }
+                        opacity,
+                        dy,
+                        layout::CENTER_COLUMN_MAX_WIDTH,
+                    ),
+                },
                 None => (
                     1.0,
                     px(0.0),
@@ -825,13 +918,13 @@ impl Render for WorkbenchView {
                 .w_full()
                 .h(height::HEADER)
                 .pl(space::GROUP)
-                .pr(space::LG)
+                .pr(space::SECTION)
                 .border_b_1()
                 .border_color(palette.border_subtle)
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::MD)
+                .gap(space::COMPONENT)
                 .child(
                     div()
                         .relative()
@@ -839,7 +932,7 @@ impl Render for WorkbenchView {
                         .opacity(title_op)
                         .flex()
                         .items_center()
-                        .gap(space::MD)
+                        .gap(space::COMPONENT)
                         .min_w_0()
                         .max_w(px(880.0))
                         .child(
@@ -847,13 +940,7 @@ impl Render for WorkbenchView {
                                 .size(px(16.0))
                                 .text_color(palette.text_secondary),
                         )
-                        .child(
-                            apply_scale(div(), scale::BODY_MEDIUM)
-                                .min_w_0()
-                                .truncate()
-                                .text_color(palette.text_primary)
-                                .child(cjk_inline_label(session_title.replace(['\r', '\n'], " "))),
-                        ),
+                        .child(header_title_el),
                 )
                 .child(
                     div()
@@ -906,7 +993,7 @@ impl Render for WorkbenchView {
                 .size_full()
                 .flex()
                 .flex_col()
-                .children((!self.sidebar_collapsed).then_some(session_header))
+                .child(session_header)
                 .child(
                     div()
                         .relative()
@@ -925,7 +1012,7 @@ impl Render for WorkbenchView {
                     div()
                         .w_full()
                         .px(space::GROUP)
-                        .pb(space::MD)
+                        .pb(space::COMPONENT)
                         .flex()
                         .justify_center()
                         .on_prepaint(move |bounds, _, _| {
@@ -944,7 +1031,7 @@ impl Render for WorkbenchView {
                         )
                 });
 
-            let header_menu_open = self.header_menu_open && !self.sidebar_collapsed;
+            let header_menu_open = self.header_menu_open;
             let header_menu_p = motion::surface_presence(
                 "session-header-more-presence",
                 header_menu_open,
@@ -957,21 +1044,25 @@ impl Render for WorkbenchView {
                 let ent_tree = entity.clone();
                 let ent_exp = entity.clone();
 
-                let mut menu_card = div()
-                    .id(if header_menu_open {
+                let mut menu_card = render_frosted_surface(
+                    if header_menu_open {
                         "session-header-more-menu"
                     } else {
                         "session-header-more-menu-exit"
-                    })
-                    .w(px(200.0))
-                    .p(space::XS)
-                    .rounded(radius::ROW)
-                    .bg(palette.bg_glass)
-                    .border_1()
-                    .border_color(palette.border_subtle)
-                    .flex()
-                    .flex_col()
-                    .gap(space::MICRO);
+                    },
+                    FrostedGlassSpec::popover(&palette).with_opacity(header_menu_p),
+                    palette.bg_glass,
+                    transparency_enabled,
+                    scale_factor,
+                )
+                .w(px(200.0))
+                .p(space::TIGHT)
+                .rounded(radius::ROW)
+                .border_1()
+                .border_color(palette.border_hairline)
+                .flex()
+                .flex_col()
+                .gap(space::MICRO);
                 if header_menu_open {
                     menu_card = menu_card
                         .role(gpui::Role::Menu)
@@ -989,15 +1080,15 @@ impl Render for WorkbenchView {
                     })
                     .relative()
                     .h(height::CONTROL)
-                    .px(space::SM)
+                    .px(space::INLINE)
                     .rounded(radius::CONTROL)
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .text_color(palette.text_primary)
                     .child(
                         Icon::new(IconName::GitBranch)
-                            .size(px(15.0))
+                            .size(px(16.0))
                             .text_color(palette.text_secondary),
                     )
                     .child(cjk_inline_label("分支树"));
@@ -1009,15 +1100,15 @@ impl Render for WorkbenchView {
                     })
                     .relative()
                     .h(height::CONTROL)
-                    .px(space::SM)
+                    .px(space::INLINE)
                     .rounded(radius::CONTROL)
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .text_color(palette.text_primary)
                     .child(
-                        Icon::new(IconName::FileText)
-                            .size(px(15.0))
+                        Icon::new(IconName::FileDown)
+                            .size(px(16.0))
                             .text_color(palette.text_secondary),
                     )
                     .child(cjk_inline_label("导出会话"));
@@ -1029,16 +1120,16 @@ impl Render for WorkbenchView {
                     })
                     .relative()
                     .h(height::CONTROL)
-                    .px(space::SM)
+                    .px(space::INLINE)
                     .rounded(radius::CONTROL)
                     .opacity(0.45)
                     .flex()
                     .items_center()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .text_color(palette.text_secondary)
                     .child(
                         Icon::new(IconName::ExternalLink)
-                            .size(px(15.0))
+                            .size(px(16.0))
                             .text_color(palette.text_secondary),
                     )
                     .child(cjk_inline_label("分享"));
@@ -1086,9 +1177,9 @@ impl Render for WorkbenchView {
                         div()
                             .relative()
                             .w_full()
-                            .my(space::MICRO)
-                            .h(px(1.0))
-                            .bg(palette.border_subtle),
+                            .py(space::MICRO)
+                            .px(space::TIGHT)
+                            .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
                     )
                     .child(if header_menu_open {
                         share_row.test_support().into_any_element()
@@ -1117,7 +1208,7 @@ impl Render for WorkbenchView {
                     header_menu_p,
                     -6.0,
                     scale_factor,
-                    palette.flat_popover_shadows(),
+                    Vec::new(),
                 );
                 let menu_el = if header_menu_open {
                     animated_menu.test_support().into_any_element()
@@ -1128,7 +1219,7 @@ impl Render for WorkbenchView {
                     div()
                         .absolute()
                         .top(px(40.0))
-                        .right(space::LG)
+                        .right(space::SECTION)
                         .child(menu_el),
                 );
             }
@@ -1215,7 +1306,7 @@ impl Render for WorkbenchView {
                         .relative()
                         .size_full()
                         .px(space::GROUP)
-                        .pb(space::SM)
+                        .pb(space::INLINE)
                         .flex()
                         .flex_col()
                         .items_center()
@@ -1252,8 +1343,10 @@ impl Render for WorkbenchView {
                                                 .opacity(title_op)
                                                 .flex()
                                                 .justify_center()
-                                                .text_color(palette.text_welcome)
-                                                .child("我该如何协助您？"),
+                                                .child(render_welcome_hero_text(
+                                                    "我该如何协助您？",
+                                                    &palette,
+                                                )),
                                         ),
                                 )
                                 .child({
@@ -1308,9 +1401,9 @@ impl Render for WorkbenchView {
                                                 .test_support()
                                                 .relative()
                                                 .w_full()
-                                                .mt(space::SM)
-                                                .px(space::MD)
-                                                .py(space::SM)
+                                                .mt(space::INLINE)
+                                                .px(space::COMPONENT)
+                                                .py(space::INLINE)
                                                 .rounded(radius::ROW)
                                                 .border_1()
                                                 .border_color(palette.border_subtle)
@@ -1318,12 +1411,12 @@ impl Render for WorkbenchView {
                                                 .flex()
                                                 .items_center()
                                                 .justify_between()
-                                                .gap(space::SM)
+                                                .gap(space::INLINE)
                                                 .child(
                                                     div()
                                                         .flex()
                                                         .items_center()
-                                                        .gap(space::SM)
+                                                        .gap(space::INLINE)
                                                         .min_w_0()
                                                         .flex_1()
                                                         .child(
@@ -1352,14 +1445,14 @@ impl Render for WorkbenchView {
                                                     div()
                                                         .flex()
                                                         .items_center()
-                                                        .gap(space::XS)
+                                                        .gap(space::TIGHT)
                                                         .flex_shrink_0()
                                                         .child(
                                                             apply_scale(div(), scale::CAPTION_MEDIUM)
                                                                 .id("home-outbox-primary-btn")
                                                                 .test_support()
                                                                 .h(height::INLINE)
-                                                                .px(space::SM)
+                                                                .px(space::INLINE)
                                                                 .rounded(radius::CONTROL)
                                                                 .border_1()
                                                                 .border_color(palette.border_strong)
@@ -1387,8 +1480,17 @@ impl Render for WorkbenchView {
                                                                                     let sid = outcome.session_id;
                                                                                     let _ = weak.update_in(cx, |this, window, cx| {
                                                                                         if !this.submission_is_current(&sid) { return; }
+                                                                                        let from_home_submit = this.active_session_id.is_none();
+                                                                                        if from_home_submit {
+                                                                                            this.message_list.update(cx, |ml, _| {
+                                                                                                ml.mark_first_turn_session(sid.clone());
+                                                                                            });
+                                                                                        }
                                                                                         this.sync_route_and_sky(Some(sid.clone()), this.sky_time, window, cx);
-                                                                                        cx.emit(WorkbenchEvent::ActivatedSession(sid));
+                                                                                        cx.emit(WorkbenchEvent::ActivatedSession {
+                                                                                            session_id: sid,
+                                                                                            from_home_submit,
+                                                                                        });
                                                                                         cx.notify();
                                                                                     });
                                                                                 }
@@ -1414,7 +1516,7 @@ impl Render for WorkbenchView {
                                                                     .id("home-outbox-edit-btn")
                                                                     .test_support()
                                                                     .h(height::INLINE)
-                                                                    .px(space::SM)
+                                                                    .px(space::INLINE)
                                                                     .rounded(radius::CONTROL)
                                                                     .border_1()
                                                                     .border_color(palette.border_strong)
@@ -1446,7 +1548,7 @@ impl Render for WorkbenchView {
                                                                 .id("home-outbox-remove-btn")
                                                                 .test_support()
                                                                 .h(height::INLINE)
-                                                                .px(space::SM)
+                                                                .px(space::INLINE)
                                                                 .rounded(radius::CONTROL)
                                                                 .border_1()
                                                                 .border_color(palette.border_strong)
@@ -1597,14 +1699,14 @@ impl Render for WorkbenchView {
             .p(space::GROUP)
             .flex()
             .flex_col()
-            .gap(space::LG)
+            .gap(space::SECTION)
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .relative()
                     .flex()
                     .flex_col()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         apply_scale(div(), scale::BODY_SEMIBOLD)
                             .text_color(palette.text_primary)
@@ -1622,7 +1724,7 @@ impl Render for WorkbenchView {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         apply_scale(div(), scale::UI_MEDIUM)
                             .id("overwrite-draft-keep-btn")
@@ -1631,7 +1733,7 @@ impl Render for WorkbenchView {
                             .track_focus(&self.edit_confirm_keep_focus)
                             .tab_index(0)
                             .h(height::CONTROL)
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .border_1()
                             .border_color(palette.border_strong)
@@ -1656,7 +1758,7 @@ impl Render for WorkbenchView {
                             .track_focus(&self.edit_confirm_overwrite_focus)
                             .tab_index(0)
                             .h(height::CONTROL)
-                            .px(space::LG)
+                            .px(space::SECTION)
                             .rounded(radius::CONTROL)
                             .bg(palette.accent_solid)
                             .text_color(palette.text_on_accent)
@@ -1718,13 +1820,13 @@ impl Render for WorkbenchView {
             .p(space::GROUP)
             .flex()
             .flex_col()
-            .gap(space::LG)
+            .gap(space::SECTION)
             .child(
                 div()
                     .relative()
                     .flex()
                     .flex_col()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         apply_scale(div(), scale::BODY_SEMIBOLD)
                             .text_color(palette.text_primary)
@@ -1742,11 +1844,11 @@ impl Render for WorkbenchView {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .gap(space::SM)
+                    .gap(space::INLINE)
                     .child(
                         apply_scale(div(), scale::UI_MEDIUM)
                             .h(height::CONTROL)
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .rounded(radius::CONTROL)
                             .border_1()
                             .border_color(palette.border_strong)
@@ -1760,7 +1862,7 @@ impl Render for WorkbenchView {
                     .child(
                         apply_scale(div(), scale::UI_MEDIUM)
                             .h(height::CONTROL)
-                            .px(space::LG)
+                            .px(space::SECTION)
                             .rounded(radius::CONTROL)
                             .bg(palette.accent_solid)
                             .text_color(palette.text_on_accent)
@@ -2116,8 +2218,50 @@ impl WorkbenchView {
     }
 }
 
+/// Renders the welcome hero headline (`dsIkP` / `ojxTC`) with a soft `6.9px` outer glyph shadow
+/// (`offset: (0, 2)`, `$shadow-panel-lg`) approximated via a 9-tap Gaussian kernel behind crisp text.
+fn render_welcome_hero_text(
+    text: &'static str,
+    palette: &crate::theme::DesktopPalette,
+) -> impl IntoElement {
+    const SHADOW_TAPS: [(f32, f32, f32); 9] = [
+        (0.0, 2.0, 0.24),
+        (-1.6, 2.0, 0.11),
+        (1.6, 2.0, 0.11),
+        (0.0, 0.4, 0.11),
+        (0.0, 3.6, 0.11),
+        (-2.5, -0.5, 0.08),
+        (2.5, -0.5, 0.08),
+        (-2.5, 4.5, 0.08),
+        (2.5, 4.5, 0.08),
+    ];
+
+    let mut stack = div().relative();
+    for (dx, dy, weight) in SHADOW_TAPS {
+        let mut color = palette.shadow_panel_lg;
+        color.a *= weight;
+        stack = stack.child(
+            div()
+                .absolute()
+                .left(px(dx))
+                .top(px(dy))
+                .whitespace_nowrap()
+                .text_color(color)
+                .child(text),
+        );
+    }
+    stack.child(
+        div()
+            .relative()
+            .whitespace_nowrap()
+            .text_color(palette.text_welcome)
+            .child(text),
+    )
+}
+
 /// Renders the `280×280` concentric brand arc graphic (`cst-pilot-desktop.pen` 「01 · 工作台」 `lbYEI`:
-/// outer `280×280` `tnt5a` & inner `244×244` `Nc5f1`, `3.5px` stroke, `45°..315°` sweep, white vertical fade).
+/// outer `280×280` `tnt5a` & inner `244×244` `Nc5f1`, `3.5px` stroke, `45°..315°` sweep,
+/// 3-stop vertical white fade `0.0: #FFFFFF00 -> 0.55: #FFFFFF1F -> 1.0: #FFFFFFFF`).
 pub(crate) fn render_home_brand_arcs() -> impl IntoElement {
     div()
         .absolute()
@@ -2133,9 +2277,14 @@ pub(crate) fn render_home_brand_arcs() -> impl IntoElement {
                 |bounds, _, window, _cx| {
                     let cx_f = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
                     let cy_f = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
-                    let stroke_bg = linear_gradient(
+                    let lower_bg = linear_gradient(
                         0.0,
-                        linear_color_stop(rgba(0xFFFF_FF00), 0.49),
+                        linear_color_stop(rgba(0xFFFF_FF00), 0.0),
+                        linear_color_stop(rgba(0xFFFF_FF1F), 0.55),
+                    );
+                    let upper_bg = linear_gradient(
+                        0.0,
+                        linear_color_stop(rgba(0xFFFF_FF1F), 0.55),
                         linear_color_stop(rgba(0xFFFF_FFFF), 1.0),
                     );
                     let start_rad = 45.0_f32.to_radians();
@@ -2155,7 +2304,26 @@ pub(crate) fn render_home_brand_arcs() -> impl IntoElement {
                             }
                         }
                         if let Ok(path) = builder.build() {
-                            window.paint_path(path, stroke_bg);
+                            let pb = path.bounds;
+                            let y_mid = pb.bottom() - pb.size.height * 0.55;
+                            let lower_mask = gpui::ContentMask {
+                                bounds: Bounds::from_corners(
+                                    point(bounds.left(), y_mid),
+                                    point(bounds.right(), bounds.bottom()),
+                                ),
+                            };
+                            let upper_mask = gpui::ContentMask {
+                                bounds: Bounds::from_corners(
+                                    point(bounds.left(), bounds.top()),
+                                    point(bounds.right(), y_mid),
+                                ),
+                            };
+                            window.with_content_mask(Some(lower_mask), |window| {
+                                window.paint_path(path.clone(), lower_bg);
+                            });
+                            window.with_content_mask(Some(upper_mask), |window| {
+                                window.paint_path(path, upper_bg);
+                            });
                         }
                     }
                 },
@@ -2225,4 +2393,70 @@ fn stale_submission_does_not_activate_or_retarget_another_draft(cx: &mut gpui::T
             .with_outbox(|ob| assert_eq!(ob.session_items("new").len(), 1));
     })
     .unwrap();
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn home_composer_submit_marks_first_turn_while_session_switch_does_not(
+    cx: &mut gpui::TestAppContext,
+) {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let client = ClientHandle::for_snapshot_test(rt.handle(), Default::default());
+    cx.update(gpui_kit::init);
+    let win = cx.open_window(gpui::size(px(900.0), px(720.0)), move |window, cx| {
+        WorkbenchView::new(client, window, cx)
+    });
+    let events: Rc<std::cell::RefCell<Vec<(String, bool)>>> = Rc::new(Default::default());
+    let events_sub = Rc::clone(&events);
+    let _sub = win
+        .update(cx, |_view, _window, cx| {
+            let entity = cx.entity();
+            cx.subscribe(&entity, move |_, _, ev: &WorkbenchEvent, _| {
+                if let WorkbenchEvent::ActivatedSession {
+                    session_id,
+                    from_home_submit,
+                } = ev
+                {
+                    events_sub
+                        .borrow_mut()
+                        .push((session_id.clone(), *from_home_submit));
+                }
+            })
+        })
+        .unwrap();
+
+    win.update(cx, |view, window, cx| {
+        let list = view.message_list.clone();
+        view.on_message_list_event(
+            &list,
+            &MessageListEvent::SwitchToSession("existing-1".into()),
+            window,
+            cx,
+        );
+        view.sync_route_and_sky(None, 0.0, window, cx);
+        view.client
+            .with_workspace_mut(|ws| ws.set_active_session(Some("fresh-home".into())));
+        let home_comp = view.home_composer.clone();
+        view.on_composer_event(
+            &home_comp,
+            &ComposerHostEvent::SubmittedToSession {
+                session_id: "fresh-home".into(),
+            },
+            window,
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(
+        *events.borrow(),
+        vec![
+            ("existing-1".to_owned(), false),
+            ("fresh-home".to_owned(), true),
+        ]
+    );
 }

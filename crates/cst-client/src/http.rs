@@ -1087,6 +1087,27 @@ impl AppHttpClient {
         .await
     }
 
+    pub async fn set_session_tree_label(
+        &self,
+        session_id: &str,
+        entry_id: &str,
+        label: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let sid = encode_segment(session_id);
+        let body = json!({
+            "entryId": entry_id,
+            "label": label,
+        });
+        self.request_value(
+            Method::POST,
+            &format!("/api/sessions/{sid}/tree/label"),
+            Some(&body),
+            None,
+            Some(Duration::from_secs(15)),
+        )
+        .await
+    }
+
     pub async fn edit_queue_item(
         &self,
         session_id: &str,

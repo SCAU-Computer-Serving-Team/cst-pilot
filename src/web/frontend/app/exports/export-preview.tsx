@@ -5,14 +5,12 @@ type Layer = { id: number; snapshot: ExportSnapshot; ready: boolean; animate: bo
 
 function PreviewFrame({
 	layer,
-	scale,
 	current,
 	onReady,
 	onError,
 	onFinish,
 }: {
 	layer: Layer;
-	scale: number;
 	current: boolean;
 	onReady: (id: number) => void;
 	onError: (id: number) => void;
@@ -40,13 +38,10 @@ function PreviewFrame({
 			ref={frame}
 			src="/_export?preview=1"
 			title="会话导出预览"
-			width="1240"
-			height="900"
 			data-ready={layer.ready}
 			className={layer.animate ? "export-preview-reveal" : undefined}
 			aria-hidden={!current}
 			inert={!current}
-			style={{ transform: `scale(${scale})` }}
 			onAnimationEnd={(event) => {
 				if (event.target === event.currentTarget) onFinish(layer.id);
 			}}
@@ -55,7 +50,7 @@ function PreviewFrame({
 	);
 }
 
-/** 已呈现的文档保持不动，新文档完成字体与附图加载后覆盖淡入。 */
+/** 已呈现的文档保持不动，新文档完成字体与附图加载后覆盖淡入；预览按视口实际宽度自然排版，不再等比缩微。 */
 export function ExportPreview({
 	snapshot,
 	pending,
@@ -66,16 +61,8 @@ export function ExportPreview({
 	onError: () => void;
 }) {
 	const [layers, setLayers] = useState<Layer[]>([]);
-	const [scale, setScale] = useState(1);
 	const viewport = useRef<HTMLDivElement>(null);
 	const sequence = useRef(0);
-	useEffect(() => {
-		const container = viewport.current;
-		if (!container) return;
-		const observer = new ResizeObserver(() => setScale(Math.min(1, container.clientWidth / 1240)));
-		observer.observe(container);
-		return () => observer.disconnect();
-	}, []);
 	useEffect(() => {
 		const layer =
 			snapshot && !pending ? { id: ++sequence.current, snapshot, ready: false, animate: false } : undefined;
@@ -113,16 +100,11 @@ export function ExportPreview({
 		);
 	}
 	return (
-		<div
-			ref={viewport}
-			className="export-preview-viewport"
-			style={{ height: 900 * scale, visibility: current ? "visible" : "hidden" }}
-		>
+		<div ref={viewport} className="export-preview-viewport" style={{ visibility: current ? "visible" : "hidden" }}>
 			{layers.map((layer) => (
 				<PreviewFrame
 					key={layer.id}
 					layer={layer}
-					scale={scale}
 					current={current === layer}
 					onReady={ready}
 					onError={(id) => {

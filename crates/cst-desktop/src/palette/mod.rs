@@ -14,8 +14,8 @@ use crate::accessibility::A11yElementExt as _;
 use crate::background::{FrostedGlassSpec, render_frosted_surface};
 use crate::sessions::input_is_composing;
 use crate::theme::{
-    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, layout, radius,
-    scale, space,
+    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, icon, layout,
+    motion, radius, scale, space,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -397,15 +397,14 @@ impl CommandPaletteModal {
     }
 
     fn render_kbd_chip(label: &'static str, palette: &DesktopPalette) -> impl IntoElement {
-        div()
-            .h(px(20.0))
-            .px(space::TIGHT)
+        apply_scale(div(), scale::CAPTION)
+            .font_features(motion::tabular_nums_features())
+            .h(height::INLINE)
+            .px(space::DETAIL)
             .rounded(radius::CONTROL)
             .bg(palette.bg_surface)
             .border_1()
             .border_color(palette.border_subtle)
-            .text_size(px(11.0))
-            .line_height(px(16.0))
             .text_color(palette.text_secondary)
             .flex()
             .items_center()
@@ -461,7 +460,7 @@ fn build_command_palette_entries(has_active_session: bool) -> Vec<PaletteEntry> 
             title_is_cjk: false,
             desc: "导出当前诊断报告",
             kws: &["/export", "export", "导出", "png", "html"],
-            icon: IconName::Download,
+            icon: IconName::FileDown,
             target: PaletteCommandTarget::SlashExport,
         },
         CommandSpec {
@@ -740,10 +739,10 @@ impl Render for CommandPaletteModal {
             .w_full()
             .max_h(px(432.0))
             .overflow_y_scroll()
-            .p(space::SM)
+            .p(space::INLINE)
             .flex()
             .flex_col()
-            .gap(space::XS);
+            .gap(space::MICRO);
 
         if entries.is_empty() {
             list = list.child(
@@ -765,7 +764,7 @@ impl Render for CommandPaletteModal {
                             div()
                                 .w_full()
                                 .flex_shrink_0()
-                                .py(space::XS)
+                                .py(space::TIGHT)
                                 .child(div().w_full().h(px(1.0)).bg(palette.border_subtle)),
                         );
                     }
@@ -775,7 +774,7 @@ impl Render for CommandPaletteModal {
                             .w_full()
                             .h(height::INLINE)
                             .flex_shrink_0()
-                            .px(space::MD)
+                            .px(space::COMPONENT)
                             .flex()
                             .items_center()
                             .text_color(palette.text_muted)
@@ -806,8 +805,8 @@ impl Render for CommandPaletteModal {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(space::SM)
-                    .child(Icon::new(entry.icon).size(px(14.0)).text_color(if is_sel {
+                    .gap(space::INLINE)
+                    .child(Icon::new(entry.icon).size(icon::SM).text_color(if is_sel {
                         palette.text_primary
                     } else {
                         palette.text_secondary
@@ -816,6 +815,7 @@ impl Render for CommandPaletteModal {
 
                 if let Some(sub) = entry.subtitle.clone() {
                     let sub_el = apply_scale(div(), scale::CAPTION)
+                        .font_features(motion::tabular_nums_features())
                         .text_color(palette.text_secondary)
                         .truncate()
                         .flex()
@@ -833,9 +833,9 @@ impl Render for CommandPaletteModal {
                     .test_support()
                     .a11y_listitem(row_id, entry.title.clone(), is_sel)
                     .w_full()
-                    .h(height::FIELD)
+                    .h(height::CONTROL)
                     .flex_shrink_0()
-                    .px(space::MD)
+                    .px(space::COMPONENT)
                     .rounded(radius::CONTROL)
                     .bg(if is_sel {
                         palette.bg_item_active
@@ -845,7 +845,7 @@ impl Render for CommandPaletteModal {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(space::MD)
+                    .gap(space::COMPONENT)
                     .opacity(if disabled { 0.45 } else { 1.0 })
                     .child(left_group);
 
@@ -854,6 +854,7 @@ impl Render for CommandPaletteModal {
                 } else if let Some(ref meta) = entry.trailing_meta {
                     row = row.child(
                         apply_scale(div(), scale::CAPTION)
+                            .font_features(motion::tabular_nums_features())
                             .text_color(palette.text_muted)
                             .flex_shrink_0()
                             .child(meta.clone()),
@@ -957,12 +958,12 @@ impl Render for CommandPaletteModal {
                             .w_full()
                             .h(px(48.0))
                             .flex_shrink_0()
-                            .px(space::LG)
+                            .px(space::SECTION)
                             .border_b_1()
                             .border_color(palette.border_subtle)
                             .flex()
                             .items_center()
-                            .gap(space::MD)
+                            .gap(space::COMPONENT)
                             .child(
                                 Icon::new(IconName::Search)
                                     .size(px(16.0))

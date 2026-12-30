@@ -12,19 +12,22 @@ use gpui_kit::{
 };
 
 use crate::accessibility::A11yElementExt as _;
-use crate::background::{FrostedGlassSpec, render_frosted_scrim, render_frosted_surface};
+use crate::background::{FrostedGlassSpec, render_frosted_surface};
+use crate::shell::modal_view::{ModalShell, ModalWidth};
 use crate::theme::kbd_focus::{DialogActionNav, KbdTone};
 use crate::theme::{
-    DesktopPalette, apply_scale, cjk_inline_label, height, layout, motion, radius, scale, space,
+    DesktopPalette, apply_scale, cjk_inline_label, height, icon, layout, motion, radius, scale,
+    space,
 };
 
-/// Hover-pausable countdown state for transient top banners (`toast` `2600ms` + `pauseOnHover`).
+/// Hover- and focus-pausable countdown state for transient top banners (`toast` `2600ms` + `pauseOnHover` / `pauseOnFocus`).
 #[derive(Debug, Clone)]
 pub struct BannerCountdownState {
     generation: u64,
     timer_epoch: u64,
     remaining: Duration,
     hovered: bool,
+    focused: bool,
     deadline: Option<Instant>,
 }
 
@@ -41,6 +44,7 @@ impl BannerCountdownState {
             timer_epoch: 0,
             remaining: Duration::ZERO,
             hovered: false,
+            focused: false,
             deadline: None,
         }
     }
@@ -53,11 +57,19 @@ impl BannerCountdownState {
         self.hovered
     }
 
+    pub fn is_focused(&self) -> bool {
+        self.focused
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.hovered || self.focused
+    }
+
     pub fn remaining(&self) -> Duration {
         self.remaining
     }
 
-    /// A fresh banner has its own hover hitbox and full countdown.
+    /// A fresh banner has its own hover/focus hitbox and full countdown.
     pub fn start(&mut self, now: Instant) -> BannerDeadline {
         self.start_with_duration(now, motion::BANNER_AUTO_DISMISS)
     }
@@ -67,6 +79,7 @@ impl BannerCountdownState {
         self.generation = self.generation.wrapping_add(1);
         self.remaining = duration;
         self.hovered = false;
+        self.focused = false;
         self.resume(now)
     }
 
@@ -80,24 +93,50 @@ impl BannerCountdownState {
         }
     }
 
-    /// Call only for the currently displayed banner. A pause invalidates the
-    /// current deadline; a resume starts a new timer for the unspent time.
-    pub fn set_hovered(&mut self, hovered: bool, now: Instant) -> Option<BannerDeadline> {
-        if self.hovered == hovered || (self.deadline.is_none() && !self.hovered) {
-            return None;
-        }
-        self.hovered = hovered;
-        if hovered {
-            let deadline = self.deadline.take().expect("running banner has a deadline");
-            self.remaining = deadline.saturating_duration_since(now);
+    fn update_pause_transition(
+        &mut self,
+        was_paused: bool,
+        now: Instant,
+    ) -> Option<BannerDeadline> {
+        let now_paused = self.is_paused();
+        if !was_paused && now_paused {
+            if let Some(deadline) = self.deadline.take() {
+                self.remaining = deadline.saturating_duration_since(now);
+            }
             None
-        } else {
+        } else if was_paused && !now_paused {
             Some(self.resume(now))
+        } else {
+            None
         }
     }
 
+    /// Call only for the currently displayed banner. A pause invalidates the
+    /// current deadline; a resume starts a new timer for the unspent time once
+    /// neither hovered nor keyboard-focused.
+    pub fn set_hovered(&mut self, hovered: bool, now: Instant) -> Option<BannerDeadline> {
+        if self.hovered == hovered || (self.deadline.is_none() && !self.is_paused()) {
+            return None;
+        }
+        let was_paused = self.is_paused();
+        self.hovered = hovered;
+        self.update_pause_transition(was_paused, now)
+    }
+
+    /// Pauses the active banner countdown while keyboard focus is inside the
+    /// banner (e.g. an action button), and resumes the unspent time on blur.
+    pub fn set_focused(&mut self, focused: bool, now: Instant) -> Option<BannerDeadline> {
+        if self.focused == focused || (self.deadline.is_none() && !self.is_paused()) {
+            return None;
+        }
+        let was_paused = self.is_paused();
+        self.focused = focused;
+        self.update_pause_transition(was_paused, now)
+    }
+
     pub fn expire(&mut self, deadline: BannerDeadline, now: Instant) -> bool {
-        if self.timer_epoch != deadline.timer_epoch
+        if self.is_paused()
+            || self.timer_epoch != deadline.timer_epoch
             || self.deadline != Some(deadline.at)
             || now < deadline.at
         {
@@ -159,69 +198,49 @@ pub fn render_web_active_lock_overlay(
         cx,
     );
 
-    let scrim = render_frosted_scrim(
+    let scrim = ModalShell::scrim(
         "web-active-scrim",
-        FrostedGlassSpec::scrim(palette).with_opacity(scrim_progress),
-        palette.bg_scrim,
+        scrim_progress,
+        palette,
         transparency_enabled,
         scale_factor,
     )
     .test_support()
-    .absolute()
-    .top_0()
-    .left_0()
-    .right_0()
-    .bottom_0()
-    .flex()
-    .items_center()
-    .justify_center()
     .occlude()
     .on_mouse_move(move |ev, window, cx| nav_move.handle_mouse_move(ev, window, cx));
 
-    let card = render_frosted_surface(
+    let card = ModalShell::surface(
         "web-active-card-wo6nq",
-        FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
-        palette.bg_modal,
+        ModalWidth::Standard,
+        scrim_progress,
+        palette,
         transparency_enabled,
         scale_factor,
     )
     .test_support()
-    .a11y_dialog("web-active-lock-overlay", "正在网页端使用")
-    .w(layout::MODAL_STANDARD_WIDTH)
-    .rounded(radius::ROW)
-    .border_1()
-    .border_color(palette.border_subtle)
-    .p(px(20.0))
-    .flex()
-    .flex_col()
-    .gap(space::MD)
+    .a11y_dialog("web-active-lock-overlay", "网页端使用中")
     .child(
         div()
             .relative()
             .flex()
-            .flex_col()
-            .gap(space::SM)
+            .items_center()
+            .gap(space::INLINE)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::SM)
-                    .child(
-                        Icon::new(IconName::Globe)
-                            .size(px(16.0))
-                            .text_color(palette.accent_ink),
-                    )
-                    .child(
-                        apply_scale(div(), scale::BODY_SEMIBOLD)
-                            .text_color(palette.text_primary)
-                            .child(cjk_inline_label("正在网页端使用")),
-                    ),
+                Icon::new(IconName::Globe)
+                    .size(icon::MD)
+                    .text_color(palette.accent_ink),
             )
             .child(
-                apply_scale(div(), scale::UI)
-                    .text_color(palette.text_secondary)
-                    .child("当前会话已切换至浏览器继续操作。为防止双端并发修改冲突，桌面端工作区已暂停编辑，会话列表与配置保持实时同步。"),
+                apply_scale(div(), scale::BODY_SEMIBOLD)
+                    .text_color(palette.text_primary)
+                    .child(cjk_inline_label("网页端使用中")),
             ),
+    )
+    .child(
+        apply_scale(div(), scale::UI)
+            .relative()
+            .text_color(palette.text_secondary)
+            .child("桌面端操作已暂停，切回即可继续。"),
     )
     .child(
         div()
@@ -229,26 +248,26 @@ pub fn render_web_active_lock_overlay(
             .flex()
             .items_center()
             .justify_end()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .child({
                 let cb = Rc::clone(&on_open_browser);
-                apply_scale(div(), scale::UI_MEDIUM)
+                apply_scale(div(), scale::UI)
                     .id("web-active-open-browser-btn")
                     .test_support()
                     .a11y_button("web-active-open-browser-btn", "打开网页")
                     .track_focus(&open_focus)
                     .tab_index(0)
                     .h(height::CONTROL)
-                    .px(space::MD)
+                    .px(space::COMPONENT)
                     .rounded(radius::CONTROL)
                     .border_1()
                     .border_color(palette.border_strong)
-                    .bg(palette.bg_elevated)
+                    .bg(palette.bg_workspace)
                     .text_color(palette.text_primary)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_hover)))
+                    .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_surface)))
                     .on_click(move |_, window, cx| {
                         nav_click_open.clear_keyboard(window, cx);
                         cb(window, cx);
@@ -265,7 +284,7 @@ pub fn render_web_active_lock_overlay(
                     .track_focus(switch_back_focus)
                     .tab_index(0)
                     .h(height::CONTROL)
-                    .px(space::LG)
+                    .px(space::SECTION)
                     .rounded(radius::CONTROL)
                     .bg(palette.accent_solid)
                     .text_color(palette.text_on_accent)
@@ -316,48 +335,36 @@ pub fn render_web_active_lock_overlay_inert(
     transparency_enabled: bool,
     scale_factor: f32,
 ) -> impl IntoElement {
-    let card = render_frosted_surface(
+    let card = ModalShell::surface(
         "web-active-card-wo6nq-exit",
-        FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
-        palette.bg_modal,
+        ModalWidth::Standard,
+        scrim_progress,
+        palette,
         transparency_enabled,
         scale_factor,
     )
-    .w(layout::MODAL_STANDARD_WIDTH)
-    .rounded(radius::ROW)
-    .border_1()
-    .border_color(palette.border_subtle)
-    .p(px(20.0))
-    .flex()
-    .flex_col()
-    .gap(space::MD)
     .child(
         div()
             .relative()
             .flex()
-            .flex_col()
-            .gap(space::SM)
+            .items_center()
+            .gap(space::INLINE)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::SM)
-                    .child(
-                        Icon::new(IconName::Globe)
-                            .size(px(16.0))
-                            .text_color(palette.accent_ink),
-                    )
-                    .child(
-                        apply_scale(div(), scale::BODY_SEMIBOLD)
-                            .text_color(palette.text_primary)
-                            .child(cjk_inline_label("正在网页端使用")),
-                    ),
+                Icon::new(IconName::Globe)
+                    .size(icon::MD)
+                    .text_color(palette.accent_ink),
             )
             .child(
-                apply_scale(div(), scale::UI)
-                    .text_color(palette.text_secondary)
-                    .child("当前会话已切换至浏览器继续操作。为防止双端并发修改冲突，桌面端工作区已暂停编辑，会话列表与配置保持实时同步。"),
+                apply_scale(div(), scale::BODY_SEMIBOLD)
+                    .text_color(palette.text_primary)
+                    .child(cjk_inline_label("网页端使用中")),
             ),
+    )
+    .child(
+        apply_scale(div(), scale::UI)
+            .relative()
+            .text_color(palette.text_secondary)
+            .child("桌面端操作已暂停，切回即可继续。"),
     )
     .child(
         div()
@@ -365,15 +372,15 @@ pub fn render_web_active_lock_overlay_inert(
             .flex()
             .items_center()
             .justify_end()
-            .gap(space::SM)
+            .gap(space::INLINE)
             .child(
-                apply_scale(div(), scale::UI_MEDIUM)
+                apply_scale(div(), scale::UI)
                     .h(height::CONTROL)
-                    .px(space::MD)
+                    .px(space::COMPONENT)
                     .rounded(radius::CONTROL)
                     .border_1()
                     .border_color(palette.border_strong)
-                    .bg(palette.bg_elevated)
+                    .bg(palette.bg_workspace)
                     .text_color(palette.text_primary)
                     .flex()
                     .items_center()
@@ -383,7 +390,7 @@ pub fn render_web_active_lock_overlay_inert(
             .child(
                 apply_scale(div(), scale::UI_MEDIUM)
                     .h(height::CONTROL)
-                    .px(space::LG)
+                    .px(space::SECTION)
                     .rounded(radius::CONTROL)
                     .bg(palette.accent_solid)
                     .text_color(palette.text_on_accent)
@@ -394,21 +401,13 @@ pub fn render_web_active_lock_overlay_inert(
             ),
     );
 
-    render_frosted_scrim(
+    ModalShell::scrim(
         "web-active-scrim-exit",
-        FrostedGlassSpec::scrim(palette).with_opacity(scrim_progress),
-        palette.bg_scrim,
+        scrim_progress,
+        palette,
         transparency_enabled,
         scale_factor,
     )
-    .absolute()
-    .top_0()
-    .left_0()
-    .right_0()
-    .bottom_0()
-    .flex()
-    .items_center()
-    .justify_center()
     .child(motion::apply_modal_motion(
         card,
         scrim_progress,
@@ -417,15 +416,26 @@ pub fn render_web_active_lock_overlay_inert(
     ))
 }
 
+pub fn toast_top_offset(has_subpage_header: bool) -> gpui::Pixels {
+    if has_subpage_header {
+        layout::TOAST_TOP_WITH_HEADER
+    } else {
+        layout::TOAST_TOP_FRAMELESS
+    }
+}
+
 /// Workspace top-center `40px` rectangular error bar (`X2gAh`:
-/// `top(20px)`, `h(40px)`, `px(16px)`, `rounded(8px)`, `CircleAlert` `16px` `$status-danger` + single-line reason, `H2p2z` frosted glass).
+/// `top(20px | 56px)`, `h(40px)`, `px(16px)`, `rounded(8px)`, `CircleAlert` `16px` `$status-danger` + single-line reason).
+#[allow(clippy::too_many_arguments)]
 pub fn render_workspace_error_bar(
     interactive: bool,
+    has_subpage_header: bool,
     progress: f32,
     message: SharedString,
     palette: &DesktopPalette,
     transparency_enabled: bool,
     scale_factor: f32,
+    banner_focus: Option<&FocusHandle>,
     on_hover: impl Fn(&bool, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let label = single_line_banner_label(&message);
@@ -448,7 +458,7 @@ pub fn render_workspace_error_bar(
     )))
     .h(height::FIELD)
     .max_w(px(640.0))
-    .px(space::LG)
+    .px(space::SECTION)
     .rounded(radius::ROW)
     .border_1()
     .border_color(palette.border_hairline)
@@ -459,11 +469,11 @@ pub fn render_workspace_error_bar(
             .relative()
             .flex()
             .items_center()
-            .gap(space::MD)
+            .gap(space::COMPONENT)
             .min_w_0()
             .child(
                 Icon::new(IconName::CircleAlert)
-                    .size(px(16.0))
+                    .size(icon::MD)
                     .text_color(palette.status_danger),
             )
             .child(
@@ -477,6 +487,7 @@ pub fn render_workspace_error_bar(
     .map(|el| {
         if interactive {
             el.test_support()
+                .when_some(banner_focus, |el, fh| el.track_focus(fh))
                 .a11y_status("workspace-top-error-bar", format!("错误：{message}"))
                 .on_hover(on_hover)
                 .into_any_element()
@@ -486,7 +497,7 @@ pub fn render_workspace_error_bar(
     });
     div()
         .absolute()
-        .top(px(20.0))
+        .top(toast_top_offset(has_subpage_header))
         .left_0()
         .right_0()
         .flex()
@@ -496,18 +507,23 @@ pub fn render_workspace_error_bar(
 
 pub type NoticeActionFn = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// Non-blocking top notice banner (`h1BufF`:
-/// `top(20px)`, `h(40px)`, `px(16px)`, `rounded(8px)`, `CircleCheck`/`CircleAlert` `16px` + message, `H2p2z` frosted glass).
+/// Top completion toast copy for quick screenshot with environment context (`08 > TwR0k`).
+pub const QUICK_CAPTURE_ENV_NOTICE: &str = "已快速截图并附带环境信息，粘贴至当前对话";
+
+/// Unified non-blocking top notice banner (`h1BufF`).
 #[allow(clippy::too_many_arguments)]
 pub fn render_top_notice_banner(
     interactive: bool,
+    has_subpage_header: bool,
     is_warning: bool,
     progress: f32,
     message: SharedString,
-    actions: Vec<(SharedString, Option<NoticeActionFn>)>,
+    actions: Vec<(SharedString, Option<NoticeActionFn>, Option<FocusHandle>)>,
     palette: &DesktopPalette,
     transparency_enabled: bool,
     scale_factor: f32,
+    banner_focus: Option<&FocusHandle>,
+    window: &Window,
     on_hover: impl Fn(&bool, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let label = single_line_banner_label(&message);
@@ -515,34 +531,59 @@ pub fn render_top_notice_banner(
     let action_els: Vec<gpui::AnyElement> = actions
         .into_iter()
         .enumerate()
-        .map(|(idx, (act_text, cb))| {
+        .map(|(idx, (act_text, cb, action_focus))| {
             let btn_id: SharedString = if idx == 0 {
                 "top-notice-action-btn".into()
             } else {
                 format!("top-notice-action-btn-{idx}").into()
             };
             match (interactive, cb) {
-                (true, Some(cb)) => apply_scale(div(), scale::UI_MEDIUM)
-                    .id(btn_id.clone())
-                    .test_support()
-                    .a11y_button(btn_id, act_text.clone())
-                    .h(height::INLINE)
-                    .px(space::SM)
-                    .rounded(radius::CONTROL)
-                    .text_color(palette.accent_ink)
-                    .flex()
-                    .items_center()
-                    .flex_shrink_0()
-                    .hover(|s| s.bg(palette.accent_subtle))
-                    .on_click(move |_, w, cx| {
-                        (cb)(w, cx);
-                        cx.stop_propagation();
-                    })
-                    .child(cjk_inline_label(act_text))
-                    .into_any_element(),
+                (true, Some(cb)) => {
+                    let cb_key = Rc::clone(&cb);
+                    let is_focused = action_focus
+                        .as_ref()
+                        .is_some_and(|fh| fh.is_focused(window));
+                    apply_scale(div(), scale::UI_MEDIUM)
+                        .id(btn_id.clone())
+                        .test_support()
+                        .a11y_button(btn_id, act_text.clone())
+                        .when_some(action_focus.as_ref(), |el, fh| {
+                            el.track_focus(fh).tab_index(0)
+                        })
+                        .h(height::INLINE)
+                        .px(space::INLINE)
+                        .rounded(radius::CONTROL)
+                        .border_1()
+                        .border_color(if is_focused {
+                            palette.border_focus
+                        } else {
+                            gpui_kit::transparent_black()
+                        })
+                        .when(is_focused, |el| el.bg(palette.accent_subtle))
+                        .text_color(palette.accent_ink)
+                        .flex()
+                        .items_center()
+                        .flex_shrink_0()
+                        .hover(|s| s.bg(palette.accent_subtle))
+                        .on_key_down(move |ev: &gpui::KeyDownEvent, w, cx| {
+                            if matches!(ev.keystroke.key.as_str(), "enter" | "space")
+                                && !ev.is_held
+                                && ev.keystroke.modifiers == gpui::Modifiers::default()
+                            {
+                                (cb_key)(w, cx);
+                                cx.stop_propagation();
+                            }
+                        })
+                        .on_click(move |_, w, cx| {
+                            (cb)(w, cx);
+                            cx.stop_propagation();
+                        })
+                        .child(cjk_inline_label(act_text))
+                        .into_any_element()
+                }
                 _ => apply_scale(div(), scale::UI_MEDIUM)
                     .h(height::INLINE)
-                    .px(space::SM)
+                    .px(space::INLINE)
                     .rounded(radius::CONTROL)
                     .text_color(palette.accent_ink)
                     .flex()
@@ -577,7 +618,7 @@ pub fn render_top_notice_banner(
     )))
     .h(height::FIELD)
     .max_w(px(if action_count > 1 { 660.0 } else { 520.0 }))
-    .px(space::LG)
+    .px(space::SECTION)
     .rounded(radius::ROW)
     .border_1()
     .border_color(palette.border_hairline)
@@ -588,9 +629,9 @@ pub fn render_top_notice_banner(
             .relative()
             .flex()
             .items_center()
-            .gap(space::MD)
+            .gap(space::COMPONENT)
             .min_w_0()
-            .child(Icon::new(icon_name).size(px(16.0)).text_color(icon_color))
+            .child(Icon::new(icon_name).size(icon::MD).text_color(icon_color))
             .child(
                 apply_scale(div(), scale::UI)
                     .text_color(palette.text_primary)
@@ -603,6 +644,7 @@ pub fn render_top_notice_banner(
     .map(|el| {
         if interactive {
             el.test_support()
+                .when_some(banner_focus, |el, fh| el.track_focus(fh))
                 .a11y_status("top-notice-banner", format!("提示：{message}"))
                 .on_hover(on_hover)
                 .into_any_element()
@@ -612,7 +654,7 @@ pub fn render_top_notice_banner(
     });
     div()
         .absolute()
-        .top(px(20.0))
+        .top(toast_top_offset(has_subpage_header))
         .left_0()
         .right_0()
         .flex()
@@ -625,5 +667,67 @@ fn single_line_banner_label(message: &SharedString) -> SharedString {
         message.replace(['\r', '\n'], " ").into()
     } else {
         message.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn banner_countdown_pauses_on_keyboard_focus_and_resumes_on_blur() {
+        let mut timer = BannerCountdownState::new();
+        let t0 = Instant::now();
+        let d0 = timer.start(t0);
+        assert!(!timer.is_paused());
+
+        // Focus after 1.0s pauses with ~1.6s remaining; stale deadline must not expire.
+        let t1 = t0 + Duration::from_millis(1000);
+        assert_eq!(timer.set_focused(true, t1), None);
+        assert!(timer.is_focused());
+        assert!(timer.is_paused());
+        assert_eq!(timer.remaining(), Duration::from_millis(1600));
+        assert!(!timer.expire(d0, t0 + Duration::from_millis(5000)));
+
+        // Blur after 4.0s resumes with the remaining 1.6s.
+        let t2 = t0 + Duration::from_millis(4000);
+        let d1 = timer.set_focused(false, t2).expect("blur resumes timer");
+        assert!(!timer.is_paused());
+        assert_eq!(d1.remaining_at(t2), Duration::from_millis(1600));
+        assert!(!timer.expire(d1, t2 + Duration::from_millis(1599)));
+        assert!(timer.expire(d1, t2 + Duration::from_millis(1600)));
+    }
+
+    #[test]
+    fn banner_countdown_stays_paused_while_either_hovered_or_focused() {
+        let mut timer = BannerCountdownState::new();
+        let t0 = Instant::now();
+        let _d0 = timer.start(t0);
+
+        let t1 = t0 + Duration::from_millis(600);
+        assert_eq!(timer.set_hovered(true, t1), None);
+        assert_eq!(timer.remaining(), Duration::from_millis(2000));
+
+        // Focus while already hovered keeps the remaining time untouched.
+        let t2 = t0 + Duration::from_millis(1200);
+        assert_eq!(timer.set_focused(true, t2), None);
+        assert_eq!(timer.remaining(), Duration::from_millis(2000));
+
+        // Unhovering while still focused must NOT resume the countdown.
+        let t3 = t0 + Duration::from_millis(1800);
+        assert_eq!(timer.set_hovered(false, t3), None);
+        assert!(timer.is_paused());
+
+        // Blurring finally resumes for the remaining 2.0s.
+        let t4 = t0 + Duration::from_millis(2500);
+        let d1 = timer.set_focused(false, t4).expect("final blur resumes");
+        assert_eq!(d1.remaining_at(t4), Duration::from_millis(2000));
+        assert!(timer.expire(d1, t4 + Duration::from_millis(2000)));
+    }
+
+    #[test]
+    fn toast_top_offset_clears_44px_subpage_header() {
+        assert_eq!(toast_top_offset(true), layout::TOAST_TOP_WITH_HEADER);
+        assert_eq!(toast_top_offset(false), layout::TOAST_TOP_FRAMELESS);
     }
 }

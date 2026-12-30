@@ -1,4 +1,4 @@
-import { ArrowLeft, Download } from "lucide-react";
+import { ArrowLeft, CircleAlert, Download, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { apiJson, sessionPath } from "../data/api";
@@ -42,7 +42,7 @@ function initialOptions(): ExportOptions {
 				? "dark"
 				: "light",
 		includeThinking: false,
-		includeTools: false,
+		includeTools: true,
 	};
 }
 
@@ -66,7 +66,6 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 	const [error, setError] = useState("");
 	const [previewError, setPreviewError] = useState("");
 	const [previewPending, setPreviewPending] = useState(true);
-	const [openSelect, setOpenSelect] = useState<"format" | "theme" | null>(null);
 	const [kbdIdx, setKbdIdx] = useState<number | null>(null);
 	const key = useRef<string | undefined>(undefined);
 	const active = useRef(true);
@@ -155,7 +154,11 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 			controller.abort();
 		};
 	}, [result]);
-	const running = busy || result?.status === "queued" || result?.status === "rendering";
+	const running = busy || (!error && (result?.status === "queued" || result?.status === "rendering"));
+	const failedMessage = !running
+		? error || (result?.status === "failed" ? (result.error?.message ?? "导出未完成") : "")
+		: "";
+	const isFailed = Boolean(failedMessage);
 	const isImageExport = options.format !== "html";
 	const isJpeg = options.format === "jpeg";
 	const hasOpenButton = result?.status === "completed";
@@ -172,7 +175,7 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 		[isImageExport, hasOpenButton],
 	);
 	const maxIdx = visibleKeys.length - 1;
-	const overlayBlocked = !!shell?.appActive || !!shell?.overlay || openSelect !== null;
+	const overlayBlocked = !!shell?.appActive || !!shell?.overlay;
 	const activeKbdKey: ExportFocusKey | null =
 		!overlayBlocked && kbdIdx !== null ? (visibleKeys[Math.min(kbdIdx, maxIdx)] ?? null) : null;
 	useEffect(() => {
@@ -200,6 +203,16 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 			if (active.current) setBusy(false);
 		}
 	}, [running, snapshot, previewPending, sessionId, options, activePreset]);
+	const triggerGenerateOrResume = useCallback(() => {
+		if (running || !snapshot || previewPending) return;
+		clearKeyboard();
+		if (error && result && result.status !== "failed") {
+			setError("");
+			setResult({ ...result });
+		} else {
+			void generate();
+		}
+	}, [running, snapshot, previewPending, clearKeyboard, error, result, generate]);
 	useEffect(() => {
 		if (overlayBlocked) return;
 		const onKey = (event: KeyboardEvent) => {
@@ -218,8 +231,12 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 			const isArrowOrJump = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key);
 			if (isArrowOrJump) {
 				event.preventDefault();
+				const focusedFromTarget = visibleKeys.findIndex((key) => {
+					const el = itemRefs.current.get(key);
+					return Boolean(el && (el === target || el.contains(target)));
+				});
 				controls.focus({ preventScroll: true });
-				const cur = kbdIdx === null ? 0 : Math.min(kbdIdx, maxIdx);
+				const cur = focusedFromTarget >= 0 ? focusedFromTarget : kbdIdx === null ? 0 : Math.min(kbdIdx, maxIdx);
 				if (event.key === "ArrowDown") {
 					setKbdIdx(kbdIdx === null ? 0 : Math.min(maxIdx, cur + 1));
 				} else if (event.key === "ArrowUp") {
@@ -260,13 +277,11 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 			if (target !== controls && target !== document.body && target.closest("a, button, input")) return;
 			event.preventDefault();
 			const focused = visibleKeys[Math.min(kbdIdx, maxIdx)];
-			if (focused === "format" && !running) setOpenSelect("format");
-			else if (focused === "theme" && !running) setOpenSelect("theme");
-			else if (focused === "thinking" && !running)
+			if (focused === "thinking" && !running)
 				setOptions((prev) => ({ ...prev, includeThinking: !prev.includeThinking }));
 			else if (focused === "tools" && !running)
 				setOptions((prev) => ({ ...prev, includeTools: !prev.includeTools }));
-			else if (focused === "save") void generate();
+			else if (focused === "save") triggerGenerateOrResume();
 			else if (focused === "open" && hasOpenButton) itemRefs.current.get("open")?.click();
 		};
 		window.addEventListener("keydown", onKey);
@@ -279,7 +294,7 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 		maxIdx,
 		running,
 		hasOpenButton,
-		generate,
+		triggerGenerateOrResume,
 		visibleKeys,
 		activePreset,
 		isJpeg,
@@ -289,7 +304,7 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 		<main className="export-workspace" ref={workspaceRef}>
 			<header className="export-toolbar">
 				<SidebarHeaderToggle />
-				<Link to={`/s/${sessionId}`} className="btn-ghost export-back" viewTransition>
+				<Link to={`/s/${sessionId}`} className="btn-ghost export-back cjk" viewTransition>
 					<ArrowLeft size={16} aria-hidden="true" />
 					返回对话
 				</Link>
@@ -312,16 +327,12 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 							label="格式"
 							value={options.format}
 							items={[
-								{ id: "png", label: "PNG 图片" },
-								{ id: "webp", label: "WebP 图片" },
-								{ id: "jpeg", label: "JPEG 图片" },
-								{ id: "html", label: "离线 HTML" },
+								{ id: "png", label: "PNG" },
+								{ id: "webp", label: "WebP" },
+								{ id: "jpeg", label: "JPEG" },
+								{ id: "html", label: "HTML" },
 							]}
 							disabled={running}
-							open={openSelect === "format"}
-							onOpenChange={(next) =>
-								setOpenSelect(next ? "format" : openSelect === "format" ? null : openSelect)
-							}
 							triggerRef={setItemRef("format")}
 							kbdHint={activeKbdKey === "format"}
 							onChange={(format) => {
@@ -336,55 +347,33 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 							aria-hidden={!isImageExport || undefined}
 						>
 							<div className="export-quality-collapse-inner">
-								<div className="export-quality-field">
-									<div className="export-label-row">
-										<span className="export-field-label" id="export-quality-label">
-											图像质量
-										</span>
-										{activeKbdKey === "preset" && <span className="export-kbd-hint">← → 切换</span>}
-									</div>
-									<div
-										ref={setItemRef("preset")}
-										className="export-quality-segmented"
-										role="toolbar"
-										aria-labelledby="export-quality-label"
-									>
-										{QUALITY_TIERS.map((tier) => {
-											const selected = activePreset === tier.id;
-											const tierDisabled = running || (isJpeg && tier.id === "lossless");
-											return (
-												<button
-													key={tier.id}
-													type="button"
-													aria-pressed={selected}
-													disabled={tierDisabled}
-													title={isJpeg && tier.id === "lossless" ? "JPEG 不支持无损图像质量" : undefined}
-													className="export-quality-option"
-													data-selected={selected || undefined}
-													onClick={() => {
-														if (tierDisabled) return;
-														clearKeyboard();
-														setUserOverridePreset(tier.id);
-													}}
-												>
-													{tier.label}
-												</button>
-											);
-										})}
-									</div>
-								</div>
+								<ExportSelect
+									label="图像质量"
+									value={activePreset ?? "medium"}
+									items={QUALITY_TIERS.map((tier) => ({
+										id: tier.id,
+										label: tier.label,
+										disabled: isJpeg && tier.id === "lossless",
+										title: isJpeg && tier.id === "lossless" ? "JPEG 不支持无损图像质量" : undefined,
+									}))}
+									disabled={running}
+									triggerRef={setItemRef("preset")}
+									kbdHint={activeKbdKey === "preset"}
+									onChange={(tier) => {
+										clearKeyboard();
+										setUserOverridePreset(tier);
+									}}
+								/>
 							</div>
 						</div>
 						<ExportSelect
-							label="主题"
+							label="文档主题"
 							value={options.theme}
 							items={[
 								{ id: "light", label: "日间" },
 								{ id: "dark", label: "夜间" },
 							]}
 							disabled={running}
-							open={openSelect === "theme"}
-							onOpenChange={(next) => setOpenSelect(next ? "theme" : openSelect === "theme" ? null : openSelect)}
 							triggerRef={setItemRef("theme")}
 							kbdHint={activeKbdKey === "theme"}
 							onChange={(theme) => {
@@ -417,35 +406,27 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 							</label>
 						</div>
 					</fieldset>
-					<button
-						ref={setItemRef("save")}
-						type="button"
-						className="tier-1-btn-primary export-generate"
-						disabled={!snapshot || previewPending}
-						aria-disabled={running || undefined}
-						onClick={() => {
-							if (running) return;
-							clearKeyboard();
-							void generate();
-						}}
-					>
-						<Download size={16} aria-hidden="true" />
-						{running ? "正在生成…" : "生成并保存"}
-					</button>
-					{error && (
-						<ErrorNotice
-							message={error}
-							onRetry={() => {
-								if (result && result.status !== "failed") {
-									setError("");
-									setResult({ ...result });
-								} else void generate();
-							}}
-						/>
-					)}
-					{result?.status === "failed" && (
-						<ErrorNotice message={result.error?.message ?? "导出未完成"} onRetry={() => void generate()} />
-					)}
+					<div className="export-submit-group">
+						<button
+							ref={setItemRef("save")}
+							type="button"
+							className="tier-1-btn-primary export-generate cjk"
+							disabled={!snapshot || previewPending}
+							aria-disabled={running || undefined}
+							onClick={triggerGenerateOrResume}
+						>
+							{isFailed ? <RefreshCw size={16} aria-hidden="true" /> : <Download size={16} aria-hidden="true" />}
+							{running ? "正在生成…" : isFailed ? "重新生成" : "生成并保存"}
+						</button>
+						{isFailed && (
+							<p className="export-inline-error" role="alert">
+								<CircleAlert size={14} aria-hidden="true" />
+								<span>
+									{failedMessage.startsWith("导出失败：") ? failedMessage : `导出失败：${failedMessage}`}
+								</span>
+							</p>
+						)}
+					</div>
 					{result?.status === "completed" && (
 						<ExportResult key={result.id} result={result} openButtonRef={setItemRef("open")} />
 					)}

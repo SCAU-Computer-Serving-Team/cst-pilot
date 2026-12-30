@@ -112,7 +112,7 @@ async fn web_route_registry_renders_every_route() {
                 "section[aria-label='联网检索']",
                 "启用联网检索",
             ),
-            ("/settings/voice", "", ".settings-voice", "离线语音输入包"),
+            ("/settings/voice", "", ".settings-voice", "离线语音包"),
         ] {
             browser.step(format!("render {template}"));
             let path = template.replace(":sessionId", &session);

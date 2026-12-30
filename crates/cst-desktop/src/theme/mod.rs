@@ -1,3 +1,4 @@
+pub mod generated_tokens;
 pub mod kbd_focus;
 pub mod smooth_scroll;
 pub mod typography;
@@ -13,42 +14,57 @@ pub use typography::{
     preload_bundled_fonts_bytes, register_preloaded_fonts, scale,
 };
 
-/// Seven-step spacing ladder (`2 / 4 / 6 / 8 / 12 / 16 / 24px`).
+/// Seven-step spacing ladder (`2 / 4 / 6 / 8 / 12 / 16 / 24px`) generated from `design/tokens.json`.
 pub mod space {
-    use gpui_kit::{Pixels, px};
+    use super::generated_tokens::numbers;
+    use gpui_kit::Pixels;
 
-    pub const MICRO: Pixels = px(2.0);
-    pub const XS: Pixels = px(4.0);
-    pub const TIGHT: Pixels = px(6.0);
-    pub const SM: Pixels = px(8.0);
-    pub const MD: Pixels = px(12.0);
-    pub const LG: Pixels = px(16.0);
-    pub const GROUP: Pixels = px(24.0);
+    pub const MICRO: Pixels = numbers::SPACE_MICRO;
+    pub const TIGHT: Pixels = numbers::SPACE_TIGHT;
+    pub const DETAIL: Pixels = numbers::SPACE_DETAIL;
+    pub const INLINE: Pixels = numbers::SPACE_INLINE;
+    pub const COMPONENT: Pixels = numbers::SPACE_COMPONENT;
+    pub const SECTION: Pixels = numbers::SPACE_SECTION;
+    pub const GROUP: Pixels = numbers::SPACE_GROUP;
 }
 
-/// Four border-radius tokens matching `cst-pilot-desktop.pen`.
+/// Four border-radius tokens generated from `design/tokens.json`.
 pub mod radius {
-    use gpui_kit::{Pixels, px};
+    use super::generated_tokens::numbers;
+    use gpui_kit::Pixels;
 
-    pub const CONTROL: Pixels = px(4.0);
-    pub const ROW: Pixels = px(8.0);
-    pub const SPECIAL: Pixels = px(12.0);
-    pub const FULL: Pixels = px(9999.0);
+    pub const CONTROL: Pixels = numbers::RADIUS_CONTROL;
+    pub const ROW: Pixels = numbers::RADIUS_ROW;
+    pub const SPECIAL: Pixels = numbers::RADIUS_SPECIAL;
+    pub const FULL: Pixels = numbers::RADIUS_FULL;
 }
 
-/// Five fixed box heights (`24 / 28 / 32 / 40 / 44px`).
+/// Five fixed box heights (`24 / 28 / 32 / 40 / 44px`) generated from `design/tokens.json`.
 pub mod height {
-    use gpui_kit::{Pixels, px};
+    use super::generated_tokens::numbers;
+    use gpui_kit::Pixels;
 
-    pub const INLINE: Pixels = px(24.0);
-    pub const COMPACT: Pixels = px(28.0);
-    pub const CONTROL: Pixels = px(32.0);
-    pub const FIELD: Pixels = px(40.0);
-    pub const HEADER: Pixels = px(44.0);
+    pub const INLINE: Pixels = numbers::H_INLINE;
+    pub const COMPACT: Pixels = numbers::H_COMPACT;
+    pub const CONTROL: Pixels = numbers::H_CONTROL;
+    pub const FIELD: Pixels = numbers::H_FIELD;
+    pub const HEADER: Pixels = numbers::H_HEADER;
 }
 
-/// Layout dimension constants from `cst-pilot-desktop.pen`.
+/// Four icon size tiers (`12 / 14 / 16 / 18px`) generated from `design/tokens.json`.
+pub mod icon {
+    use super::generated_tokens::numbers;
+    use gpui_kit::Pixels;
+
+    pub const XS: Pixels = numbers::ICON_XS;
+    pub const SM: Pixels = numbers::ICON_SM;
+    pub const MD: Pixels = numbers::ICON_MD;
+    pub const LG: Pixels = numbers::ICON_LG;
+}
+
+/// Layout dimension constants generated from `design/tokens.json`.
 pub mod layout {
+    use super::generated_tokens::layout_const;
     use gpui_kit::{Pixels, px};
 
     pub const DEFAULT_WINDOW_WIDTH: f32 = 1280.0;
@@ -57,12 +73,26 @@ pub mod layout {
     pub const MIN_WINDOW_HEIGHT: f32 = 640.0;
     pub const COMPACT_SIDEBAR_BREAKPOINT_WIDTH: f32 = 1120.0;
 
-    pub const SIDEBAR_WIDTH: Pixels = px(248.0);
+    pub const SIDEBAR_WIDTH: Pixels = layout_const::SIDEBAR_WIDTH;
     pub const TOPBAR_HEIGHT: Pixels = px(40.0);
     pub const SHELL_FRAME_INSET: Pixels = px(8.0);
-    pub const CENTER_COLUMN_MAX_WIDTH: Pixels = px(816.0);
+    pub const CENTER_COLUMN_MAX_WIDTH: Pixels = layout_const::SPINE_WIDTH;
     pub const SUBPAGE_HORIZONTAL_INSET: Pixels = px(64.0);
-    pub const MODAL_STANDARD_WIDTH: Pixels = px(384.0);
+    pub const MODAL_STANDARD_WIDTH: Pixels = layout_const::MODAL_WIDTH_COMPACT;
+    pub const MODAL_WIDE_WIDTH: Pixels = layout_const::MODAL_WIDTH_WIDE;
+    pub const MODAL_PADDING: Pixels = layout_const::MODAL_PADDING;
+    pub const MODAL_GAP: Pixels = layout_const::MODAL_GAP;
+    pub const TOAST_TOP_WITH_HEADER: Pixels = layout_const::TOAST_TOP_WITH_HEADER;
+    pub const TOAST_TOP_FRAMELESS: Pixels = layout_const::TOAST_TOP_FRAMELESS;
+    pub const SETTINGS_TOP_PADDING: Pixels = layout_const::SETTINGS_TOP_PADDING;
+    pub const SETTINGS_GROUP_GAP: Pixels = layout_const::SETTINGS_GROUP_GAP;
+    pub const SETTINGS_ROW_SINGLE: Pixels = layout_const::SETTINGS_ROW_SINGLE;
+    pub const SETTINGS_ROW_DOUBLE: Pixels = layout_const::SETTINGS_ROW_DOUBLE;
+    pub const SETTINGS_TABLE_ROW: Pixels = layout_const::SETTINGS_TABLE_ROW;
+    pub const LOGIN_RIGHT_PANEL_MIN_WIDTH: f32 = layout_const::LOGIN_RIGHT_PANEL_MIN_WIDTH;
+    pub const LOGIN_RIGHT_PANEL_RATIO: f32 = layout_const::LOGIN_RIGHT_PANEL_RATIO;
+    pub const LOGIN_FORM_WIDTH: Pixels = layout_const::LOGIN_FORM_WIDTH;
+    pub const LOGIN_TOP_BASELINE: Pixels = layout_const::LOGIN_TOP_BASELINE;
     pub const PALETTE_MODAL_WIDTH: Pixels = px(540.0);
     pub const LOGIN_SHADER_WIDTH: Pixels = px(864.0);
 }
@@ -2238,8 +2268,13 @@ pub mod motion {
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum RouteTransitionKind {
-        /// Home -> Workspace (`Session` / `Settings` / `Account` / `AllSessions`):
-        /// Sky curtain slides UP (`0..240ms`), destination reveals smoothly underneath (`60..300ms`).
+        /// Home composer submit -> newly created Session (`storybook.html` `motion-first-turn`):
+        /// Welcome sky & title fade out behind the live chat while the composer FLIP-docks
+        /// from centered `600px` to bottom `816px` (`250ms ease-in-out`).
+        HomeFirstTurn,
+        /// Home -> Workspace (existing `Session` / `Settings` / `Account` / `AllSessions` / `Insights`):
+        /// Sky curtain fades out smoothly on top (`0..240ms`), destination reveals underneath
+        /// without FLIP-dropping the composer from the center of the screen.
         HomeToWorkspace,
         /// Workspace -> Home:
         /// Sky sweeps DOWN (`0..240ms`), BrandArcs/Greeting/Composer settle in (`50..300ms`).
@@ -2262,6 +2297,9 @@ pub mod motion {
         pub(crate) footer_opacity: f32,
         pub(crate) footer_dy: Pixels,
         pub(crate) frozen_sky_time: f32,
+        /// `true` for `HomeFirstTurn` (curtain behind live FLIP composer + rising bubble);
+        /// `false` for `HomeToWorkspace` (curtain dissolves cleanly over entering existing page).
+        pub(crate) behind_body: bool,
     }
 
     #[derive(Debug, Clone, Copy)]
@@ -2275,15 +2313,21 @@ pub mod motion {
         pub(crate) composer_dy: f32,
     }
 
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub(crate) enum ChatComposerEnter {
+        /// `0.0` at Home centered `600px` composer rect -> `1.0` at bottom `816px` Chat dock (`250ms ease-in-out`).
+        FirstTurnFlip(f32),
+        /// Standard Home -> existing Session composer entrance (`+12px -> 0` vertical settle at full chat width).
+        SlideUp { opacity: f32, dy: Pixels },
+    }
+
     #[derive(Debug, Clone, Copy)]
     pub(crate) struct ChatEnterSample {
         pub(crate) header_opacity: f32,
         pub(crate) header_dy: Pixels,
         pub(crate) messages_opacity: f32,
         pub(crate) messages_dy: Pixels,
-        pub(crate) composer_opacity: f32,
-        /// `0.0` at Home centered `600px` composer rect -> `1.0` at bottom `816px` Chat dock (`250ms ease-in-out`).
-        pub(crate) composer_dock_progress: f32,
+        pub(crate) composer: ChatComposerEnter,
     }
 
     #[derive(Debug, Clone, Copy)]
@@ -2359,9 +2403,9 @@ pub mod motion {
 
         fn duration_for(kind: RouteTransitionKind) -> Duration {
             match kind {
-                RouteTransitionKind::HomeToWorkspace | RouteTransitionKind::WorkspaceToHome => {
-                    Duration::from_millis(300)
-                }
+                RouteTransitionKind::HomeFirstTurn
+                | RouteTransitionKind::HomeToWorkspace
+                | RouteTransitionKind::WorkspaceToHome => Duration::from_millis(300),
                 RouteTransitionKind::SlideForward | RouteTransitionKind::SlideBackward => NORMAL,
                 RouteTransitionKind::CrossFade => POPOVER_OPEN,
             }
@@ -2390,10 +2434,17 @@ pub mod motion {
                 return RouteTransitionSample::default();
             }
             window.request_animation_frame();
-            let sf = window.scale_factor();
+            Self::sample_active(active, elapsed, dest_is_chat, window.scale_factor())
+        }
 
+        fn sample_active(
+            active: ActiveRouteTransition,
+            elapsed: Duration,
+            dest_is_chat: bool,
+            sf: f32,
+        ) -> RouteTransitionSample {
             match active.kind {
-                RouteTransitionKind::HomeToWorkspace => {
+                RouteTransitionKind::HomeFirstTurn => {
                     let sky_p = eased_window(elapsed, Duration::ZERO, NORMAL, ease_out());
                     let mark_p = eased_window(elapsed, Duration::ZERO, FAST, ease_out());
                     let foot_p = eased_window(elapsed, Duration::ZERO, FAST, ease_out());
@@ -2406,6 +2457,7 @@ pub mod motion {
                         footer_opacity: (1.0 - foot_p).clamp(0.0, 1.0),
                         footer_dy: px(snap_device_px(10.0 * foot_p, sf)),
                         frozen_sky_time: active.frozen_sky_time,
+                        behind_body: true,
                     });
 
                     if dest_is_chat {
@@ -2427,8 +2479,77 @@ pub mod motion {
                                 header_dy: px(snap_device_px(-8.0 * (1.0 - hdr_t), sf)),
                                 messages_opacity: 1.0,
                                 messages_dy: px(0.0),
-                                composer_opacity: 1.0,
-                                composer_dock_progress: cmp_t,
+                                composer: ChatComposerEnter::FirstTurnFlip(cmp_t),
+                            }),
+                        }
+                    } else {
+                        let body_t = eased_window(
+                            elapsed,
+                            Duration::from_millis(80),
+                            POPOVER_OPEN,
+                            ease_out(),
+                        );
+                        RouteTransitionSample {
+                            container_opacity: 0.01 + 0.99 * body_t,
+                            container_dx: px(0.0),
+                            container_dy: px(snap_device_px(8.0 * (1.0 - body_t), sf)),
+                            home_exit_curtain,
+                            home_enter: None,
+                            chat_enter: None,
+                        }
+                    }
+                }
+                RouteTransitionKind::HomeToWorkspace => {
+                    let sky_p = eased_window(elapsed, Duration::ZERO, NORMAL, ease_in_out());
+                    let mark_p = eased_window(
+                        elapsed,
+                        Duration::ZERO,
+                        Duration::from_millis(180),
+                        ease_in_out(),
+                    );
+                    let foot_p = eased_window(elapsed, Duration::ZERO, FAST, ease_in_out());
+                    let home_exit_curtain = (elapsed < NORMAL).then_some(HomeExitCurtainSample {
+                        sky_progress: sky_p,
+                        mark_opacity: (1.0 - mark_p).clamp(0.0, 1.0),
+                        mark_dy: px(snap_device_px(-24.0 * mark_p, sf)),
+                        greeting_opacity: (1.0 - mark_p).clamp(0.0, 1.0),
+                        greeting_dy: px(snap_device_px(-12.0 * mark_p, sf)),
+                        footer_opacity: (1.0 - foot_p).clamp(0.0, 1.0),
+                        footer_dy: px(snap_device_px(12.0 * foot_p, sf)),
+                        frozen_sky_time: active.frozen_sky_time,
+                        behind_body: false,
+                    });
+
+                    if dest_is_chat {
+                        let hdr_t = eased_window(
+                            elapsed,
+                            Duration::from_millis(60),
+                            POPOVER_OPEN,
+                            ease_out(),
+                        );
+                        let msg_t = eased_window(
+                            elapsed,
+                            Duration::from_millis(90),
+                            Duration::from_millis(190),
+                            ease_out(),
+                        );
+                        let cmp_t =
+                            eased_window(elapsed, Duration::from_millis(60), NORMAL, ease_out());
+                        RouteTransitionSample {
+                            container_opacity: 1.0,
+                            container_dx: px(0.0),
+                            container_dy: px(0.0),
+                            home_exit_curtain,
+                            home_enter: None,
+                            chat_enter: Some(ChatEnterSample {
+                                header_opacity: 0.01 + 0.99 * hdr_t,
+                                header_dy: px(snap_device_px(-8.0 * (1.0 - hdr_t), sf)),
+                                messages_opacity: 0.01 + 0.99 * msg_t,
+                                messages_dy: px(snap_device_px(6.0 * (1.0 - msg_t), sf)),
+                                composer: ChatComposerEnter::SlideUp {
+                                    opacity: 0.01 + 0.99 * cmp_t,
+                                    dy: px(snap_device_px(12.0 * (1.0 - cmp_t), sf)),
+                                },
                             }),
                         }
                     } else {
@@ -2506,6 +2627,21 @@ pub mod motion {
                 }
             }
         }
+
+        #[cfg(test)]
+        pub(crate) fn sample_kind_at_for_test(
+            kind: RouteTransitionKind,
+            elapsed: Duration,
+            dest_is_chat: bool,
+        ) -> RouteTransitionSample {
+            let active = ActiveRouteTransition {
+                started: Instant::now(),
+                kind,
+                floor_opacity: 0.01,
+                frozen_sky_time: 1.0,
+            };
+            Self::sample_active(active, elapsed, dest_is_chat, 1.0)
+        }
     }
 
     /// Computes `(opacity, translate_y_px)` for one-shot welcome stagger (`40ms` step, `220ms` item, `<=300ms` total).
@@ -2557,6 +2693,7 @@ pub struct DesktopPalette {
     pub bg_scrim_rgb: [f32; 3],
     pub bg_scrim_opacity: f32,
     pub bg_modal: Hsla,
+    pub bg_modal_rgb: [f32; 3],
     pub bg_surface: Hsla,
     pub bg_special: Hsla,
     pub bg_item_hover: Hsla,
@@ -2587,6 +2724,7 @@ pub struct DesktopPalette {
     pub status_warning: Hsla,
     pub status_warning_subtle: Hsla,
     pub status_danger: Hsla,
+    pub status_danger_solid: Hsla,
     pub status_danger_hover: Hsla,
     pub status_danger_subtle: Hsla,
 }
@@ -2597,88 +2735,94 @@ fn c(hex_rgba: u32) -> Hsla {
 
 impl DesktopPalette {
     pub fn light() -> Self {
+        use generated_tokens::light_colors as lc;
         Self {
             mode: ResolvedTheme::Light,
-            bg_shell: c(0xF4F4_F4FF),
-            bg_workspace: c(0xFFFF_FFFF),
-            bg_elevated: c(0xFFFF_FFFF),
-            bg_glass: c(0xFFFF_FFFF),
-            bg_glass_rgb: [1.0, 1.0, 1.0],
+            bg_shell: c(lc::BG_SHELL),
+            bg_workspace: c(lc::BG_WORKSPACE),
+            bg_elevated: c(lc::BG_ELEVATED),
+            bg_glass: c(lc::BG_GLASS),
+            bg_glass_rgb: lc::BG_GLASS_RGB,
             bg_scrim: c(0x1111_142E),
-            bg_scrim_rgb: [17.0 / 255.0, 17.0 / 255.0, 20.0 / 255.0],
+            bg_scrim_rgb: lc::BG_SCRIM_RGB,
             bg_scrim_opacity: 0.18,
-            bg_modal: c(0xFFFF_FFF2),
-            bg_surface: c(0xF4F4_F5FF),
-            bg_special: c(0xFCFC_FCFF),
+            bg_modal: c(lc::BG_MODAL),
+            bg_modal_rgb: lc::BG_MODAL_RGB,
+            bg_surface: c(lc::BG_SURFACE),
+            bg_special: c(lc::BG_SPECIAL),
             bg_item_hover: c(0x1111_110C),
             bg_active_press: c(0x1111_1114),
-            bg_item_active: c(0xEAEA_EBFF),
-            bg_track_recess: c(0x1111_110D),
-            border_subtle: c(0xE4E4_E7FF),
-            border_strong: c(0xD4D4_D8FF),
+            bg_item_active: c(lc::BG_ITEM_ACTIVE),
+            bg_track_recess: c(lc::BG_TRACK_RECESS),
+            border_subtle: c(lc::BORDER_SUBTLE),
+            border_strong: c(lc::BORDER_STRONG),
             border_focus: c(0xC2C2_C8FF),
-            border_hairline: c(0x1111_111A),
-            highlight_top: c(0xFFFF_FFF2),
-            shadow_panel_sm: c(0x1111_110F),
-            shadow_panel_lg: c(0x1111_1117),
-            text_primary: c(0x1111_11FF),
-            text_secondary: c(0x6B6B_6BFF),
-            text_muted: c(0x8A8A_8EFF),
-            text_welcome: c(0xFFFF_FFFF),
-            text_on_accent: c(0xFFFF_FFFF),
-            accent_solid: c(0x1A4B_E0FF),
+            border_hairline: c(lc::BORDER_HAIRLINE),
+            highlight_top: c(lc::HIGHLIGHT_TOP),
+            shadow_panel_sm: c(lc::SHADOW_PANEL_SM),
+            shadow_panel_lg: c(lc::SHADOW_PANEL_LG),
+            text_primary: c(lc::TEXT_PRIMARY),
+            text_secondary: c(lc::TEXT_SECONDARY),
+            text_muted: c(lc::TEXT_MUTED),
+            text_welcome: c(lc::TEXT_WELCOME),
+            text_on_accent: c(lc::TEXT_ON_ACCENT),
+            accent_solid: c(lc::ACCENT_SOLID),
             accent_hover: c(0x1640_C2FF),
-            accent_ink: c(0x1A4B_E0FF),
-            accent_subtle: c(0xEEF2_FFFF),
-            status_success: c(0x16A3_4AFF),
-            status_success_subtle: c(0x16A3_4A1F),
-            status_warning: c(0x8C5A_00FF),
+            accent_ink: c(lc::ACCENT_INK),
+            accent_subtle: c(lc::ACCENT_TINT),
+            status_success: c(lc::STATUS_SUCCESS),
+            status_success_subtle: c(0x1580_3D1F),
+            status_warning: c(lc::STATUS_WARNING),
             status_warning_subtle: c(0x8C5A_001F),
-            status_danger: c(0xDC26_26FF),
+            status_danger: c(lc::STATUS_DANGER),
+            status_danger_solid: c(lc::STATUS_DANGER_SOLID),
             status_danger_hover: c(0xB91C_1CFF),
             status_danger_subtle: c(0xDC26_2624),
         }
     }
 
     pub fn dark() -> Self {
+        use generated_tokens::dark_colors as dc;
         Self {
             mode: ResolvedTheme::Dark,
-            bg_shell: c(0x1010_16FF),
-            bg_workspace: c(0x1616_1DFF),
-            bg_elevated: c(0x2929_36FF),
-            bg_glass: c(0x1E1E_28FF),
-            bg_glass_rgb: [30.0 / 255.0, 30.0 / 255.0, 40.0 / 255.0],
+            bg_shell: c(dc::BG_SHELL),
+            bg_workspace: c(dc::BG_WORKSPACE),
+            bg_elevated: c(dc::BG_ELEVATED),
+            bg_glass: c(dc::BG_GLASS),
+            bg_glass_rgb: dc::BG_GLASS_RGB,
             bg_scrim: c(0x0909_0D6B),
-            bg_scrim_rgb: [9.0 / 255.0, 9.0 / 255.0, 13.0 / 255.0],
+            bg_scrim_rgb: dc::BG_SCRIM_RGB,
             bg_scrim_opacity: 0.42,
-            bg_modal: c(0x1E1E_28F2),
-            bg_surface: c(0x2121_2CFF),
-            bg_special: c(0x1B1B_24FF),
-            bg_item_hover: c(0xF2F2_F60E),
-            bg_active_press: c(0xF2F2_F618),
-            bg_item_active: c(0x2929_36FF),
-            bg_track_recess: c(0x0000_0066),
-            border_subtle: c(0x2A2A_36FF),
-            border_strong: c(0x3939_48FF),
-            border_focus: c(0x4B4B_5DFF),
-            border_hairline: c(0xF2F2_F61F),
-            highlight_top: c(0xFFFF_FF1F),
-            shadow_panel_sm: c(0x0000_0066),
-            shadow_panel_lg: c(0x0000_0080),
-            text_primary: c(0xF2F2_F6FF),
-            text_secondary: c(0x9898_A6FF),
-            text_muted: c(0x7272_80FF),
-            text_welcome: c(0xFFFF_FFFF),
-            text_on_accent: c(0xFFFF_FFFF),
-            accent_solid: c(0x3B6B_F5FF),
+            bg_modal: c(dc::BG_MODAL),
+            bg_modal_rgb: dc::BG_MODAL_RGB,
+            bg_surface: c(dc::BG_SURFACE),
+            bg_special: c(dc::BG_SPECIAL),
+            bg_item_hover: c(0xF2F2_F60F),
+            bg_active_press: c(0xF2F2_F61A),
+            bg_item_active: c(dc::BG_ITEM_ACTIVE),
+            bg_track_recess: c(dc::BG_TRACK_RECESS),
+            border_subtle: c(dc::BORDER_SUBTLE),
+            border_strong: c(dc::BORDER_STRONG),
+            border_focus: c(0x5050_64FF),
+            border_hairline: c(dc::BORDER_HAIRLINE),
+            highlight_top: c(dc::HIGHLIGHT_TOP),
+            shadow_panel_sm: c(dc::SHADOW_PANEL_SM),
+            shadow_panel_lg: c(dc::SHADOW_PANEL_LG),
+            text_primary: c(dc::TEXT_PRIMARY),
+            text_secondary: c(dc::TEXT_SECONDARY),
+            text_muted: c(dc::TEXT_MUTED),
+            text_welcome: c(dc::TEXT_WELCOME),
+            text_on_accent: c(dc::TEXT_ON_ACCENT),
+            accent_solid: c(dc::ACCENT_SOLID),
             accent_hover: c(0x4E7A_F7FF),
-            accent_ink: c(0x688F_F8FF),
-            accent_subtle: c(0x1D28_4BFF),
-            status_success: c(0x4CC3_8AFF),
-            status_success_subtle: c(0x4CC3_8A29),
-            status_warning: c(0xE4A2_47FF),
+            accent_ink: c(dc::ACCENT_INK),
+            accent_subtle: c(dc::ACCENT_TINT),
+            status_success: c(dc::STATUS_SUCCESS),
+            status_success_subtle: c(0x22C5_5E29),
+            status_warning: c(dc::STATUS_WARNING),
             status_warning_subtle: c(0xE4A2_4729),
-            status_danger: c(0xE548_4DFF),
+            status_danger: c(dc::STATUS_DANGER),
+            status_danger_solid: c(dc::STATUS_DANGER_SOLID),
             status_danger_hover: c(0xCF36_3BFF),
             status_danger_subtle: c(0xE548_4D38),
         }
@@ -2813,22 +2957,6 @@ impl DesktopPalette {
                 },
             ],
         }
-    }
-
-    /// Subtle single-layer flat shadow for small dropdowns, context menus, and tooltips
-    /// (no glossy top specular highlight or multi-layer stack).
-    pub fn flat_popover_shadows(&self) -> Vec<BoxShadow> {
-        let color = match self.mode {
-            ResolvedTheme::Light => c(0x1111_1114),
-            ResolvedTheme::Dark => c(0x0000_0048),
-        };
-        vec![BoxShadow {
-            color,
-            offset: point(px(0.0), px(4.0)),
-            blur_radius: px(12.0),
-            spread_radius: px(0.0),
-            inset: false,
-        }]
     }
 
     /// Composer elevation aligned with `ZTzRO` / `ZWAs1` and `storybook.html` `--focus-shadow`:
@@ -3096,6 +3224,31 @@ pub fn render_subpage_header_xwjof(
     window: &mut gpui_kit::Window,
     cx: &mut gpui_kit::App,
 ) -> impl gpui_kit::IntoElement {
+    render_subpage_header_xwjof_optional_icon(
+        id,
+        Some(icon),
+        title,
+        trailing,
+        on_back,
+        palette,
+        window,
+        cx,
+    )
+}
+
+/// Variant of [`render_subpage_header_xwjof`] where the leading page icon is optional
+/// (e.g. `CNsUt` / `jKpVy` Account subpage header renders title text without a user icon).
+#[allow(clippy::too_many_arguments)]
+pub fn render_subpage_header_xwjof_optional_icon(
+    id: impl Into<gpui_kit::ElementId>,
+    icon: Option<gpui_kit::assets::IconName>,
+    title: impl Into<SharedString>,
+    trailing: Option<gpui_kit::AnyElement>,
+    on_back: Option<SubpageBackFn>,
+    palette: &DesktopPalette,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+) -> impl gpui_kit::IntoElement {
     use crate::accessibility::A11yElementExt as _;
     use crate::theme::motion::{DesktopTooltipExt as _, IconPressExt as _};
     use gpui_kit::{
@@ -3189,13 +3342,13 @@ pub fn render_subpage_header_xwjof(
                     gpui_kit::div()
                         .flex()
                         .items_center()
-                        .gap(space::MD)
+                        .gap(space::COMPONENT)
                         .min_w_0()
-                        .child(
-                            gpui_kit::component::Icon::new(icon)
+                        .children(icon.map(|icon_name| {
+                            gpui_kit::component::Icon::new(icon_name)
                                 .size(px(16.0))
-                                .text_color(palette.text_secondary),
-                        )
+                                .text_color(palette.text_secondary)
+                        }))
                         .child(
                             apply_scale(gpui_kit::div(), scale::BODY_SEMIBOLD)
                                 .text_color(palette.text_primary)
@@ -3224,7 +3377,7 @@ pub fn render_subpage_header_xwjof(
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .right(space::LG)
+                .right(space::SECTION)
                 .flex()
                 .items_center()
                 .child(right_el),
@@ -3243,7 +3396,7 @@ pub fn render_kbd_zcgs3(
     use gpui_kit::{ParentElement as _, Styled as _};
     apply_scale(gpui_kit::div(), scale::CAPTION_MEDIUM)
         .h(height::COMPACT)
-        .px(space::SM)
+        .px(space::INLINE)
         .rounded(radius::CONTROL)
         .border_1()
         .border_color(palette.border_subtle)
@@ -3330,5 +3483,44 @@ mod tests {
             }
         }
         assert!((1..100).any(|i| super::motion::ease_spring()(i as f32 / 100.0) > 1.0));
+    }
+
+    #[test]
+    fn home_first_turn_flips_composer_behind_body_while_existing_session_uses_slide_up_curtain() {
+        use super::motion::{ChatComposerEnter, RouteTransition, RouteTransitionKind};
+        use std::time::Duration;
+
+        let first_turn = RouteTransition::sample_kind_at_for_test(
+            RouteTransitionKind::HomeFirstTurn,
+            Duration::from_millis(100),
+            true,
+        );
+        let ft_curtain = first_turn.home_exit_curtain.expect("first-turn curtain");
+        assert!(ft_curtain.behind_body);
+        let ft_chat = first_turn.chat_enter.expect("first-turn chat enter");
+        assert_eq!(ft_chat.messages_opacity, 1.0);
+        match ft_chat.composer {
+            ChatComposerEnter::FirstTurnFlip(p) => assert!(p > 0.0 && p < 1.0),
+            other => panic!("expected FirstTurnFlip for HomeFirstTurn, got {other:?}"),
+        }
+
+        let existing = RouteTransition::sample_kind_at_for_test(
+            RouteTransitionKind::HomeToWorkspace,
+            Duration::from_millis(100),
+            true,
+        );
+        let ex_curtain = existing
+            .home_exit_curtain
+            .expect("existing session curtain");
+        assert!(!ex_curtain.behind_body);
+        let ex_chat = existing.chat_enter.expect("existing session chat enter");
+        assert!(ex_chat.messages_opacity < 1.0);
+        match ex_chat.composer {
+            ChatComposerEnter::SlideUp { opacity, dy } => {
+                assert!(opacity > 0.0 && opacity < 1.0);
+                assert!(f32::from(dy) > 0.0);
+            }
+            other => panic!("expected SlideUp for HomeToWorkspace, got {other:?}"),
+        }
     }
 }

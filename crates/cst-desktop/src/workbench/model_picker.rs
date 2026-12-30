@@ -17,13 +17,14 @@ use gpui_kit::{
 use serde_json::Value;
 
 use crate::accessibility::A11yElementExt as _;
+use crate::background::{FrostedGlassSpec, render_frosted_surface};
 use crate::theme::kbd_focus::{
     KbdDynamicBoundsTracker, KbdDynamicSpec, render_gliding_dynamic_indicator,
 };
 use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
 use crate::theme::{
-    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, motion, radius,
-    scale, space,
+    DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, icon, motion,
+    radius, scale, space,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,7 +114,7 @@ pub fn format_quota_balance(quota: &Value) -> Option<String> {
                 return None;
             }
             let credits = balance.round() as u64;
-            Some(format!("{} 额度点", format_thousands_u64(credits)))
+            Some(format!("{} 积分", format_thousands_u64(credits)))
         }
         "deepseek" => {
             let currency = quota.get("currency").and_then(Value::as_str).unwrap_or("");
@@ -127,10 +128,152 @@ pub fn format_quota_balance(quota: &Value) -> Option<String> {
     }
 }
 
-/// Renders the `14×14px` context capacity ring icon (`cst-pilot-desktop.pen` 「01 · 工作台」 `r7fqB`).
+/// Formats token counts in compact units (`68.4k`, `256k`, `1.20M`), matching `insights/format.rs::fmt_tokens`.
+pub fn format_compact_tokens(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.2}M", n as f64 / 1_000_000.0)
+    } else if n >= 100_000 {
+        format!("{}k", (n as f64 / 1_000.0).round() as u64)
+    } else if n >= 1_000 {
+        format!("{:.1}k", n as f64 / 1_000.0)
+    } else {
+        n.to_string()
+    }
+}
+
+/// Context breakdown category palette aligned with `design/cst-pilot-desktop.pen` `Idn2E`
+/// and `insights/format.rs::InsightColors`, reusing `DesktopPalette` tokens where identical.
+#[derive(Clone, Copy)]
+struct ContextCategoryColors {
+    system: Hsla,
+    tool_definitions: Hsla,
+    skills: Hsla,
+    hooks: Hsla,
+    summary: Hsla,
+    messages: Hsla,
+    thinking: Hsla,
+    tool_calls: Hsla,
+    tool_results: Hsla,
+}
+
+impl ContextCategoryColors {
+    fn for_palette(palette: &DesktopPalette) -> Self {
+        let hex = |c: u32| -> Hsla { rgba((c << 8) | 0xFF).into() };
+        if palette.mode == crate::theme::ResolvedTheme::Dark {
+            Self {
+                system: hex(0xAAB3B7),
+                tool_definitions: hex(0x7F888C),
+                skills: hex(0x3CB264),
+                hooks: hex(0x9776E5),
+                summary: palette.status_warning,
+                messages: hex(0x77B4FF),
+                thinking: hex(0x7785DE),
+                tool_calls: hex(0x3493FB),
+                tool_results: palette.accent_solid,
+            }
+        } else {
+            Self {
+                system: hex(0x5F676C),
+                tool_definitions: hex(0x7F888C),
+                skills: hex(0x20A655),
+                hooks: hex(0x9776E5),
+                summary: hex(0xDF9520),
+                messages: hex(0x688FF8),
+                thinking: hex(0x7785DE),
+                tool_calls: hex(0x3493FB),
+                tool_results: palette.accent_solid,
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ContextBreakdownSegment {
+    #[cfg_attr(not(test), allow(dead_code))]
+    key: &'static str,
+    label: &'static str,
+    tokens: u64,
+    percent: u64,
+    color: Hsla,
+}
+
+/// Maps every non-zero field in `ContextBreakdown` (`contextUsage.breakdown`) to its exact
+/// semantic insight color without fabricating missing segments or miscoloring system tokens.
+fn collect_context_breakdown_segments(
+    breakdown: Option<&Value>,
+    palette: &DesktopPalette,
+) -> (Vec<ContextBreakdownSegment>, u64) {
+    let bd_u64 = |key: &str| {
+        breakdown
+            .and_then(|b| b.get(key))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    };
+    let colors = ContextCategoryColors::for_palette(palette);
+    let raw: [(&'static str, &'static str, u64, Hsla); 10] = [
+        ("system", "系统提示词", bd_u64("system"), colors.system),
+        (
+            "toolDefinitions",
+            "工具定义",
+            bd_u64("toolDefinitions"),
+            colors.tool_definitions,
+        ),
+        ("skills", "技能注入", bd_u64("skills"), colors.skills),
+        ("hooks", "Hooks 注入", bd_u64("hooks"), colors.hooks),
+        (
+            "compactionSummary",
+            "压缩摘要",
+            bd_u64("compactionSummary"),
+            colors.summary,
+        ),
+        (
+            "branchSummary",
+            "分支摘要",
+            bd_u64("branchSummary"),
+            colors.summary,
+        ),
+        ("messages", "对话消息", bd_u64("messages"), colors.messages),
+        ("thinking", "模型思考", bd_u64("thinking"), colors.thinking),
+        (
+            "toolCalls",
+            "工具调用",
+            bd_u64("toolCalls"),
+            colors.tool_calls,
+        ),
+        (
+            "toolResults",
+            "工具结果",
+            bd_u64("toolResults"),
+            colors.tool_results,
+        ),
+    ];
+    let total: u64 = raw.iter().map(|(_, _, v, _)| *v).sum();
+    if total == 0 {
+        return (Vec::new(), 0);
+    }
+    let segments = raw
+        .into_iter()
+        .filter(|(_, _, tokens, _)| *tokens > 0)
+        .map(|(key, label, tokens, color)| {
+            let percent = ((tokens as f64 / total as f64) * 100.0).round() as u64;
+            ContextBreakdownSegment {
+                key,
+                label,
+                tokens,
+                percent,
+                color,
+            }
+        })
+        .collect();
+    (segments, total)
+}
+
+/// Renders the `14×14px` context capacity ring icon (`cst-pilot-desktop.pen` 「01 · 工作台」 `r7fqB` / `HAYbb`).
+#[allow(clippy::too_many_arguments)]
 pub fn render_context_ring_button(
     session_scope: &str,
     percent_opt: Option<f64>,
+    is_open: bool,
     trigger_focus: &FocusHandle,
     palette: &DesktopPalette,
     window: &mut Window,
@@ -156,6 +299,12 @@ pub fn render_context_ring_button(
         motion::animated_state_progress("composer-context-ring-warn", pct >= 85.0, window, cx);
     let arc_color = motion::lerp_hsla(palette.accent_solid, palette.status_warning, warn_t);
 
+    let hover_bg = if is_open {
+        palette.bg_surface
+    } else {
+        palette.bg_item_hover
+    };
+
     div()
         .id("composer-context-ring-btn")
         .test_support()
@@ -169,10 +318,21 @@ pub fn render_context_ring_button(
         .h(height::COMPACT)
         .pt(space::MICRO)
         .rounded(radius::CONTROL)
+        .bg(if is_open {
+            palette.bg_surface
+        } else {
+            gpui_kit::transparent_black()
+        })
+        .border_1()
+        .border_color(if is_open {
+            palette.border_subtle
+        } else {
+            gpui_kit::transparent_black()
+        })
         .flex()
         .items_center()
         .justify_center()
-        .hover(|s| s.bg(palette.bg_item_hover))
+        .hover(move |s| s.bg(hover_bg))
         .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, w, cx| on_toggle(w, cx))
@@ -244,7 +404,7 @@ pub fn render_context_quota_popover(
     usage_stats: Option<&Value>,
     _mono_family: SharedString,
     palette: &DesktopPalette,
-    _transparency_enabled: bool,
+    transparency_enabled: bool,
     scale_factor: f32,
     open_insights_focus: &FocusHandle,
     on_open_insights: SimpleUiFn,
@@ -314,8 +474,8 @@ pub fn render_context_quota_popover(
             };
             format!(
                 "{prefix}{} / {}（{pct_part}）",
-                format_thousands_u64(shown_tokens),
-                format_thousands_u64(window_tokens)
+                format_compact_tokens(shown_tokens),
+                format_compact_tokens(window_tokens)
             )
         }
     };
@@ -330,43 +490,7 @@ pub fn render_context_quota_popover(
     };
 
     let breakdown = context_usage.and_then(|u| u.get("breakdown"));
-    let bd_u64 = |key: &str| {
-        breakdown
-            .and_then(|b| b.get(key))
-            .and_then(Value::as_u64)
-            .unwrap_or(0)
-    };
-    let cat_tools = bd_u64("toolResults") + bd_u64("toolCalls");
-    let cat_dialog = bd_u64("messages") + bd_u64("thinking");
-    let cat_sys_def = bd_u64("system") + bd_u64("toolDefinitions");
-    let cat_skills_inject =
-        bd_u64("skills") + bd_u64("hooks") + bd_u64("compactionSummary") + bd_u64("branchSummary");
-    let cat_sum = cat_tools + cat_dialog + cat_sys_def + cat_skills_inject;
-    let pct_of = |v: u64| -> u64 {
-        if cat_sum == 0 {
-            0
-        } else {
-            ((v as f64 / cat_sum as f64) * 100.0).round() as u64
-        }
-    };
-    let hex = |c: u32| -> Hsla { rgba((c << 8) | 0xFF).into() };
-    let (c_tools, c_dialog, c_sys, c_inject) = if palette.mode == crate::theme::ResolvedTheme::Dark
-    {
-        (hex(0x3B6BF5), hex(0x77B4FF), hex(0x9776E5), hex(0xE4A247))
-    } else {
-        (hex(0x1A4BE0), hex(0x688FF8), hex(0x9776E5), hex(0xDF9520))
-    };
-    let cat_segments = [
-        ("工具", cat_tools, pct_of(cat_tools), c_tools),
-        ("对话", cat_dialog, pct_of(cat_dialog), c_dialog),
-        ("系统与定义", cat_sys_def, pct_of(cat_sys_def), c_sys),
-        (
-            "技能与注入",
-            cat_skills_inject,
-            pct_of(cat_skills_inject),
-            c_inject,
-        ),
-    ];
+    let (cat_segments, cat_sum) = collect_context_breakdown_segments(breakdown, palette);
 
     let api_cost_str = if let Some(totals) = session_totals {
         let cost = totals.get("apiCost");
@@ -402,53 +526,53 @@ pub fn render_context_quota_popover(
     let bar_color = motion::lerp_hsla(palette.accent_solid, palette.status_warning, bar_warn_t);
     let tabular = motion::tabular_nums_features();
 
-    let mut card = div()
-        .id(if interactive {
-            "composer-context-popover-h5jg6d"
-        } else {
-            "composer-context-popover-h5jg6d-exit"
-        })
-        .relative()
-        .top(px(motion::snap_device_px(
-            6.0 * (1.0 - progress),
+    let mut card = motion::apply_popover_motion(
+        render_frosted_surface(
+            if interactive {
+                "composer-context-popover-h5jg6d"
+            } else {
+                "composer-context-popover-h5jg6d-exit"
+            },
+            FrostedGlassSpec::popover(palette).with_opacity(progress),
+            palette.bg_glass,
+            transparency_enabled,
             scale_factor,
-        )))
-        .opacity(0.01 + 0.99 * progress)
-        .shadow(motion::scale_shadows(
-            palette.flat_popover_shadows(),
-            progress.powi(3),
-        ))
+        )
         .w(px(336.0))
         .p(px(14.0))
         .rounded(radius::ROW)
-        .bg(palette.bg_glass)
         .border_1()
-        .border_color(palette.border_subtle)
+        .border_color(palette.border_hairline)
         .flex()
         .flex_col()
-        .gap(px(10.0))
-        .child(
-            div()
-                .relative()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(space::SM)
-                .child(
-                    apply_scale(div(), scale::UI)
-                        .text_color(palette.text_secondary)
-                        .child("上下文容量"),
-                )
-                .child(
-                    apply_scale(div(), scale::UI)
-                        .font_features(tabular.clone())
-                        .whitespace_nowrap()
-                        .text_color(palette.text_primary)
-                        .child(SharedString::from(capacity_str)),
-                ),
-        );
+        .gap(px(10.0)),
+        progress,
+        6.0,
+        scale_factor,
+        Vec::new(),
+    )
+    .child(
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(space::INLINE)
+            .child(
+                apply_scale(div(), scale::UI)
+                    .text_color(palette.text_secondary)
+                    .child("上下文容量"),
+            )
+            .child(
+                apply_scale(div(), scale::UI)
+                    .font_features(tabular.clone())
+                    .whitespace_nowrap()
+                    .text_color(palette.text_primary)
+                    .child(SharedString::from(capacity_str)),
+            ),
+    );
 
-    if cat_sum > 0 {
+    if cat_sum > 0 && !cat_segments.is_empty() {
         let mut stacked_fill = div()
             .w(relative(bar_ratio))
             .h_full()
@@ -457,11 +581,9 @@ pub fn render_context_quota_popover(
             .flex()
             .items_center()
             .gap(px(1.0));
-        for &(_, val, _, color) in &cat_segments {
-            if val > 0 {
-                let ratio = (val as f32 / cat_sum as f32).clamp(0.0, 1.0);
-                stacked_fill = stacked_fill.child(div().w(relative(ratio)).h_full().bg(color));
-            }
+        for seg in &cat_segments {
+            let ratio = (seg.tokens as f32 / cat_sum as f32).clamp(0.0, 1.0);
+            stacked_fill = stacked_fill.child(div().w(relative(ratio)).h_full().bg(seg.color));
         }
         let stacked_bar = div()
             .relative()
@@ -471,7 +593,12 @@ pub fn render_context_quota_popover(
             .bg(palette.bg_surface)
             .overflow_hidden()
             .child(stacked_fill);
-        let render_cat_item = |&(label, _, pct, color): &(&str, u64, u64, Hsla)| {
+        let render_cat_item = |seg: &ContextBreakdownSegment| {
+            let pct_label = if seg.percent == 0 {
+                format!("{} <1%", seg.label)
+            } else {
+                format!("{} {}%", seg.label, seg.percent)
+            };
             div()
                 .flex_1()
                 .min_w_0()
@@ -484,39 +611,28 @@ pub fn render_context_quota_popover(
                         .h(px(6.0))
                         .flex_shrink_0()
                         .rounded(px(2.0))
-                        .bg(color),
+                        .bg(seg.color),
                 )
                 .child(
                     apply_scale(div(), scale::UI)
+                        .min_w_0()
+                        .truncate()
                         .font_features(tabular.clone())
                         .text_color(palette.text_muted)
-                        .child(SharedString::from(format!("{label} {pct}%"))),
+                        .child(SharedString::from(pct_label)),
                 )
         };
-        let cats_row = div()
-            .relative()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(16.0))
-                    .child(render_cat_item(&cat_segments[0]))
-                    .child(render_cat_item(&cat_segments[1])),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(16.0))
-                    .child(render_cat_item(&cat_segments[2]))
-                    .child(render_cat_item(&cat_segments[3])),
-            );
+        let mut cats_row = div().relative().w_full().flex().flex_col().gap(px(6.0));
+        for pair in cat_segments.chunks(2) {
+            let mut row = div().w_full().flex().items_center().gap(px(16.0));
+            for seg in pair {
+                row = row.child(render_cat_item(seg));
+            }
+            if pair.len() == 1 {
+                row = row.child(div().flex_1().min_w_0());
+            }
+            cats_row = cats_row.child(row);
+        }
         card = card.child(stacked_bar).child(cats_row);
     } else {
         card = card.child(
@@ -554,7 +670,7 @@ pub fn render_context_quota_popover(
                 .child(
                     apply_scale(div(), scale::UI)
                         .text_color(palette.text_secondary)
-                        .child("API计费"),
+                        .child("API 计费"),
                 )
                 .child(
                     apply_scale(div(), scale::UI)
@@ -693,9 +809,9 @@ const PICKER_MAX_WIDTH: f32 = 320.0;
 const PICKER_ROW_HEIGHT: f32 = 32.0;
 const PICKER_BACK_HEIGHT: f32 = 28.0;
 const PICKER_ROW_GAP: f32 = 2.0;
-const PICKER_CARD_CHROME_H: f32 = 10.0; // space::XS (4px) * 2 + 1px border * 2
-const PICKER_CARD_CHROME_V: f32 = 10.0; // space::XS (4px) * 2 + 1px border * 2
-const PICKER_ROW_PADDING_H: f32 = 16.0; // space::SM (8px) * 2
+const PICKER_CARD_CHROME_H: f32 = 10.0; // space::TIGHT (4px) * 2 + 1px border * 2
+const PICKER_CARD_CHROME_V: f32 = 10.0; // space::TIGHT (4px) * 2 + 1px border * 2
+const PICKER_ROW_PADDING_H: f32 = 16.0; // space::INLINE (8px) * 2
 
 fn shape_text_width(
     text: &str,
@@ -744,6 +860,8 @@ fn compute_picker_height(
             let rows = model_count.max(1) as f32;
             PICKER_BACK_HEIGHT
                 + PICKER_ROW_GAP
+                + 1.0
+                + PICKER_ROW_GAP
                 + rows * PICKER_ROW_HEIGHT
                 + (rows - 1.0).max(0.0) * PICKER_ROW_GAP
                 + PICKER_CARD_CHROME_V
@@ -751,6 +869,8 @@ fn compute_picker_height(
         ModelPickerPage::Thinking => {
             let rows = thinking_count.max(1) as f32;
             PICKER_BACK_HEIGHT
+                + PICKER_ROW_GAP
+                + 1.0
                 + PICKER_ROW_GAP
                 + rows * PICKER_ROW_HEIGHT
                 + (rows - 1.0).max(0.0) * PICKER_ROW_GAP
@@ -855,8 +975,8 @@ fn measure_model_picker_dimensions(
                         );
                         let provider_w = shape_text_width(
                             &m.provider,
-                            px(11.0),
-                            FontWeight::NORMAL,
+                            scale::CAPTION.font_size,
+                            scale::CAPTION.weight,
                             &ui_family,
                             window,
                         );
@@ -1060,7 +1180,7 @@ pub fn render_model_picker_popover(
     thinking_levels: &[String],
     current_thinking: &str,
     palette: &DesktopPalette,
-    _transparency_enabled: bool,
+    transparency_enabled: bool,
     scale_factor: f32,
     on_goto_page: ChangePickerPageFn,
     on_select_model: SelectModelFn,
@@ -1134,29 +1254,28 @@ pub fn render_model_picker_popover(
         st.slide.sample(window, cx)
     });
 
-    let card = div()
-        .id(if interactive {
-            "composer-model-picker-d8zzg"
-        } else {
-            "composer-model-picker-d8zzg-exit"
-        })
-        .relative()
-        .top(px(motion::snap_device_px(
-            6.0 * (1.0 - progress),
+    let card = motion::apply_popover_motion(
+        render_frosted_surface(
+            if interactive {
+                "composer-model-picker-d8zzg"
+            } else {
+                "composer-model-picker-d8zzg-exit"
+            },
+            FrostedGlassSpec::popover(palette).with_opacity(progress),
+            palette.bg_glass,
+            transparency_enabled,
             scale_factor,
-        )))
-        .opacity(0.01 + 0.99 * progress)
-        .shadow(motion::scale_shadows(
-            palette.flat_popover_shadows(),
-            progress.powi(3),
-        ))
+        )
         .w(px(anim_width))
         .h(px(anim_height))
         .rounded(radius::ROW)
-        .bg(palette.bg_glass)
         .border_1()
-        .border_color(palette.border_subtle)
-        .overflow_hidden();
+        .border_color(palette.border_hairline),
+        progress,
+        6.0,
+        scale_factor,
+        Vec::new(),
+    );
 
     // Anchor inner content to the fixed bottom-right corner at its target dimensions so only the
     // outer border/background resizes between pages while content glides cleanly with `PageSlide`.
@@ -1164,8 +1283,8 @@ pub fn render_model_picker_popover(
     let inner_h = (target_height - PICKER_CARD_CHROME_V).max(1.0);
     let mut page_body = div()
         .absolute()
-        .right(space::XS - slide_dx)
-        .bottom(space::XS)
+        .right(space::TIGHT - slide_dx)
+        .bottom(space::TIGHT)
         .opacity(slide_opacity)
         .w(px(inner_w))
         .h(px(inner_h))
@@ -1208,12 +1327,12 @@ pub fn render_model_picker_popover(
                 })
                 .relative()
                 .h(height::CONTROL)
-                .px(space::SM)
+                .px(space::INLINE)
                 .rounded(radius::CONTROL)
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     div()
                         .text_color(palette.text_primary)
@@ -1223,7 +1342,7 @@ pub fn render_model_picker_popover(
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::XS)
+                        .gap(space::TIGHT)
                         .min_w_0()
                         .child(
                             div()
@@ -1234,7 +1353,7 @@ pub fn render_model_picker_popover(
                         )
                         .child(
                             Icon::new(IconName::ChevronRight)
-                                .size(px(13.0))
+                                .size(icon::SM)
                                 .text_color(palette.text_muted),
                         ),
                 );
@@ -1246,12 +1365,12 @@ pub fn render_model_picker_popover(
                 })
                 .relative()
                 .h(height::CONTROL)
-                .px(space::SM)
+                .px(space::INLINE)
                 .rounded(radius::CONTROL)
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::SM)
+                .gap(space::INLINE)
                 .child(
                     div()
                         .text_color(palette.text_primary)
@@ -1261,7 +1380,7 @@ pub fn render_model_picker_popover(
                     div()
                         .flex()
                         .items_center()
-                        .gap(space::XS)
+                        .gap(space::TIGHT)
                         .child(
                             div()
                                 .text_color(palette.text_secondary)
@@ -1269,7 +1388,7 @@ pub fn render_model_picker_popover(
                         )
                         .child(
                             Icon::new(IconName::ChevronRight)
-                                .size(px(13.0))
+                                .size(icon::SM)
                                 .text_color(palette.text_muted),
                         ),
                 );
@@ -1325,23 +1444,31 @@ pub fn render_model_picker_popover(
                 })
                 .relative()
                 .h(height::COMPACT)
-                .px(space::SM)
+                .px(space::INLINE)
                 .text_color(palette.text_secondary)
                 .flex()
                 .items_center()
-                .gap(space::XS)
-                .child(Icon::new(IconName::ChevronLeft).size(px(13.0)))
+                .gap(space::TIGHT)
+                .child(Icon::new(IconName::ChevronLeft).size(icon::SM))
                 .child(cjk_inline_label("返回"));
-            page_body = page_body.child(if interactive {
-                back_btn
-                    .test_support()
-                    .a11y_button("model-picker-back-btn", "返回上级菜单")
-                    .hover(|s| s.text_color(palette.text_primary))
-                    .on_click(move |_, w, cx| (back)(ModelPickerPage::Main, w, cx))
-                    .into_any_element()
-            } else {
-                back_btn.into_any_element()
-            });
+            page_body = page_body
+                .child(if interactive {
+                    back_btn
+                        .test_support()
+                        .a11y_button("model-picker-back-btn", "返回上级菜单")
+                        .hover(|s| s.text_color(palette.text_primary))
+                        .on_click(move |_, w, cx| (back)(ModelPickerPage::Main, w, cx))
+                        .into_any_element()
+                } else {
+                    back_btn.into_any_element()
+                })
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(1.0))
+                        .flex_shrink_0()
+                        .bg(palette.border_subtle),
+                );
 
             let mut scroll = div()
                 .id(if interactive {
@@ -1364,8 +1491,8 @@ pub fn render_model_picker_popover(
             if scoped_models.is_empty() {
                 scroll = scroll.child(
                     apply_scale(div(), scale::CAPTION)
-                        .px(space::SM)
-                        .py(space::SM)
+                        .px(space::INLINE)
+                        .py(space::INLINE)
                         .text_color(palette.text_muted)
                         .child("暂无已就绪模型"),
                 );
@@ -1391,43 +1518,45 @@ pub fn render_model_picker_popover(
                             SharedString::from(format!("model-option-{prov}-{mid}-exit"))
                         })
                         .h(height::CONTROL)
-                        .px(space::SM)
+                        .px(space::INLINE)
                         .rounded(radius::CONTROL)
+                        .bg(if is_cur {
+                            palette.bg_item_active
+                        } else {
+                            gpui_kit::transparent_black()
+                        })
                         .text_color(palette.text_primary)
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(space::SM)
+                        .gap(space::INLINE)
                         .child(div().flex_1().min_w_0().truncate().child(label.clone()))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(space::XS)
+                                .gap(space::TIGHT)
                                 .flex_shrink_0()
                                 .child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .line_height(px(16.0))
+                                    apply_scale(div(), scale::CAPTION)
                                         .text_color(palette.text_muted)
                                         .child(prov_display),
                                 )
                                 .children(is_cur.then(|| {
                                     Icon::new(IconName::Check)
-                                        .size(px(13.0))
+                                        .size(icon::SM)
                                         .text_color(palette.accent_ink)
                                 })),
                         );
                     scroll = scroll.child(if interactive {
+                        let hover_bg = if is_cur {
+                            palette.bg_item_active
+                        } else {
+                            palette.bg_item_hover
+                        };
                         row.test_support()
                             .a11y_listitem(opt_id, format!("{prov} · {label}"), is_cur)
-                            .hover(move |s| {
-                                if kbd_active {
-                                    s
-                                } else {
-                                    s.bg(palette.bg_item_hover)
-                                }
-                            })
+                            .hover(move |s| if kbd_active { s } else { s.bg(hover_bg) })
                             .on_click(move |_, w, cx| {
                                 (sel_fn)(prov.clone(), mid.clone(), w, cx);
                             })
@@ -1455,23 +1584,31 @@ pub fn render_model_picker_popover(
                 })
                 .relative()
                 .h(height::COMPACT)
-                .px(space::SM)
+                .px(space::INLINE)
                 .text_color(palette.text_secondary)
                 .flex()
                 .items_center()
-                .gap(space::XS)
-                .child(Icon::new(IconName::ChevronLeft).size(px(13.0)))
+                .gap(space::TIGHT)
+                .child(Icon::new(IconName::ChevronLeft).size(icon::SM))
                 .child(cjk_inline_label("返回"));
-            page_body = page_body.child(if interactive {
-                back_btn
-                    .test_support()
-                    .a11y_button("thinking-picker-back-btn", "返回上级菜单")
-                    .hover(|s| s.text_color(palette.text_primary))
-                    .on_click(move |_, w, cx| (back)(ModelPickerPage::Main, w, cx))
-                    .into_any_element()
-            } else {
-                back_btn.into_any_element()
-            });
+            page_body = page_body
+                .child(if interactive {
+                    back_btn
+                        .test_support()
+                        .a11y_button("thinking-picker-back-btn", "返回上级菜单")
+                        .hover(|s| s.text_color(palette.text_primary))
+                        .on_click(move |_, w, cx| (back)(ModelPickerPage::Main, w, cx))
+                        .into_any_element()
+                } else {
+                    back_btn.into_any_element()
+                })
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(1.0))
+                        .flex_shrink_0()
+                        .bg(palette.border_subtle),
+                );
 
             let levels = effective_thinking_levels(thinking_levels);
             let mut list = div()
@@ -1513,8 +1650,13 @@ pub fn render_model_picker_popover(
                         ))
                     })
                     .h(height::CONTROL)
-                    .px(space::SM)
+                    .px(space::INLINE)
                     .rounded(radius::CONTROL)
+                    .bg(if is_cur {
+                        palette.bg_item_active
+                    } else {
+                        gpui_kit::transparent_black()
+                    })
                     .text_color(palette.text_primary)
                     .flex()
                     .items_center()
@@ -1523,20 +1665,19 @@ pub fn render_model_picker_popover(
                 if is_cur {
                     row = row.child(
                         Icon::new(IconName::Check)
-                            .size(px(13.0))
+                            .size(icon::SM)
                             .text_color(palette.accent_ink),
                     );
                 }
+                let hover_bg = if is_cur {
+                    palette.bg_item_active
+                } else {
+                    palette.bg_item_hover
+                };
                 list = list.child(if interactive {
                     row.test_support()
                         .a11y_listitem(opt_id, lv_label, is_cur)
-                        .hover(move |s| {
-                            if kbd_active {
-                                s
-                            } else {
-                                s.bg(palette.bg_item_hover)
-                            }
-                        })
+                        .hover(move |s| if kbd_active { s } else { s.bg(hover_bg) })
                         .on_click(move |_, w, cx| {
                             (sel_fn)(lv_owned.clone(), w, cx);
                         })
@@ -1572,7 +1713,14 @@ pub fn render_model_picker_popover(
         ));
     }
 
-    let card = card.child(page_body);
+    let card = card.child(
+        div()
+            .relative()
+            .size_full()
+            .rounded(radius::ROW)
+            .overflow_hidden()
+            .child(page_body),
+    );
     if interactive {
         card.test_support()
             .occlude()
@@ -1635,5 +1783,49 @@ mod tests {
         assert!((224.0..=320.0).contains(&lw));
         // Capped at min(440, 60vh) = 360px when viewport height is 600px
         assert_eq!(lh, 360.0);
+    }
+
+    #[test]
+    fn compact_tokens_and_real_context_breakdown_segments_match_insights_spec() {
+        assert_eq!(format_compact_tokens(850), "850");
+        assert_eq!(format_compact_tokens(10_320), "10.3k");
+        assert_eq!(format_compact_tokens(68_400), "68.4k");
+        assert_eq!(format_compact_tokens(256_000), "256k");
+        assert_eq!(format_compact_tokens(1_250_000), "1.25M");
+
+        let light = DesktopPalette::light();
+        let bd = serde_json::json!({
+            "system": 2000,
+            "toolDefinitions": 3000,
+            "skills": 1500,
+            "hooks": 0,
+            "compactionSummary": 0,
+            "branchSummary": 500,
+            "messages": 8000,
+            "thinking": 1000,
+            "toolCalls": 500,
+            "toolResults": 3500
+        });
+        let (segs, total) = collect_context_breakdown_segments(Some(&bd), &light);
+        assert_eq!(total, 20_000);
+        let keys: Vec<&str> = segs.iter().map(|s| s.key).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "system",
+                "toolDefinitions",
+                "skills",
+                "branchSummary",
+                "messages",
+                "thinking",
+                "toolCalls",
+                "toolResults",
+            ]
+        );
+        let colors = ContextCategoryColors::for_palette(&light);
+        assert_eq!(segs[0].color, colors.system);
+        assert_ne!(segs[0].color, colors.hooks);
+        assert_eq!(segs[2].color, colors.skills);
+        assert_eq!(segs.last().unwrap().color, light.accent_solid);
     }
 }

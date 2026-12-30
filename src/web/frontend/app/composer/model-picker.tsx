@@ -261,7 +261,7 @@ export function ModelPicker({
 	}
 	const modelKey = selected ? fullId(selected) : null;
 	const selectedLabel = selected ? modelDisplayName(selected) : "选择模型";
-	const supportedLevels = levels.length ? levels : ["off"];
+	const supportedLevels = levels.length ? levels : ["low", "medium", "high", "max"];
 	const thinkingLabels = supportedLevels.map((level) => thinkingLabel(level));
 	const options =
 		listPage === "models"
@@ -412,6 +412,7 @@ export function ModelPicker({
 								<ChevronLeft size={14} aria-hidden="true" />
 								<span>返回</span>
 							</button>
+							<div className="model-picker-sep" aria-hidden="true" />
 							<ListBox
 								ref={listBox}
 								key={listPage}

@@ -1,12 +1,19 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+	collectTitleWordEndIndices,
+	computeTitleRevealStepMs,
+	splitStreamTokens,
+} from "../conversation/stream-word-tokens.ts";
+import {
 	aiRenameSessions,
 	createAiRenameScheduler,
+	formatTitleFailureNotice,
 	MAX_AI_RENAME_CONCURRENCY,
 	type ResetTitleResponse,
 	resetSessionTitle,
 	resolveBatchMenuTargets,
+	sanitizeTitleFailureReason,
 } from "./session-ai-rename.ts";
 
 function deferred<T>() {
@@ -253,4 +260,106 @@ test("createAiRenameScheduler 跨重叠批次严格限制总并发 <= 3，AbortS
 	assert.equal(r2.failed.length, 0);
 	assert.ok(!started.includes("b2"));
 	assert.ok(!started.includes("b3"));
+});
+
+test("sanitizeTitleFailureReason 脱敏凭据并清洗中文感叹号", () => {
+	const cleaned = sanitizeTitleFailureReason(
+		"请求失败！Bearer sk-secret123 https://host/?ticket=abc&api_key=xyz",
+		"兜底",
+	);
+	assert.ok(!cleaned.includes("！"), "不应残留中文感叹号");
+	assert.ok(!cleaned.includes("sk-secret123"), "应脱敏 Bearer 凭据");
+	assert.ok(!cleaned.includes("ticket=abc"), "应脱敏 ticket 参数");
+	assert.ok(!cleaned.includes("api_key=xyz"), "应脱敏 api_key 参数");
+	assert.equal(sanitizeTitleFailureReason("   ", "兜底"), "兜底");
+});
+
+test("formatTitleFailureNotice 覆盖手动与自动 5 种失败文案分支且不含中文感叹号", () => {
+	assert.equal(
+		formatTitleFailureNotice({
+			kind: "manual_single",
+			succeededCount: 0,
+			items: [{ sessionId: "s1", title: "网络排查", reason: "请求超时！" }],
+		}),
+		"AI 重命名失败（网络排查）：请求超时。",
+	);
+	assert.equal(
+		formatTitleFailureNotice({
+			kind: "manual_batch",
+			succeededCount: 0,
+			items: [{ sessionId: "s1", title: "  ", reason: "Bearer tok123 失败" }],
+		}),
+		"AI 重命名失败（新对话）：Bearer [已隐藏] 失败",
+	);
+	assert.equal(
+		formatTitleFailureNotice({
+			kind: "manual_batch",
+			succeededCount: 3,
+			items: [{ sessionId: "s1", title: "磁盘清理", reason: "频率受限！" }],
+		}),
+		"已完成 3 个会话，1 个失败（磁盘清理）：频率受限。",
+	);
+	assert.equal(
+		formatTitleFailureNotice({
+			kind: "manual_batch",
+			succeededCount: 2,
+			items: [
+				{ sessionId: "s1", title: "网络排查", reason: "请求超时！" },
+				{ sessionId: "s2", title: "启动优化", reason: "服务不可用" },
+			],
+		}),
+		"已完成 2 个会话，2 个 AI 重命名失败：请求超时。",
+	);
+	assert.equal(
+		formatTitleFailureNotice({
+			kind: "manual_batch",
+			succeededCount: 0,
+			items: [
+				{ sessionId: "s1", title: "网络排查", reason: "凭据无效" },
+				{ sessionId: "s2", title: "启动优化", reason: "凭据无效" },
+			],
+		}),
+		"2 个会话 AI 重命名失败：凭据无效",
+	);
+	assert.equal(
+		formatTitleFailureNotice({
+			kind: "automatic",
+			succeededCount: 0,
+			items: [{ sessionId: "a1", title: "磁盘清理", reason: "超时！" }],
+		}),
+		"自动命名失败（磁盘清理）：超时。",
+	);
+	assert.equal(
+		formatTitleFailureNotice({
+			kind: "automatic",
+			succeededCount: 0,
+			items: [
+				{ sessionId: "a1", title: "磁盘清理", reason: "超时" },
+				{ sessionId: "a2", title: "日志检查", reason: "超时" },
+			],
+		}),
+		"2 个会话自动命名失败：超时",
+	);
+	assert.equal(
+		formatTitleFailureNotice({
+			kind: "manual_single",
+			succeededCount: 0,
+			items: [],
+		}),
+		"",
+	);
+});
+
+test("splitStreamTokens、collectTitleWordEndIndices 与 computeTitleRevealStepMs 正确切分中英混排标题与组合字素簇并夹紧步长", () => {
+	const tokens = splitStreamTokens("修复 React19 状态同步！");
+	assert.deepEqual(tokens, ["修", "复", " ", "React19", " ", "状", "态", "同", "步！"]);
+	const wordEnds = collectTitleWordEndIndices(tokens);
+	assert.deepEqual(wordEnds, [1, 2, 4, 6, 7, 8, 9]);
+	assert.equal(tokens.slice(0, wordEnds[2]).join(""), "修复 React19");
+
+	assert.deepEqual(splitStreamTokens("👍🏽🇨🇳 cafe\u0301"), ["👍🏽", "🇨🇳", " ", "caf", "e\u0301"]);
+
+	assert.equal(computeTitleRevealStepMs(1), 48);
+	assert.equal(computeTitleRevealStepMs(10), 42);
+	assert.equal(computeTitleRevealStepMs(30), 26);
 });

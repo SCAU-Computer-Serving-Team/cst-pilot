@@ -72,9 +72,9 @@ export function computeModelPickerWidth({
 	let rawWidth = PICKER_MIN_WIDTH;
 
 	if (page === "main") {
-		const modelKeyW = estimateTextWidth("模型", 14, 400);
+		const modelKeyW = estimateTextWidth("模型", 12, 500);
 		const modelValW = Math.min(estimateTextWidth(selectedLabel, 12, 400), PICKER_MAX_MODEL_VALUE_WIDTH);
-		const thinkKeyW = estimateTextWidth("思考强度", 14, 400);
+		const thinkKeyW = estimateTextWidth("思考强度", 12, 500);
 		const thinkValW = estimateTextWidth(thinkingLabel, 12, 400);
 		const rowChrome = baseChrome + PICKER_MAIN_GAP + PICKER_VALUE_GAP + PICKER_CHEVRON_WIDTH;
 		rawWidth = Math.max(modelKeyW + modelValW, thinkKeyW + thinkValW) + rowChrome;
@@ -82,8 +82,8 @@ export function computeModelPickerWidth({
 		const rowChrome = baseChrome + PICKER_OPTION_GAP + PICKER_META_GAP + PICKER_CHECK_WIDTH;
 		let widest = PICKER_MIN_WIDTH;
 		for (const model of models) {
-			const labelW = estimateTextWidth(modelDisplayName(model), 13, 500);
-			const providerW = Math.min(estimateTextWidth(model.provider, 11, 400), PICKER_MAX_PROVIDER_WIDTH);
+			const labelW = estimateTextWidth(modelDisplayName(model), 12, 500);
+			const providerW = Math.min(estimateTextWidth(model.provider, 12, 400), PICKER_MAX_PROVIDER_WIDTH);
 			widest = Math.max(widest, labelW + providerW + rowChrome);
 		}
 		rawWidth = widest;
@@ -91,7 +91,7 @@ export function computeModelPickerWidth({
 		const rowChrome = baseChrome + PICKER_OPTION_GAP + PICKER_CHECK_WIDTH;
 		let widest = PICKER_MIN_WIDTH;
 		for (const label of thinkingLabels) {
-			widest = Math.max(widest, estimateTextWidth(label, 13, 500) + rowChrome);
+			widest = Math.max(widest, estimateTextWidth(label, 12, 500) + rowChrome);
 		}
 		rawWidth = widest;
 	}
@@ -101,5 +101,8 @@ export function computeModelPickerWidth({
 
 export function computeModelPickerHeight(page: ModelPickerPage, optionCount: number): number {
 	const rowCount = page === "main" ? 2 : 1 + Math.max(1, optionCount);
-	return rowCount * PICKER_ROW_HEIGHT + Math.max(0, rowCount - 1) * PICKER_ROW_GAP + PICKER_DIALOG_PADDING_V;
+	const sepHeight = page === "main" ? 0 : 1 + PICKER_ROW_GAP;
+	return (
+		rowCount * PICKER_ROW_HEIGHT + Math.max(0, rowCount - 1) * PICKER_ROW_GAP + sepHeight + PICKER_DIALOG_PADDING_V
+	);
 }

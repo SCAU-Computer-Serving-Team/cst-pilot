@@ -1,8 +1,8 @@
 import {
 	ArrowLeft,
 	ArrowRight,
+	Braces,
 	Check,
-	ChevronDown,
 	ChevronRight,
 	CircleAlert,
 	CircleCheck,
@@ -19,6 +19,7 @@ import type { Message } from "../data/web-state";
 import { PreviewableImage } from "../images/image-preview";
 import { IconSwap } from "../shell/icon-swap";
 import { useSmoothWheel } from "../shell/smooth-wheel";
+import { ActionTooltip } from "../shell/tooltip-group";
 import { useCopyFeedback } from "../shell/use-copy-feedback";
 import { AnimatedCollapse } from "./animated-collapse";
 import { tokenizeJsLines } from "./codemode-highlight";
@@ -100,21 +101,22 @@ function NestedStatusIcon({ status }: { status: CodemodeNestedCallView["status"]
 function CompactCopyButton({ value, label }: { value: string; label: string }) {
 	const { status, copy } = useCopyFeedback();
 	return (
-		<button
-			type="button"
-			className="btn-icon xs-24 special-tool-copy-btn"
-			aria-label={status === "copied" ? "已复制" : label}
-			title={status === "copied" ? "已复制" : label}
-			data-copied={status === "copied" || undefined}
-			onClick={() => void copy(value)}
-		>
-			<IconSwap
-				active={status === "copied"}
-				size={14}
-				idle={<Copy size={14} aria-hidden="true" />}
-				swapped={<Check size={14} aria-hidden="true" />}
-			/>
-		</button>
+		<ActionTooltip label={status === "copied" ? "已复制" : label}>
+			<button
+				type="button"
+				className="btn-icon xs-24 special-tool-copy-btn"
+				aria-label={status === "copied" ? "已复制" : label}
+				data-copied={status === "copied" || undefined}
+				onClick={() => void copy(value)}
+			>
+				<IconSwap
+					active={status === "copied"}
+					size={14}
+					idle={<Copy size={14} aria-hidden="true" />}
+					swapped={<Check size={14} aria-hidden="true" />}
+				/>
+			</button>
+		</ActionTooltip>
 	);
 }
 
@@ -199,9 +201,7 @@ function ExportCodemodeCard({ view, index, total }: { view: CodemodeView; index:
 												</div>
 											)}
 											{item.detail && (
-												<div
-													className={`cm-detail-box${item.status === "error" ? " cm-detail-box--error" : ""}`}
-												>
+												<div className="cm-detail-box">
 													<pre className="cm-detail-text">{item.detail}</pre>
 												</div>
 											)}
@@ -226,19 +226,22 @@ function ExportCodemodeCard({ view, index, total }: { view: CodemodeView; index:
 				</div>
 			)}
 			{view.raw && (
-				<div className={`cm-detail-box${view.status === "error" ? " cm-detail-box--error" : ""}`}>
+				<div className="cm-detail-box">
 					<pre className="cm-detail-text">{view.raw}</pre>
 				</div>
 			)}
-			{!view.raw.trim() && view.status === "error" && view.errors.length > 0 && (
-				<p className="special-tool-result-error">
+			{view.status === "error" && view.errors.length > 0 && (
+				<p className="special-tool-result-error" data-danger="true">
 					<CircleAlert size={14} aria-hidden="true" />
 					<span>{view.errors[0]}</span>
 				</p>
 			)}
 			{metaParts.length > 0 && (
 				<footer className="special-tool-footer cm-footer">
-					<small className="cm-footer-meta">{metaParts.join(" · ")}</small>
+					<small className="cm-footer-meta">
+						<Clock3 size={12} aria-hidden="true" />
+						<RunningLight active={false}>{metaParts.join(" · ")}</RunningLight>
+					</small>
 				</footer>
 			)}
 		</section>
@@ -417,8 +420,12 @@ export const CodemodeGroupCard = memo(function CodemodeGroupCard({
 						data-streaming={view.streamingCode || undefined}
 						style={{ maxHeight: `${sourceExpanded ? expandedTargetH : collapsedHeight}px` }}
 					>
-						{sourceExpanded && view.code && (
-							<div className="cm-code-copy">
+						{view.code && (
+							<div
+								className="cm-code-copy"
+								data-shown={sourceExpanded ? "true" : "false"}
+								aria-hidden={!sourceExpanded || undefined}
+							>
 								<CompactCopyButton value={view.code} label="复制脚本源码" />
 							</div>
 						)}
@@ -499,9 +506,7 @@ export const CodemodeGroupCard = memo(function CodemodeGroupCard({
 														</div>
 													)}
 													{(item.detail || callImages.length === 0) && (
-														<div
-															className={`cm-detail-box${item.status === "error" ? " cm-detail-box--error" : ""}`}
-														>
+														<div className="cm-detail-box">
 															<pre className="cm-detail-text">{item.detail || "已返回空结果"}</pre>
 															{item.detail && (
 																<CompactCopyButton
@@ -549,7 +554,7 @@ export const CodemodeGroupCard = memo(function CodemodeGroupCard({
 				)}
 
 				{view.status === "error" && view.errors.length > 0 && (
-					<p className="special-tool-result-error">
+					<p className="special-tool-result-error" data-danger="true">
 						<CircleAlert size={14} aria-hidden="true" />
 						<span>{view.errors[0]}</span>
 					</p>
@@ -557,7 +562,18 @@ export const CodemodeGroupCard = memo(function CodemodeGroupCard({
 			</div>
 
 			<footer className="special-tool-footer cm-footer">
-				<small className="cm-footer-meta">{metaParts.join(" · ")}</small>
+				<small className="cm-footer-meta">
+					{metaParts.length > 0 && (
+						<>
+							{view.streamingCode ? (
+								<Braces size={12} aria-hidden="true" />
+							) : (
+								<Clock3 size={12} aria-hidden="true" />
+							)}
+							<RunningLight active={false}>{metaParts.join(" · ")}</RunningLight>
+						</>
+					)}
+				</small>
 				<div className="cm-footer-actions">
 					{(view.code || hasReturnOutput) && (
 						<button
@@ -568,7 +584,7 @@ export const CodemodeGroupCard = memo(function CodemodeGroupCard({
 							onClick={toggleSource}
 						>
 							<span>{sourceExpanded ? "收起" : "展开"}</span>
-							<ChevronDown
+							<ChevronRight
 								size={12}
 								className={`cm-source-chev${sourceExpanded ? " cm-source-chev--open" : ""}`}
 								aria-hidden="true"
@@ -579,26 +595,28 @@ export const CodemodeGroupCard = memo(function CodemodeGroupCard({
 						<>
 							<span className="cm-footer-sep" aria-hidden="true" />
 							<div className="cm-pager">
-								<button
-									type="button"
-									className="btn-icon xs-24 cm-pager-btn"
-									aria-label="上一条脚本"
-									title="上一条脚本"
-									disabled={clampedIdx <= 0}
-									onClick={() => stepPage(-1)}
-								>
-									<ArrowLeft size={14} aria-hidden="true" />
-								</button>
-								<button
-									type="button"
-									className="btn-icon xs-24 cm-pager-btn"
-									aria-label="下一条脚本"
-									title="下一条脚本"
-									disabled={clampedIdx >= total - 1}
-									onClick={() => stepPage(1)}
-								>
-									<ArrowRight size={14} aria-hidden="true" />
-								</button>
+								<ActionTooltip label="上一条脚本" isDisabled={clampedIdx <= 0}>
+									<button
+										type="button"
+										className="btn-icon xs-24 cm-pager-btn"
+										aria-label="上一条脚本"
+										disabled={clampedIdx <= 0}
+										onClick={() => stepPage(-1)}
+									>
+										<ArrowLeft size={14} aria-hidden="true" />
+									</button>
+								</ActionTooltip>
+								<ActionTooltip label="下一条脚本" isDisabled={clampedIdx >= total - 1}>
+									<button
+										type="button"
+										className="btn-icon xs-24 cm-pager-btn"
+										aria-label="下一条脚本"
+										disabled={clampedIdx >= total - 1}
+										onClick={() => stepPage(1)}
+									>
+										<ArrowRight size={14} aria-hidden="true" />
+									</button>
+								</ActionTooltip>
 							</div>
 						</>
 					)}

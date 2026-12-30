@@ -29,10 +29,10 @@ const providers = [
 	provider("cstoa", false, true),
 	provider("openai-codex", false, true),
 ];
-test("cstoa、OAuth、APIKEY 固定三入口，切换到另一方式不受当前 Provider 限制", () => {
+test("cstoa、OAuth、API Key 固定三入口，切换到另一方式不受当前 Provider 限制", () => {
 	assert.deepEqual(
 		loginTabs.map((tab) => tab.label),
-		["cstoa", "OAuth", "APIKEY"],
+		["cstoa", "OAuth", "API Key"],
 	);
 	assert.equal(chooseLoginTab(providers, "cstoa", "deepseek")?.id, "cstoa");
 	assert.equal(chooseLoginTab(providers, "oauth", "deepseek")?.id, "kimi-coding");

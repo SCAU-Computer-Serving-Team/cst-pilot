@@ -213,8 +213,12 @@ impl AppShell {
                     self.login_return_route = self.route;
                 }
                 self.sidebar_presence = TransitionState::default();
-                self.set_banner_hovered(true, self.error_banner_timer.generation(), false, cx);
-                self.set_banner_hovered(false, self.notice_banner_timer.generation(), false, cx);
+                let err_gen = self.error_banner_timer.generation();
+                let notice_gen = self.notice_banner_timer.generation();
+                self.set_banner_hovered(true, err_gen, false, cx);
+                self.set_banner_focused(true, err_gen, false, cx);
+                self.set_banner_hovered(false, notice_gen, false, cx);
+                self.set_banner_focused(false, notice_gen, false, cx);
                 self.login_view.update(cx, |view, cx| {
                     view.set_active(route == ShellRoute::Login, cx)
                 });
@@ -250,8 +254,6 @@ impl AppShell {
             self.rename_modal = None;
             self.recent_drawer_open = false;
             self.recent_drawer_prior_focus = None;
-            self.topbar_session_more_open = false;
-            self.topbar_session_more_prior_focus = None;
             self.sidebar_context_menu = None;
             self.sidebar_menu_prior_focus = None;
             self.sidebar_batch_mode = false;
@@ -283,7 +285,6 @@ impl AppShell {
             || self.update_dialog.open
             || self.missing_key_modal.is_some()
             || self.missing_voice_pack_modal.is_some()
-            || self.title_failure_modal.is_some()
         {
             self.restore_surface_focus(None, window, cx);
             return;
@@ -296,15 +297,8 @@ impl AppShell {
             return;
         }
         let wb = self.workbench.read(cx);
-        let header_more = wb.header_more_focus();
         let composer_focus = wb.session_composer_focus(cx);
         let target = match prior {
-            Some(focus) if focus == header_more && self.sidebar_collapsed => {
-                self.topbar_session_more_focus.clone()
-            }
-            Some(focus) if focus == self.topbar_session_more_focus && !self.sidebar_collapsed => {
-                header_more
-            }
             Some(focus) if focus != self.root_focus => focus,
             _ => composer_focus,
         };
@@ -320,7 +314,6 @@ impl AppShell {
                     && !this.update_dialog.open
                     && this.missing_key_modal.is_none()
                     && this.missing_voice_pack_modal.is_none()
-                    && this.title_failure_modal.is_none()
                     && window.focused(cx).as_ref() == Some(&verify_target)
                     && !this.root_focus.contains(&verify_target, window)
                 {
@@ -481,10 +474,35 @@ impl AppShell {
     }
 
     pub(super) fn activate_session_by_id(&mut self, session_id: String, cx: &mut Context<Self>) {
+        self.activate_session_by_id_with_transition(session_id, None, cx);
+    }
+
+    pub(super) fn activate_first_turn_session_by_id(
+        &mut self,
+        session_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let forced =
+            (self.route == ShellRoute::Home).then_some(motion::RouteTransitionKind::HomeFirstTurn);
+        self.activate_session_by_id_with_transition(session_id, forced, cx);
+    }
+
+    fn activate_session_by_id_with_transition(
+        &mut self,
+        session_id: String,
+        forced_transition: Option<motion::RouteTransitionKind>,
+        cx: &mut Context<Self>,
+    ) {
         #[cfg(feature = "test-support")]
         crate::ux_probe::mark_input("session_switch");
         self.completed_unread.mark_read(&session_id);
-        self.set_route(ShellRoute::Session, cx);
+        self.set_workspace_route_inner(
+            ShellRoute::Session,
+            SessionSubView::Chat,
+            true,
+            forced_transition,
+            cx,
+        );
         self.recent_drawer_open = false;
         self.recent_drawer_prior_focus = None;
         self.sidebar_context_menu = None;

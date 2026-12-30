@@ -215,7 +215,7 @@ async fn runbook(page: &WebPage, server: &E2eServerHarness, opened: &Mutex<Vec<P
     let requests = mock.request_count();
     page.click(RUN).await.unwrap();
     page.wait_for_selector(APPROVE).await.unwrap();
-    page.click("button[aria-label='取消运行']").await.unwrap();
+    page.click("button[aria-label='取消确认']").await.unwrap();
     page.wait_for_selector(RUN).await.unwrap();
     assert!(
         !persisted(server, "cst-runbook-exec"),
@@ -382,7 +382,7 @@ async fn web_pwsh_shell_stays_local_and_preserves_invalid_drafts() {
         ).await.unwrap());
         assert_eq!(server.server().state.pwsh_shells.active_count(), 0);
         page.fill(COMPOSER, "/shell").await.unwrap();
-        page.wait_for_text("打开内置Pwsh7 终端").await.unwrap();
+        page.wait_for_text("打开内置 Pwsh 7 终端").await.unwrap();
         page.press_key("Enter").await.unwrap();
         page.wait_for("cleared after launch",
             "document.querySelector('[contenteditable][aria-label=消息]').innerText.trim() === ''"
@@ -406,7 +406,7 @@ async fn web_pwsh_readonly_diagnostics_and_guard_rejection() {
 
             browser.step("verify /skill:pwsh autocomplete in Web composer");
             page.fill(COMPOSER, "/skill:pw").await.unwrap();
-            page.wait_for_text("只读内置Pwsh7 诊断与网络排障")
+            page.wait_for_text("只读内置 Pwsh 7 诊断与网络排障")
                 .await
                 .unwrap();
 
@@ -484,8 +484,8 @@ async fn web_pwsh_readonly_diagnostics_and_guard_rejection() {
             )
             .await
             .unwrap();
-            page.wait_for_text("pwsh · 已完成").await.unwrap();
-            page.wait_for_text("pwsh · 执行失败").await.unwrap();
+            page.wait_for_text("pwsh · PowerShell 诊断 · 已完成").await.unwrap();
+            page.wait_for_text("pwsh · PowerShell 诊断 · 执行失败").await.unwrap();
             page.wait_for_text("NetTCPIP").await.unwrap();
             page.wait_for_text("结果已截断").await.unwrap();
 

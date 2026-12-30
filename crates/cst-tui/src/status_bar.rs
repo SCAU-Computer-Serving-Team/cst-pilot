@@ -22,6 +22,19 @@ const CTX_SLICES: [char; 8] = [
     '\u{F0AA5}',
 ];
 
+/// Column spans for the right-aligned context-capacity widget on status bar Row 1
+/// (`IoYJe > ojg3K > zO4PQ` / `B5HI9p > HUjFF`, `T-27`) so GPU painting renders the slice icon
+/// and 8-cell rail at `15px` and the percentage/token readout at `13px` (scaled with base font)
+/// without disturbing the 5-tier scale of the main terminal grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatusCapacityMeta {
+    pub icon_col: u16,
+    pub rail_start_col: u16,
+    pub rail_end_col: u16,
+    pub metrics_start_col: u16,
+    pub metrics_end_col: u16,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct StatusBarData {
     pub cwd: String,
@@ -61,26 +74,36 @@ pub fn render_status_bar(
     data: &StatusBarData,
     palette: TuiPalette,
 ) -> [Line<'static>; 2] {
+    render_status_bar_with_meta(width, data, palette).0
+}
+
+/// Renders the 2-line Nerd Font status bar alongside column metadata for the Row 1 capacity
+/// rail & metrics readout (`IoYJe > ojg3K`, `T-27`).
+pub fn render_status_bar_with_meta(
+    width: usize,
+    data: &StatusBarData,
+    palette: TuiPalette,
+) -> ([Line<'static>; 2], Option<StatusCapacityMeta>) {
     let narrow = width < 88;
     let spin_ch = BRAILLE_SPINNER[data.spinner_frame % BRAILLE_SPINNER.len()];
 
     // Row 1: cod-folder cwd + run status (left) | ring + 8-cell rail + integer % (right)
     let status_text = if data.compacting {
-        format!("{spin_ch} compacting")
+        format!("{spin_ch} 压缩中")
     } else if data.running {
         match &data.status_elapsed_label {
-            Some(el) => format!("{spin_ch} running {el}"),
-            None => format!("{spin_ch} running"),
+            Some(el) => format!("{spin_ch} 运行中 {el}"),
+            None => format!("{spin_ch} 运行中"),
         }
     } else if data.aborted {
         match &data.status_elapsed_label {
-            Some(el) => format!("{ICON_CLOSE} aborted {el}"),
-            None => format!("{ICON_CLOSE} aborted"),
+            Some(el) => format!("{ICON_CLOSE} 已中止 {el}"),
+            None => format!("{ICON_CLOSE} 已中止"),
         }
     } else {
         match &data.status_elapsed_label {
-            Some(el) => format!("{ICON_CHECK} done {el}"),
-            None => format!("{ICON_CHECK} ready"),
+            Some(el) => format!("{ICON_CHECK} 已完成 {el}"),
+            None => format!("{ICON_CHECK} 就绪"),
         }
     };
     let status_color = if data.compacting {
@@ -93,7 +116,7 @@ pub fn render_status_bar(
         palette.status_success
     };
 
-    let ctx_widget: Option<(Vec<Span<'static>>, usize)> =
+    let ctx_widget: Option<(Vec<Span<'static>>, usize, usize, usize)> =
         match (data.context_used_tokens, data.context_window_tokens) {
             (Some(used), Some(win)) if win > 0 => {
                 let ratio = ((used as f64) / (win as f64)).clamp(0.0, 1.0);
@@ -122,11 +145,14 @@ pub fn render_status_bar(
                     format_compact_tokens(used),
                     format_compact_tokens(win)
                 );
+                let icon_w = slice_ch.to_string().width();
                 let mut spans = Vec::new();
                 let mut total_w = 0usize;
+                let rail_w;
                 if narrow {
                     let head = slice_ch.to_string();
                     total_w += head.width();
+                    rail_w = 0;
                     spans.push(Span::styled(
                         head,
                         Style::default().fg(active_color.to_ratatui()),
@@ -140,6 +166,7 @@ pub fn render_status_bar(
                     let unfilled = 8 - filled;
                     let head = format!("{slice_ch} {}", "━".repeat(filled));
                     total_w += head.width();
+                    rail_w = 8;
                     spans.push(Span::styled(
                         head,
                         Style::default().fg(active_color.to_ratatui()),
@@ -158,12 +185,12 @@ pub fn render_status_bar(
                     metrics,
                     Style::default().fg(text_color.to_ratatui()),
                 ));
-                Some((spans, total_w))
+                Some((spans, total_w, icon_w, rail_w))
             }
             _ => None,
         };
 
-    let right1_w = ctx_widget.as_ref().map_or(0, |(_, w)| *w);
+    let right1_w = ctx_widget.as_ref().map_or(0, |(_, w, _, _)| *w);
     let status_w = status_text.width();
     let cwd_prefix = format!("{ICON_FOLDER} ");
     let gap_sep = "  ";
@@ -196,10 +223,26 @@ pub fn render_status_bar(
         status_text,
         Style::default().fg(status_color.to_ratatui()),
     ));
-    if let Some((right_spans, _)) = ctx_widget
+    let mut capacity_meta = None;
+    if let Some((right_spans, total_w, icon_w, rail_w)) = ctx_widget
         && left1_w + 2 + right1_w <= width
     {
         let pad = width - left1_w - right1_w;
+        let start_col = (left1_w + pad) as u16;
+        let (rail_start_col, rail_end_col) = if rail_w > 0 {
+            let rs = start_col.saturating_add((icon_w + 1) as u16);
+            (rs, rs.saturating_add(rail_w as u16))
+        } else {
+            let rs = start_col.saturating_add(icon_w as u16);
+            (rs, rs)
+        };
+        capacity_meta = Some(StatusCapacityMeta {
+            icon_col: start_col,
+            rail_start_col,
+            rail_end_col,
+            metrics_start_col: rail_end_col,
+            metrics_end_col: start_col.saturating_add(total_w as u16),
+        });
         row1_spans.push(Span::raw(" ".repeat(pad)));
         row1_spans.extend(right_spans);
     }
@@ -297,7 +340,10 @@ pub fn render_status_bar(
         ));
     }
 
-    [Line::from(row1_spans), Line::from(row2_spans)]
+    (
+        [Line::from(row1_spans), Line::from(row2_spans)],
+        capacity_meta,
+    )
 }
 
 fn shorten_head(text: &str, max_width: usize) -> String {

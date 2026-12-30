@@ -29,6 +29,7 @@ import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shel
 import { resolveListNavKey } from "../shell/keyboard-navigation";
 import { usePanelDismiss } from "../shell/panel-dismiss";
 import { useSmoothWheel } from "../shell/smooth-wheel";
+import { ActionTooltip } from "../shell/tooltip-group";
 import { useFlipList } from "../shell/use-flip-list";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
 
@@ -447,7 +448,7 @@ export default function ModelPreferences() {
 							>
 								<Select.Trigger ref={providerTriggerRef}>
 									<Select.Value>{provider === "all" ? "全部提供商" : provider}</Select.Value>{" "}
-									<ChevronDown size={13} aria-hidden="true" />
+									<ChevronDown size={14} aria-hidden="true" />
 								</Select.Trigger>
 								<Select.Popover
 									className="tier-2-glass tier-2-menu settings-provider-popover"
@@ -530,6 +531,7 @@ export default function ModelPreferences() {
 								className="settings-models"
 								id="enabled-model-list"
 								role="listbox"
+								data-inline-listbox="true"
 								aria-label="启用模型列表"
 								ref={listRoot}
 								data-kbd-overlay="true"
@@ -647,34 +649,36 @@ export default function ModelPreferences() {
 											</div>
 											{enabled && (
 												<div className="settings-model-reorder">
-													<button
-														type="button"
-														className="settings-model-arrow"
-														disabled={!canMoveUp}
-														aria-label={`上移 ${model.name}`}
-														title="上移（Alt + ↑）"
-														onClick={(event) => {
-															event.stopPropagation();
-															setKbdActive(false);
-															reorderByDelta(id, -1);
-														}}
-													>
-														<ArrowUp size={13} aria-hidden="true" />
-													</button>
-													<button
-														type="button"
-														className="settings-model-arrow"
-														disabled={!canMoveDown}
-														aria-label={`下移 ${model.name}`}
-														title="下移（Alt + ↓）"
-														onClick={(event) => {
-															event.stopPropagation();
-															setKbdActive(false);
-															reorderByDelta(id, 1);
-														}}
-													>
-														<ArrowDown size={13} aria-hidden="true" />
-													</button>
+													<ActionTooltip label="上移（Alt+↑）">
+														<button
+															type="button"
+															className="settings-model-arrow"
+															disabled={!canMoveUp}
+															aria-label={`上移 ${model.name}`}
+															onClick={(event) => {
+																event.stopPropagation();
+																setKbdActive(false);
+																reorderByDelta(id, -1);
+															}}
+														>
+															<ArrowUp size={14} aria-hidden="true" />
+														</button>
+													</ActionTooltip>
+													<ActionTooltip label="下移（Alt+↓）">
+														<button
+															type="button"
+															className="settings-model-arrow"
+															disabled={!canMoveDown}
+															aria-label={`下移 ${model.name}`}
+															onClick={(event) => {
+																event.stopPropagation();
+																setKbdActive(false);
+																reorderByDelta(id, 1);
+															}}
+														>
+															<ArrowDown size={14} aria-hidden="true" />
+														</button>
+													</ActionTooltip>
 												</div>
 											)}
 										</div>

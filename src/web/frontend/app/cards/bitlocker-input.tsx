@@ -1,9 +1,33 @@
-import { ExternalLink, Eye, EyeOff } from "lucide-react";
+import { ExternalLink, Eye, EyeOff, LoaderCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ApiFailure, apiJson, sessionPath } from "../data/api";
 import { type BitLockerSnapshot, normalizeRecoveryPassword, type PendingBitLocker } from "../data/bitlocker-state";
 import { IconSwap } from "../shell/icon-swap";
 import { conversionLabel, lockLabel } from "./special-tool-data";
+
+/** 按 6 位一组自动插入连字符，退格清理尾随连字符并拒绝非数字非连字符输入。 */
+function formatRecoveryPasswordInput(prev: string, nextRaw: string): { value: string; error: string } {
+	const trimmed = nextRaw.trim();
+	if (/^\d{48}$/.test(trimmed)) {
+		return { value: normalizeRecoveryPassword(trimmed), error: "" };
+	}
+	if (/[^0-9-]/.test(trimmed)) {
+		return { value: prev, error: "仅允许输入数字与连字符。" };
+	}
+	if (trimmed.length < prev.length) {
+		const digits = trimmed.replace(/-/g, "").slice(0, 48);
+		return { value: digits.replace(/(\d{6})(?=\d)/g, "$1-"), error: "" };
+	}
+	if (trimmed === `${prev}-`) {
+		const digits = prev.replace(/-/g, "");
+		if (digits.length > 0 && digits.length < 48 && digits.length % 6 === 0) {
+			return { value: trimmed, error: "" };
+		}
+		return { value: prev, error: "" };
+	}
+	const digits = trimmed.replace(/-/g, "").slice(0, 48);
+	return { value: digits.replace(/(\d{6})(?=\d)/g, "$1-"), error: "" };
+}
 
 export function BitLockerInput({ id, request, onDone }: { id: string; request: PendingBitLocker; onDone: () => void }) {
 	const [password, setPassword] = useState("");
@@ -152,17 +176,38 @@ export function BitLockerInput({ id, request, onDone }: { id: string; request: P
 							type={show ? "text" : "password"}
 							autoComplete="off"
 							spellCheck={false}
-							placeholder="••••••-••••••-••••••-••••••-••••••-••••••-••••••-••••••"
+							maxLength={55}
+							placeholder="输入 48 位数字恢复密码（自动添加连字符）"
 							value={password}
 							disabled={busy || uncertain || !seconds}
 							aria-invalid={!!error}
 							aria-describedby={error ? `error-${request.requestId}` : undefined}
 							onCopy={(e) => e.preventDefault()}
 							onCut={(e) => e.preventDefault()}
+							onPaste={(e) => {
+								const pasted = e.clipboardData?.getData("text");
+								if (!pasted) return;
+								e.preventDefault();
+								const input = e.currentTarget;
+								const start = input.selectionStart ?? password.length;
+								const end = input.selectionEnd ?? password.length;
+								const merged = `${password.slice(0, start)}${pasted.trim()}${password.slice(end)}`;
+								if (/[^0-9-]/.test(merged.trim())) {
+									setError("仅允许输入数字与连字符。");
+									return;
+								}
+								if (merged.replace(/-/g, "").length > 48) {
+									setError("恢复密码为 48 位数字，超出长度限制。");
+									return;
+								}
+								const formatted = formatRecoveryPasswordInput(password, merged);
+								setPassword(formatted.value);
+								setError(formatted.error);
+							}}
 							onChange={(e) => {
-								const raw = e.target.value;
-								setPassword(/^\d{48}$/.test(raw.trim()) ? normalizeRecoveryPassword(raw) : raw);
-								if (error) setError("");
+								const formatted = formatRecoveryPasswordInput(password, e.target.value);
+								setPassword(formatted.value);
+								setError(formatted.error);
 							}}
 						/>
 						<button
@@ -203,16 +248,8 @@ export function BitLockerInput({ id, request, onDone }: { id: string; request: P
 			)}
 			<div className="special-tool-actions">
 				<button
-					type="submit"
-					className="tier-1-btn-primary"
-					disabled={uncertain || !seconds}
-					aria-disabled={busy || undefined}
-				>
-					{request.kind === "decrypt" ? "确认关闭加密" : request.kind === "parameter" ? "确认解锁" : "解锁"}
-				</button>
-				<button
 					type="button"
-					className="tier-1-btn-outline"
+					className="tier-1-btn-outline cjk"
 					disabled={uncertain || !seconds}
 					aria-disabled={busy || undefined}
 					onClick={() => {
@@ -222,7 +259,27 @@ export function BitLockerInput({ id, request, onDone }: { id: string; request: P
 				>
 					取消
 				</button>
-				<small>
+				<button
+					type="submit"
+					className={request.kind === "decrypt" ? "tier-1-btn-danger solid-danger cjk" : "tier-1-btn-primary cjk"}
+					disabled={uncertain || !seconds}
+					aria-disabled={busy || undefined}
+				>
+					{busy && <LoaderCircle size={14} className="icon-spin" aria-hidden="true" />}
+					{busy
+						? request.kind === "decrypt"
+							? "解密中…"
+							: "解锁中…"
+						: request.kind === "decrypt"
+							? "确认关闭加密"
+							: request.kind === "parameter"
+								? "确认解锁"
+								: "解锁"}
+				</button>
+				<small
+					className={!seconds ? "special-tool-expired-tag" : undefined}
+					data-expiring={seconds > 0 && seconds <= 30 ? "true" : undefined}
+				>
 					{seconds
 						? `剩余 ${Math.floor(seconds / 60)
 								.toString()
