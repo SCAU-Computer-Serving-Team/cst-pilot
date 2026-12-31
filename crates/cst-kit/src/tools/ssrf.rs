@@ -11,6 +11,20 @@ const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 
+/// Returns `true` for the official `cstoa.top` apex domain and any of its subdomains.
+/// Trailing DNS root dot is normalized; look-alike suffixes (e.g. `evil-cstoa.top`) return `false`.
+pub fn is_trusted_cstoa_host(host: &str) -> bool {
+    let normalized = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+    if normalized.is_empty()
+        || normalized.starts_with('.')
+        || normalized.ends_with('.')
+        || normalized.contains("..")
+    {
+        return false;
+    }
+    normalized == "cstoa.top" || normalized.ends_with(".cstoa.top")
+}
+
 #[derive(Clone, Default)]
 pub struct NetworkPolicy {
     pub allow_tun: bool,
@@ -59,6 +73,42 @@ impl NetworkPolicy {
             Err("网络策略禁止访问本机或内网地址。".into())
         }
     }
+
+    /// Validates a resolved IP address taking trusted `cstoa.top` / `*.cstoa.top` hosts into
+    /// account. Trusted CSTOA hosts remain whitelisted across TUN/intranet routes regardless of
+    /// `allow_tun`, while still blocking loopback, unspecified, link-local, and multicast ranges.
+    pub fn validate_ip_for_host(&self, host: Option<&str>, ip: IpAddr) -> Result<(), String> {
+        if host.is_some_and(is_trusted_cstoa_host) {
+            return if allowed_trusted_cstoa_ip(ip) {
+                Ok(())
+            } else {
+                Err("网络策略禁止访问本机或内网地址。".into())
+            };
+        }
+        self.validate_ip(ip)
+    }
+}
+
+fn allowed_trusted_cstoa_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => allowed_trusted_cstoa_v4(v4),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                allowed_trusted_cstoa_v4(v4)
+            } else {
+                let seg0 = v6.segments()[0];
+                !v6.is_unspecified()
+                    && !v6.is_loopback()
+                    && !v6.is_multicast()
+                    && (seg0 & 0xffc0) != 0xfe80
+            }
+        }
+    }
+}
+
+fn allowed_trusted_cstoa_v4(ip: Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    !(a == 0 || a == 127 || (a == 169 && b == 254) || a >= 224)
 }
 
 fn is_tun_ip(ip: IpAddr) -> bool {
@@ -223,20 +273,34 @@ impl SafeHttpClient {
         if addresses.is_empty() {
             return Err("域名没有可用地址。".into());
         }
+        let domain_host = match url.host() {
+            Some(Host::Domain(host)) => Some(host),
+            _ => None,
+        };
+        let is_cstoa = domain_host.is_some_and(is_trusted_cstoa_host);
+        let effective_allow_tun = self.policy.allow_tun || is_cstoa;
+        let is_native_ula_v6 = |ip: IpAddr| matches!(ip, IpAddr::V6(v6) if v6.to_ipv4_mapped().is_none() && ula_v6(v6));
         // Dual-stack TUN DNS often pairs `198.18.0.0/15` with a Fake-IPv6 ULA (`fc00::/7`).
         // Strip companion ULA AAAA records so outbound sockets connect strictly to `198.18.0.0/15`
         // (never to any `fc00::/7` ULA address), while still rejecting mixed public/private answers.
-        let addresses = if self.policy.allow_tun
-            && addresses.iter().any(|a| match a.ip() {
-                IpAddr::V4(v4) => tun_v4(v4),
-                IpAddr::V6(v6) => v6.to_ipv4_mapped().is_some_and(tun_v4),
-            }) && addresses.iter().all(|a| {
-            self.policy.validate_ip(a.ip()).is_ok()
-                || matches!(a.ip(), IpAddr::V6(v6) if v6.to_ipv4_mapped().is_none() && ula_v6(v6))
-        }) {
+        let addresses = if effective_allow_tun
+            && addresses.iter().any(|a| is_tun_ip(a.ip()))
+            && addresses.iter().all(|a| {
+                is_native_ula_v6(a.ip())
+                    || self
+                        .policy
+                        .validate_ip_for_host(domain_host, a.ip())
+                        .is_ok()
+            }) {
             addresses
                 .into_iter()
-                .filter(|a| self.policy.validate_ip(a.ip()).is_ok())
+                .filter(|a| {
+                    !is_native_ula_v6(a.ip())
+                        && self
+                            .policy
+                            .validate_ip_for_host(domain_host, a.ip())
+                            .is_ok()
+                })
                 .collect::<Vec<_>>()
         } else {
             addresses
@@ -247,7 +311,7 @@ impl SafeHttpClient {
         // Mixed public/private answers are rejected as a whole.
         for address in &addresses {
             self.policy
-                .validate_ip(address.ip())
+                .validate_ip_for_host(domain_host, address.ip())
                 .inspect_err(|reason| self.emit_ssrf_blocked(value, reason))?;
         }
         Ok((url, addresses))

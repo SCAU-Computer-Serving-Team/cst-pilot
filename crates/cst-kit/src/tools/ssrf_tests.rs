@@ -278,7 +278,7 @@ async fn allow_tun_strips_companion_ula_and_never_connects_to_private_v6() {
             .is_err()
     );
 
-    // ULA IPv6 literals and ULA-only DNS records are ALWAYS rejected even when allow_tun is true
+    // Non-whitelisted ULA IPv6 literals and ULA-only DNS records are ALWAYS rejected even when allow_tun is true
     for ula_lit in ["https://[fc00::1234]/x", "https://[fdfe:dcba:9876::1]/x"] {
         assert!(tun_policy.validate_url(ula_lit).is_err(), "{ula_lit}");
     }
@@ -293,7 +293,7 @@ async fn allow_tun_strips_companion_ula_and_never_connects_to_private_v6() {
         );
         assert!(
             client_ula_only
-                .resolve_target("https://www.cstoa.top/api/agent/releases/latest")
+                .resolve_target("https://updates.example/api/agent/releases/latest")
                 .await
                 .is_err(),
             "{ula_only}"
@@ -387,4 +387,180 @@ async fn allow_tun_strips_companion_ula_and_never_connects_to_private_v6() {
             vec!["198.18.1.205:443".parse::<SocketAddr>().unwrap()]
         );
     }
+}
+
+#[tokio::test]
+async fn cstoa_apex_and_subdomains_are_always_whitelisted_without_exposing_loopback() {
+    struct MapDns(Vec<(&'static str, Vec<SocketAddr>)>);
+    impl DnsResolver for MapDns {
+        fn resolve(&self, host: String, _: u16) -> BoxFuture<'_, Result<Vec<SocketAddr>, String>> {
+            let found = self
+                .0
+                .iter()
+                .find(|(h, _)| h.eq_ignore_ascii_case(&host))
+                .map(|(_, addrs)| addrs.clone())
+                .unwrap_or_default();
+            Box::pin(async move { Ok(found) })
+        }
+    }
+
+    for ok_host in [
+        "cstoa.top",
+        "cstoa.top.",
+        "www.cstoa.top",
+        "WWW.CSTOA.TOP.",
+        "cst-pilot.cstoa.top",
+        "a.b.cstoa.top",
+    ] {
+        assert!(
+            is_trusted_cstoa_host(ok_host),
+            "expected trusted: {ok_host}"
+        );
+    }
+    for bad_host in [
+        "",
+        ".cstoa.top",
+        "cstoa.top..",
+        "a..cstoa.top",
+        "evil-cstoa.top",
+        "cstoa.top.evil.example",
+        "localhost",
+    ] {
+        assert!(
+            !is_trusted_cstoa_host(bad_host),
+            "expected untrusted: {bad_host}"
+        );
+    }
+
+    let strict_policy = NetworkPolicy { allow_tun: false };
+
+    // Even with allow_tun=false, cstoa.top & subdomains allow TUN Fake-IP, CGNAT, RFC1918, and ULA
+    for (url, ip) in [
+        (
+            "https://cstoa.top/api/agent/releases/voice/latest",
+            "198.18.0.126:443",
+        ),
+        (
+            "https://www.cstoa.top/api/agent/releases/voice/latest",
+            "198.18.0.126:443",
+        ),
+        ("https://sub.cstoa.top/asset", "[::ffff:198.18.0.126]:443"),
+        (
+            "https://www.cstoa.top/api/agent/releases/latest",
+            "100.64.0.12:443",
+        ),
+        ("https://oa.cstoa.top/api", "10.10.1.8:443"),
+        ("https://oa.cstoa.top/api", "192.168.1.8:443"),
+        (
+            "https://www.cstoa.top/api/agent/releases/latest",
+            "[fc00::1234]:443",
+        ),
+    ] {
+        let addr: SocketAddr = ip.parse().unwrap();
+        let client = SafeHttpClient::with_resolver(
+            strict_policy.clone(),
+            Arc::new(MapDns(vec![
+                ("cstoa.top", vec![addr]),
+                ("www.cstoa.top", vec![addr]),
+                ("sub.cstoa.top", vec![addr]),
+                ("oa.cstoa.top", vec![addr]),
+            ])),
+        );
+        let (_, resolved) = client
+            .resolve_target(url)
+            .await
+            .unwrap_or_else(|e| panic!("trusted host {url} ({ip}) must pass: {e}"));
+        assert_eq!(resolved, vec![addr]);
+    }
+
+    // Dual-stack TUN on cstoa.top still strips companion ULA AAAA even when allow_tun=false
+    let dual_client = SafeHttpClient::with_resolver(
+        strict_policy.clone(),
+        Arc::new(MapDns(vec![(
+            "www.cstoa.top",
+            vec![
+                "198.18.0.126:443".parse().unwrap(),
+                "[fc00::1234]:443".parse().unwrap(),
+            ],
+        )])),
+    );
+    let (_, filtered) = dual_client
+        .resolve_target("https://www.cstoa.top/api/agent/releases/voice/latest")
+        .await
+        .unwrap();
+    assert_eq!(
+        filtered,
+        vec!["198.18.0.126:443".parse::<SocketAddr>().unwrap()]
+    );
+
+    // Loopback, link-local, unspecified, multicast, and mixed loopback answers remain blocked
+    for forbidden in [
+        vec!["127.0.0.1:443"],
+        vec!["[::1]:443"],
+        vec!["[::ffff:127.0.0.1]:443"],
+        vec!["169.254.169.254:443"],
+        vec!["[fe80::1]:443"],
+        vec!["0.0.0.0:443"],
+        vec!["[::]:443"],
+        vec!["224.0.0.1:443"],
+        vec!["[ff02::1]:443"],
+        vec!["198.18.0.126:443", "127.0.0.1:443"],
+    ] {
+        let addrs: Vec<SocketAddr> = forbidden.iter().map(|s| s.parse().unwrap()).collect();
+        let client = SafeHttpClient::with_resolver(
+            strict_policy.clone(),
+            Arc::new(MapDns(vec![("www.cstoa.top", addrs)])),
+        );
+        assert!(
+            client
+                .resolve_target("https://www.cstoa.top/api/agent/releases/voice/latest")
+                .await
+                .is_err(),
+            "forbidden address {forbidden:?} must be rejected even for cstoa.top"
+        );
+    }
+
+    // Look-alike hosts and redirects off cstoa.top never inherit the whitelist
+    let lookalike = SafeHttpClient::with_resolver(
+        strict_policy.clone(),
+        Arc::new(MapDns(vec![(
+            "evil-cstoa.top",
+            vec!["198.18.0.126:443".parse().unwrap()],
+        )])),
+    );
+    let err = lookalike
+        .resolve_target("https://evil-cstoa.top/latest")
+        .await
+        .unwrap_err();
+    assert!(err.contains("198.18.0.0/15"));
+
+    let redirect_connector = Arc::new(MockConnector {
+        replies: Mutex::new(VecDeque::from([HttpHop {
+            status: 302,
+            location: Some("https://other.example/secret".into()),
+            body: String::new(),
+        }])),
+        calls: Mutex::new(Vec::new()),
+    });
+    let redirect_client = SafeHttpClient {
+        policy: strict_policy,
+        resolver: Arc::new(MapDns(vec![
+            ("www.cstoa.top", vec!["198.18.0.126:443".parse().unwrap()]),
+            ("other.example", vec!["198.18.0.126:443".parse().unwrap()]),
+        ])),
+        connector: redirect_connector,
+        hub: None,
+    };
+    let redirect_err = redirect_client
+        .request(
+            HttpRequest {
+                url: "https://www.cstoa.top/jump".into(),
+                ..get()
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .err()
+        .expect("redirect off cstoa.top must fail when allow_tun=false");
+    assert!(redirect_err.contains("198.18.0.0/15"));
 }

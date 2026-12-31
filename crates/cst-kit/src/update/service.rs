@@ -1107,7 +1107,7 @@ pub fn compiled_update_key_fingerprint() -> Result<String, String> {
     Ok(key.fingerprint())
 }
 
-fn resolve_update_allow_tun(kit_layout: &cst_os::KitLayout) -> Result<bool, String> {
+pub fn resolve_update_allow_tun(kit_layout: &cst_os::KitLayout) -> Result<bool, String> {
     use std::io::Read as _;
     use std::path::Component;
 
@@ -1242,12 +1242,14 @@ fn compiled_client_for_channel(
     let source = cst_updater::manifest::compiled_manifest_url_for_channel(channel)?;
     let key = super::manifest::ReleaseKey::compiled()?;
     let kit_layout = cst_os::KitLayout::new(root)?;
-    let allow_tun = resolve_update_allow_tun(&kit_layout)?;
+    let _ = resolve_update_allow_tun(&kit_layout)?;
     UpdateClient::with_fetcher(
         source.as_str(),
         key,
-        Arc::new(super::network::NativeFetcher::new(
-            crate::tools::ssrf::NetworkPolicy { allow_tun },
+        Arc::new(super::network::NativeFetcher::with_policy_provider(
+            Arc::new(move || crate::tools::ssrf::NetworkPolicy {
+                allow_tun: resolve_update_allow_tun(&kit_layout).unwrap_or(false),
+            }),
         )),
     )
 }

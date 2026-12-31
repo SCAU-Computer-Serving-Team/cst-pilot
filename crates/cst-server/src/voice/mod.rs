@@ -242,7 +242,14 @@ impl VoiceService {
     ) -> Self {
         let manifest_url = compiled_voice_manifest_url().ok().map(|u| u.to_string());
         let release_key = ReleaseKey::compiled().ok();
-        let fetcher: Arc<dyn Fetcher> = Arc::new(NativeFetcher::default());
+        let kit_layout = host.kit().layout().clone();
+        let fetcher: Arc<dyn Fetcher> =
+            Arc::new(NativeFetcher::with_policy_provider(Arc::new(move || {
+                cst_kit::tools::ssrf::NetworkPolicy {
+                    allow_tun: cst_kit::update::service::resolve_update_allow_tun(&kit_layout)
+                        .unwrap_or(false),
+                }
+            })));
         Self::with_components(
             host,
             config_dir,

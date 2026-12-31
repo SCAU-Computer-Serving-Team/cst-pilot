@@ -46,6 +46,7 @@ pub enum UpdateError {
         stage: &'static str,
     },
     DisallowedAddress,
+    DisallowedTunAddress,
     Cancelled,
     Other,
 }
@@ -87,6 +88,7 @@ impl UpdateError {
                 "更新包安全校验未通过，已停止升级，当前程序不受影响".into()
             }
             Self::DisallowedAddress => "网络策略禁止访问本机或内网地址。".into(),
+            Self::DisallowedTunAddress => "网络策略禁止访问本机或内网地址（目标解析为 TUN 代理网段 198.18.0.0/15，请在「设置 → 工具配置」开启「放行 TUN 代理网段」）。".into(),
             Self::Cancelled => {
                 if is_download {
                     "升级准备已取消。".into()
@@ -134,6 +136,7 @@ impl UpdateError {
             Self::InsufficientDiskSpace => "insufficient_disk_space".into(),
             Self::VerificationFailed { stage } => format!("verification_failed(stage={stage})"),
             Self::DisallowedAddress => "disallowed_address".into(),
+            Self::DisallowedTunAddress => "disallowed_tun_address".into(),
             Self::Cancelled => "cancelled".into(),
             Self::Other => "other".into(),
         }
@@ -171,6 +174,8 @@ pub trait Fetcher: Send + Sync {
 fn classify_legacy_fetcher_error(err: &str) -> UpdateError {
     if err.contains("取消") {
         UpdateError::Cancelled
+    } else if err.contains("198.18.0.0/15") || err.contains("TUN") {
+        UpdateError::DisallowedTunAddress
     } else if err.contains("内网") || err.contains("本机") {
         UpdateError::DisallowedAddress
     } else if err.contains("跨源") || err.contains("重定向") {
@@ -185,23 +190,32 @@ fn classify_legacy_fetcher_error(err: &str) -> UpdateError {
     }
 }
 
+type PolicyProvider = Arc<dyn Fn() -> NetworkPolicy + Send + Sync>;
+
 #[derive(Clone)]
 pub struct NativeFetcher {
-    safe: SafeHttpClient,
+    policy_provider: PolicyProvider,
+    resolver: Option<Arc<dyn crate::tools::ssrf::DnsResolver>>,
 }
 
 impl Default for NativeFetcher {
     fn default() -> Self {
-        Self {
-            safe: SafeHttpClient::new(NetworkPolicy::default()),
-        }
+        Self::new(NetworkPolicy::default())
     }
 }
 
 impl NativeFetcher {
     pub fn new(policy: NetworkPolicy) -> Self {
         Self {
-            safe: SafeHttpClient::new(policy),
+            policy_provider: Arc::new(move || policy.clone()),
+            resolver: None,
+        }
+    }
+
+    pub fn with_policy_provider(policy_provider: PolicyProvider) -> Self {
+        Self {
+            policy_provider,
+            resolver: None,
         }
     }
 
@@ -210,7 +224,26 @@ impl NativeFetcher {
         resolver: Arc<dyn crate::tools::ssrf::DnsResolver>,
     ) -> Self {
         Self {
-            safe: SafeHttpClient::with_resolver(policy, resolver),
+            policy_provider: Arc::new(move || policy.clone()),
+            resolver: Some(resolver),
+        }
+    }
+
+    pub fn with_policy_provider_and_resolver(
+        policy_provider: PolicyProvider,
+        resolver: Arc<dyn crate::tools::ssrf::DnsResolver>,
+    ) -> Self {
+        Self {
+            policy_provider,
+            resolver: Some(resolver),
+        }
+    }
+
+    fn safe_client(&self) -> SafeHttpClient {
+        let policy = (self.policy_provider)();
+        match &self.resolver {
+            Some(resolver) => SafeHttpClient::with_resolver(policy, Arc::clone(resolver)),
+            None => SafeHttpClient::new(policy),
         }
     }
 }
@@ -352,6 +385,8 @@ fn classify_reqwest_error(err: &reqwest::Error, phase: &'static str) -> UpdateEr
 fn classify_resolve_error(err: &str) -> UpdateError {
     if err.contains("域名解析失败") {
         UpdateError::OfflineOrDns
+    } else if err.contains("198.18.0.0/15") || err.contains("TUN") {
+        UpdateError::DisallowedTunAddress
     } else if err.contains("内网")
         || err.contains("本机")
         || err.contains("仅允许")
@@ -404,10 +439,10 @@ impl Fetcher for NativeFetcher {
         Box::pin(async move {
             let operation = async {
                 let original = release_url(&url).map_err(|_| UpdateError::DisallowedAddress)?;
+                let safe = self.safe_client();
                 let mut current = original.clone();
                 for hop in 0..=5 {
-                    let (url, addresses) = self
-                        .safe
+                    let (url, addresses) = safe
                         .resolve_target(current.as_str())
                         .await
                         .map_err(|e| classify_resolve_error(&e))?;
@@ -641,5 +676,96 @@ mod tests {
             ),
             UpdateError::PortalOrCrossOriginRedirect { status: Some(403) }
         );
+    }
+
+    #[test]
+    fn classifies_tun_block_separately_with_actionable_guidance() {
+        let tun_err = NetworkPolicy { allow_tun: false }
+            .validate_ip("198.18.0.126".parse().unwrap())
+            .unwrap_err();
+        assert_eq!(
+            classify_resolve_error(&tun_err),
+            UpdateError::DisallowedTunAddress
+        );
+        assert_eq!(
+            classify_legacy_fetcher_error(&tun_err),
+            UpdateError::DisallowedTunAddress
+        );
+        let msg = UpdateError::DisallowedTunAddress.ui_message(true);
+        assert!(msg.contains("198.18.0.0/15") && msg.contains("工具配置"));
+        assert_eq!(
+            UpdateError::DisallowedTunAddress.log_summary(),
+            "disallowed_tun_address"
+        );
+
+        let local_err = NetworkPolicy { allow_tun: false }
+            .validate_ip("127.0.0.1".parse().unwrap())
+            .unwrap_err();
+        assert_eq!(
+            classify_resolve_error(&local_err),
+            UpdateError::DisallowedAddress
+        );
+    }
+
+    #[tokio::test]
+    async fn native_fetcher_reloads_policy_dynamically_and_whitelists_cstoa() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct TunDns;
+        impl crate::tools::ssrf::DnsResolver for TunDns {
+            fn resolve(
+                &self,
+                _: String,
+                port: u16,
+            ) -> BoxFuture<'_, Result<Vec<std::net::SocketAddr>, String>> {
+                Box::pin(async move {
+                    Ok(vec![std::net::SocketAddr::new(
+                        "198.18.0.126".parse().unwrap(),
+                        port,
+                    )])
+                })
+            }
+        }
+
+        let allow = Arc::new(AtomicBool::new(false));
+        let allow_ref = Arc::clone(&allow);
+        let fetcher = NativeFetcher::with_policy_provider_and_resolver(
+            Arc::new(move || NetworkPolicy {
+                allow_tun: allow_ref.load(Ordering::Acquire),
+            }),
+            Arc::new(TunDns),
+        );
+
+        // 1. Third-party host blocked when dynamic allow_tun is false -> DisallowedTunAddress
+        let err = match fetcher
+            .fetch(
+                "https://mirror.example/latest".into(),
+                1024,
+                CancellationToken::new(),
+            )
+            .await
+        {
+            Ok(_) => panic!("expected DisallowedTunAddress"),
+            Err(err) => err,
+        };
+        assert_eq!(err, UpdateError::DisallowedTunAddress);
+
+        // 2. Flipping policy dynamically to true passes SSRF resolution on the exact same fetcher
+        allow.store(true, Ordering::Release);
+        let safe_after = fetcher.safe_client();
+        let (_, addrs) = safe_after
+            .resolve_target("https://mirror.example/latest")
+            .await
+            .expect("dynamic policy flip must allow TUN address immediately");
+        assert_eq!(addrs, vec!["198.18.0.126:443".parse().unwrap()]);
+
+        // 3. Official cstoa.top remains whitelisted even when dynamic allow_tun flips back to false
+        allow.store(false, Ordering::Release);
+        let safe_cstoa = fetcher.safe_client();
+        let (_, cstoa_addrs) = safe_cstoa
+            .resolve_target("https://www.cstoa.top/api/agent/releases/voice/latest")
+            .await
+            .expect("cstoa.top must remain whitelisted even with allow_tun=false");
+        assert_eq!(cstoa_addrs, vec!["198.18.0.126:443".parse().unwrap()]);
     }
 }
